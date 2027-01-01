@@ -1,6 +1,6 @@
 namespace bloodk8s
 
-fn stage_result(stage:reconcile_metrics.Stage)->reconcile_metrics.Outcome needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock,runtime_retry.Retry,services.SyncClock} {
+fn stage_result(stage:reconcile_metrics.Stage)->reconcile_metrics.Outcome needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock,runtime_retry.Retry,services.SyncClock,std.sys.Random} {
     try {
         match stage {
             .Node=>if node.reconcile()? {.Success} else {.NodeNotReady},
@@ -15,7 +15,7 @@ fn stage_result(stage:reconcile_metrics.Stage)->reconcile_metrics.Outcome needs 
         std.json.Bad {..}=>.Json,
     }
 }
-fn tick() needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock,reconcile_metrics.Stats,runtime_retry.Retry,services.SyncClock} {
+fn tick() needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock,reconcile_metrics.Stats,runtime_retry.Retry,services.SyncClock,std.sys.Random} {
     let cycle_start=std.sys.Clock.now()
     let healthy=true
     for stage in [reconcile_metrics.Stage.Node,.Controller,.Kubelet,.Services] {
@@ -30,7 +30,7 @@ fn tick() needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock,reconcil
     reconcile_metrics.report(.Cycle,if healthy {.Success} else {.StageFailed},cycle_start,std.sys.Clock.now())
 }
 
-layer Reconcile: http.Ticker needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock,reconcile_metrics.Stats,runtime_retry.Retry,services.SyncClock} {
+layer Reconcile: http.Ticker needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock,reconcile_metrics.Stats,runtime_retry.Retry,services.SyncClock,std.sys.Random} {
     fn on_tick(_now_ms:u64)->http.TickAction {
         tick()
         .Continue
@@ -44,13 +44,20 @@ pub fn main() fails {std.sys.IoError,std.Malformed,std.json.Bad,http.RouteConfli
             if bloodk8s.etcd_store.config()? is .Some(c) {bloodk8s.etcd_store.release_owned(c)?}
             return
         }
-        bloodk8s.auth.require_config()?
-        // Codec key provisioning is not storage activation. Refuse a plaintext
-        // cluster in any prepared encryption directory until the mandatory
-        // durable-format migration and backup integration are implemented.
-        if std.sys.Fs.exists("storage.keys")? {
-            fail std.sys.IoError{kind:.Invalid,path:"storage encryption not integrated"}
+        if args.len()==1u64 && (args.get(0u64) ?? "")=="--verify-encrypted-snapshot" {
+            let rev=bloodk8s.store.verify_encrypted_local()?
+            std.sys.Stdio.write_out(std.bytes.of_str("${rev}\n"))?
+            return
         }
+        if args.len()==1u64 && (args.get(0u64) ?? "")=="--check-local-encryption-source" {
+            bloodk8s.store.check_local_encryption_source()?
+            return
+        }
+        if args.len()==1u64 && (args.get(0u64) ?? "")=="--encrypt-local-state" {
+            bloodk8s.store.activate_local_encryption()?
+            return
+        }
+        bloodk8s.auth.require_config()?
         bloodk8s.store.migrate()?
         node.bootstrap()?
         let _=services.resync()?

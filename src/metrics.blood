@@ -15,7 +15,7 @@ pub fn render(snapshot:bloodk8s.store.Snapshot)->str {
     out.push("bloodk8s_store_watch_events ${journal}\n")
 
     out.push("# HELP bloodk8s_objects Number of stored API objects by resource.\n# TYPE bloodk8s_objects gauge\n")
-    for kind in ["namespaces","nodes","pods","deployments","replicasets","services","configmaps","jobs","cronjobs"] {
+    for kind in ["namespaces","nodes","pods","deployments","replicasets","services","configmaps","jobs","cronjobs","daemonsets"] {
         let count=0u64
         for record in snapshot.records {
             if record.kind==kind { count+=1 }
@@ -98,7 +98,7 @@ pub fn response()->http.Response needs {std.sys.Fs,std.sys.Clock,bloodk8s.reconc
 }
 
 test "metrics report observed state, with stable series and no object names" {
-    provide {std.sys.MemFs,std.sys.Process.Test} {
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed} {
         let node=std.json.Value.parse(r#"{"kind":"Node","status":{"conditions":[{"type":"Ready","status":"True"}]}}"#)?
         let _=bloodk8s.store.put("nodes","","secret-node",node)?
         let pod=std.json.Value.parse(r#"{"kind":"Pod","spec":{"nodeName":"secret-node","containers":[{"name":"app","image":"private-image"}]},"status":{"phase":"Running","containerStatuses":[{"name":"app","restartCount":2}]}}"#)?

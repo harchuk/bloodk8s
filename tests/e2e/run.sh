@@ -216,6 +216,8 @@ kubec get namespaces -o json | jq -e 'any(.items[]; .metadata.name=="default")'
 kubec get pods -A -o json | jq -e '.items|length==0' || die 'API state is not fresh'
 source tests/e2e/placement.sh
 run_placement_e2e
+source tests/e2e/daemonsets.sh
+daemonsets_e2e
 source tests/e2e/jobs.sh
 jobs_e2e
 source tests/e2e/cronjobs.sh
@@ -259,8 +261,22 @@ logs_match() {
   return 1
 }
 wait_for 30 'kubectl logs overlap real CRI log lines' logs_match
+source tests/e2e/log-options.sh
+log_options_e2e
 source tests/e2e/runtime-outage.sh
 runtime_outage_e2e
+
+check 'A different state directory cannot claim the same dedicated CRI runtime'
+contender="$(mktemp -d /tmp/bloodk8s-e2e-contender.XXXXXX)"
+set +e
+BLOODK8S_STATE_DIR="$contender" timeout 10 bash scripts/run.sh >"$artifacts/runtime-contender.log" 2>&1
+contender_rc=$?
+set -e
+rm -rf -- "$contender"
+[[ $contender_rc -eq 1 ]] || die "expected host runtime lock refusal, got $contender_rc"
+grep -Fq 'dedicated runtime already has a control-plane owner' "$artifacts/runtime-contender.log" || die 'contender failed for another reason'
+kill -0 "$pid" || die 'contending launcher stopped the original owner'
+nginx_runtime_running 2 || die 'contender affected the original workload runtime'
 
 check 'Default nginx worker can serve a world-readable marker from its root filesystem'
 local_marker="bloodk8s-original-image-$(cat /proc/sys/kernel/random/uuid)"

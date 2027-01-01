@@ -91,6 +91,29 @@ class StateBackupTests(unittest.TestCase):
             self.assertEqual((self.restored / name).read_bytes(), (self.state / name).read_bytes())
             self.assertEqual(stat.S_IMODE((self.restored / name).stat().st_mode), 0o600)
 
+    def test_prepared_encryption_refuses_export_and_plaintext_restore(self):
+        self.export()
+        original = (self.state / "cluster.json").read_bytes()
+        for name in ("storage.keys", "cluster.encryption"):
+            path = self.state / name
+            self.write(path, b"synthetic encryption state")
+            blocked = self.root / "blocked.json"
+            self.call("backup", "--output", blocked, ok=False)
+            self.assertFalse(blocked.exists())
+            self.call("restore", "--input", self.output, "--replace", ok=False)
+            self.assertEqual((self.state / "cluster.json").read_bytes(), original)
+            path.unlink()
+
+    def test_incomplete_encrypted_marker_refuses_even_authenticated_export(self):
+        self.write(self.state / "cluster.initialized", b"bloodk8s-state-v3-encrypted")
+        self.write(self.state / "cluster.encryption", b"bloodk8s-local-encrypted-v1:" + b"1" * 32)
+        self.call("backup", "--output", self.output, "--encrypt-to", self.recipient, ok=False)
+        self.assertFalse(self.output.exists())
+        self.write(self.state / "storage.keys", b"active " + b"1" * 32 + b"\n" + b"1" * 32 + b" " + base64.b64encode(bytes(32)) + b"\n")
+        # Valid identity but invalid/plain snapshot must never be wrapped as encrypted.
+        self.call("backup", "--output", self.output, "--encrypt-to", self.recipient, ok=False)
+        self.assertFalse(self.output.exists())
+
     def test_no_backup_overwrite(self):
         self.export()
         old = self.output.read_bytes()

@@ -123,7 +123,7 @@ fn owner_uid(v:std.json.Value)->str {
     }
     ""
 }
-fn reconcile_kind(kind:str,wanted:Vec<std.json.Value>) needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+fn reconcile_kind(kind:str,wanted:Vec<std.json.Value>) needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     for old in bloodk8s.store.list(kind,"")? {
         if !manager(old){continue}
         let keep=false
@@ -137,7 +137,7 @@ fn reconcile_kind(kind:str,wanted:Vec<std.json.Value>) needs {std.sys.Fs,std.sys
         let _=bloodk8s.store.put(kind,ns(v),name(v),v)?
     }
 }
-pub fn reconcile(services:Vec<std.json.Value>,pods:Vec<std.json.Value>) needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+pub fn reconcile(services:Vec<std.json.Value>,pods:Vec<std.json.Value>) needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let endpoints:Vec<std.json.Value>=[]
     let slices:Vec<std.json.Value>=[]
     for service in services {
@@ -167,7 +167,7 @@ test "same ready named target groups as dataplane, excludes unready and other na
     assert owner_uid(d.slices[0])=="service-1"
 }
 test "durable endpoint reconciliation is idempotent and cleans deleted service records" {
-    provide {std.sys.MemFs,std.sys.Process.Test}{
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed}{
         let svc=std.json.Value.parse(r#"{"metadata":{"name":"web","namespace":"default","uid":"service-1"},"spec":{"type":"ClusterIP","clusterIP":"10.96.0.1","selector":{"app":"web"},"ports":[{"port":80}]}}"#)?
         let pod=std.json.Value.parse(r#"{"metadata":{"name":"first","namespace":"default","uid":"pod-1","labels":{"app":"web"}},"status":{"phase":"Running","podIP":"10.244.0.2","conditions":[{"type":"Ready","status":"True"}]}}"#)?
         reconcile([svc.clone()],[pod.clone()])?

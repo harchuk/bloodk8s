@@ -18,6 +18,15 @@ import sys
 
 FORMAT = "bloodk8s-backup-v2"
 LEGACY_FORMAT = "bloodk8s-backup-v1"
+ENCRYPTED_FORMAT = "bloodk8s-backup-v3-encrypted-local"
+MARKER_V3 = b"bloodk8s-state-v3-encrypted"
+CONTEXT = "cluster.encryption"
+KEYRING = "storage.keys"
+ENCRYPTION_FILES = (CONTEXT, KEYRING)
+CONTEXT_PREFIX = b"bloodk8s-local-encrypted-v1:"
+KEY_ID = re.compile(rb"[0-9a-f]{32}")
+MAX_KEYS = 8
+NATIVE_BINARY = Path(__file__).resolve().parents[1] / "bin/bloodk8s"
 MARKER_V1 = b"bloodk8s-state-v1"
 MARKER_V2 = b"bloodk8s-state-v2"
 SNAPSHOT_FORMAT = "bloodk8s-snapshot-v2"
@@ -185,8 +194,20 @@ def cms(args, data, fds):
         raise BackupError("CMS encryption/decryption failed; check credentials and integrity") from exc
 
 
-def encrypt_bundle(data, cert):
+def assert_independent_recipient(fd, cluster_cert):
+    # Use the same opened descriptor for comparison and actual wrapping.
+    recipient = os.read(fd, MAX_CREDENTIAL + 1)
+    require(len(recipient) <= MAX_CREDENTIAL, "Recipient certificate exceeds size limit")
+    os.lseek(fd, 0, os.SEEK_SET)
+    require(quiet_openssl(["x509", "-pubkey", "-noout"], recipient) !=
+            quiet_openssl(["x509", "-pubkey", "-noout"], cluster_cert),
+            "Encrypted local backup requires an independent recipient key, not the API TLS key")
+
+
+def encrypt_bundle(data, cert, cluster_cert=None):
     with key_file(cert, private=False) as cert_fd:
+        if cluster_cert is not None:
+            assert_independent_recipient(cert_fd, cluster_cert)
         encrypted = cms(
             ["-encrypt", "-binary", "-aes-256-gcm", "-outform", "DER",
              "-recip", f"/proc/self/fd/{cert_fd}", "-keyopt", "rsa_padding_mode:oaep",
@@ -359,13 +380,56 @@ def validate_readers(raw, admin):
         tokens.add(token)
 
 
-def validate_files(files):
-    require(set(FILES) <= set(files) <= set(FILES) | {READERS}, "Unexpected or missing backup files")
-    require(len(files["cluster.json"]) <= MAX_SNAPSHOT, "Snapshot exceeds backup size limit")
-    require(all(len(files[name]) <= MAX_CREDENTIAL for name in IDENTITY),
-            "Credential exceeds backup size limit")
+def validate_storage_keyring(raw):
+    require(raw.endswith(b"\n") and len(raw) <= 1024, "Invalid storage keyring")
+    rows = raw[:-1].split(b"\n")
+    require(2 <= len(rows) <= MAX_KEYS + 1 and rows[0].startswith(b"active "), "Invalid storage keyring")
+    active = rows[0][7:]
+    require(KEY_ID.fullmatch(active), "Invalid active key ID")
+    keys = {}
+    for row in rows[1:]:
+        parts = row.split(b" ")
+        require(len(parts) == 2 and KEY_ID.fullmatch(parts[0]) and parts[0] not in keys, "Invalid storage key row")
+        key = base64.b64decode(parts[1], validate=True)
+        require(len(key) == 32 and base64.b64encode(key) == parts[1], "Invalid storage key encoding")
+        keys[parts[0]] = parts[1]
+    require(active in keys, "Missing active key")
+    return active, keys
+
+
+def verify_native_encrypted(state, binary):
+    # Native Blood verifies AEAD, logical snapshot invariants and exact context.
+    # Revision is the only stdout field accepted; payload/credentials never
+    # enter argv, temp plaintext snapshots or diagnostic output.
+    try:
+        result = subprocess.run([str(binary), "--verify-encrypted-snapshot"], cwd=state,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, timeout=180, check=True)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise BackupError("Native encrypted snapshot authentication or validation failed") from exc
+    require(re.fullmatch(rb"[0-9]{1,20}\n", result.stdout), "Invalid native snapshot verification response")
+    rev = int(result.stdout)
+    require(rev <= MAX_REV, "Invalid native snapshot revision")
+    return rev
+
+
+def validate_files(files, protected=False):
+    require(set(FILES) <= set(files), "Missing backup files")
     marker = files["cluster.initialized"]
-    require(marker in (MARKER_V1, MARKER_V2), "Invalid initialization marker")
+    encrypted = marker == MARKER_V3
+    allowed = set(FILES) | {READERS}
+    if encrypted:
+        require(protected, "Encrypted local state requires authenticated CMS recipient protection")
+        require(set(ENCRYPTION_FILES) <= set(files), "Incomplete encrypted storage identity")
+        allowed |= set(ENCRYPTION_FILES)
+        require(files[CONTEXT].startswith(CONTEXT_PREFIX) and
+                KEY_ID.fullmatch(files[CONTEXT][len(CONTEXT_PREFIX):]), "Invalid encryption context")
+        validate_storage_keyring(files[KEYRING])
+    else:
+        require(marker in (MARKER_V1, MARKER_V2), "Invalid initialization marker")
+    require(set(files) <= allowed, "Unexpected backup files")
+    require(len(files["cluster.json"]) <= MAX_SNAPSHOT, "Snapshot exceeds backup size limit")
+    require(all(len(files[name]) <= MAX_CREDENTIAL for name in IDENTITY), "Credential exceeds backup size limit")
     require(re.fullmatch(rb"[0-9a-f]{64}\n", files["auth.token"]), "Invalid administrator credential")
     if READERS in files:
         validate_readers(files[READERS], files["auth.token"])
@@ -377,23 +441,26 @@ def validate_files(files):
     # Expiration is an operational recovery issue, not backup damage.
     check = quiet_openssl(["x509", "-noout", "-checkip", "127.0.0.1"], cert)
     require(b"does match certificate" in check, "TLS certificate does not cover loopback")
-    return validate_snapshot(files["cluster.json"], marker)
+    return None if encrypted else validate_snapshot(files["cluster.json"], marker)
 
 
 def package(files):
-    return json.dumps({"format": FORMAT, "files": {
+    return json.dumps({"format": ENCRYPTED_FORMAT if files["cluster.initialized"] == MARKER_V3 else FORMAT, "files": {
         name: {"sha256": hashlib.sha256(raw).hexdigest(),
                "data": base64.b64encode(raw).decode("ascii")}
         for name, raw in files.items()}}, separators=(",", ":")).encode("utf-8")
 
 
-def unpack(data):
+def unpack(data, protected=False):
     obj = decode_json(data)
     require(isinstance(obj, dict) and set(obj) == {"format", "files"} and
-            obj["format"] in (FORMAT, LEGACY_FORMAT) and isinstance(obj["files"], dict),
+            obj["format"] in (FORMAT, LEGACY_FORMAT, ENCRYPTED_FORMAT) and isinstance(obj["files"], dict),
             "Unknown or invalid backup format")
-    allowed = set(FILES) | ({READERS} if obj["format"] == FORMAT else set())
-    require(set(FILES) <= set(obj["files"]) <= allowed, "Unexpected or missing backup files")
+    encrypted = obj["format"] == ENCRYPTED_FORMAT
+    require(not encrypted or protected, "Encrypted local bundle must arrive through authenticated CMS")
+    required = set(FILES) | (set(ENCRYPTION_FILES) if encrypted else set())
+    allowed = required | ({READERS} if obj["format"] != LEGACY_FORMAT else set())
+    require(required <= set(obj["files"]) <= allowed, "Unexpected or missing backup files")
     files = {}
     for name, entry in obj["files"].items():
         require(isinstance(entry, dict) and set(entry) == {"sha256", "data"} and
@@ -402,11 +469,12 @@ def unpack(data):
         raw = base64.b64decode(entry["data"], validate=True)
         require(hashlib.sha256(raw).hexdigest() == entry["sha256"], "Backup checksum mismatch")
         files[name] = raw
-    validate_files(files)
+    require((files["cluster.initialized"] == MARKER_V3) == encrypted, "Bundle format and state marker differ")
+    validate_files(files, protected=protected)
     return files
 
 
-def backup(state, output, encrypt_to=None):
+def backup(state, output, encrypt_to=None, binary=NATIVE_BINARY):
     require(state not in output.parents and output != state, "Backup must live outside the state directory")
     separate_credentials(state, output, encrypt_to)
     with directory(output.parent) as target, directory(state, private=True) as source, locks(source):
@@ -418,11 +486,21 @@ def backup(state, output, encrypt_to=None):
                  for name in FILES}
         if exists(source, READERS):
             files[READERS] = read_file(source, READERS, MAX_CREDENTIAL)
-        rev = validate_files(files)
+        encrypted = files["cluster.initialized"] == MARKER_V3
+        present = [name for name in ENCRYPTION_FILES if exists(source, name)]
+        require((encrypted and len(present) == len(ENCRYPTION_FILES)) or (not encrypted and not present),
+                "Pending or incomplete encryption activation; backup refused")
+        if encrypted:
+            require(encrypt_to is not None, "Encrypted local state requires authenticated CMS export")
+            files[CONTEXT] = read_file(source, CONTEXT, 128)
+            files[KEYRING] = read_file(source, KEYRING, 1024)
+        rev = validate_files(files, protected=encrypt_to is not None)
+        if encrypted:
+            rev = verify_native_encrypted(state, binary)
         data = package(files)
         require(len(data) <= MAX_BUNDLE, "Bundle exceeds backup size limit")
         if encrypt_to is not None:
-            data = encrypt_bundle(data, encrypt_to)
+            data = encrypt_bundle(data, encrypt_to, files["api.crt"] if encrypted else None)
         publish_file(target, output.name, data)
     protection = "authenticated encrypted CMS" if encrypt_to is not None else "PLAINTEXT"
     print(f"Offline backup written (revision {rev}, {protection}); contains private credentials.")
@@ -442,7 +520,7 @@ def rename_noreplace(parent, old, new):
         raise OSError(code, os.strerror(code))
 
 
-def restore_new(state, files):
+def restore_new(state, files, binary=NATIVE_BINARY, validate_only=False):
     with directory(state.parent) as parent:
         temp = ".restore-" + secrets.token_hex(16)
         os.mkdir(temp, 0o700, dir_fd=parent)
@@ -452,9 +530,12 @@ def restore_new(state, files):
             for name, raw in files.items():
                 publish_file(fd, name, raw)
             os.fsync(fd)
-            rename_noreplace(parent, temp, state.name)
-            published = True
-            os.fsync(parent)
+            if files["cluster.initialized"] == MARKER_V3:
+                verify_native_encrypted(state.parent / temp, binary)
+            if not validate_only:
+                rename_noreplace(parent, temp, state.name)
+                published = True
+                os.fsync(parent)
         finally:
             if not published:
                 for name in os.listdir(fd):
@@ -463,7 +544,7 @@ def restore_new(state, files):
             os.close(fd)
 
 
-def restore(state, input_file, replace, decrypt_cert=None, decrypt_key=None, pass_file=None):
+def restore(state, input_file, replace, decrypt_cert=None, decrypt_key=None, pass_file=None, binary=NATIVE_BINARY):
     require(state not in input_file.parents and state != input_file,
             "Backup must live outside the state directory")
     require((decrypt_cert is None) == (decrypt_key is None) and
@@ -474,11 +555,18 @@ def restore(state, input_file, replace, decrypt_cert=None, decrypt_key=None, pas
         data = read_file(source, input_file.name, MAX_CMS if decrypt_key is not None else MAX_BUNDLE)
         if decrypt_key is not None:
             data = decrypt_bundle(data, decrypt_cert, decrypt_key, pass_file)
-        files = unpack(data)
+        files = unpack(data, protected=decrypt_key is not None)
+    encrypted = files["cluster.initialized"] == MARKER_V3
+    if encrypted:
+        with key_file(decrypt_cert, private=False) as fd:
+            assert_independent_recipient(fd, files["api.crt"])
     # Never replace a live or partially initialized directory.
     if state.exists():
         with directory(state, private=True) as dest, locks(dest):
             require(not exists(dest, ".tls-rotation"), "Pending TLS rotation; complete recovery first")
+            present = [name for name in ENCRYPTION_FILES if exists(dest, name)]
+            require((encrypted and len(present) == len(ENCRYPTION_FILES)) or (not encrypted and not present),
+                    "Cannot mix encrypted, plaintext or pending storage identity")
             require(not exists(dest, "cluster.backend") and not exists(dest, "etcd.config.json"),
                     "Remote etcd state cannot be replaced by local snapshot")
             require(replace, "Destination exists; --replace is required")
@@ -491,9 +579,16 @@ def restore(state, input_file, replace, decrypt_cert=None, decrypt_key=None, pas
             if READERS in files:
                 require(read_file(dest, READERS, MAX_CREDENTIAL) == files[READERS],
                         "Existing reader policy differs; restore to a new directory instead")
+            if encrypted:
+                require(all(read_file(dest, name, 1024) == files[name] for name in ENCRYPTION_FILES),
+                        "Existing encryption context/keyring differs; restore to a new directory instead")
+                # Stage only operational private files, including already-encrypted
+                # snapshot (never unwrapped CMS or plaintext snapshot). Verify
+                # before replacing the sole mutable destination snapshot.
+                restore_new(state, files, binary, validate_only=True)
             publish_file(dest, "cluster.json", files["cluster.json"], replace=True)
     else:
-        restore_new(state, files)
+        restore_new(state, files, binary)
     # Restore may intentionally rewind revision history; clients/runtime must be reset as documented.
     print("Offline restore complete. Do not start until the recovery runbook prerequisites are met.")
 
@@ -502,6 +597,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state-dir", default=os.environ.get("BLOODK8S_STATE_DIR",
                                                              "/var/lib/bloodk8s/control-plane"))
+    parser.add_argument("--binary", type=Path, default=NATIVE_BINARY, help="Native Blood control-plane binary for encrypted snapshot verification")
     commands = parser.add_subparsers(dest="command", required=True)
     export = commands.add_parser("backup")
     export.add_argument("--output", required=True)
@@ -517,12 +613,12 @@ def main():
     try:
         state = normalize(args.state_dir)
         if args.command == "backup":
-            backup(state, normalize(args.output), normalize(args.encrypt_to) if args.encrypt_to else None)
+            backup(state, normalize(args.output), normalize(args.encrypt_to) if args.encrypt_to else None, args.binary.resolve())
         else:
             restore(state, normalize(args.input), args.replace,
                     normalize(args.recipient_cert) if args.recipient_cert else None,
                     normalize(args.decrypt_with) if args.decrypt_with else None,
-                    normalize(args.key_pass_file) if args.key_pass_file else None)
+                    normalize(args.key_pass_file) if args.key_pass_file else None, args.binary.resolve())
     except BackupError as exc:
         print(f"State backup/restore refused: {exc}", file=sys.stderr)
         return 1

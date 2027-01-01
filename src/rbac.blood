@@ -16,7 +16,7 @@ fn supported_resource(group:str,resource:str)->bool {
     (group=="" && (resource=="pods" || resource=="services" || resource=="configmaps" || resource=="endpoints")) ||
     (group==bloodk8s.endpoints.GROUP && resource=="endpointslices") ||
     (group==bloodk8s.job.GROUP && (resource=="jobs" || resource=="cronjobs")) ||
-    (group=="apps" && (resource=="deployments" || resource=="replicasets")) ||
+    (group=="apps" && (resource=="deployments" || resource=="replicasets" || resource=="daemonsets")) ||
     (group==GROUP && (resource=="roles" || resource=="rolebindings"))
 }
 fn read_verb(verb:str)->bool {verb=="get" || verb=="list" || verb=="watch"}

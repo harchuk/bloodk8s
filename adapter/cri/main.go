@@ -101,9 +101,22 @@ func marshalResponse(out io.Writer, m proto.Message) error {
 	return err
 }
 
-// Decode the CRI log format. Each record is timestamp stream tag payload;
-// partial (P) records do not add newlines and full (F) records do.
+// Log options are local to this adapter; the request remains a normal CRI
+// ContainerStatus RPC. Tail counts physical CRI records, as kubelet does.
+type logOptions struct {
+	tail       int64 // -1 selects the full current file; 0 selects nothing.
+	timestamps bool
+}
+
+const timestampFormat = "2006-01-02T15:04:05.000000000Z07:00"
+
 func decodeLog(r io.Reader) (string, error) {
+	return decodeLogOptions(r, logOptions{tail: -1})
+}
+func decodeLogOptions(r io.Reader, opts logOptions) (string, error) {
+	if opts.tail == 0 {
+		return "", nil
+	}
 	raw, err := io.ReadAll(io.LimitReader(r, maxLog+1))
 	if err != nil {
 		return "", err
@@ -111,30 +124,66 @@ func decodeLog(r io.Reader) (string, error) {
 	if len(raw) > maxLog {
 		return "", errors.New("CRI log exceeds adapter limit (8 MiB)")
 	}
+	return decodeLogBytes(raw, opts)
+}
+func decodeLogBytes(raw []byte, opts logOptions) (string, error) {
+	if opts.tail < -1 {
+		return "", errors.New("invalid log tail")
+	}
+	if opts.tail == 0 {
+		return "", nil
+	}
+	if opts.tail > 0 {
+		// Incomplete final file records are not counted as tail lines.
+		skip := int64(bytes.Count(raw, []byte{'\n'})) - opts.tail
+		for ; skip > 0; skip-- {
+			n := bytes.IndexByte(raw, '\n')
+			raw = raw[n+1:]
+		}
+	}
 	var dst strings.Builder
-	for len(raw) > 0 {
+	newLine := true
+	remaining := opts.tail
+	for len(raw) > 0 && remaining != 0 {
 		line, rest, found := bytes.Cut(raw, []byte{'\n'})
 		fields := bytes.SplitN(line, []byte{' '}, 4)
 		if len(fields) != 4 {
 			return "", errors.New("invalid CRI log record")
 		}
-		if _, err := time.Parse(time.RFC3339Nano, string(fields[0])); err != nil {
-			return "", fmt.Errorf("invalid CRI log timestamp: %w", err)
+		ts, err := time.Parse(time.RFC3339Nano, string(fields[0]))
+		if err != nil {
+			return "", errors.New("invalid CRI log timestamp")
 		}
 		if string(fields[1]) != "stdout" && string(fields[1]) != "stderr" {
 			return "", errors.New("invalid CRI log stream")
 		}
-		tag := string(fields[2])
-		// CRI permits colon-delimited tags: the leading tag is P or F.
-		leading, _, _ := strings.Cut(tag, ":")
+		leading, _, _ := strings.Cut(string(fields[2]), ":")
 		if leading != "P" && leading != "F" {
 			return "", errors.New("invalid CRI log tag")
 		}
+		prefix := ""
+		if opts.timestamps && newLine {
+			prefix = ts.Format(timestampFormat) + " "
+		}
+		newline := leading == "F" && found
+		size := len(prefix) + len(fields[3])
+		if newline {
+			size++
+		}
+		if dst.Len()+size > maxLog {
+			return "", errors.New("formatted CRI log exceeds adapter limit (8 MiB)")
+		}
+		dst.WriteString(prefix)
 		dst.Write(fields[3])
-		if leading == "F" && found {
+		if newline {
 			dst.WriteByte('\n')
 		}
+		// Do not insert timestamps into P/F fragments of a logical line.
+		newLine = newline || len(fields[3]) == 0
 		raw = rest
+		if remaining > 0 {
+			remaining--
+		}
 		if !found {
 			break
 		}
@@ -143,6 +192,12 @@ func decodeLog(r io.Reader) (string, error) {
 }
 
 func readLog(logRoot, logPath string) (string, error) {
+	return readLogOptions(logRoot, logPath, logOptions{tail: -1})
+}
+func readLogOptions(logRoot, logPath string, opts logOptions) (string, error) {
+	if opts.tail < -1 {
+		return "", errors.New("invalid log tail")
+	}
 	if !filepath.IsAbs(logRoot) || !filepath.IsAbs(logPath) {
 		return "", errors.New("log root and runtime log path must be absolute")
 	}
@@ -167,7 +222,37 @@ func readLog(logRoot, logPath string) (string, error) {
 	if !info.Mode().IsRegular() {
 		return "", errors.New("runtime log is not a regular file")
 	}
-	return decodeLog(file)
+	if opts.tail == 0 {
+		return "", nil
+	}
+	if opts.tail > 0 && info.Size() > maxLog {
+		// Snapshot at most the final 8 MiB. Drop the potential cut record
+		// at its leading boundary, and refuse to silently return fewer
+		// complete records if a requested tail cannot fit in this window.
+		raw := make([]byte, maxLog)
+		offset := info.Size() - maxLog
+		if _, err := file.ReadAt(raw, offset); err != nil {
+			return "", err
+		}
+		// If the preceding byte is a newline the entire suffix begins at
+		// a real record boundary; otherwise discard its cut leading record.
+		var preceding [1]byte
+		if _, err := file.ReadAt(preceding[:], offset-1); err != nil {
+			return "", err
+		}
+		if preceding[0] != '\n' {
+			i := bytes.IndexByte(raw, '\n')
+			if i < 0 {
+				return "", errors.New("requested CRI log tail exceeds bounded window")
+			}
+			raw = raw[i+1:]
+		}
+		if int64(bytes.Count(raw, []byte{'\n'})) < opts.tail {
+			return "", errors.New("requested CRI log tail exceeds bounded window")
+		}
+		return decodeLogBytes(raw, opts)
+	}
+	return decodeLogOptions(file, opts)
 }
 
 type dialUnix func(context.Context, string) (net.Conn, error)
@@ -184,6 +269,8 @@ func runWithDialer(ctx context.Context, args []string, in io.Reader, out io.Writ
 	requestFile := flags.String("request-file", "", "read the request from a file instead of stdin")
 	logRoot := flags.String("log-root", defaultLogRoot, "allowed CRI log directory")
 	timeout := flags.Duration("timeout", 5*time.Minute, "CRI request deadline")
+	logTail := flags.Int64("log-tail", -1, "maximum final CRI log records")
+	logTimestamps := flags.Bool("log-timestamps", false, "include CRI timestamps")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -191,6 +278,15 @@ func runWithDialer(ctx context.Context, args []string, in io.Reader, out io.Writ
 		return errors.New("usage: blood-cri [--endpoint unix:///path] [--log-root /path] [--timeout duration] [--request-file path] operation")
 	}
 	name := flags.Arg(0)
+	logFlag := false
+	flags.Visit(func(f *flag.Flag) {
+		if f.Name == "log-tail" || f.Name == "log-timestamps" {
+			logFlag = true
+		}
+	})
+	if *logTail < -1 || (name != "logs" && logFlag) {
+		return errors.New("invalid log options")
+	}
 	op, ok := lookup(name)
 	if name == "logs" {
 		op, ok = lookup("container-status")
@@ -238,7 +334,7 @@ func runWithDialer(ctx context.Context, args []string, in io.Reader, out io.Writ
 		if status == nil || status.GetLogPath() == "" {
 			return errors.New("CRI returned no container log path")
 		}
-		log, err := readLog(*logRoot, status.GetLogPath())
+		log, err := readLogOptions(*logRoot, status.GetLogPath(), logOptions{tail: *logTail, timestamps: *logTimestamps})
 		if err != nil {
 			return err
 		}

@@ -98,7 +98,7 @@ pub fn prepare(boot:str,revision:u64,pods:Vec<std.json.Value>,observed:Vec<std.j
     for id in identities {
         for ip in known {if ip==f(id,"ip"){active.push(id.clone());break}}
     }
-    .Some(Prepared{boot:boot.clone(),revision:revision,identities:arr(active),transport:set(set(obj(),"knownPodIPs",arr(known)),"ingressPolicies",ingress)})
+    .Some(Prepared{boot:boot.clone(),revision:revision,identities:arr(active),transport:set(set(set(obj(),"knownPodIPs",arr(known)),"ingressPolicies",ingress),"podBindings",arr(active))})
 }
 
 // Caller must receive success from the *current* real adapter invocation.
@@ -164,6 +164,7 @@ test "lifecycle plan never authorizes stale persisted Pod IPs" {
     let deny=std.json.Value.parse(r#"{"metadata":{"namespace":"default"},"spec":{"podSelector":{}}}"#)?
     let .Some(p)=prepare("boot",7,[a,b],[actual],[deny],[]) else {assert false;return}
     assert f(p.transport,"knownPodIPs")==arr([t("10.244.0.2")])
+    assert f(p.transport,"podBindings")==std.json.Value.parse(r#"[{"uid":"uid-a","sandboxID":"sandbox-a","ip":"10.244.0.2"}]"#)?
     assert f(p.transport,"ingressPolicies")==std.json.Value.parse(r#"[{"destinationIP":"10.244.0.2","allow":[]}]"#)?
 }
 test "lifecycle workload start requires current successful ACK and exact sandbox identity" {

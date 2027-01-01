@@ -98,7 +98,7 @@ fn terminal(p:std.json.Value)->str {
 fn ledger(j:std.json.Value)->std.json.Value needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     bloodk8s.store.get(LEDGER,ns(j),uid(j))? ?? set(obj(),"jobName",t(name(j)))
 }
-fn persist(j:std.json.Value,l:std.json.Value) needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+fn persist(j:std.json.Value,l:std.json.Value) needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let _=bloodk8s.store.put(LEDGER,ns(j),uid(j),l)?
 }
 fn count(l:std.json.Value,phase:str)->u64 {f(l,phase).len()}
@@ -118,7 +118,7 @@ fn count_pod(l:std.json.Value,p:std.json.Value)->std.json.Value {
 }
 // API deletion first accounts any terminal observation. If ledger commit
 // fails, return a storage error instead of losing the completion.
-pub fn remember_terminal(p:std.json.Value) needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+pub fn remember_terminal(p:std.json.Value) needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let ref_=reference(p)
     if ref_.is_null() || terminal(p)==""{return}
     if bloodk8s.store.get("jobs",ns(p),s(ref_,"name"))? is .Some(j) {
@@ -138,7 +138,7 @@ fn status(j:std.json.Value,l:std.json.Value,active:u64,ready:u64)->std.json.Valu
     }
     data
 }
-fn reconcile_job(job_:std.json.Value) needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+fn reconcile_job(job_:std.json.Value) needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let j=job_.clone()
     if f(spec(j),"selector").is_null(){j=bloodk8s.store.put("jobs",ns(j),name(j),initialized(j))?}
     let cfg=spec(j)
@@ -184,7 +184,7 @@ fn reconcile_job(job_:std.json.Value) needs {std.sys.Fs,std.sys.Process} fails {
         let _=bloodk8s.store.put("jobs",ns(j),name(j),set(j,"status",observed))?
     }
 }
-pub fn reconcile() needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+pub fn reconcile() needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     for p in bloodk8s.store.list("pods","")? {
         let r=reference(p)
         if r.is_null(){continue}
@@ -203,7 +203,7 @@ fn observed(p:std.json.Value,phase:str,code:u64)->std.json.Value {
     set(p,"status",set(set(obj(),"phase",t(phase)),"containerStatuses",arr([c])))
 }
 test "job counts terminal observations once, even after Pod deletion and reconciliation restart" {
-    provide {std.sys.MemFs,std.sys.Process.Test} {
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed} {
         let j=std.json.Value.parse(r#"{"metadata":{"name":"work"},"spec":{"completions":2,"parallelism":1,"backoffLimit":1,"template":{"spec":{"containers":[{"name":"probe","image":"busybox"}],"restartPolicy":"Never"}}}}"#)?
         let saved=bloodk8s.store.put("jobs","default","work",defaults(j))?
         reconcile()?
@@ -234,7 +234,7 @@ test "job counts terminal observations once, even after Pod deletion and reconci
     }
 }
 test "job backoff limits failures and never counts wrong exit as success" {
-    provide {std.sys.MemFs,std.sys.Process.Test} {
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed} {
         let j=std.json.Value.parse(r#"{"metadata":{"name":"work"},"spec":{"completions":2,"parallelism":2,"backoffLimit":0,"template":{"spec":{"containers":[{"name":"probe","image":"busybox"}],"restartPolicy":"Never"}}}}"#)?
         let _=bloodk8s.store.put("jobs","default","work",defaults(j))?
         reconcile()?
@@ -255,7 +255,7 @@ test "job backoff limits failures and never counts wrong exit as success" {
 }
 
 test "OnFailure retry budget stops a genuinely observed restarted active Pod" {
-    provide {std.sys.MemFs,std.sys.Process.Test} {
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed} {
         let j=std.json.Value.parse(r#"{"metadata":{"name":"retry"},"spec":{"completions":1,"parallelism":1,"backoffLimit":2,"template":{"spec":{"containers":[{"name":"probe","image":"busybox"}],"restartPolicy":"OnFailure"}}}}"#)?
         let _=bloodk8s.store.put("jobs","default","retry",defaults(j))?
         reconcile()?

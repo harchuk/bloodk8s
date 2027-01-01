@@ -1,0 +1,277 @@
+// Local-node DaemonSet controller. The native scheduler still owns binding
+// and CPU/RAM/Ready admission. A DaemonSet never fabricates node readiness.
+namespace bloodk8s.daemonset
+
+const NODE:str="bloodk8s"
+const HOSTNAME:str="kubernetes.io/hostname"
+fn f(v:std.json.Value,k:str)->std.json.Value {bloodk8s.json.field(v,k)}
+fn s(v:std.json.Value,k:str)->str {bloodk8s.json.string(v,k)}
+fn t(v:str)->std.json.Value {bloodk8s.json.text(v)}
+fn n(v:u64)->std.json.Value {std.json.Value.from_u64(v)}
+fn obj()->std.json.Value {bloodk8s.json.empty()}
+fn arr(v:Vec<std.json.Value>)->std.json.Value {bloodk8s.json.array(v)}
+fn set(v:std.json.Value,k:str,x:std.json.Value)->std.json.Value {bloodk8s.json.set(v,k,x)}
+fn meta(v:std.json.Value)->std.json.Value {f(v,"metadata")}
+fn spec(v:std.json.Value)->std.json.Value {f(v,"spec")}
+fn name(v:std.json.Value)->str {s(meta(v),"name")}
+fn ns(v:std.json.Value)->str {s(meta(v),"namespace")}
+fn uid(v:std.json.Value)->str {s(meta(v),"uid")}
+fn items(v:std.json.Value)->Vec<std.json.Value> {bloodk8s.json.items(v)}
+fn tpl(v:std.json.Value)->std.json.Value {f(spec(v),"template")}
+pub fn defaults(v:std.json.Value)->std.json.Value {
+    let cfg=spec(v)
+    let template_=tpl(v)
+    let ps=spec(template_)
+    if s(ps,"restartPolicy")==""{ps=set(ps,"restartPolicy",t("Always"))}
+    cfg=set(cfg,"template",set(template_,"spec",ps))
+    let strategy=f(cfg,"updateStrategy")
+    if s(strategy,"type")==""{strategy=set(strategy,"type",t("RollingUpdate"))}
+    let budget=f(strategy,"rollingUpdate")
+    if f(budget,"maxUnavailable").is_null(){budget=set(budget,"maxUnavailable",n(1))}
+    if f(budget,"maxSurge").is_null(){budget=set(budget,"maxSurge",n(0))}
+    set(v,"spec",set(cfg,"updateStrategy",set(strategy,"rollingUpdate",budget)))
+}
+fn reference(p:std.json.Value)->std.json.Value {
+    for r in items(f(meta(p),"ownerReferences")){
+        if s(r,"apiVersion")=="apps/v1" && s(r,"kind")=="DaemonSet" && f(r,"controller").as_bool()==.Some(true){return r.clone()}
+    }
+    .Null
+}
+fn owned(p:std.json.Value,d:std.json.Value)->bool {
+    let r=reference(p)
+    !r.is_null() && uid(d)!="" && s(r,"uid")==uid(d) && s(r,"name")==name(d) && ns(p)==ns(d)
+}
+fn node_match(d:std.json.Value,node:std.json.Value)->bool {
+    name(node)==NODE && uid(node)!="" && s(f(meta(node),"labels"),HOSTNAME)==NODE &&
+        bloodk8s.scheduler.selector_matches(tpl(d),node)
+}
+fn eligible(d:std.json.Value,node:std.json.Value)->bool {
+    node_match(d,node) && bloodk8s.scheduler.taints_tolerated(tpl(d),node)
+}
+fn desired_spec(d:std.json.Value)->std.json.Value {
+    let p=spec(tpl(d))
+    if s(p,"restartPolicy")==""{p=set(p,"restartPolicy",t("Always"))}
+    // Fixed reserved hostname label pins the natural single-node scheduler
+    // placement without bypassing scheduler resource capacity or Ready.
+    set(p,"nodeSelector",set(f(p,"nodeSelector"),HOSTNAME,t(NODE)))
+}
+fn node_prefix(d:std.json.Value,node:std.json.Value)->str {
+    let label=name(d)
+    let base=if label.len()<=8 {label}else{"daemon"}
+    let hex=std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(uid(node))))
+    let key=hex[0..10]
+    "$base-ds-$key-"
+}
+fn revision_prefix(d:std.json.Value,node:std.json.Value)->str {
+    let base=node_prefix(d,node)
+    let hex=std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(tpl(d).encode())))
+    let key=hex[0..16]
+    "$base$key-"
+}
+fn current(p:std.json.Value,d:std.json.Value,node:std.json.Value)->bool {
+    name(p).starts_with(revision_prefix(d,node)) &&
+        bloodk8s.json.unset(spec(p),"nodeName")==desired_spec(d)
+}
+fn make_pod(d:std.json.Value,pname:str)->std.json.Value {
+    let template_=tpl(d)
+    let r=set(set(set(set(set(obj(),"apiVersion",t("apps/v1")),"kind",t("DaemonSet")),"name",t(name(d))),"uid",t(uid(d))),"controller",.Bool{value:true})
+    let labels=f(meta(template_),"labels")
+    let m=set(set(set(set(obj(),"name",t(pname)),"namespace",t(ns(d))),"labels",labels),"ownerReferences",arr([r]))
+    let annotations=f(meta(template_),"annotations")
+    if !annotations.is_null(){m=set(m,"annotations",annotations)}
+    set(set(set(set(set(obj(),"apiVersion",t("v1")),"kind",t("Pod")),"metadata",m),"spec",desired_spec(d)),"status",set(obj(),"phase",t("Pending")))
+}
+fn next_name(d:std.json.Value,node:std.json.Value)->str needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let revision=bloodk8s.store.revision()?
+    let prefix=revision_prefix(d,node)
+    for i in 0u64..64u64 {
+        let suffix=std.u64.saturating_add(revision,i)
+        let generated="$prefix$suffix"
+        if bloodk8s.store.get("pods",ns(d),generated)?.is_none(){return generated.clone()}
+    }
+    fail std.sys.IoError{kind:.Other{code:std.os.EEXIST},path:ns(d)}
+}
+fn bound(p:std.json.Value)->bool {s(spec(p),"nodeName")==NODE}
+fn ready(p:std.json.Value)->bool {
+    if !bound(p) || s(f(p,"status"),"phase")!="Running"{return false}
+    let ok=false
+    for c in items(f(f(p,"status"),"conditions")){
+        if s(c,"type")=="Ready" && s(c,"status")=="True"{ok=true}
+    }
+    if !ok{return false}
+    let expected=items(f(spec(p),"containers"))
+    let observed=items(f(f(p,"status"),"containerStatuses"))
+    if expected.len()==0 || expected.len()!=observed.len(){return false}
+    for c in expected{
+        let matching=0u64
+        for a in observed{
+            if s(a,"name")==s(c,"name") && f(a,"ready").as_bool()==.Some(true) && s(a,"containerID").starts_with("containerd://") && !f(f(a,"state"),"running").is_null(){matching+=1}
+        }
+        if matching!=1{return false}
+    }
+    true
+}
+fn rank(p:std.json.Value)->u64 {
+    if ready(p){2u64}else if bound(p){1u64}else{0u64}
+}
+fn reconcile_daemon(d:std.json.Value,node:std.json.Value) needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let match_node=node_match(d,node)
+    let can_schedule=eligible(d,node)
+    let keep:Option<std.json.Value>=.None
+    let removed=false
+    // NoSchedule is not an eviction rule. A bound daemon that still
+    // matches the node labels survives an untolerated taint; updates wait
+    // until the node becomes eligible again. Pending candidates do not.
+    for p in bloodk8s.store.list("pods",ns(d))? {
+        if !owned(p,d){continue}
+        let node_name=s(spec(p),"nodeName")
+        let existing_node=match_node && name(p).starts_with(node_prefix(d,node)) && (node_name=="" || node_name==NODE)
+        let retain=existing_node && !bloodk8s.scheduler.terminal(p) &&
+            ((can_schedule && current(p,d,node)) || (!can_schedule && bound(p)))
+        if retain {
+            if keep.is_none() || rank(p)>rank(keep ?? obj()){
+                if keep is .Some(prior){let _=bloodk8s.store.remove("pods",ns(prior),name(prior))?;removed=true}
+                keep=.Some(p.clone())
+                continue
+            }
+        }
+        let _=bloodk8s.store.remove("pods",ns(p),name(p))?
+        removed=true
+    }
+    // Zero-surge replacement: leave a reconciliation tick for the kubelet
+    // to remove old containers before requesting a replacement Pod.
+    if can_schedule && keep.is_none() && !removed {
+        let pod_name=next_name(d,node)?
+        let _=bloodk8s.store.put("pods",ns(d),pod_name,make_pod(d,pod_name))?
+    }
+}
+pub fn reconcile() needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    for p in bloodk8s.store.list("pods","")?{
+        let r=reference(p)
+        if r.is_null(){continue}
+        let parent=bloodk8s.store.get("daemonsets",ns(p),s(r,"name"))?
+        if parent.is_none() || !owned(p,parent ?? obj()){let _=bloodk8s.store.remove("pods",ns(p),name(p))?}
+    }
+    let node=bloodk8s.store.get("nodes","",NODE)? ?? obj()
+    for d in bloodk8s.store.list("daemonsets","")?{reconcile_daemon(d,node)?}
+}
+fn status(d:std.json.Value,node:std.json.Value,pods:Vec<std.json.Value>)->std.json.Value {
+    let target=eligible(d,node)
+    let desired=if target{1u64}else{0u64}
+    let scheduled=0u64
+    let updated=0u64
+    let available=0u64
+    let miss=0u64
+    for p in pods {
+        if !owned(p,d) || !bound(p) || bloodk8s.scheduler.terminal(p){continue}
+        if target && name(p).starts_with(node_prefix(d,node)){
+            scheduled=1
+            if current(p,d,node){updated=1}
+            if ready(p){available=1}
+        }else{miss=1}
+    }
+    let out=set(set(set(set(set(set(set(obj(),"desiredNumberScheduled",n(desired)),"currentNumberScheduled",n(scheduled)),"numberMisscheduled",n(miss)),"numberReady",n(available)),"updatedNumberScheduled",n(updated)),"numberAvailable",n(available)),"numberUnavailable",n(desired-available))
+    let generation=f(meta(d),"generation")
+    if !generation.is_null(){out=set(out,"observedGeneration",generation)}
+    out
+}
+pub fn refresh_status() needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let node=bloodk8s.store.get("nodes","",NODE)? ?? obj()
+    let pods=bloodk8s.store.list("pods","")?
+    for d in bloodk8s.store.list("daemonsets","")? {
+        let actual=status(d,node,pods)
+        if actual!=f(d,"status"){let _=bloodk8s.store.put("daemonsets",ns(d),name(d),set(d,"status",actual))?}
+    }
+}
+
+fn fixture()->std.json.Value {
+    defaults(std.json.Value.parse(r#"{"metadata":{"name":"agent","generation":1},"spec":{"selector":{"matchLabels":{"app":"agent"}},"template":{"metadata":{"labels":{"app":"agent"}},"spec":{"nodeSelector":{"pool":"infra"},"containers":[{"name":"probe","image":"busybox"}]}}}}"#) ?? obj())
+}
+fn testnode()->std.json.Value {
+    std.json.Value.parse(r#"{"metadata":{"name":"bloodk8s","labels":{"kubernetes.io/hostname":"bloodk8s","pool":"infra"}},"status":{"conditions":[{"type":"Ready","status":"False"}]}}"#) ?? obj()
+}
+test "DaemonSet desired slot is idempotent on registered NotReady node, replacement and orphan cleanup" {
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed} {
+        let node=bloodk8s.store.put("nodes","",NODE,testnode())?
+        let d=bloodk8s.store.put("daemonsets","default","agent",fixture())?
+        reconcile()?
+        refresh_status()?
+        let one=bloodk8s.store.list("pods","default")?
+        assert one.len()==1
+        let p=one[0]
+        assert owned(p,d) && current(p,d,node)
+        assert s(spec(p),"nodeName")=="" // no bypass of scheduler
+        assert s(f(spec(p),"nodeSelector"),HOSTNAME)==NODE
+        let view=status(d,node,one)
+        assert f(view,"desiredNumberScheduled").as_u64()==.Some(1u64)
+        assert f(view,"currentNumberScheduled").as_u64()==.Some(0u64)
+        reconcile()?
+        assert bloodk8s.store.list("pods","default")?.len()==1
+        let _=bloodk8s.store.remove("pods","default",name(p))?
+        reconcile()?
+        let two=bloodk8s.store.list("pods","default")?
+        assert two.len()==1 && uid(two[0])!=uid(p)
+        let latest=bloodk8s.store.get("daemonsets","default","agent")? ?? obj()
+        let template_=tpl(latest)
+        let containers=items(f(spec(template_),"containers"))
+        let changed=set(template_,"spec",set(spec(template_),"containers",arr([set(containers[0],"image",t("busybox:latest"))])))
+        let _=bloodk8s.store.put("daemonsets","default","agent",set(latest,"spec",set(spec(latest),"template",changed)))?
+        reconcile()?
+        assert bloodk8s.store.list("pods","default")?.len()==0 // recreate gap
+        reconcile()?
+        let updated=bloodk8s.store.list("pods","default")?
+        assert updated.len()==1 && uid(updated[0])!=uid(two[0])
+        assert s(items(f(spec(updated[0]),"containers"))[0],"image")=="busybox:latest"
+        let _=bloodk8s.store.remove("daemonsets","default","agent")?
+        reconcile()?
+        assert bloodk8s.store.list("pods","default")?.len()==0
+    }
+}
+test "NoSchedule preserves bound daemon, tracks misscheduled, label mismatch removes" {
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed} {
+        let node=bloodk8s.store.put("nodes","",NODE,testnode())?
+        let d=bloodk8s.store.put("daemonsets","default","agent",fixture())?
+        reconcile()?
+        let p=bloodk8s.store.list("pods","default")?[0]
+        let st=std.json.Value.parse(r#"{"phase":"Running","conditions":[{"type":"Ready","status":"True"}],"containerStatuses":[{"name":"probe","ready":true,"containerID":"containerd://unit-fixture","state":{"running":{}}}]}"#)?
+        let running=bloodk8s.store.put("pods","default",name(p),set(set(p,"spec",set(spec(p),"nodeName",t(NODE))),"status",st))?
+        let view=status(d,node,[running.clone()])
+        assert f(view,"numberReady").as_u64()==.Some(1u64)
+        assert f(view,"updatedNumberScheduled").as_u64()==.Some(1u64)
+        let taints=std.json.Value.parse(r#"[{"key":"pool","value":"infra","effect":"NoSchedule"}]"#)?
+        let tainted=bloodk8s.store.put("nodes","",NODE,set(node,"spec",set(obj(),"taints",taints)))?
+        reconcile()?
+        let retained=bloodk8s.store.list("pods","default")?
+        assert retained.len()==1 && uid(retained[0])==uid(running)
+        let missed=status(d,tainted,retained)
+        assert f(missed,"desiredNumberScheduled").as_u64()==.Some(0u64)
+        assert f(missed,"numberMisscheduled").as_u64()==.Some(1u64)
+        let labels=set(f(meta(tainted),"labels"),"pool",t("elsewhere"))
+        let _=bloodk8s.store.put("nodes","",NODE,set(tainted,"metadata",set(meta(tainted),"labels",labels)))?
+        reconcile()?
+        assert bloodk8s.store.list("pods","default")?.len()==0
+    }
+}
+test "DaemonSet never adopts or overwrites a colliding unrelated Pod, even with matching labels" {
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed} {
+        let node=bloodk8s.store.put("nodes","",NODE,testnode())?
+        let d=bloodk8s.store.put("daemonsets","default","agent",fixture())?
+        let revision=bloodk8s.store.revision()?+1u64
+        let prefix=revision_prefix(d,node)
+        let collision="$prefix$revision"
+        let direct=std.json.Value.parse(r#"{"apiVersion":"v1","kind":"Pod","metadata":{"labels":{"app":"agent"}},"spec":{"containers":[{"name":"probe","image":"busybox"}]}}"#)?
+        let saved=bloodk8s.store.put("pods","default",collision,direct)?
+        reconcile()?
+        let pods=bloodk8s.store.list("pods","default")?
+        assert pods.len()==2
+        let preserved=bloodk8s.store.get("pods","default",collision)? ?? obj()
+        assert uid(preserved)==uid(saved) && !owned(preserved,d)
+        let count=0u64
+        for p in pods{if owned(p,d){count+=1;assert uid(p)!=uid(saved) && name(p)!=collision}}
+        assert count==1
+        let _=bloodk8s.store.remove("daemonsets","default","agent")?
+        reconcile()?
+        assert bloodk8s.store.list("pods","default")?.len()==1
+        assert uid(bloodk8s.store.get("pods","default",collision)? ?? obj())==uid(saved)
+    }
+}

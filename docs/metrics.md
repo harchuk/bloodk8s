@@ -9,7 +9,7 @@ returns an HTTP error instead of a misleading empty scrape.
 Access uses native bearer authentication. For scraping, provision a dedicated
 metrics-only identity with `scripts/auth-readers.sh add-metrics NAME` and
 export its token privately with `metrics-token NAME` as described in the
-[monitoring guide](../monitoring/README.md). It cannot read workloads, discover
+[monitoring guide](https://github.com/harchuk/bloodk8s/blob/main/monitoring/README.md). It cannot read workloads, discover
 APIs, watch resources, mutate state, or access readiness. Do not supply the
 bootstrap administrator credential to Prometheus.
 For local debugging after configuring kubeconfig:
@@ -99,7 +99,7 @@ requirements.
 
 ## Monitoring and alerts
 
-See the [local monitoring guide](../monitoring/README.md) for a secure
+See the [local monitoring guide](https://github.com/harchuk/bloodk8s/blob/main/monitoring/README.md) for a secure
 scrape example, initial alert rules with PromQL unit tests, dashboard
 queries, and action-oriented troubleshooting.
 

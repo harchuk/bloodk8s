@@ -111,7 +111,7 @@ is claimed by this design. Encryption of offline backups is a separate
 implemented improvement.
 
 
-The independent [etcd transport feasibility suite](../adapter/etcd/README.md)
+The independent [etcd transport feasibility suite](https://github.com/harchuk/bloodk8s/blob/main/adapter/etcd/README.md)
 now exercises a real three-member quorum, mTLS client transport, CAS,
 watch compaction and verified recovery after leader and quorum failure.
 This is a transport prerequisite, not a completed distributed Blood

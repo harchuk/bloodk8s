@@ -1,0 +1,103 @@
+site_name: bloodk8s — Kubernetes-compatible orchestration in Blood
+site_description: Independent Kubernetes-compatible container orchestrator written in Blood.
+repo_url: https://github.com/harchuk/bloodk8s
+repo_name: harchuk/bloodk8s
+edit_uri: edit/main/docs/
+site_dir: build/documentation
+theme:
+  name: material
+  logo: assets/bloodk8s.svg
+  favicon: assets/bloodk8s.svg
+  font: false
+  features:
+    - navigation.sections
+    - navigation.top
+    - navigation.footer
+    - navigation.tracking
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - content.action.edit
+  palette:
+    - scheme: default
+      primary: deep purple
+      accent: red
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+    - scheme: slate
+      primary: deep purple
+      accent: red
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
+plugins:
+  - search
+markdown_extensions:
+  - attr_list
+  - admonition
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.tasklist:
+      custom_checkbox: true
+nav:
+  - Overview: index.md
+  - Getting Started: getting-started.md
+  - Core Concepts: core-concepts.md
+  - User Guide:
+    - Workloads and kubectl: kubectl-contract.md
+    - Deployment rolling updates: rolling-update.md
+    - DaemonSets: daemonsets.md
+    - Jobs: jobs.md
+    - CronJobs: cronjobs.md
+    - ConfigMaps: configmaps.md
+    - Pod logs: pod-logs.md
+    - Node placement: node-placement.md
+    - Service endpoints: endpoints.md
+    - Client-side apply: client-side-apply.md
+  - Operator Manual:
+    - Overview: operator-manual.md
+    - Systemd installation: systemd-operations.md
+    - API authentication and TLS: local-auth.md
+    - Workload security: workload-security.md
+    - Audit: audit.md
+    - Runtime ownership: runtime-owner.md
+    - Local storage format: snapshot-format.md
+    - State encryption: storage-encryption.md
+    - Backup and recovery: state-recovery.md
+    - Storage architecture: storage-design.md
+    - Etcd snapshot backend: etcd-snapshot-store.md
+    - Etcd records backend: etcd-records-store.md
+    - Etcd leases: etcd-writer-lease.md
+    - Network policy design: network-policy-design.md
+    - CNI veth guard: cni-veth-guard.md
+    - IP reuse: network-ip-reuse.md
+    - Metrics: metrics.md
+    - Health and readiness: readiness.md
+    - Release packaging: release-packaging.md
+    - Supply chain: supply-chain.md
+    - Troubleshooting: troubleshooting.md
+  - API Reference:
+    - Supported clients: kubectl-matrix.md
+    - OpenAPI: openapi.md
+    - Watch: watch.md
+    - Pagination and conflicts: pagination.md
+    - Delete options: delete-options.md
+    - Transport limits: transport-limits.md
+  - Developer Guide:
+    - Architecture: architecture.md
+    - Blood compiler: compiler.md
+    - Scheduler and controllers: scheduler-controller.md
+    - Contributing and tests: developer-guide.md
+    - Validation evidence: validation.md
+    - API benchmarks: api-benchmark.md
+    - Roadmap: roadmap.md

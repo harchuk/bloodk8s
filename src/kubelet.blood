@@ -5,6 +5,9 @@ namespace bloodk8s.kubelet
 // the adapter cancels its actual gRPC context before the subprocess deadline.
 fn operation_deadline_seconds(op:str)->u64 {
     match op {
+        // Bound the two node-wide observations tightly. A paused CRI must
+        // not consume multiple API request deadlines in the serial reactor.
+        "status"|"list-sandboxes"=>2u64,
         "pull-image"=>165u64,
         "run-sandbox"=>90u64,
         "create-container"|"start-container"|"stop-container"|"remove-container"|"stop-sandbox"|"remove-sandbox"=>30u64,
@@ -13,6 +16,9 @@ fn operation_deadline_seconds(op:str)->u64 {
 }
 
 pub fn call(op: str, input: std.json.Value) -> Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} {
+    call_with_args(op,input,[])
+}
+fn call_with_args(op: str, input: std.json.Value, extra:Vec<str>) -> Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} {
     let payload = std.json.Value.encode(input)
     let written: Option<()> = try std.sys.write_text("cri-request.json", payload)
     if written.is_none() { return .None }
@@ -22,8 +28,13 @@ pub fn call(op: str, input: std.json.Value) -> Option<std.json.Value> needs {std
     let seconds=operation_deadline_seconds(op)
     std.sys.arg(mut cmd,"--timeout")
     std.sys.arg(mut cmd,"${seconds}s")
+    for arg in extra{std.sys.arg(mut cmd,arg)}
     std.sys.arg(mut cmd,op)
     std.sys.timeout(mut cmd,(seconds+3u64)*1000000000u64)
+    if bloodk8s.runtime_guard.cri_mutates(op) && !bloodk8s.runtime_guard.allowed() {
+        std.sys.Stdio.eprintln("CRI mutation refused: runtime owner or etcd lease unavailable")
+        return .None
+    }
     let result: Option<std.sys.Output> = try std.sys.Process.run_status(cmd)
     if result is .Some(out) {
         if out.status == (.Code {code:0u8}) { return try std.json.Value.parse(out.stdout) }
@@ -168,14 +179,23 @@ fn pod_phase(any_running:bool,any_pending:bool,any_failed:bool,ip:str)->str {
     else if any_failed {"Failed"}
     else {"Succeeded"}
 }
-fn mark_unknown(p:std.json.Value) needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+fn mark_unknown(p:std.json.Value) needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     // Terminal observations remain final even after the CRI disappears.
     if s(f(p,"spec"),"nodeName")=="" || terminal_phase(p) {return}
     let meta=f(p,"metadata")
     let _=bloodk8s.store.put("pods",s(meta,"namespace"),s(meta,"name"),set(p,"status",unknown_status(f(p,"status"))))?
 }
-pub fn reconcile() -> bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock,bloodk8s.runtime_retry.Retry} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+pub fn reconcile() -> bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock,bloodk8s.runtime_retry.Retry,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let pods=bloodk8s.store.list("pods","")?
+    // Node reconciliation runs immediately before kubelet in the same serial
+    // cycle. If its actual CRI Status operation failed, do not block the API
+    // with another query to the same unreachable transport. Re-probe on the
+    // next tick, and preserve final Pods / container identity accounting.
+    let node=bloodk8s.store.get("nodes","","bloodk8s")? ?? .Null
+    if bloodk8s.node.runtime_status_unavailable(node) {
+        for p in pods {mark_unknown(p)?}
+        return false
+    }
     let configmaps=bloodk8s.store.list("configmaps","")?
     let active:Vec<str>=[]
     for p in pods {active.push(s(f(p,"metadata"),"uid"))}
@@ -306,12 +326,15 @@ pub fn reconcile() -> bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.s
     }
     healthy
 }
-pub fn logs(p:std.json.Value,container:str)->Option<str> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} {
+pub fn logs(p:std.json.Value,container:str,options:bloodk8s.log_options.Options)->Option<str> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} {
+    let args:Vec<str>=[]
+    if options.tail is .Some(n){args.push("--log-tail");args.push("${n}")}
+    if options.timestamps{args.push("--log-timestamps")}
     for c in bloodk8s.json.items(f(f(p,"status"),"containerStatuses")) {
         if container=="" || s(c,"name")==container {
             let id=s(c,"containerID")
             if id.starts_with("containerd://") {
-                if call("logs",reqid("containerId",id[13..id.len()])) is .Some(r) {return .Some(s(r,"log"))}
+                if call_with_args("logs",reqid("containerId",id[13..id.len()]),args) is .Some(r) {return f(r,"log").as_str()}
             }
         }
     }
@@ -341,7 +364,8 @@ test "runtime loss clears readiness without losing restart accounting" {
 
 
 test "CRI operation deadline limits stalled observation separately from image pull" {
-    assert operation_deadline_seconds("status")==5
+    assert operation_deadline_seconds("status")==2
+    assert operation_deadline_seconds("list-sandboxes")==2
     assert operation_deadline_seconds("list-containers")==5
     assert operation_deadline_seconds("logs")==5
     assert operation_deadline_seconds("stop-container")==30

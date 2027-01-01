@@ -87,7 +87,7 @@ fn parse_scope(path:str)->Option<Scope> {
     }else if path.starts_with("/apis/batch/v1/"){
         if kind!="jobs" && kind!="cronjobs"{return .None}
     }else if base==4 {
-        if kind!="deployments" && kind!="replicasets" {return .None}
+        if kind!="deployments" && kind!="replicasets" && kind!="daemonsets" {return .None}
     } else {
         if kind!="configmaps" && kind!="pods" && kind!="services" && kind!="endpoints" && kind!="nodes" && kind!="namespaces" {return .None}
         if ns!="" && (kind=="nodes" || kind=="namespaces") {return .None}
@@ -292,7 +292,7 @@ test "watch scope accepts only actual resource collections" {
     assert parse_scope("/api/v2/pods").is_none()
 }
 test "watch resumes from durable revision and returns Wait when caught up" {
-    provide {std.sys.MemFs,std.sys.Process.Test} {
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed} {
         let pod=std.json.Value.parse(r#"{"kind":"Pod","metadata":{"name":"demo","labels":{"app":"x"}}}"#)?
         let _=bloodk8s.store.put("pods","default","demo",pod)?
         let start=bloodk8s.store.read()?
@@ -320,7 +320,7 @@ test "watch resumes from durable revision and returns Wait when caught up" {
     }
 }
 test "watch initial snapshot and matching selector transitions" {
-    provide {std.sys.MemFs,std.sys.Process.Test} {
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed} {
         let p=std.json.Value.parse(r#"{"kind":"Pod","metadata":{"labels":{"app":"x"}}}"#)?
         let n=std.json.Value.parse(r#"{"kind":"Pod","metadata":{"labels":{"app":"y"}}}"#)?
         let _=bloodk8s.store.put("pods","default","a",p)?
@@ -349,7 +349,7 @@ test "watch reports expired gaps rather than silently skipping events" {
 }
 
 test "bookmark acknowledges drained matching initial snapshot and global changes" {
-    provide {std.sys.MemFs,std.sys.Process.Test} {
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed} {
         let p=std.json.Value.parse(r#"{"apiVersion":"v1","kind":"Pod","metadata":{"labels":{"app":"x"}}}"#)?
         for i in 0u64..33u64{let _=bloodk8s.store.put("pods","default","p-${i}",p)?}
         let start=bloodk8s.store.read()?

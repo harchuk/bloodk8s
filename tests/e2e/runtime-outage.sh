@@ -21,10 +21,18 @@ runtime_outage_e2e() (
   before="$(api_pods | jq -c '[.items[]|{uid:.metadata.uid,containers:[.status.containerStatuses[].containerID]}]|sort_by(.uid)')"
   kill -STOP "$runtime_pid"
   runtime_unavailable() {
-    kubec get node bloodk8s -o json | jq -e 'any(.status.conditions[]; .type=="Ready" and .status=="False")' &&
-      api_pods | jq -e '.items|length==2 and all(.[]; .status.phase=="Unknown" and (.status.containerStatuses|all(.[]; .ready==false)))'
+    local node pods
+    node="$(kubec get node bloodk8s -o json)" || return 1
+    pods="$(api_pods)" || return 1
+    # Retain only status/identities from real observations, not manifests or
+    # secrets, so failures distinguish transport starvation from stale status.
+    jq '{nodeReady:[.status.conditions[]|select(.type=="Ready")|{status,reason}]}' <<<"$node" >"$artifacts/runtime-outage-node.json"
+    jq '{pods:[.items[]|{name:.metadata.name,uid:.metadata.uid,phase:.status.phase,containers:[.status.containerStatuses[]?|{containerID,ready}]}]}' <<<"$pods" >"$artifacts/runtime-outage-pods.json"
+    jq -e 'any(.status.conditions[]; .type=="Ready" and .status=="False" and .reason=="RuntimeStatusUnavailable")' <<<"$node" &&
+      jq -e '.items|length==2 and all(.[]; .status.phase=="Unknown" and (.status.containerStatuses|length>0 and all(.[]; .ready==false)))' <<<"$pods"
   }
   wait_for 60 'actual CRI unavailable -> Node NotReady and Pods Unknown' runtime_unavailable
+  wait_for 15 'API remains live during the actual CRI outage' kubec get --raw /livez
   resume_runtime
   trap - EXIT
   wait_for 90 'real runtime recovered and two Pods Running' real_nginx 2

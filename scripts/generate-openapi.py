@@ -69,6 +69,8 @@ template = define("PodTemplateSpec", record({"metadata":meta,"spec":pod_spec}, [
 selector = define("LabelSelector", record({"matchLabels":labelmap},["matchLabels"]))
 workload_spec = define("WorkloadSpec",record({"replicas":I,"selector":selector,"template":template},["selector","template"],"Replica count and Pod template; the selector must match template labels."))
 deployment_spec = define("DeploymentSpec",record({"replicas":I,"selector":selector,"template":template,"strategy":retain_keys(record({"type":S,"rollingUpdate":record({"maxSurge":I,"maxUnavailable":I},["maxSurge","maxUnavailable"])},description="Recreate by default; explicit RollingUpdate requires maxSurge=1 and maxUnavailable=0."))},["selector","template"]))
+daemon_spec=define("DaemonSetSpec",record({"selector":selector,"template":template,"updateStrategy":record({"type":S,"rollingUpdate":record({"maxUnavailable":I,"maxSurge":I})})},["selector","template"],"Single-local-node daemon; zero surge, fixed maxUnavailable 1, selector immutable."))
+daemon_status=define("DaemonSetStatus",record({"desiredNumberScheduled":I,"currentNumberScheduled":I,"numberMisscheduled":I,"numberReady":I,"updatedNumberScheduled":I,"numberAvailable":I,"numberUnavailable":I,"observedGeneration":I}))
 job_spec=define("JobSpec",record({"completions":I,"parallelism":I,"backoffLimit":I,"completionMode":S,"selector":selector,"template":template},["template"],"NonIndexed completion; 1–128 completions, 0–16 parallelism and 0–32 retry limit. Selector is controller owned."))
 job_status=define("JobStatus",record({"active":I,"ready":I,"succeeded":I,"failed":I,"conditions":array(condition)}))
 cron_job_template=define("JobTemplateSpec",record({"metadata":meta,"spec":job_spec},["spec"]))
@@ -104,6 +106,7 @@ config_ref_object=define("ConfigMap",config_schema)
 define("ConfigMapList",record({"apiVersion":S,"kind":S,"metadata":record({"resourceVersion":S,"continue":S,"remainingItemCount":I}),"items":array(config_ref_object)},["items"]))
 resource("apps","Deployment",deployment_spec,workload_status,"Deployment reconciled to an owned ReplicaSet.")
 resource("apps","ReplicaSet",workload_spec,workload_status,"ReplicaSet reconciled to owned Pods.")
+resource("apps","DaemonSet",daemon_spec,daemon_status,"Single local-node daemon Pod, scheduler-bound and runtime-observed.")
 resource("batch","Job",job_spec,job_status,"Non-indexed Job reconciled to finite owned Pods.")
 resource("batch","CronJob",cron_spec,cron_status,"UTC schedule creates UID-owned Jobs with durable schedule accounting.")
 resource("autoscaling","Scale",scale_spec,scale_status,"Replica count subresource.")
@@ -152,7 +155,7 @@ def operation(path, method, group, kind, result, body=None):
 for group, kind, plural, namespaced, writable in [
     ("","Pod","pods",True,True),("","Service","services",True,True),("","ConfigMap","configmaps",True,True),
     ("","Namespace","namespaces",False,True),("","Node","nodes",False,False),
-    ("batch","Job","jobs",True,True),("batch","CronJob","cronjobs",True,True),("apps","Deployment","deployments",True,True),("apps","ReplicaSet","replicasets",True,True),
+    ("batch","Job","jobs",True,True),("batch","CronJob","cronjobs",True,True),("apps","Deployment","deployments",True,True),("apps","ReplicaSet","replicasets",True,True),("apps","DaemonSet","daemonsets",True,True),
     (rbac_group,"Role","roles",True,True),(rbac_group,"RoleBinding","rolebindings",True,True),
     ("","Endpoints","endpoints",True,False),(discovery_group,"EndpointSlice","endpointslices",True,False),
 ]:
@@ -172,7 +175,13 @@ for group, kind, plural, namespaced, writable in [
             operation(item+"/scale",method,"autoscaling","Scale",ref("Scale"),None if method=="get" else ({"type":"object","additionalProperties":True} if method=="patch" else ref("Scale")))
     if kind=="Pod":
         operation(item+"/log","get",group,kind,S)
-        paths[item+"/log"]["get"]["produces"]=["text/plain"]
+        log=paths[item+"/log"]["get"]
+        log["produces"]=["text/plain"]
+        log["parameters"].extend([
+            {"name":"container","in":"query","required":False,"type":"string","description":"Select an existing container."},
+            {"name":"tailLines","in":"query","required":False,"type":"integer","format":"int64","minimum":0,"description":"Nonnegative number of final CRI log records; bounded to the current log window."},
+            {"name":"timestamps","in":"query","required":False,"type":"boolean","description":"Prefix each logical line with its observed RFC3339 timestamp."},
+        ])
 
 doc={"swagger":"2.0","info":{"title":"bloodk8s Kubernetes API","version":"v1","description":"Supported core/v1, apps/v1, discovery.k8s.io/v1 and scoped RBAC v1 schema and operations. Server-side admission is authoritative."},
      "consumes":["application/json"],"produces":["application/json"],"paths":paths,"definitions":D}
@@ -210,6 +219,10 @@ def parameter(p):
     if p["in"]=="body":
         body=wire(2,p["name"])+wire(3,"body")+boolean(4,p["required"])+wire(5,schema(p["schema"]))
         return wire(1,wire(1,body))
+    if p["in"]=="query":
+        q=boolean(1,p["required"])+wire(2,"query")+wire(3,p.get("description",""))+wire(4,p["name"])+wire(6,p["type"])
+        if "format" in p: q+=wire(7,p["format"])
+        return wire(1,wire(2,wire(3,q)))
     path=boolean(1,p["required"])+wire(2,"path")+wire(4,p["name"])+wire(5,"string")
     return wire(1,wire(2,wire(4,path)))
 def response(r):
@@ -284,7 +297,9 @@ def convert_operation(operation):
                 "content": {media:{"schema":convert_schema(p["schema"])} for media in operation.get("consumes",["application/json"])}
             }
         else:
-            parameters.append({"name":p["name"],"in":p["in"],"required":p["required"],"schema":{"type":p["type"]}})
+            param={"name":p["name"],"in":p["in"],"required":p["required"],"schema":{k:p[k] for k in ("type","format","minimum") if k in p}}
+            if "description" in p: param["description"]=p["description"]
+            parameters.append(param)
     response_ref=operation["responses"].get("200",{}).get("schema",{}).get("$ref","")
     if response_ref.endswith("List"):
         # Only options genuinely supported by collection LIST/WATCH admission.

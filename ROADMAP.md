@@ -54,7 +54,9 @@ substitute for the actual acceptance run.
 - [ ] Nonroot defaults, service-account tokens, image trust and expanded constrained workload policies.
 - [x] Bounded durable structured mutation and denial audit with redaction, mode validation and fail-closed mutation guard.
 - [x] Native AES-256-GCM authenticated encryption codec, private key provisioning/rotation, tamper and wrong-key restart fixture.
-- [ ] Integrate mandatory encrypted Secret persistence, journal and backup; least-privilege node process and restricted CRI/storage sockets.
+- [x] Downgrade-resistant encrypted local snapshot v3 with offline activation/migration, actual API/UID/RV/watch continuity, wrong key/tamper/downgrade refusal.
+- [x] Independent encrypted local CMS backup/restore with native AEAD verification, real restored API identity/revision/watch, wrong recipient/tamper refusal.
+- [ ] Encrypted etcd persistence, Secret API, least-privilege node process and restricted CRI/storage sockets.
 - [x] Bounded TLS/native request size, active connections, body and watch limits; real 24-stream saturation and recovery.
 - [ ] Per-principal rate controls and broader untrusted-input/load/fuzz validation.
 
@@ -82,10 +84,11 @@ this gate passes.
 - [x] Namespaced text ConfigMaps CRUD/watch, immutable and RBAC; native required/optional env key resolution.
 - [x] Native batch/v1 Jobs with bounded completion/parallelism, retries and durable terminal accounting; real kubectl API tests.
 - [x] Native batch/v1 CronJobs, bounded numeric UTC schedules and actual wall-clock launch/restart/RBAC tests.
-- [ ] Complete Deployment rollout/rollback, DaemonSet and StatefulSet; Secrets, service accounts,
+- [x] Native single-node DaemonSets, strict placement and recreate update, real TLS kubectl CRUD/watch/RBAC/UID persistence. Privileged runtime acceptance pending.
+- [ ] Complete Deployment rollout/rollback and StatefulSet; Secrets, service accounts,
   volumes and supported storage lifecycle.
-- [ ] Define API compatibility matrix (kubectl, client libraries, Helm,
-  GitOps clients); add compatibility suites and expand support incrementally.
+- [x] Actual checksum-pinned kubectl matrix: 1.30 19/19, maintained 1.36/1.37/1.38 14/19 with explicit typed-create protobuf gap.
+- [ ] Native Kubernetes protobuf request transport, full maintained-client checks, Helm/GitOps/client library compatibility.
 - [ ] Evaluate CRDs and admission extension mechanisms after the core API
   and security invariants are stable.
 
@@ -102,6 +105,7 @@ operations and versions; do not claim untested Kubernetes conformance.
 - [x] Bounded CRI request deadlines and process-local sandbox/container creation backoff.
 - [ ] Native worker queues, per-object coordination and idempotent ownership;
   cancel obsolete tasks and bound concurrent work.
+- [x] Native log query validation, bounded CRI tail and RFC3339Nano timestamps; real TLS API/wire tests.
 - [ ] Runtime lifecycle for all supported workload specifications, graceful
   shutdown, health probes, image caching/GC, eviction and disk pressure.
 - [ ] Formalize lifecycle, resource accounting and ownership invariants in
@@ -128,7 +132,8 @@ scale-down, eviction or deletion.
 - [ ] Separate replicated API servers, node agents, runtime fencing, authenticated registration and heartbeat; no automatic takeover yet.
 - [x] Offline local control-plane backup/restore, verified native API object recovery.
 - [x] Authenticated encrypted offline backup with independent OpenSSL recovery and tamper rejection.
-- [ ] Write-fenced point-in-time restore, encrypted live storage and storage schema migrations.
+- [x] Dedicated host runtime ownership lock and fresh per-mutation lease fence, verified lock and etcd tests; privileged competing-runtime acceptance pending.
+- [ ] Write-fenced point-in-time restore, encrypted remote storage and storage schema migrations.
 - [ ] Add safe rolling updates and mixed-version compatibility policy;
   preserve workload identity during member and leader replacement.
 
@@ -144,6 +149,7 @@ and measure recovery-time and recovery-point objectives.
 - [x] Durable native read-only Endpoints and discovery/v1 EndpointSlice views from real ready Pod selectors; actual API/watch tests.
 - [x] Native ingress-only NetworkPolicy planner, live CRI identity/quarantine publication gate model and explicit bridge filtering transport.
 - [x] Native fresh-CRI quarantine ACK model and isolated per-veth anti-spoof/IPv6 guard mechanism with tests; not installed in active CNI.
+- [x] UID/sandbox/IP-bound quarantine and guarded conntrack cleanup before IP reuse, native and renderer unit tests; privileged transport acceptance pending.
 - [ ] Connect quarantine to actual Pod create/start and verify guard enforcement before API exposure.
 - [ ] Actual NetworkPolicy API/enforcement E2E, IP-reuse quarantine, multi-node networking and scale.
 - [ ] Service types, ingress/gateway integration, external load balancing,
@@ -166,9 +172,11 @@ orchestrator.
 - [ ] Queue depth, trace context, latency/resource pressure metrics and additional dashboards/alerts.
 - [x] Pinned release-candidate packaging, normalized archives, SHA-256, CycloneDX SBOM and same-host byte reproducibility.
 - [x] Supported Go 1.26.12 and updated gRPC/x/net; actual source and both rebuilt binary govulncheck scans clean at recorded database revision.
-- [ ] Exact CI candidate vulnerability gate and OIDC provenance verification, signed release policy, cross-host reproducibility and Blood/runtime audit.
+- [x] Exact CI release-candidate vulnerability scan and GitHub OIDC provenance attestation (run 53131176460).
+- [ ] Signed stable release policy, cross-host reproducibility and Blood/runtime audit.
 - [x] Foreground supervised systemd units with runtime, DNS and API readiness; verified unit syntax and real API health checks.
-- [ ] Supported Linux/runtime version matrix and actual packaged systemd acceptance, upgrade/rollback/uninstall results (CI gate added).
+- [x] Real packaged systemd acceptance on fresh Ubuntu amd64: containerd/DNS startup, identity-preserving API restart, cleanup, cold target restart and stop (CI 53131176460).
+- [ ] Supported Linux/runtime version matrix and upgrade/rollback/uninstall results.
 - [ ] CI gates: unit/property tests, real protocol integration, privileged
   single- and multi-node E2E, failure/chaos suites, security checks and
   release regression tests; no test disabling to produce a green release.

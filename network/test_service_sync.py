@@ -122,6 +122,25 @@ class ServiceSyncTest(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 sync.validate_known({"knownPodIPs":bad,"ingressPolicies":[]}, ingress)
 
+    def test_identity_transition_quarantines_same_ip_reused_by_different_sandbox(self):
+        old = {"10.244.0.2":("uid-a","sb-a"),"10.244.0.3":("uid-b","sb-b"),
+               "10.244.0.4":("uid-c","sb-c")}
+        new = {"10.244.0.2":("uid-a","sb-new"),"10.244.0.3":("uid-b","sb-b"),
+               "10.244.0.5":("uid-d","sb-d")}
+        self.assertEqual(sync.binding_transition(old,new), (["10.244.0.3"],
+            ["10.244.0.2","10.244.0.4","10.244.0.5"]))
+        self.assertEqual(sync.binding_transition(None,new), ([],sorted(new)))
+
+    def test_identity_plan_cannot_omit_or_duplicate_managed_ip_bindings(self):
+        good={"uid":"uid-a","sandboxID":"sb-a","ip":"10.244.0.2"}
+        self.assertEqual(sync.validate_bindings({"podBindings":[good]}, ["10.244.0.2"]), {"10.244.0.2":("uid-a","sb-a")})
+        for bad in [[], [good,good], [dict(good,ip="10.244.0.3")], [dict(good,sandboxID="")],
+                    [good,dict(good,ip="10.244.0.3")]]:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                sync.validate_bindings({"podBindings":bad}, ["10.244.0.2"])
+        with self.assertRaises(ValueError):
+            sync.validate_bindings({"podBindings":[good]}, None)
+
     def test_duplicate_cluster_ip(self):
         data = service([])
         data["services"].append(dict(data["services"][0], name="another"))

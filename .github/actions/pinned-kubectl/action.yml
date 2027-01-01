@@ -1,17 +1,25 @@
 name: Install pinned kubectl
-description: Install the official Linux amd64 kubectl binary and verify its checksum
+description: Install the official Linux amd64 kubectl binary and verify its committed checksum
+inputs:
+  version:
+    description: Exact kubectl version in checksums.txt
+    default: v1.30.0
+    required: false
 runs:
   using: composite
   steps:
     - shell: bash
+      env:
+        KUBECTL_VERSION: ${{ inputs.version }}
       run: |
         set -euo pipefail
-        version=v1.30.0
+        version="$KUBECTL_VERSION"
+        expected="$(awk -v version="$version" '$2==version {print $1}' "$GITHUB_ACTION_PATH/checksums.txt")"
+        [[ "$expected" =~ ^[a-f0-9]{64}$ ]] || { echo "Unpinned kubectl version" >&2; exit 1; }
         tmp="$(mktemp -d)"
         trap 'rm -rf "$tmp"' EXIT
         url="https://dl.k8s.io/release/$version/bin/linux/amd64/kubectl"
-        curl --fail --silent --show-error --location "$url" -o "$tmp/kubectl"
-        curl --fail --silent --show-error --location "$url.sha256" -o "$tmp/kubectl.sha256"
-        (cd "$tmp" && printf '%s  kubectl\n' "$(cat kubectl.sha256)" | sha256sum --check --strict)
+        curl --proto '=https' --fail --silent --show-error --location --retry 2 --max-time 180 "$url" -o "$tmp/kubectl"
+        (cd "$tmp" && printf '%s  kubectl\n' "$expected" | sha256sum --check --strict)
         sudo install -m 0755 "$tmp/kubectl" /usr/local/bin/kubectl
-        /usr/local/bin/kubectl version --client
+        /usr/local/bin/kubectl version --client -o json | python3 -c 'import sys,json; v=json.load(sys.stdin)["clientVersion"]; assert v["gitVersion"]==sys.argv[1]; print(v["gitVersion"],v["gitCommit"])' "$version"

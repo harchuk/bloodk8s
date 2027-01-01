@@ -190,7 +190,7 @@ fn node_ready(node: std.json.Value) -> bool {
     false
 }
 
-fn selector_matches(pod: std.json.Value, node: std.json.Value) -> bool {
+pub fn selector_matches(pod: std.json.Value, node: std.json.Value) -> bool {
     let selector = bloodk8s.json.field(bloodk8s.json.field(pod, "spec"), "nodeSelector")
     if selector.is_null() { return true }
     let labels = bloodk8s.json.field(bloodk8s.json.field(node, "metadata"), "labels")
@@ -294,7 +294,7 @@ test "scheduler records an idempotent failed binding decision" {
     assert bloodk8s.json.string(after.get(1)?,"status") == "True"
 }
 
-pub fn bind_pending() needs { std.sys.Fs,std.sys.Process } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+pub fn bind_pending() needs { std.sys.Fs,std.sys.Process,std.sys.Random} fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let nodes = bloodk8s.store.list("nodes", "")?
     let pending = bloodk8s.store.list("pods", "")?
     for pod in pending {

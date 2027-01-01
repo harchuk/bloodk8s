@@ -36,12 +36,23 @@ class Binding:
     mac: str
 
 
-def run(*args):
-    return subprocess.run(args, check=True, text=True, capture_output=True, timeout=10).stdout
+def run(*args, pass_fds=()):
+    return subprocess.run(args, check=True, text=True, capture_output=True,
+                          timeout=10, pass_fds=pass_fds).stdout
 
 
 def nsrun(netns, *args):
-    return run("nsenter", "--net=" + netns, "--", *args)
+    # Pin the exact opened namespace across exec; reject the host namespace
+    # using this FD, not a path that could be swapped after validation.
+    fd = os.open(netns, os.O_RDONLY | os.O_CLOEXEC)
+    try:
+        target = os.fstat(fd)
+        host = os.stat("/proc/self/ns/net")
+        if (target.st_dev, target.st_ino) == (host.st_dev, host.st_ino):
+            raise ValueError("refusing command in host network namespace")
+        return run("nsenter", f"--net=/proc/self/fd/{fd}", "--", *args, pass_fds=(fd,))
+    finally:
+        os.close(fd)
 
 
 def one_json(raw):

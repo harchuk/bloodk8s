@@ -67,3 +67,8 @@ etcd.pending
 etcd.auth-required
 
 etcd.lease
+
+# Generated version-specific documentation
+/docs/architecture.md
+/docs/roadmap.md
+/.venv-docs/

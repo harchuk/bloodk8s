@@ -38,7 +38,7 @@ sudo python3 scripts/state-backup.py restore \
   --input /var/backups/bloodk8s/checkpoint-01.json --replace
 ```
 
-## Encrypted backup (recommended)
+## Authenticated encrypted backup (required for encrypted local state)
 
 Use a dedicated, verified RSA recipient certificate, not the control plane's
 TLS key. Generate the RSA key pair in a private directory on an offline recovery
@@ -74,6 +74,8 @@ sudo python3 scripts/state-backup.py --state-dir /var/lib/bloodk8s/recovered \
   --decrypt-with /recovery-keys/recipient.key \
   --key-pass-file /recovery-keys/passphrase
 ```
+
+If the cluster uses [encrypted local snapshot storage](storage-encryption.md), this authenticated CMS mode is mandatory. The v3 encrypted-local bundle retains the exact ciphertext, initialization marker, encryption context and entire keyring along with API identity. Native Blood verifies the authenticated snapshot and all logical invariants before export and before restore publication. The recipient key must differ from the API TLS key, including when the API certificate is copied elsewhere. The bundle is decrypted only in memory; staged operational key files have mode 0600 in an owner-private 0700 directory, and the restored snapshot remains encrypted. For in-place restore, both encryption context and keyring must exactly match the destination (including active ID and retained previous keys); key rotation and bearer/reader revocation are never rolled back in place. Restore to a new isolated directory if the identities differ. Do not reuse original runtime state; follow recovery prerequisites above.
 
 Omit `--key-pass-file` only for an unencrypted PEM recovery key. Explicit
 encryption/decryption never falls back to plaintext. OpenSSL 3.x CMS performs

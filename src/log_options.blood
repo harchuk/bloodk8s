@@ -1,0 +1,74 @@
+namespace bloodk8s.log_options
+
+pub struct Options {
+    message:str="",
+    container:str="",
+    tail:Option<u64>=.None,
+    timestamps:bool=false,
+}
+fn err(message:str)->Options{Options{message:message.clone()}}
+fn boolean(value:str)->Option<bool>{
+    match value{
+        "true"|"1"=>.Some(true),
+        "false"|"0"=>.Some(false),
+        _=>.None,
+    }
+}
+pub fn parse(q:Vec<(str,str)>)->Options{
+    let opts=Options{}
+    let seen:Vec<str>=[]
+    for (key,value) in q{
+        for prior in seen{if prior==key{return err("Duplicate log query parameter: $key")}}
+        seen.push(key.clone())
+        match key{
+            "container"=>{opts.container=value.clone()},
+            "tailLines"=>{
+                let .Some(n)=bloodk8s.pagination.decimal(value) else{return err("Invalid tailLines")}
+                if n>9223372036854775807u64{return err("Invalid tailLines")}
+                opts.tail=.Some(n)
+            },
+            "timestamps"=>{
+                let .Some(v)=boolean(value) else{return err("Invalid timestamps")}
+                opts.timestamps=v
+            },
+            "follow"|"previous"|"insecureSkipTLSVerifyBackend"=>{
+                if boolean(value)!=.Some(false){return err("Unsupported log option: $key")}
+            },
+            "timeout"|"pretty"=>(),
+            _=>return err("Unsupported log query parameter: $key"),
+        }
+    }
+    move opts
+}
+pub fn container(pod:std.json.Value,requested:str)->Option<str>{
+    let containers=bloodk8s.json.items(bloodk8s.json.field(bloodk8s.json.field(pod,"spec"),"containers"))
+    if requested==""{
+        if containers.len()!=1u64{return .None}
+        let name=bloodk8s.json.string(containers[0],"name")
+        if name!=""{return .Some(name)}
+        return .None
+    }
+    for c in containers{if bloodk8s.json.string(c,"name")==requested{return .Some(requested.clone())}}
+    .None
+}
+test "log options parse typed flags and reject unsupported requests" {
+    let opts=parse([("tailLines","0"),("timestamps","true"),("container","main"),("follow","false")])
+    assert opts.message=="" && opts.tail==.Some(0u64) && opts.timestamps && opts.container=="main"
+    assert parse([("tailLines","9223372036854775808")]).message!=""
+    assert parse([("tailLines","-1")]).message!=""
+    assert parse([("tailLines","%2B1")]).message!=""
+    assert parse([("tailLines","1"),("tailLines","2")]).message!=""
+    assert parse([("timestamps","yes")]).message!=""
+    assert parse([("follow","true")]).message!=""
+    assert parse([("previous","1")]).message!=""
+    assert parse([("sinceSeconds","1")]).message!=""
+    assert parse([("limitBytes","0")]).message!=""
+}
+test "log container selection is restricted to actual pod spec" {
+    let p=std.json.Value.parse(r#"{"spec":{"containers":[{"name":"main"},{"name":"helper"}]}}"#)?
+    assert container(p,"").is_none()
+    assert container(p,"missing").is_none()
+    assert container(p,"helper")==.Some("helper")
+    let one=std.json.Value.parse(r#"{"spec":{"containers":[{"name":"main"}]}}"#)?
+    assert container(one,"")==.Some("main")
+}

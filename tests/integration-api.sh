@@ -112,6 +112,7 @@ bash "$root/tests/placement-api.sh" "$work"
 bash "$root/tests/configmap-api.sh" "$work"
 bash "$root/tests/job-api.sh" "$work"
 bash "$root/tests/cronjob-api.sh" "$work"
+bash "$root/tests/daemonset-api.sh" "$work"
 # Native OpenAPI schema transport: standard kubectl client validates manifest
 # fields through the protobuf schema; the JSON endpoint is available for tooling.
 curl --cacert "$work/api.crt" --header "@$work/auth-header" -fsS https://127.0.0.1:6443/openapi/v2 | python3 -c 'import json,sys; s=json.load(sys.stdin); assert s["swagger"]=="2.0" and "io.bloodk8s.Pod" in s["definitions"] and "/api/v1/namespaces/{ns}/pods" in s["paths"]'
@@ -174,8 +175,13 @@ if kc logs deployment/nginx >"$work/logs" 2>&1; then
 fi
 kc scale deployment nginx --replicas=3
 wait_pods 3
+# Metrics count the entire cluster, not just the nginx fixture in default.
+# Batch/daemon workloads deliberately survive until the restart checks below.
+# Compare their aggregate against an independent real API inventory, while
+# retaining exact nginx scale assertions and the runtime-absent Pending gate.
+cluster_pods="$(kc get pods -A -o json | python3 -c 'import json,sys; pods=json.load(sys.stdin)["items"]; assert len([x for x in pods if x["metadata"]["namespace"]=="default"])==3; assert all(x["status"]["phase"]=="Pending" for x in pods); print(len(pods))')"
 kc get --raw /metrics > "$work/metrics-before"
-python3 "$root/tests/metrics-check.py" --pods 3 --pending 3 --running 0 --replicas 3 --ready-nodes 0 --deployments 1 --services 0 --reconcile-degraded < "$work/metrics-before"
+python3 "$root/tests/metrics-check.py" --pods "$cluster_pods" --pending "$cluster_pods" --running 0 --replicas 3 --ready-nodes 0 --deployments 1 --services 0 --reconcile-degraded < "$work/metrics-before"
 # Native ticker must update the same process-local telemetry seen by API
 # scrapes, and degrade repeatedly against the genuinely absent CRI socket.
 for _ in $(seq 1 20); do
@@ -250,6 +256,7 @@ start
 bash "$root/tests/configmap-api.sh" "$work" after-restart
 bash "$root/tests/job-api.sh" "$work" after-restart
 bash "$root/tests/cronjob-api.sh" "$work" after-restart
+bash "$root/tests/daemonset-api.sh" "$work" after-restart
 if curl --cacert "$work/old-api.crt" -fsS --max-time 2 "$base/healthz" >/dev/null 2>&1; then
     echo "Old pinned CA unexpectedly accepted rotated API" >&2; exit 1
 fi
@@ -305,4 +312,5 @@ bash "$root/tests/endpoints-live.sh" "$work"
 bash "$root/tests/pagination-live.sh" "$work"
 bash "$root/tests/apply-live.sh" "$work"
 bash "$root/tests/delete-options-live.sh" "$work"
+bash "$root/tests/log-options-live.sh" "$work"
 echo "PASS: real kubectl API/reconciliation/persistence test (no runtime; NotReady/Pending; not E2E)"

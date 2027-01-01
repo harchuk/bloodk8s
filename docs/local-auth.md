@@ -165,7 +165,7 @@ clients; they are not an additional grant. Remove the credential with
 `auth-readers.sh remove prometheus`. The persisted row uses
 `NAME -- TOKEN` in the same private policy file. Configure private
 Prometheus credential-file access and pinned TLS trust using the
-[monitoring guide](../monitoring/README.md).
+[monitoring guide](https://github.com/harchuk/bloodk8s/blob/main/monitoring/README.md).
 
 ## Credential lifecycle: rotate and expire principals
 

@@ -26,6 +26,11 @@ const SNAPSHOT: str = "cluster.json"
 const INITIALIZED: str = "cluster.initialized"
 const MARKER_V1: str = "bloodk8s-state-v1"
 const MARKER_V2: str = "bloodk8s-state-v2"
+const MARKER_V3: str = "bloodk8s-state-v3-encrypted"
+const LOCAL_KEYRING:str="storage.keys"
+const LOCAL_ENCRYPTION:str="cluster.encryption"
+const LOCAL_CONTEXT_PREFIX:str="bloodk8s-local-encrypted-v1:"
+const LOCAL_CIPHER_FORMAT:str="bloodk8s-aead-v1"
 const FORMAT_V2: str = "bloodk8s-snapshot-v2"
 @derive(std.Json)
 struct Envelope {
@@ -98,7 +103,7 @@ fn valid_snapshot(s: Snapshot) -> bool {
 fn initialized_marker() -> str needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed} {
     if !std.sys.Fs.exists(INITIALIZED)? {return ""}
     let marker=std.sys.Fs.read_text(INITIALIZED)?
-    if marker!=MARKER_V1 && marker!=MARKER_V2 {
+    if marker!=MARKER_V1 && marker!=MARKER_V2 && marker!=MARKER_V3 {
         fail std.sys.IoError {kind:.Invalid,path:INITIALIZED}
     }
     marker
@@ -136,8 +141,31 @@ fn decode_snapshot(raw:str,marker:str)->Snapshot fails {std.sys.IoError,std.json
     }
     move s
 }
+fn has_local_encryption()->bool needs {std.sys.Fs} fails {std.sys.IoError} {
+    std.sys.Fs.exists(LOCAL_KEYRING)? || std.sys.Fs.exists(LOCAL_ENCRYPTION)?
+}
+fn local_context()->str needs {std.sys.Fs} fails {std.sys.IoError} {
+    let meta=std.sys.Fs.lstat(LOCAL_ENCRYPTION)?
+    if meta.kind!=.File || meta.nlink!=1u64 || (meta.mode & 0o7777u16)!=0o600u16 || meta.len>128u64 {
+        fail std.sys.IoError{kind:.Invalid,path:LOCAL_ENCRYPTION}
+    }
+    let bytes=std.sys.Fs.read_regular_bounded_nofollow(LOCAL_ENCRYPTION,128u64)?
+    let value=std.bytes.to_str(bytes.view_of()) catch {_=>fail std.sys.IoError{kind:.Invalid,path:LOCAL_ENCRYPTION}}
+    let id=value.strip_prefix(LOCAL_CONTEXT_PREFIX) catch {_=>fail std.sys.IoError{kind:.Invalid,path:LOCAL_ENCRYPTION}}
+    if id.len()!=32u64 {fail std.sys.IoError{kind:.Invalid,path:LOCAL_ENCRYPTION}}
+    let chars:[u8]=id
+    for b in chars {if !((b>=48u8 && b<=57u8)||(b>=97u8 && b<=102u8)){fail std.sys.IoError{kind:.Invalid,path:LOCAL_ENCRYPTION}}}
+    "${value}:cluster.json"
+}
+fn read_encrypted_local()->Snapshot needs {std.sys.Fs} fails {std.sys.IoError,std.json.Bad} {
+    decode_snapshot(bloodk8s.encryption.read_encrypted(SNAPSHOT,local_context()?)?,MARKER_V2)?
+}
 fn read_local() -> Snapshot needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let marker=initialized_marker()?
+    // Both committed marker and the independent context/key file are required.
+    // A prepared or interrupted migration never falls back to plaintext.
+    if marker==MARKER_V3 {return read_encrypted_local()?}
+    if has_local_encryption()? {fail std.sys.IoError{kind:.Invalid,path:"local encryption activation pending"}}
     if !std.sys.Fs.exists(SNAPSHOT)? {
         if marker!="" {
             fail std.sys.IoError {kind:.Invalid,path:SNAPSHOT}
@@ -154,6 +182,7 @@ struct Observed {
 }
 fn observe()->Observed needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     if bloodk8s.etcd_store.config()? is .Some(c) {
+        if has_local_encryption()? {fail std.sys.IoError{kind:.Invalid,path:"local encryption cannot use remote backend"}}
         if c.storage_format=="records-v1" {
             let v=bloodk8s.etcd_records.read(c)?
             if !valid_snapshot(v.snapshot) {fail std.sys.IoError{kind:.Invalid,path:"etcd records invariants"}}
@@ -165,18 +194,24 @@ fn observe()->Observed needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError
     Observed{snapshot:read_local()?}
 }
 pub fn read()->Snapshot needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {observe()?.snapshot}
-fn write(s: Snapshot) needs { std.sys.Fs } fails { std.sys.IoError,std.Malformed } {
+fn write(s: Snapshot) needs { std.sys.Fs,std.sys.Random } fails { std.sys.IoError,std.Malformed } {
     // Validate existing marker before any mutation. Publish the entire digest
     // envelope atomically; only then upgrade marker so an interrupted migration
     // leaves a valid envelope with a legacy marker (safe on next startup).
     let marker=initialized_marker()?
     let t=encode_snapshot(s)
+    if marker==MARKER_V3 {
+        // Random capability is explicit; no deterministic or plaintext fallback.
+        bloodk8s.encryption.write_encrypted(SNAPSHOT,local_context()?,t)?
+        return
+    }
+    if has_local_encryption()? {fail std.sys.IoError{kind:.Invalid,path:"local encryption activation pending"}}
     std.sys.Fs.write_durable(SNAPSHOT,std.bytes.of_str(t),.Stable)?
     if marker!=MARKER_V2 {
         std.sys.Fs.write_durable(INITIALIZED,std.bytes.of_str(MARKER_V2),.Stable)?
     }
 }
-fn commit(s:Snapshot,remote:Option<bloodk8s.etcd_store.Config>,mod:u64,records:Option<bloodk8s.etcd_records.Meta>) needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+fn commit(s:Snapshot,remote:Option<bloodk8s.etcd_store.Config>,mod:u64,records:Option<bloodk8s.etcd_records.Meta>) needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     if remote is .Some(c) {
         if c.storage_format=="records-v1" {
             let .Some(meta)=records else {fail std.sys.IoError{kind:.Invalid,path:"etcd records observation missing"}}
@@ -188,6 +223,7 @@ fn commit(s:Snapshot,remote:Option<bloodk8s.etcd_store.Config>,mod:u64,records:O
 }
 pub fn migrate() needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     if bloodk8s.etcd_store.config()? is .Some(c) {
+        if has_local_encryption()? {fail std.sys.IoError{kind:.Invalid,path:"local encryption cannot use remote backend"}}
         let fresh=bloodk8s.etcd_store.begin(c)?
         if c.storage_format=="records-v1" {
             let v=bloodk8s.etcd_records.inspect(c)?
@@ -216,7 +252,70 @@ pub fn migrate() needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sy
     // and never write anything if legacy data fails its structural validation.
     let marker=initialized_marker()?
     let s=read()?
-    if marker!=MARKER_V2 && std.sys.Fs.exists(SNAPSHOT)? {write(s)?}
+    if marker!=MARKER_V2 && marker!=MARKER_V3 && std.sys.Fs.exists(SNAPSHOT)? {write(s)?}
+}
+fn activation_raw()->str needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed} {
+    let info=std.sys.Fs.lstat(SNAPSHOT)?
+    if info.kind!=.File || info.nlink!=1u64 || (info.mode & 0o7777u16)!=0o600u16 || info.len>90000000u64 {
+        fail std.sys.IoError{kind:.Invalid,path:SNAPSHOT}
+    }
+    let raw=std.sys.Fs.read_regular_bounded_nofollow(SNAPSHOT,90000000u64)?
+    std.bytes.to_str(raw.view_of())?
+}
+// Initial preflight never mutates state, including before keyring/intent
+// creation. Reject an invalid/oversized/plaintext-ineligible source without
+// stranding an otherwise usable local cluster in pending activation.
+pub fn check_local_encryption_source() needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    if std.sys.Fs.exists("cluster.backend")? || std.sys.Fs.exists("etcd.config.json")? || std.sys.Fs.exists(LOCAL_ENCRYPTION)? {
+        fail std.sys.IoError{kind:.Invalid,path:"local encryption source mode"}
+    }
+    let marker=initialized_marker()?
+    if marker==MARKER_V3{fail std.sys.IoError{kind:.Invalid,path:INITIALIZED}}
+    let snapshot=Snapshot{}
+    if std.sys.Fs.exists(SNAPSHOT)? {snapshot=decode_snapshot(activation_raw()?,marker)?}
+    else if marker!=""{fail std.sys.IoError{kind:.Invalid,path:SNAPSHOT}}
+    if !bloodk8s.encryption.supports_payload_size(encode_snapshot(snapshot).len()) {
+        fail std.sys.IoError{kind:.Invalid,path:"snapshot exceeds encrypted storage capacity"}
+    }
+}
+// Read-only native verification for authenticated encrypted backup/restore.
+pub fn verify_encrypted_local()->u64 needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    if initialized_marker()?!=MARKER_V3 || std.sys.Fs.exists("cluster.backend")? || std.sys.Fs.exists("etcd.config.json")? {
+        fail std.sys.IoError{kind:.Invalid,path:"encrypted local snapshot required"}
+    }
+    read_encrypted_local()?.revision
+}
+// Invoked only by the offline storage-key utility while holding cluster.lock.
+// Context is durably published BEFORE entering this function. A crash before
+// v3 publication is explicit pending state; normal startup refuses it.
+pub fn activate_local_encryption() needs {std.sys.Fs,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    if std.sys.Fs.exists("cluster.backend")? || std.sys.Fs.exists("etcd.config.json")? {
+        fail std.sys.IoError{kind:.Invalid,path:"local encryption cannot use remote backend"}
+    }
+    let context=local_context()?
+    let _=bloodk8s.encryption.load()?
+    let marker=initialized_marker()?
+    if marker==MARKER_V3 {
+        // Idempotent active-state check only; never accept plaintext after v3.
+        let _=read_encrypted_local()?
+        return
+    }
+    let snapshot=Snapshot{}
+    if std.sys.Fs.exists(SNAPSHOT)? {
+        let value=activation_raw()?
+        if bloodk8s.json.string(std.json.Value.parse(value)?,"format")==LOCAL_CIPHER_FORMAT {
+            // Recovery after cipher publication but before committing v3.
+            // Wrong key or ciphertext is a hard error, not a plaintext fallback.
+            let _=read_encrypted_local()?
+            std.sys.Fs.write_durable(INITIALIZED,std.bytes.of_str(MARKER_V3),.Stable)?
+            return
+        }
+        snapshot=decode_snapshot(value,marker)?
+    } else if marker!="" {fail std.sys.IoError{kind:.Invalid,path:SNAPSHOT}}
+    // Encode the same validated logical snapshot, preserving current records,
+    // all retained journal prior/next values, UID and resourceVersion exactly.
+    bloodk8s.encryption.write_encrypted(SNAPSHOT,context,encode_snapshot(snapshot))?
+    std.sys.Fs.write_durable(INITIALIZED,std.bytes.of_str(MARKER_V3),.Stable)?
 }
 pub fn revision() -> u64 needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} { read()?.revision }
 pub fn list(kind: str, ns: str) -> Vec<std.json.Value> needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
@@ -236,7 +335,7 @@ fn append(mut s: Snapshot, action: str, r: Record, previous: Option<Record>) {
     s.events.push(Event {revision:s.revision,action:action.clone(),record:r.clone(),previous:previous.clone()})
     if s.events.len() > JOURNAL_LIMIT { s.events = s.events.slice(s.events.len()-JOURNAL_LIMIT, s.events.len()) }
 }
-pub fn put(kind: str, ns: str, name: str, value: std.json.Value) -> std.json.Value needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+pub fn put(kind: str, ns: str, name: str, value: std.json.Value) -> std.json.Value needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let observed=observe()?
     let remote=observed.remote
     let mod=observed.mod
@@ -272,7 +371,7 @@ pub fn put(kind: str, ns: str, name: str, value: std.json.Value) -> std.json.Val
     commit(s,remote,mod,records)?
     move v
 }
-pub fn remove(kind: str, ns: str, name: str) -> bool needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+pub fn remove(kind: str, ns: str, name: str) -> bool needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let observed=observe()?
     let remote=observed.remote
     let mod=observed.mod
@@ -395,7 +494,7 @@ test "digest rejects structurally valid payload modification" {
 }
 
 test "snapshot refuses duplicate current keys and duplicate UIDs" {
-    provide {std.sys.MemFs,std.sys.Process.Test} {
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed} {
         let v=std.json.Value.parse(r#"{"kind":"Pod","metadata":{"name":"demo"}}"#)?
         let _=put("pods","default","demo",v)?
         let snap=read()?
@@ -410,7 +509,7 @@ test "snapshot refuses duplicate current keys and duplicate UIDs" {
     }
 }
 test "snapshot refuses malformed previous-event identity" {
-    provide {std.sys.MemFs,std.sys.Process.Test} {
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed} {
         let v=std.json.Value.parse(r#"{"kind":"Pod","metadata":{"name":"demo"}}"#)?
         let _=put("pods","default","demo",v)?
         let changed=bloodk8s.json.set(v,"spec",bloodk8s.json.empty())

@@ -62,6 +62,7 @@ fn lookup(ring:Keyring,id:str)->Vec<u8> fails {std.sys.IoError} {
     for key in ring.keys {if key.id==id{return unb64(key.encoded)?}}
     fail invalid()
 }
+pub fn supports_payload_size(size:u64)->bool {size<=MAX_PAYLOAD}
 fn context_ok(context:str)->bool {context.len()>0u64 && context.len()<=MAX_CONTEXT}
 fn derive(key:[u8],salt:str)->[u8;32] {
     // HMAC-SHA256 PRF on a domain-separated 256-bit random salt: each message
@@ -72,7 +73,7 @@ fn derive(key:[u8],salt:str)->[u8;32] {
 }
 fn aad(id:str,context:str)->str {"${FORMAT}:aad:${id}:${context}"}
 fn fold(ring:Keyring,context:str,payload:str,salt:str)->str fails {std.sys.IoError} {
-    if !context_ok(context) || payload.len()>MAX_PAYLOAD || unb64(salt)?.len()!=32u64{fail invalid()}
+    if !context_ok(context) || !supports_payload_size(payload.len()) || unb64(salt)?.len()!=32u64{fail invalid()}
     let rawkey=lookup(ring,ring.active)?
     let key=derive(rawkey.view_of(),salt)
     defer std.mem.volatile_zero(mut key)

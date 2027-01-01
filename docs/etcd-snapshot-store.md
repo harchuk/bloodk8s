@@ -49,7 +49,7 @@ is a separately provisioned caller-owned 0400/0600 JSON credential file
 auth-enabled etcd v3.6.18, provision a CA-signed clientAuth certificate
 without CommonName for this JSON gateway. The transport performs real token
 authentication over the verified mTLS connection per operation; see the
-[server-side permission setup](../adapter/etcd/README.md#server-side-prefix-permissions).
+[server-side permission setup](https://github.com/harchuk/bloodk8s/blob/main/adapter/etcd/README.md#server-side-prefix-permissions).
 An authenticated startup publishes a sticky `etcd.auth-required` marker:
 removing the auth-file option is refused on all later access. The prior
 mTLS-only behavior remains for isolated test environments but does not
@@ -127,5 +127,5 @@ deliberately dropped (failure injection, not a mock store), subsequent
 pending-state denial and recovery on restart, quorum loss, and refusal of
 local fallback. The authenticated variant additionally checks native kubectl
 persistence with a scoped account, credential omission refusal and a
-forbidden cluster prefix denied by actual etcd ACLs. See [transport design](../adapter/etcd/README.md) and
+forbidden cluster prefix denied by actual etcd ACLs. See [transport design](https://github.com/harchuk/bloodk8s/blob/main/adapter/etcd/README.md) and
 [per-object migration gates](storage-design.md).

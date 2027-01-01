@@ -118,7 +118,7 @@ fn template_matches(rs:std.json.Value,deploy:std.json.Value)->bool {
 fn rolling(deploy:std.json.Value)->bool {
     bloodk8s.json.string(bloodk8s.json.field(spec(deploy),"strategy"),"type")=="RollingUpdate"
 }
-fn resize(rs:std.json.Value,count:u64) needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+fn resize(rs:std.json.Value,count:u64) needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     if wanted(rs)==count {return}
     let next=bloodk8s.json.set(spec(rs),"replicas",std.json.Value.from_u64(count))
     let _=bloodk8s.store.put("replicasets",ns(rs),name(rs),bloodk8s.json.set(rs,"spec",next))?
@@ -127,7 +127,7 @@ fn resize(rs:std.json.Value,count:u64) needs {std.sys.Fs,std.sys.Process} fails 
 // deliberately stalls rather than destroying healthy previous capacity.
 // There is no automatic rollback or hidden increase of the surge budget.
 fn sync_rolling(deploy:std.json.Value,current:std.json.Value,old:Vec<std.json.Value>)
-    needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let desired=wanted(deploy)
     let current_target=wanted(current)
     let pods=bloodk8s.store.list("pods",ns(deploy))?
@@ -176,7 +176,7 @@ fn sync_rolling(deploy:std.json.Value,current:std.json.Value,old:Vec<std.json.Va
         }
     }
 }
-fn sync_deployments() needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError, std.Malformed, std.json.Bad} {
+fn sync_deployments() needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError, std.Malformed, std.json.Bad} {
     for rs in bloodk8s.store.list("replicasets", "")? {
         if !owner_exists(rs, "Deployment", "deployments")? {
             let _ = bloodk8s.store.remove("replicasets", ns(rs), name(rs))?
@@ -210,7 +210,7 @@ fn sync_deployments() needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,
     }
 }
 
-fn sync_replicasets() needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError, std.Malformed, std.json.Bad} {
+fn sync_replicasets() needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError, std.Malformed, std.json.Bad} {
     for pod in bloodk8s.store.list("pods", "")? {
         if !owner_exists(pod, "ReplicaSet", "replicasets")? {
             let _ = bloodk8s.store.remove("pods", ns(pod), name(pod))?
@@ -283,7 +283,7 @@ fn replica_counts(rs: std.json.Value, pods: Vec<std.json.Value>) -> Counts {
     counts
 }
 
-fn refresh_status() needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError, std.Malformed, std.json.Bad} {
+fn refresh_status() needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError, std.Malformed, std.json.Bad} {
     let sets = bloodk8s.store.list("replicasets", "")?
     let pods = bloodk8s.store.list("pods", "")?
     for rs in sets {
@@ -324,16 +324,18 @@ fn refresh_status() needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError, s
     }
 }
 
-pub fn reconcile() needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError, std.Malformed, std.json.Bad} {
+pub fn reconcile() needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError, std.Malformed, std.json.Bad} {
     sync_deployments()?
     sync_replicasets()?
     bloodk8s.job.reconcile()?
+    bloodk8s.daemonset.reconcile()?
     bloodk8s.scheduler.bind_pending()?
+    bloodk8s.daemonset.refresh_status()?
     refresh_status()?
 }
 
 test "deployment reconciles two pods, deleted pod replacement, scale and cascading removal" {
-    provide {std.sys.MemFs,std.sys.Process.Test} {
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed} {
         let deploy = std.json.Value.parse(r#"{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"web"},"spec":{"replicas":2,"selector":{"matchLabels":{"app":"web"}},"template":{"metadata":{"labels":{"app":"web"}},"spec":{"containers":[{"name":"nginx","image":"nginx"}]}}}}"#)?
         let _ = bloodk8s.store.put("deployments", "default", "web", deploy)?
         reconcile()?
@@ -365,7 +367,7 @@ test "deployment reconciles two pods, deleted pod replacement, scale and cascadi
 }
 
 test "controller leaves direct ReplicaSets and cannot overwrite colliding child names" {
-    provide {std.sys.MemFs,std.sys.Process.Test} {
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed} {
         let deploy = std.json.Value.parse(r#"{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"web"},"spec":{"replicas":1,"selector":{"matchLabels":{"app":"web"}},"template":{"metadata":{"labels":{"app":"web"}},"spec":{"containers":[{"name":"nginx","image":"nginx"}]}}}}"#)?
         let direct = std.json.Value.parse(r#"{"apiVersion":"apps/v1","kind":"ReplicaSet","spec":{"replicas":0}}"#)?
         let _ = bloodk8s.store.put("deployments", "default", "web", deploy)?
@@ -396,7 +398,7 @@ test "pod readiness requires real container statuses and Running" {
 
 // Unit fixtures mark observed CRI statuses solely to exercise the controller's
 // readiness decision. Actual CRI observation is checked separately in E2E.
-fn unit_mark_ready(pod:std.json.Value) needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+fn unit_mark_ready(pod:std.json.Value) needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let status=std.json.Value.parse(r#"{"phase":"Running","conditions":[{"type":"Ready","status":"True"}],"containerStatuses":[{"name":"nginx","ready":true}]}"#)?
     let bound=bloodk8s.json.set(pod,"spec",bloodk8s.json.set(spec(pod),"nodeName",bloodk8s.json.text("bloodk8s")))
     let _=bloodk8s.store.put("pods",ns(pod),name(pod),bloodk8s.json.set(bound,"status",status))?
@@ -414,7 +416,7 @@ fn unit_change_image(d:std.json.Value,image:str)->std.json.Value {
     bloodk8s.json.set(d,"spec",bloodk8s.json.set(spec(d),"template",next))
 }
 test "zero-unavailable rolling update waits for real readiness and bounds surge" {
-    provide {std.sys.MemFs,std.sys.Process.Test}{
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed}{
         let deploy=bloodk8s.store.put("deployments","default","web",unit_deploy())?
         reconcile()?
         for pod in bloodk8s.store.list("pods","default")?{unit_mark_ready(pod)?}
@@ -447,7 +449,7 @@ test "zero-unavailable rolling update waits for real readiness and bounds surge"
     }
 }
 test "failed new revision leaves previous ready identity and rollback by explicit old template" {
-    provide {std.sys.MemFs,std.sys.Process.Test}{
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed}{
         let deploy=bloodk8s.store.put("deployments","default","web",unit_deploy())?
         reconcile()?
         for pod in bloodk8s.store.list("pods","default")?{unit_mark_ready(pod)?}
@@ -463,7 +465,7 @@ test "failed new revision leaves previous ready identity and rollback by explici
     }
 }
 test "superseded failed surge is retired without sacrificing healthy prior revision" {
-    provide {std.sys.MemFs,std.sys.Process.Test}{
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed}{
         let deploy=bloodk8s.store.put("deployments","default","web",unit_deploy())?
         reconcile()?
         for pod in bloodk8s.store.list("pods","default")?{unit_mark_ready(pod)?}

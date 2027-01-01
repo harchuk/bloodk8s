@@ -46,7 +46,7 @@ fn namespace_object(name:str)->std.json.Value {
     set(ns,"metadata",set(obj(),"name",t(name)))
 }
 
-pub fn bootstrap() needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+pub fn bootstrap() needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     for name in ["default","kube-system","kube-public","kube-node-lease"] {
         if bloodk8s.store.get("namespaces","",name)?.is_none() {
             let _=bloodk8s.store.put("namespaces","",name,namespace_object(name))?
@@ -84,12 +84,31 @@ fn apply_placement(current:std.json.Value,policy:Option<std.json.Value>)->std.js
     set(set(current,"metadata",set(f(current,"metadata"),"labels",labels)),"spec",applied)
 }
 
-pub fn reconcile()->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+// Keep a failed transport/status observation separate from an operator cordon,
+// invalid placement policy or a reachable CRI reporting NetworkReady=False.
+// Only the former bypasses further CRI requests in the same serial tick.
+fn readiness_reason(observed:bool,placement_valid:bool,healthy:bool)->str {
+    if !observed {"RuntimeStatusUnavailable"}
+    else if !placement_valid {"InvalidNodePlacementConfig"}
+    else if healthy {"RuntimeAndNetworkReady"}
+    else {"RuntimeOrNetworkNotReady"}
+}
+pub fn runtime_status_unavailable(node:std.json.Value)->bool {
+    for condition in bloodk8s.json.items(f(f(node,"status"),"conditions")) {
+        if s(condition,"type")=="Ready" && s(condition,"status")=="False" &&
+            s(condition,"reason")=="RuntimeStatusUnavailable" {return true}
+    }
+    false
+}
+
+pub fn reconcile()->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let cpu = cpu_count(std.sys.Fs.read_text("/proc/cpuinfo")?)
     let mem = memory_bytes(std.sys.Fs.read_text("/proc/meminfo")?)
     let healthy=false
+    let observed=false
     if bloodk8s.kubelet.call("status",obj()) is .Some(answer) {
-        healthy=ready(answer) && cpu>0 && mem>0
+        observed=f(f(answer,"status"),"conditions").is_array()
+        healthy=observed && ready(answer) && cpu>0 && mem>0
     }
     let current=bloodk8s.store.get("nodes","",NODE_NAME)? ?? (std.json.Value.parse(r#"{"apiVersion":"v1","kind":"Node","metadata":{"name":"bloodk8s","labels":{"kubernetes.io/os":"linux","kubernetes.io/arch":"amd64","kubernetes.io/hostname":"bloodk8s"}},"spec":{"podCIDR":"10.244.0.0/24","podCIDRs":["10.244.0.0/24"]}}"#) ?? obj())
     let policy=placement_policy()
@@ -97,7 +116,7 @@ pub fn reconcile()->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} fails 
     healthy=healthy && placement_valid
     let current=apply_placement(current,policy)
     let capacity=set(set(set(obj(),"cpu",t("${cpu}")),"memory",t("${mem}")),"pods",t("250"))
-    let reason=if !placement_valid {"InvalidNodePlacementConfig"} else if healthy {"RuntimeAndNetworkReady"} else {"RuntimeOrNetworkNotReady"}
+    let reason=readiness_reason(observed,placement_valid,healthy)
     let condition=set(set(set(obj(),"type",t("Ready")),"status",t(if healthy {"True"} else {"False"})),"reason",t(reason))
     let status=set(set(set(obj(),"capacity",capacity.clone()),"allocatable",capacity),"conditions",bloodk8s.json.array([condition]))
     let _=bloodk8s.store.put("nodes","",NODE_NAME,set(current,"status",status))?
@@ -145,4 +164,19 @@ test "placement policy persists applied labels and taints; invalid input cords w
     assert f(f(cleared,"spec"),"unschedulable").as_bool()==.Some(false)
     assert f(f(cleared,"spec"),"taints").len()==0
     assert f(f(f(cleared,"metadata"),"labels"),"pool").is_null()
+}
+
+test "failed transport is distinct from reachable runtime and invalid placement policy" {
+    assert readiness_reason(false,false,false)=="RuntimeStatusUnavailable"
+    assert readiness_reason(false,true,false)=="RuntimeStatusUnavailable"
+    assert readiness_reason(true,false,false)=="InvalidNodePlacementConfig"
+    assert readiness_reason(true,true,false)=="RuntimeOrNetworkNotReady"
+    assert readiness_reason(true,true,true)=="RuntimeAndNetworkReady"
+    let unavailable=std.json.Value.parse(r#"{"status":{"conditions":[{"type":"Ready","status":"False","reason":"RuntimeStatusUnavailable"}]}}"#)?
+    let cordoned=std.json.Value.parse(r#"{"status":{"conditions":[{"type":"Ready","status":"False","reason":"InvalidNodePlacementConfig"}]}}"#)?
+    let network=std.json.Value.parse(r#"{"status":{"conditions":[{"type":"Ready","status":"False","reason":"RuntimeOrNetworkNotReady"}]}}"#)?
+    assert runtime_status_unavailable(unavailable)
+    assert !runtime_status_unavailable(cordoned)
+    assert !runtime_status_unavailable(network)
+    assert !runtime_status_unavailable(.Null)
 }

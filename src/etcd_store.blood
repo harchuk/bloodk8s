@@ -298,6 +298,15 @@ pub fn active_owner(c:Config)->Owner needs {std.sys.Fs,std.sys.Process} fails {s
     renew(c,lease)?
     Owner{epoch:epoch,lease:lease}
 }
+// External side effects cannot be rolled back with an etcd transaction. Recheck
+// the actual epoch and lease immediately before each newly launched mutation.
+pub fn assert_current_owner(c:Config) needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let expected=active_owner(c)?
+    let response=call(c,transaction([epoch_eq(epoch_key(c),expected.epoch),lease_eq(c,expected.lease)],[]))?
+    if f(response,"succeeded").as_bool()!=.Some(true) {
+        fail std.sys.IoError{kind:.Invalid,path:"etcd runtime writer fenced"}
+    }
+}
 pub fn release_owned(c:Config) needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     if !std.sys.Fs.exists(LEASE_FILE)? || !std.sys.Fs.exists(EPOCH)? {return}
     if !std.sys.Fs.exists(BACKEND)? || private_text(BACKEND,1024u64)?!=marker(c) {

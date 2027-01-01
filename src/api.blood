@@ -17,12 +17,12 @@ fn failure(code:u16,reason:str,message:str)->http.Response {
 fn invalid(message:str)->http.Response {failure(422,"Invalid",message)}
 fn missing(kind:str,name:str)->http.Response {failure(404,"NotFound","$kind/$name not found")}
 fn path_seg(parts:Vec<str>,i:u64)->str {if i<parts.len() {parts[i].clone()} else {""}}
-fn namespaced(kind:str)->bool {kind=="cronjobs" || kind=="jobs" || kind=="configmaps" || kind=="pods" || kind=="services" || kind=="deployments" || kind=="replicasets" || kind=="roles" || kind=="rolebindings" || kind=="endpoints" || kind=="endpointslices"}
+fn namespaced(kind:str)->bool {kind=="daemonsets" || kind=="cronjobs" || kind=="jobs" || kind=="configmaps" || kind=="pods" || kind=="services" || kind=="deployments" || kind=="replicasets" || kind=="roles" || kind=="rolebindings" || kind=="endpoints" || kind=="endpointslices"}
 fn read_only(kind:str)->bool {kind=="nodes" || kind=="endpoints" || kind=="endpointslices"}
 pub fn singular(kind:str)->str {
-    match kind { "cronjobs"=>"CronJob", "jobs"=>"Job", "pods"=>"Pod", "services"=>"Service", "configmaps"=>"ConfigMap", "deployments"=>"Deployment", "replicasets"=>"ReplicaSet", "namespaces"=>"Namespace", "nodes"=>"Node", "roles"=>"Role", "rolebindings"=>"RoleBinding", "endpoints"=>"Endpoints", "endpointslices"=>"EndpointSlice", _=>"" }
+    match kind { "daemonsets"=>"DaemonSet", "cronjobs"=>"CronJob", "jobs"=>"Job", "pods"=>"Pod", "services"=>"Service", "configmaps"=>"ConfigMap", "deployments"=>"Deployment", "replicasets"=>"ReplicaSet", "namespaces"=>"Namespace", "nodes"=>"Node", "roles"=>"Role", "rolebindings"=>"RoleBinding", "endpoints"=>"Endpoints", "endpointslices"=>"EndpointSlice", _=>"" }
 }
-pub fn version(kind:str)->str {if kind=="deployments" || kind=="replicasets" {"apps/v1"} else if kind=="roles" || kind=="rolebindings" {bloodk8s.rbac.VERSION} else if kind=="endpointslices" {bloodk8s.endpoints.VERSION} else if kind=="jobs" || kind=="cronjobs"{bloodk8s.job.VERSION} else {"v1"}}
+pub fn version(kind:str)->str {if kind=="deployments" || kind=="replicasets" || kind=="daemonsets" {"apps/v1"} else if kind=="roles" || kind=="rolebindings" {bloodk8s.rbac.VERSION} else if kind=="endpointslices" {bloodk8s.endpoints.VERSION} else if kind=="jobs" || kind=="cronjobs"{bloodk8s.job.VERSION} else {"v1"}}
 fn resource(kind:str,short:str)->std.json.Value {
     let verbs=if read_only(kind) {arr([t("get"),t("list"),t("watch")])} else {arr([t("get"),t("list"),t("watch"),t("create"),t("update"),t("patch"),t("delete")])}
     let out=set(set(set(set(set(obj(),"name",t(kind)),"singularName",t(if kind=="endpoints"{kind}else{kind.strip_suffix("s") ?? kind})),"kind",t(singular(kind))),"shortNames",if short==""{arr([])}else{arr([t(short)])}),"verbs",verbs)
@@ -34,7 +34,7 @@ fn subresource(kind:str,name:str)->std.json.Value {
     set(set(out,"kind",t("Pod")),"verbs",arr([t("get")]))
 }
 fn discover(group:str)->http.Response {
-    let resources:Vec<std.json.Value>=if group=="apps/v1" {[resource("deployments","deploy"),resource("replicasets","rs"),subresource("deployments","scale"),subresource("replicasets","scale")]} else if group==bloodk8s.rbac.VERSION {[resource("roles","role"),resource("rolebindings","rolebinding")]} else if group==bloodk8s.endpoints.VERSION {[resource("endpointslices","")]} else if group==bloodk8s.job.VERSION {[resource("jobs",""),resource("cronjobs","cj")]} else {[resource("nodes","no"),resource("namespaces","ns"),resource("pods","po"),resource("services","svc"),resource("configmaps","cm"),resource("endpoints","ep"),subresource("pods","log")]}
+    let resources:Vec<std.json.Value>=if group=="apps/v1" {[resource("deployments","deploy"),resource("replicasets","rs"),resource("daemonsets","ds"),subresource("deployments","scale"),subresource("replicasets","scale")]} else if group==bloodk8s.rbac.VERSION {[resource("roles","role"),resource("rolebindings","rolebinding")]} else if group==bloodk8s.endpoints.VERSION {[resource("endpointslices","")]} else if group==bloodk8s.job.VERSION {[resource("jobs",""),resource("cronjobs","cj")]} else {[resource("nodes","no"),resource("namespaces","ns"),resource("pods","po"),resource("services","svc"),resource("configmaps","cm"),resource("endpoints","ep"),subresource("pods","log")]}
     json(200,set(set(parse(r#"{"kind":"APIResourceList","apiVersion":"v1"}"#),"groupVersion",t(group)),"resources",arr(resources)))
 }
 const BATCH:str=r#"{"kind":"APIGroup","apiVersion":"v1","name":"batch","versions":[{"groupVersion":"batch/v1","version":"v1"}],"preferredVersion":{"groupVersion":"batch/v1","version":"v1"},"serverAddressByClientCIDRs":[]}"#
@@ -104,6 +104,7 @@ fn table(kind:str,values:Vec<std.json.Value>,listmeta:std.json.Value)->http.Resp
     if kind=="services" {columns.push(column("Type","string"));columns.push(column("Cluster-IP","string"));columns.push(column("Ports","string"))}
     if kind=="configmaps" {columns.push(column("Data","integer"))}
     if kind=="jobs"{columns.push(column("Completions","string"))}
+    if kind=="daemonsets"{for label in ["Desired","Current","Ready","Up-to-date","Available"]{columns.push(column(label,"integer"))}}
     if kind=="cronjobs"{columns.push(column("Schedule","string"));columns.push(column("Suspend","string"));columns.push(column("Active","integer"));columns.push(column("Last Schedule","string"))}
     if kind=="endpoints"{columns.push(column("Endpoints","string"))}
     if kind=="endpointslices"{columns.push(column("AddressType","string"));columns.push(column("Ports","string"));columns.push(column("Endpoints","string"))}
@@ -143,6 +144,7 @@ fn table(kind:str,values:Vec<std.json.Value>,listmeta:std.json.Value)->http.Resp
             cells.push(t(ports))
         }
         if kind=="configmaps"{cells.push(num(f(v,"data").len()))}
+        if kind=="daemonsets"{for key in ["desiredNumberScheduled","currentNumberScheduled","numberReady","updatedNumberScheduled","numberAvailable"]{cells.push(num(f(status,key).as_u64() ?? 0u64))}}
         if kind=="cronjobs" {
             cells.push(t(s(spec,"schedule")))
             cells.push(t(if f(spec,"suspend").as_bool()==.Some(true){"True"}else{"False"}))
@@ -264,6 +266,7 @@ fn list_response(kind:str,ns:str,q:Vec<(str,str)>,as_table:bool)->http.Response 
 fn defaults(kind:str,v:std.json.Value)->std.json.Value {
     if kind=="jobs"{return bloodk8s.job.defaults(v)}
     if kind=="cronjobs"{return bloodk8s.cronjob.defaults(v)}
+    if kind=="daemonsets"{return bloodk8s.daemonset.defaults(v)}
     let spec=f(v,"spec")
     if kind=="deployments" || kind=="replicasets" {
         if f(spec,"replicas").is_null(){spec=set(spec,"replicas",num(1))}
@@ -299,7 +302,7 @@ fn parse_body(req:http.Request)->Option<std.json.Value> {
     let raw=std.bytes.to_str(req.body_bytes()) ?? ""
     try std.json.Value.parse(raw)
 }
-fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->http.Response needs {std.sys.Fs,std.sys.Clock,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->http.Response needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     if read_only(kind){return failure(405,"MethodNotAllowed","Resource is controller managed")}
     if namespaced(kind) && ns==""{return failure(400,"BadRequest","Namespace required")}
     if ns!="" && bloodk8s.store.get("namespaces","",ns)?.is_none(){return missing("namespaces",ns)}
@@ -357,7 +360,7 @@ fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->h
     if creating && kind=="pods" && s(f(value,"spec"),"nodeName")!=""{return invalid("Node binding is scheduler-owned")}
     if (kind=="deployments" || kind=="replicasets") && s(f(f(f(value,"spec"),"template"),"spec"),"nodeName")!=""{return invalid("Node binding is scheduler-owned")}
     if !creating && kind=="pods" && f(value,"spec")!=f(previous,"spec"){return invalid("Pod spec immutable")}
-    if !creating && (kind=="deployments" || kind=="replicasets") && f(f(value,"spec"),"selector")!=f(f(previous,"spec"),"selector"){return invalid("Workload selector immutable")}
+    if !creating && (kind=="deployments" || kind=="replicasets" || kind=="daemonsets") && f(f(value,"spec"),"selector")!=f(f(previous,"spec"),"selector"){return invalid("Workload selector immutable")}
     if kind=="services" {
         let spec=f(value,"spec")
         let oldip=s(f(previous,"spec"),"clusterIP")
@@ -375,7 +378,7 @@ fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->h
     if query(q,"dryRun")!=""{return failure(400,"BadRequest","Dry run unsupported")}
     json(if creating {201} else {200},bloodk8s.store.put(kind,ns,actual,value)?)
 }
-fn scale(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->http.Response needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+fn scale(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->http.Response needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let .Some(old)=bloodk8s.store.get(kind,ns,name)? else{return missing(kind,name)}
     if req.method()==.Get{return json(200,scale_view(old))}
     let content=req.header("Content-Type") ?? ""
@@ -447,16 +450,12 @@ fn dispatch(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Clock,std
     }
     if sub=="scale"{return scale(req,kind,ns,name,q)?}
     if sub=="log" {
+        let options=bloodk8s.log_options.parse(q)
+        if options.message!=""{return failure(400,"BadRequest",options.message)}
         let .Some(p)=bloodk8s.store.get("pods",ns,name)? else{return missing("pods",name)}
-        let container=query(q,"container")
-        if container=="" {
-            let items=bloodk8s.json.items(f(f(p,"spec"),"containers"))
-            if items.len()!=1{return failure(400,"BadRequest","Select a container")}
-            container=s(items[0],"name")
-        }
-        if query(q,"follow")=="true" || query(q,"previous")=="true" || query(q,"tailLines")!="" || query(q,"timestamps")=="true"{return failure(400,"BadRequest","Extended log query unsupported")}
-        let .Some(log)=bloodk8s.kubelet.logs(p,container) else{return failure(400,"BadRequest","Container log unavailable")}
-        return http.Response.text(200,move log)
+        let .Some(container)=bloodk8s.log_options.container(p,options.container) else{return failure(400,"BadRequest","Select an existing container")}
+        let .Some(log)=bloodk8s.kubelet.logs(p,container,options) else{return failure(400,"BadRequest","Container log unavailable")}
+        return http.Response.text(200,move log).with_content_type("text/plain; charset=utf-8")
     }
     if req.method()==.Get {
         if name==""{return list_response(kind,ns,q,wants_table(req))?}
@@ -480,7 +479,7 @@ fn dispatch(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Clock,std
         if !bloodk8s.delete_options.matches(options,old){return failure(409,"Conflict","Delete precondition failed")}
         if kind=="namespaces" {
             if name=="default" || name=="kube-system"{return failure(403,"Forbidden","Reserved namespace")}
-            for k in ["pods","services","configmaps","deployments","replicasets","roles","rolebindings","endpoints","endpointslices","jobs","cronjobs"]{if bloodk8s.store.list(k,name)?.len()>0{return failure(409,"Conflict","Namespace not empty")}}
+            for k in ["pods","services","configmaps","deployments","replicasets","roles","rolebindings","endpoints","endpointslices","jobs","cronjobs","daemonsets"]{if bloodk8s.store.list(k,name)?.len()>0{return failure(409,"Conflict","Namespace not empty")}}
         }
         if kind=="pods"{bloodk8s.job.remember_terminal(old)?}
         if kind=="jobs"{bloodk8s.cronjob.remember_job(old)?}
@@ -503,7 +502,7 @@ pub layer Api: http.App needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.
                 for method in [http.Method.Put,.Patch,.Delete]{b.add(method,item,id)?;id+=1}
             }
         }
-        for kind in ["pods","services","configmaps","deployments","replicasets","roles","rolebindings","endpoints","endpointslices","jobs","cronjobs"] {
+        for kind in ["pods","services","configmaps","deployments","replicasets","roles","rolebindings","endpoints","endpointslices","jobs","cronjobs","daemonsets"] {
             let prefix=if version(kind)=="v1"{"/api/v1"}else{"/apis/${version(kind)}"}
             b.add(.Get,"$prefix/$kind",id)?;id+=1
             let coll=prefix.clone();coll.push("/namespaces/{ns}/");coll.push(kind)

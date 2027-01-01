@@ -140,6 +140,59 @@ def validate_known(data, ingress):
     return sorted(known)
 
 
+IDENTITY = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
+CT_FIELDS = ("--orig-src", "--orig-dst", "--reply-src", "--reply-dst")
+
+
+def validate_bindings(data, known):
+    """Exact Pod UID/sandbox ID/IP identity, independent of policy decisions."""
+    if "podBindings" not in data:
+        return None
+    raw = data["podBindings"]
+    if known is None or not isinstance(raw, list) or len(raw) > 253:
+        raise ValueError("bindings require an exact managed IP quarantine plan")
+    result, uids, sandboxes = {}, set(), set()
+    for item in raw:
+        if not isinstance(item, dict) or set(item) != {"uid", "sandboxID", "ip"}:
+            raise ValueError("invalid observed sandbox binding")
+        uid, sandbox, ip = item["uid"], item["sandboxID"], item["ip"]
+        if (not isinstance(uid, str) or not IDENTITY.fullmatch(uid) or
+            not isinstance(sandbox, str) or not IDENTITY.fullmatch(sandbox) or
+            not isinstance(ip, str) or ip not in known or ip in result or uid in uids or sandbox in sandboxes):
+            raise ValueError("duplicate, invalid or unobserved sandbox binding")
+        result[ip] = (uid, sandbox)
+        uids.add(uid)
+        sandboxes.add(sandbox)
+    if set(result) != set(known):
+        raise ValueError("managed IPs and observed bindings differ")
+    return result
+
+
+def binding_transition(old, new):
+    """Quarantine every IP whose concrete identity changed, not merely its IP."""
+    old = old or {}
+    retained = sorted(ip for ip, identity in new.items() if old.get(ip) == identity)
+    changed = sorted((set(old) | set(new)) - set(retained))
+    return retained, changed
+
+
+def purge_conntrack(ip):
+    # DNAT often appears only in reply-src/reply-dst, not original dst.
+    # A no-match deletion may return 1; prove complete absence with a real
+    # successful follow-up query. Any remaining tuple aborts the publication.
+    ip_in(ip, PODS, ipaddress.IPv4Address(DNS))
+    for field in CT_FIELDS:
+        result = subprocess.run(["conntrack","-D","-f","ipv4",field,ip],
+                                text=True,capture_output=True,timeout=10)
+        if result.returncode not in (0, 1):
+            raise RuntimeError("conntrack deletion failed")
+    for field in CT_FIELDS:
+        result = subprocess.run(["conntrack","-L","-f","ipv4",field,ip],
+                                text=True,capture_output=True,timeout=10,check=True)
+        if result.stdout.strip():
+            raise RuntimeError("old Pod IP still has conntrack entries")
+
+
 def render_nat(services):
     lines = ["*nat", *[f":{name} - [0:0]" for name in NAT_CHAINS],
              *[f"-F {name}" for name in NAT_CHAINS]]
@@ -273,7 +326,7 @@ def require_bridge_filter():
         raise RuntimeError("blood0 bridge IPv4 netfilter hooks are disabled")
 
 
-def apply(services, state, data, ingress=(), known=None):
+def apply(services, state, data, ingress=(), known=None, bindings=None):
     require_bridge_filter()
     state.mkdir(parents=True, exist_ok=True)
     with (state / "service-sync.lock").open("a") as lock:
@@ -282,16 +335,37 @@ def apply(services, state, data, ingress=(), known=None):
         # already installed by a policy-aware reconciler. Explicit [] is the
         # intentional policy removal representation.
         previous = state / "services.json"
+        old = {}
         if previous.exists():
             old = json.loads(previous.read_text())
             if "ingressPolicies" not in data and validate_ingress(old):
                 raise ValueError("legacy snapshot cannot remove active ingress policy")
             if "knownPodIPs" not in data and "knownPodIPs" in old:
                 raise ValueError("legacy snapshot cannot disable managed IP quarantine")
+            if "podBindings" not in data and "podBindings" in old:
+                raise ValueError("legacy snapshot cannot disable sandbox identity fencing")
         for chain in NAT_CHAINS:
             ensure_chain("nat", chain)
         for chain in FILTER_CHAINS:
             ensure_chain("filter", chain)
+        if bindings is not None:
+            old_bindings = validate_bindings(old, validate_known(old, validate_ingress(old)))
+            retained, changed = binding_transition(old_bindings, bindings)
+            # Upgrading from a legacy address-only snapshot is conservative:
+            # there was no authenticated identity to retain, so purge even
+            # addresses present only in that old snapshot.
+            old_known = validate_known(old, validate_ingress(old))
+            if old_bindings is None and old_known is not None:
+                changed = sorted(set(changed) | set(old_known))
+            if changed:
+                # Stage quarantine before flushing tuples. Only same-identity
+                # peers remain reachable, including on established flows.
+                run(["iptables-restore","-w","10","--noflush"], input=render_filter(ingress, retained))
+                ensure_hook("filter","FORWARD",[],FILTER_CHAINS[0])
+                ensure_hook("filter","OUTPUT",[],FILTER_CHAINS[1])
+                ensure_hook("filter","INPUT",[],FILTER_CHAINS[2])
+                for ip in changed:
+                    purge_conntrack(ip)
         run(["iptables-restore", "-w", "10", "--noflush"], input=render_nat(services))
         run(["iptables-restore", "-w", "10", "--noflush"], input=render_filter(ingress, known))
         ensure_hook("nat", "PREROUTING", ["-i", BRIDGE, "-d", str(SERVICES)], NAT_CHAINS[0])
@@ -319,12 +393,13 @@ def main():
     services = validate(data)
     ingress = validate_ingress(data)
     known = validate_known(data, ingress)
+    bindings = validate_bindings(data, known)
     if args.dry_run:
         print(render_nat(services), render_filter(ingress, known), render_zone(services, 1), sep="")
     else:
         if os.geteuid() != 0:
             raise PermissionError("service sync requires root (CAP_NET_ADMIN)")
-        apply(services, args.state_dir, data, ingress, known)
+        apply(services, args.state_dir, data, ingress, known, bindings)
 
 
 if __name__ == "__main__":

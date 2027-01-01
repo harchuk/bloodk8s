@@ -22,7 +22,7 @@ fn dns_subdomain(value:str)->bool {
 }
 pub fn resource_name(kind:str,name:str)->bool {
     if kind=="cronjobs"{return dns_label(name) && name.len()<=52}
-    if kind=="namespaces" || kind=="jobs"{return dns_label(name)}
+    if kind=="namespaces" || kind=="jobs" || kind=="daemonsets"{return dns_label(name)}
     if kind=="services" {
         let b:[u8]=name
         return dns_label(name) && b[0]>=97 && b[0]<=122
@@ -297,6 +297,25 @@ fn workload(spec:std.json.Value,kind:str)->bool {
     let policy=s(p,"restartPolicy")
     (policy=="" || policy=="Always") && s(p,"nodeName")=="" && pod(p)
 }
+fn daemonset_spec(v:std.json.Value)->bool {
+    if !only(v,["selector","template","updateStrategy"]){return false}
+    let strategy=f(v,"updateStrategy")
+    if !strategy.is_null() {
+        if !only(strategy,["type","rollingUpdate"]){return false}
+        let mode=f(strategy,"type")
+        if !mode.is_null() && mode.as_str()!=.Some("RollingUpdate"){return false}
+        let budget=f(strategy,"rollingUpdate")
+        if !budget.is_null(){
+            if !only(budget,["maxUnavailable","maxSurge"]){return false}
+            if !f(budget,"maxUnavailable").is_null() && f(budget,"maxUnavailable").as_u64()!=.Some(1u64){return false}
+            if !f(budget,"maxSurge").is_null() && f(budget,"maxSurge").as_u64()!=.Some(0u64){return false}
+        }
+    }
+    // Reuse the same strict selector/template contract as other endless
+    // workloads, with no replica-count or manual node binding field.
+    workload(bloodk8s.json.unset(v,"updateStrategy"),"replicasets")
+}
+
 fn job_spec(value:std.json.Value)->bool {
     if !only(value,["completions","parallelism","backoffLimit","completionMode","selector","template"]){return false}
     let completions=f(value,"completions")
@@ -403,6 +422,7 @@ pub fn object(kind:str,v:std.json.Value)->bool {
     match kind {
         "pods"=>pod(spec),
         "deployments"|"replicasets"=>workload(spec,kind),
+        "daemonsets"=>daemonset_spec(spec),
         "services"=>service(spec),
         "jobs"=>job_spec(spec),
         "cronjobs"=>cronjob_spec(spec),

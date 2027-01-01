@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import secrets
 import sys
+import subprocess
 
 # Reuse the same private-directory validation, durable publication and
 # nonblocking exclusive lock order as backup and admin rotation.
@@ -16,24 +17,15 @@ private = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(private)
 KEYRING = "storage.keys"
 MAX_KEYS = 8
+CONTEXT = "cluster.encryption"
+COMMITTED = b"bloodk8s-state-v3-encrypted"
+CONTEXT_PREFIX = b"bloodk8s-local-encrypted-v1:"
+REMOTE = ("cluster.backend", "etcd.config.json")
 ID = re.compile(rb"[0-9a-f]{32}")
 
 
 def decode(raw):
-    private.require(raw.endswith(b"\n") and len(raw) <= 1024, "Invalid storage keyring")
-    rows = raw[:-1].split(b"\n")
-    private.require(2 <= len(rows) <= MAX_KEYS + 1 and rows[0].startswith(b"active "), "Invalid storage keyring")
-    active = rows[0][7:]
-    private.require(ID.fullmatch(active), "Invalid active key ID")
-    keys = {}
-    for row in rows[1:]:
-        parts = row.split(b" ")
-        private.require(len(parts) == 2 and ID.fullmatch(parts[0]) and parts[0] not in keys, "Invalid storage key row")
-        key = base64.b64decode(parts[1], validate=True)
-        private.require(len(key) == 32 and base64.b64encode(key) == parts[1], "Invalid storage key encoding")
-        keys[parts[0]] = parts[1]
-    private.require(active in keys, "Missing active key")
-    return active, keys
+    return private.validate_storage_keyring(raw)
 
 
 def encode(active, keys):
@@ -49,40 +41,116 @@ def new_key(keys):
             return ident
 
 
-def operate(state, action):
-    with private.directory(private.normalize(state), private=True) as fd, private.locks(fd):
-        # No deployment may believe prepared keys enabled encryption. Until
-        # the control plane has a mandatory encrypted storage marker and
-        # backup integration, only initialize/rotate in a clean codec state.
-        if action in ("init", "rotate"):
-            private.require(not any(private.exists(fd, name) for name in (
-                "cluster.json", "cluster.initialized", "cluster.backend", "etcd.config.json")),
-                "Codec keys cannot be provisioned for an existing cluster before storage integration")
-        present = private.exists(fd, KEYRING)
-        if action == "init" and not present:
-            keys = {}
-            active = new_key(keys)
-            private.publish_file(fd, KEYRING, encode(active, keys))
-        else:
-            private.require(present, "Storage keyring missing")
-            active, keys = decode(private.read_file(fd, KEYRING, 1024))
-            if action == "rotate":
-                private.require(len(keys) < MAX_KEYS, "Keyring full; no unsafe key retirement is implemented")
+def local_marker(fd):
+    if not private.exists(fd, "cluster.initialized"):
+        return b""
+    marker = private.read_file(fd, "cluster.initialized", 128)
+    private.require(marker in (b"bloodk8s-state-v1", b"bloodk8s-state-v2", COMMITTED), "Unknown storage format")
+    return marker
+
+
+def context(fd):
+    raw = private.read_file(fd, CONTEXT, 128)
+    private.require(raw.startswith(CONTEXT_PREFIX) and ID.fullmatch(raw[len(CONTEXT_PREFIX):]), "Invalid encryption context")
+    return raw
+
+
+def check_local_files(fd):
+    private.require(not any(private.exists(fd, name) for name in REMOTE), "Encrypted local mode cannot use etcd")
+    context(fd)
+    decode(private.read_file(fd, KEYRING, 1024))
+    private.require(local_marker(fd) == COMMITTED, "Encrypted activation incomplete; resume it offline")
+    private.check_file(os.stat("cluster.json", dir_fd=fd, follow_symlinks=False))
+
+
+def invoke_native(state, binary, action="--encrypt-local-state"):
+    # No credential or payload on command line/stdin/logs. The Blood process
+    # reads private key/state in its current directory, validates everything,
+    # and publishes the encrypted snapshot and marker durably itself.
+    result = subprocess.run([str(binary), action], cwd=state,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, timeout=180)
+    private.require(result.returncode == 0, "Native encryption activation failed; preserve files and resume offline")
+
+
+def operate(state, action, binary):
+    state = private.normalize(state)
+    with private.directory(state, private=True) as fd:
+        if action == "verify-local":
+            # Called by the supervisor while it already owns cluster.lock.
+            # Read-only ownership validation; native startup verifies AEAD.
+            check_local_files(fd)
+            return
+        with private.locks(fd):
+            marker = local_marker(fd)
+            present = private.exists(fd, KEYRING)
+            prepared = private.exists(fd, CONTEXT)
+            if action == "activate-local":
+                private.require(not any(private.exists(fd, name) for name in REMOTE), "Encrypted local mode cannot use etcd")
+                private.require(marker != COMMITTED or prepared, "Committed encryption context missing")
+                private.require(not prepared or present, "Prepared/active keyring missing; never regenerate")
+                if private.exists(fd, "cluster.json"):
+                    private.check_file(os.stat("cluster.json", dir_fd=fd, follow_symlinks=False))
+                else:
+                    private.require(marker == b"", "Initialized cluster snapshot missing")
+                if not prepared:
+                    # Validate initial source/size before committing any keyring or
+                    # intent marker. Only intentional interruption AFTER this step
+                    # leaves a resumable fail-closed migration.
+                    invoke_native(state, binary, "--check-local-encryption-source")
+                if not present:
+                    keys = {}
+                    active = new_key(keys)
+                    private.publish_file(fd, KEYRING, encode(active, keys))
+                else:
+                    decode(private.read_file(fd, KEYRING, 1024))
+                if not prepared:
+                    # Durable intent BEFORE writing ciphertext. Interrupted activation
+                    # cannot start or mutate a plaintext cluster afterwards.
+                    private.publish_file(fd, CONTEXT, CONTEXT_PREFIX + secrets.token_hex(16).encode("ascii"))
+                context(fd)
+                invoke_native(state, binary)
+                check_local_files(fd)
+                return
+            if action in ("init", "rotate"):
+                private.require(not any(private.exists(fd, name) for name in REMOTE), "Codec keys are not available for etcd")
+                if prepared or marker == COMMITTED:
+                    private.require(action == "rotate", "Use activate-local to resume activation")
+                    check_local_files(fd)
+                    # Validate real ciphertext before changing active key; idempotent
+                    # activation reads but never rewrites an already committed v3.
+                    invoke_native(state, binary)
+                else:
+                    private.require(not private.exists(fd, "cluster.json") and marker == b"", "Use activate-local to migrate existing cluster")
+            if action == "init" and not present:
+                keys = {}
                 active = new_key(keys)
-                private.publish_file(fd, KEYRING, encode(active, keys), replace=True)
-        if action == "status":
-            print(f"active-key-id={active.decode('ascii')} retained-keys={len(keys)} (codec only)")
+                private.publish_file(fd, KEYRING, encode(active, keys))
+            else:
+                private.require(present, "Storage keyring missing")
+                active, keys = decode(private.read_file(fd, KEYRING, 1024))
+                if action == "rotate":
+                    private.require(len(keys) < MAX_KEYS, "Keyring full; no unsafe key retirement is implemented")
+                    active = new_key(keys)
+                    private.publish_file(fd, KEYRING, encode(active, keys), replace=True)
+            if action == "status":
+                private.require(marker != COMMITTED or prepared, "Committed encryption context missing")
+                if prepared:
+                    context(fd)
+                mode = "encrypted-local" if marker == COMMITTED and prepared else ("activation-pending" if prepared else "codec-only")
+                print(f"active-key-id={active.decode('ascii')} retained-keys={len(keys)} mode={mode}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state-dir", default=os.environ.get("BLOODK8S_STATE_DIR", "/var/lib/bloodk8s/control-plane"))
-    parser.add_argument("action", choices=("init", "rotate", "status", "check"))
+    parser.add_argument("--binary", type=Path, default=Path(__file__).resolve().parents[1] / "bin/bloodk8s")
+    parser.add_argument("action", choices=("init", "rotate", "status", "check", "activate-local", "verify-local"))
     args = parser.parse_args()
     try:
-        operate(Path(args.state_dir), args.action)
+        operate(Path(args.state_dir), args.action, args.binary.resolve())
         return 0
-    except (private.BackupError, OSError, ValueError):
+    except (private.BackupError, OSError, ValueError, subprocess.TimeoutExpired):
         # Generic failure rather than including raw input, key or content.
         print("Storage key operation failed (state/lock/permissions/key format or keyring capacity)", file=sys.stderr)
         return 1

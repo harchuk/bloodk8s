@@ -55,7 +55,7 @@ kubectl get services
 kubectl delete deployment nginx
 ```
 
-Use kubectl v1.30.0 as the compatibility baseline. OpenAPI v2 JSON and protobuf schemas describe supported resources; standard kubectl manifest creation and explain use them. Server admission remains authoritative; v3, managed fields and Server-Side Apply are pending. The client API uses TLS 1.3 at `https://127.0.0.1:6443` with a pinned certificate and private administrator/namespace-reader bearer credentials. The native Blood backend on loopback port 8080 also requires the token. Full Kubernetes RBAC API and production PKI remain release gates; keep both ports isolated. See [local API authentication](docs/local-auth.md).
+Use kubectl v1.30.0 as the compatibility baseline. OpenAPI v2 JSON/protobuf and v3 JSON schemas describe supported resources; standard kubectl manifest creation and explain use them. Server admission remains authoritative; managed fields and Server-Side Apply are pending. The client API uses TLS 1.3 at `https://127.0.0.1:6443` with a pinned certificate and private administrator/namespace-reader bearer credentials. The native Blood backend on loopback port 8080 also requires the token. Full Kubernetes RBAC API and production PKI remain release gates; keep both ports isolated. See [local API authentication](docs/local-auth.md).
 
 Stop the foreground control plane with Ctrl-C, then run:
 
@@ -88,10 +88,13 @@ successful cluster operation.
 - [Compiler evidence](docs/compiler.md)
 - [Validation evidence and outstanding E2E gates](docs/validation.md)
 - [API contract](docs/kubectl-contract.md)
+- [Pod logs and supported options](docs/pod-logs.md)
+- [Actual kubectl compatibility matrix](docs/kubectl-matrix.md)
 - [OpenAPI v2/v3 compatibility](docs/openapi.md)
 - [Deployment rolling updates](docs/rolling-update.md)
 - [Batch Jobs and completion semantics](docs/jobs.md)
 - [CronJobs and schedule semantics](docs/cronjobs.md)
+- [DaemonSets and node placement](docs/daemonsets.md)
 - [ConfigMaps and container environment](docs/configmaps.md)
 - [Service Endpoints and EndpointSlices](docs/endpoints.md)
 - [Node labels, selectors and NoSchedule placement](docs/node-placement.md)
@@ -104,8 +107,10 @@ successful cluster operation.
 - [Optional etcd-backed snapshot store](docs/etcd-snapshot-store.md)
 - [Optional etcd per-record storage](docs/etcd-records-store.md)
 - [Lease-backed etcd writer ownership](docs/etcd-writer-lease.md)
+- [Dedicated host runtime ownership](docs/runtime-owner.md)
 - [Network policy planner and transport design](docs/network-policy-design.md)
 - [CNI veth identity and anti-spoof guard](docs/cni-veth-guard.md)
+- [Guarded IP reuse](docs/network-ip-reuse.md)
 - [Metrics](docs/metrics.md)
 - [Component health and readiness](docs/readiness.md)
 - [Monitoring and alerting](monitoring/README.md)

@@ -3,9 +3,7 @@
 These units define the intended operational layout for the Linux amd64
 single-node target. The current release's verified compatibility, runtime
 and production gates remain in [validation evidence](validation.md) and
-[ROADMAP](../ROADMAP.md). Static unit validation is available below; a
-clean privileged systemd installation and restart/upgrade exercise still
-requires a dedicated VM acceptance test.
+[ROADMAP](roadmap.md). Clean privileged installation, API/target restart, real runtime and DNS cleanup are verified in CI. Upgrade/rollback and additional Linux versions remain release gates.
 
 ## Host boundary
 
@@ -55,7 +53,7 @@ quiescence from systemd service status.
 ## Install from a verified build
 
 1. Start with a dedicated VM, review the current release and pin an exact
-   commit. Follow compiler prerequisites in the [Quick start](../README.md)
+   commit. Follow compiler prerequisites in the [Quick start](getting-started.md)
    to build and test as an ordinary user. Use the pinned Blood compiler
    and Go version described in CI. Use a fresh checkout; do not install
    an unreviewed dirty working tree.
@@ -76,10 +74,10 @@ sudo test ! -e "$release"
 sudo test ! -L "$release"
 sudo install -d -m 0755 "$release/bin" "$release/scripts" "$release/network"
 sudo install -m 0755 bin/bloodk8s bin/blood-cri bin/blood-tls "$release/bin/"
-sudo install -m 0755 scripts/run.sh scripts/serve-api.sh scripts/setup-runtime.sh \
+sudo install -m 0755 scripts/run.sh scripts/serve-api.sh scripts/setup-runtime.sh scripts/runtime-guard.py \
     scripts/systemd-health.sh scripts/api-tls.sh scripts/auth-token.sh \
     scripts/auth-readers.sh scripts/kubeconfig.sh scripts/state-backup.py \
-    scripts/api-tls-rotate.py scripts/auth-admin-rotate.py "$release/scripts/"
+    scripts/api-tls-rotate.py scripts/auth-admin-rotate.py scripts/storage-keys.py "$release/scripts/"
 sudo install -m 0755 network/service-sync.py "$release/network/"
 sudo install -m 0644 network/10-bloodk8s.conflist network/Corefile "$release/network/"
 sudo install -d -m 0755 "$release/systemd"
@@ -161,7 +159,7 @@ sudo journalctl -u bloodk8s-api.service -u bloodk8s-containerd.service \
 Only use administrative credentials in the private local context. The health
 script does not expose them in command-line arguments or logs. A DNS/CRI
 probe failure is an operator-visible failure even if API liveness succeeds.
-Review [monitoring and alerting](../monitoring/README.md) and
+Review [monitoring and alerting](https://github.com/harchuk/bloodk8s/blob/main/monitoring/README.md) and
 [local API authentication](local-auth.md). Redact logs for external sharing;
 runtime error details can include workload names, image references or paths.
 
@@ -294,7 +292,7 @@ recursively chmod runtime state or snapshot directories.
 
 ## Packaged installation acceptance CI
 
-The [release candidate workflow](../.github/workflows/release-candidate.yml)
+The [release candidate workflow](https://github.com/harchuk/bloodk8s/blob/main/.github/workflows/release-candidate.yml)
 now has a separate privileged systemd acceptance job after candidate build,
 repeatability and checksum/SBOM validation. It downloads the exact candidate
 archive from that same workflow run (not reconstructed binaries), matches
@@ -302,7 +300,7 @@ the full source commit, revalidates all packaged files, and installs the
 root-owned versioned tree and its unit templates on a new GitHub-hosted
 Ubuntu 24.04 VM.
 
-The [acceptance script](../tests/systemd-acceptance.sh) refuses non-disposable,
+The [acceptance script](https://github.com/harchuk/bloodk8s/blob/main/tests/systemd-acceptance.sh) refuses non-disposable,
 non-hosted, non-Ubuntu-24.04 or non-systemd environments and existing
 Bloodk8s directories, interfaces, conflicting routes, API ports and unit
 files. It never runs the legacy PID-file runtime path or stops a distribution
@@ -332,3 +330,5 @@ not a kernel reboot (GitHub-hosted jobs cannot safely resume across a reboot).
 The job must execute successfully before claiming packaged systemd
 installation/restart acceptance. Static validation of this script or the
 unit templates alone is not that evidence.
+
+The API launcher takes the fixed per-host runtime lock before the state-directory writer lock. See [runtime ownership](runtime-owner.md) for fencing and operator maintenance limits.

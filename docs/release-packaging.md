@@ -3,7 +3,7 @@
 Builds are distributed first as **candidate CI artifacts**, not published
 GitHub Releases. Publishing a release/tag remains gated on successful runtime
 acceptance, compatibility, security and release review in the
-[roadmap](../ROADMAP.md) and [validation evidence](validation.md).
+[roadmap](roadmap.md) and [validation evidence](validation.md).
 
 ## Rebuild and verify
 

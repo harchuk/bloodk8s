@@ -61,6 +61,13 @@ def exercise(cluster):
     result=request(1,"txn",txn([compare(EPOCH,"VALUE",f"writer-{winner}"),lease_compare(EPOCH,owner)],
                                  put(VALUE,"acknowledged")))
     assert result["succeeded"]
+    # The external runtime side-effect guard uses a compare-only transaction:
+    # it must prove the exact epoch/lease against the current quorum without
+    # changing durable object or logical revision.
+    fence = {"compare": [compare(EPOCH, "VALUE", f"writer-{winner}"), lease_compare(EPOCH, owner)],
+             "success": [], "failure": []}
+    assert request(2, "txn", fence)["succeeded"]
+    assert request(2, "range", read(VALUE))["kvs"][0]["mod_revision"] == result["header"]["revision"]
     # Scoped foreign account cannot revoke, inspect or renew another prefix lease.
     request(0,"lease-revoke",{"ID":str(owner)},actor="other",ok=False)
     request(0,"lease-ttl",{"ID":str(owner),"keys":True},actor="other",ok=False)
@@ -78,6 +85,7 @@ def exercise(cluster):
     stale=request(0,"txn",txn([compare(EPOCH,"VALUE",f"writer-{winner}"),lease_compare(EPOCH,owner)],
                                 put(VALUE,"stale")))
     assert not stale.get("succeeded",False)
+    assert not request(2, "txn", fence).get("succeeded", False)
     replacement=grant()
     assert request(1,"txn",txn([compare(EPOCH,"VERSION",0)],
                                  lease_put(EPOCH,"writer-replacement",replacement)))["succeeded"]

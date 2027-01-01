@@ -19,3 +19,5 @@ python3 -m unittest discover -s tests -p test_tls_rotation.py
 
 python3 -m unittest discover -s tests -p test_storage_keys.py
 bash tests/encryption-live.sh
+
+python3 -m unittest discover -s tests -p test_runtime_guard.py

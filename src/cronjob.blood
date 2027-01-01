@@ -63,7 +63,7 @@ fn make_job(c:std.json.Value,slot:u64,now:std.time.Timestamp)->std.json.Value {
 fn ledger(c:std.json.Value)->std.json.Value needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     bloodk8s.store.get(LEDGER,ns(c),uid(c))? ?? set(obj(),"cronName",t(name(c)))
 }
-fn persist(c:std.json.Value,l:std.json.Value) needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
+fn persist(c:std.json.Value,l:std.json.Value) needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
     let _=bloodk8s.store.put(LEDGER,ns(c),uid(c),l)?
 }
 fn remember_slot(l:std.json.Value,slot:u64)->std.json.Value {
@@ -74,7 +74,7 @@ fn remember_slot(l:std.json.Value,slot:u64)->std.json.Value {
 }
 // API Job deletion may happen following recovery from a crash between child
 // creation and progress commit. Record its scheduled slot before dropping it.
-pub fn remember_job(j:std.json.Value) needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+pub fn remember_job(j:std.json.Value) needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let ref_=reference(j)
     if ref_.is_null(){return}
     if bloodk8s.store.get("cronjobs",ns(j),s(ref_,"name"))? is .Some(c) {
@@ -97,7 +97,7 @@ fn terminal(j:std.json.Value)->str {
 fn ref_job(j:std.json.Value)->std.json.Value {
     set(set(set(set(set(obj(),"apiVersion",t(bloodk8s.job.VERSION)),"kind",t("Job")),"name",t(name(j))),"namespace",t(ns(j))),"uid",t(uid(j)))
 }
-fn history(c:std.json.Value,children:Vec<std.json.Value>,kind:str,limit:u64) needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+fn history(c:std.json.Value,children:Vec<std.json.Value>,kind:str,limit:u64) needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let removed:Vec<str>=[]
     let count=0u64
     for j in children{if terminal(j)==kind && scheduled_slot(j,c).is_some(){count+=1}}
@@ -123,7 +123,7 @@ fn creation_slot(c:std.json.Value)->Option<u64>{
     if ts.ns<0{return .None}
     .Some((ts.ns/60000000000i64).to_u64())
 }
-fn reconcile_cron(c:std.json.Value,now:std.time.Timestamp) needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
+fn reconcile_cron(c:std.json.Value,now:std.time.Timestamp) needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
     if now.ns<=0{return}
     let moment=(now.ns/60000000000i64).to_u64()
     let cfg=spec(c)
@@ -183,7 +183,7 @@ fn reconcile_cron(c:std.json.Value,now:std.time.Timestamp) needs {std.sys.Fs,std
         let _=bloodk8s.store.put("cronjobs",ns(c),name(c),set(c,"status",status))?
     }
 }
-pub fn reconcile(now:std.time.Timestamp) needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+pub fn reconcile(now:std.time.Timestamp) needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     for j in bloodk8s.store.list("jobs","")?{
         let r=reference(j)
         if r.is_null(){continue}
@@ -203,7 +203,7 @@ fn fixture(schedule:str,policy:str)->std.json.Value {
     defaults(set(set(obj(),"metadata",m),"spec",set(set(set(obj(),"schedule",t(schedule)),"concurrencyPolicy",t(policy)),"jobTemplate",tpl)))
 }
 test "cron durable cursor prevents duplicate same-slot work through deletion, restart, and clock rollback" {
-    provide {std.sys.MemFs,std.sys.Process.Test} {
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed} {
         let c=bloodk8s.store.put("cronjobs","default","clock",fixture("* * * * *","Allow"))?
         let first=std.time.parse_rfc3339("2027-01-01T12:00:40Z")?
         reconcile(first)?
@@ -234,7 +234,7 @@ test "cron durable cursor prevents duplicate same-slot work through deletion, re
     }
 }
 test "cron Forbid, deadline, prospective suspend update, and history limit" {
-    provide {std.sys.MemFs,std.sys.Process.Test} {
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed} {
         let c=fixture("* * * * *","Forbid")
         let c=set(c,"spec",set(set(spec(c),"startingDeadlineSeconds",n(10)),"successfulJobsHistoryLimit",n(0)))
         let _=bloodk8s.store.put("cronjobs","default","clock",c)?

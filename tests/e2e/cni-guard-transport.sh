@@ -7,8 +7,18 @@ REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
   echo 'Requires disposable rootful Linux' >&2; exit 1;
 }
 if [[ ${1:-} != --inside ]]; then
-  exec unshare --mount --net --propagation private bash "$0" --inside
+  # Download and verify while the outer runner still has network access.
+  # The test's private host netns is deliberately disconnected from uplinks.
+  assets=$(mktemp -d)
+  trap 'rm -rf "$assets"' EXIT
+  curl --fail --silent --show-error --location --retry 3 \
+    https://github.com/containernetworking/plugins/releases/download/v1.7.1/cni-plugins-linux-amd64-v1.7.1.tgz \
+    -o "$assets/cni.tgz"
+  printf '%s  %s\n' '1a28a0506bfe5bcdc981caf1a49eeab7e72da8321f1119b7be85f22621013098' "$assets/cni.tgz" | sha256sum -c -
+  unshare --mount --net --propagation private bash "$0" --inside "$assets/cni.tgz"
+  exit
 fi
+[[ -f ${2:-} ]] || { echo 'Missing verified CNI archive' >&2; exit 1; }
 mount -t sysfs sysfs /sys
 ip link set lo up
 tmp=$(mktemp -d)
@@ -29,11 +39,7 @@ cleanup() {
 }
 trap cleanup EXIT
 mkdir -p "$tmp/bin" "$tmp/ipam"
-curl --fail --silent --show-error --location --retry 3 \
-  https://github.com/containernetworking/plugins/releases/download/v1.7.1/cni-plugins-linux-amd64-v1.7.1.tgz \
-  -o "$tmp/cni.tgz"
-printf '%s  %s\n' '1a28a0506bfe5bcdc981caf1a49eeab7e72da8321f1119b7be85f22621013098' "$tmp/cni.tgz" | sha256sum -c -
-tar -xzf "$tmp/cni.tgz" -C "$tmp/bin"
+tar -xzf "$2" -C "$tmp/bin"
 make_pod() {
   local ns=$1
   ip netns add "$ns"
