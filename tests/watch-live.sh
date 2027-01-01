@@ -199,13 +199,21 @@ for i in range(2048):
     uid=f"watch-fixture-{begin+i//2}"
     name="compaction-fixture"
     obj={"apiVersion":"v1","kind":"Namespace","metadata":{"name":name,"uid":uid,"resourceVersion":str(rv)}}
-    events.append({"revision":rv,"action":"ADDED" if i%2==0 else "DELETED","record":{"kind":"namespaces","namespace_":"","name":name,"value":obj}})
+    record={"kind":"namespaces","namespace_":"","name":name,"value":obj}
+    event={"revision":rv,"action":"ADDED" if i%2==0 else "DELETED","record":record,"previous":None}
+    # A deletion retains the preceding object with the same UID and its
+    # original revision, exactly as Store.append does for real mutations.
+    if i%2:
+        event["previous"]={"kind":"namespaces","namespace_":"","name":name,"value":{"apiVersion":"v1","kind":"Namespace","metadata":{"name":name,"uid":uid,"resourceVersion":str(rv-1)}}}
+    events.append(event)
 s["events"]=events
 s["revision"]=begin+2048
 payload=json.dumps(s,separators=(",",":"))
 envelope={"format":"bloodk8s-snapshot-v2","sha256":hashlib.sha256(payload.encode()).hexdigest(),"payload":payload}
 p.write_text(json.dumps(envelope,separators=(",",":")))
 PY
+# Validate the offline fixture against the same native decoder before restart.
+"$root/bin/bloodk8s" --check-local-encryption-source
 env PATH=/usr/bin:/bin bash "$root/scripts/serve-api.sh" "$root/bin/bloodk8s" "$root/bin/blood-tls" >>server.log 2>&1 &
 server=$!
 for i in {1..80}; do
