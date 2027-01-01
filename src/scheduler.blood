@@ -179,6 +179,36 @@ pub fn choose_node(pod: std.json.Value, pods: Vec<std.json.Value>, nodes: Vec<st
     .None
 }
 
+// Publish the scheduler decision even before the kubelet creates a sandbox.
+// Keep other conditions untouched and do not churn resourceVersion on retries.
+fn scheduling_status(pod: std.json.Value, bound: bool) -> std.json.Value {
+    let status = bloodk8s.json.field(pod, "status")
+    let conditions: Vec<std.json.Value> = []
+    for condition in bloodk8s.json.items(bloodk8s.json.field(status, "conditions")) {
+        if bloodk8s.json.string(condition, "type") != "PodScheduled" { conditions.push(condition.clone()) }
+    }
+    let decision = if bound {
+        std.json.Value.parse(r#"{"type":"PodScheduled","status":"True"}"#) ?? .Null
+    } else {
+        std.json.Value.parse(r#"{"type":"PodScheduled","status":"False","reason":"Unschedulable","message":"No ready node satisfies the Pod resource requests and placement constraints"}"#) ?? .Null
+    }
+    conditions.push(move decision)
+    let updated = bloodk8s.json.set(status, "conditions", bloodk8s.json.array(conditions))
+    bloodk8s.json.set(pod, "status", bloodk8s.json.set(updated, "phase", bloodk8s.json.text("Pending")))
+}
+
+test "scheduler records an idempotent failed binding decision" {
+    let pod = std.json.Value.parse(r#"{"status":{"phase":"Pending","conditions":[{"type":"Ready","status":"False"}]}}"#)?
+    let rejected = scheduling_status(pod, false)
+    let conditions = bloodk8s.json.items(bloodk8s.json.field(bloodk8s.json.field(rejected, "status"), "conditions"))
+    assert conditions.len() == 2
+    assert bloodk8s.json.string(conditions.get(1)?, "reason") == "Unschedulable"
+    assert scheduling_status(rejected.clone(), false) == rejected
+    let accepted = scheduling_status(rejected, true)
+    let after = bloodk8s.json.items(bloodk8s.json.field(bloodk8s.json.field(accepted,"status"),"conditions"))
+    assert bloodk8s.json.string(after.get(1)?,"status") == "True"
+}
+
 pub fn bind_pending() needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let nodes = bloodk8s.store.list("nodes", "")?
     let pending = bloodk8s.store.list("pods", "")?
@@ -192,8 +222,13 @@ pub fn bind_pending() needs { std.sys.Fs } fails { std.sys.IoError, std.Malforme
         let live = bloodk8s.store.list("pods", "")?
         if choose_node(pod, live, nodes) is .Some(chosen) {
             let bound_spec = bloodk8s.json.set(spec, "nodeName", bloodk8s.json.text(chosen))
-            let bound = bloodk8s.json.set(pod, "spec", bound_spec)
+            let bound = scheduling_status(bloodk8s.json.set(pod, "spec", bound_spec), true)
             let _ = bloodk8s.store.put("pods", bloodk8s.json.string(meta, "namespace"), bloodk8s.json.string(meta, "name"), bound)?
+        } else {
+            let rejected = scheduling_status(pod.clone(), false)
+            if rejected != pod {
+                let _ = bloodk8s.store.put("pods", bloodk8s.json.string(meta, "namespace"), bloodk8s.json.string(meta, "name"), rejected)?
+            }
         }
     }
 }
