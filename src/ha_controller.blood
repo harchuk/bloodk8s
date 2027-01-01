@@ -1,0 +1,58 @@
+namespace bloodk8s.ha_controller
+
+// One genuine validated snapshot determines which independent HA controller
+// families can have work. There is no cached API/watch state. Unknown kinds
+// conservatively execute every family. Only the API-only serial controller
+// uses this fast path; standalone runtime reconciliation is unchanged.
+@derive(Copy,Eq)
+pub struct Work {
+    expire:bool=false,
+    remote:bool=false,
+    cron:bool=false,
+    workload:bool=false,
+}
+pub fn work(snapshot:bloodk8s.store.Snapshot)->Work {
+    let flags=Work{}
+    for record in snapshot.records {
+        match record.kind {
+            // These resource types alone have no controller-owned workloads,
+            // runtime observations, remote nodes or scheduled Job accounts.
+            "namespaces"|"configmaps"|"secrets"|"roles"|"rolebindings"|"storageclasses"=>(),
+            "pods"=>{flags.expire=true;flags.workload=true},
+            "nodes"|"nodeagents"|"nodeenrollments"|"meshledgers"|"meshacks"|"nodecapabilities"=>{flags.remote=true},
+            "jobs"|"cronjobs"|"cronaccounts"=>{flags.cron=true;flags.workload=true},
+            "deployments"|"replicasets"|"daemonsets"|"statefulsets"|"jobaccounts"|"persistentvolumeclaims"|"persistentvolumes"=>{flags.workload=true},
+            _=>return Work{expire:true,remote:true,cron:true,workload:true},
+        }
+    }
+    flags
+}
+pub fn reconcile()->bool needs {std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let flags=work(bloodk8s.store.read()?)
+    // These operations may make real writes, each still obtains its own
+    // actual observation/global-RV/epoch/lease CAS. No stale snapshot is
+    // passed as authority. Remote lifecycle creates only Node/mesh records;
+    // CronJob may create Jobs, hence its flag also enables workload pass.
+    if flags.expire && !bloodk8s.node_workloads.expire_observations()?{return false}
+    if flags.remote && !bloodk8s.node.reconcile_remote()?{return false}
+    if flags.cron {bloodk8s.cronjob.reconcile(std.sys.Clock.wall())?}
+    if flags.workload {bloodk8s.controller.reconcile()?}
+    true
+}
+
+fn fixture(kinds:Vec<str>)->bloodk8s.store.Snapshot {
+    let snapshot=bloodk8s.store.Snapshot{}
+    for kind in kinds{snapshot.records.push(bloodk8s.store.Record{kind:kind.clone(),namespace_:"",name:"fixture",value:.Null})}
+    move snapshot
+}
+test "HA work flags avoid only provably empty independent controller families" {
+    assert work(fixture(["namespaces","configmaps","secrets","roles","rolebindings","storageclasses"]))==Work{}
+    let nodes=work(fixture(["namespaces","nodeagents","nodes","meshledgers","meshacks","nodecapabilities"]))
+    assert nodes==Work{remote:true}
+    assert work(fixture(["pods"]))==Work{expire:true,workload:true}
+    assert work(fixture(["jobs"]))==Work{cron:true,workload:true}
+    assert work(fixture(["cronjobs","cronaccounts"]))==Work{cron:true,workload:true}
+    assert work(fixture(["jobaccounts","replicasets","persistentvolumeclaims"]))==Work{workload:true}
+    assert work(fixture(["future-resource"]))==Work{expire:true,remote:true,cron:true,workload:true}
+    assert work(fixture(["pods","nodeagents","cronjobs"]))==Work{expire:true,remote:true,cron:true,workload:true}
+}

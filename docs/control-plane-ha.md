@@ -6,6 +6,16 @@ Only the owner of the actual leased writer key may serve resource reads,
 watches and mutations. The API-only launcher never starts or claims local
 containerd, CNI, local volume provisioning or a synthetic Ready node.
 Workload/runtime failover and automatic cross-host takeover are not implied.
+The active API-only scheduler/controller runs the actual controller pass
+(including remote observation expiry) with its explicit heartbeat and
+serial pacing. One actual fully validated snapshot determines whether each
+remote-node, observation-expiry, CronJob and workload controller family can
+have work; known passive resources do not trigger redundant full scans.
+Unknown kinds conservatively enable all families. Any mutation still uses
+its existing actual store observation and exact CAS; there is no API/watch
+cache or runtime authorization bypass. Local Node, Kubelet, Services and full runtime-cycle
+metrics stay absent/zero rather than reporting skipped work as success
+or failure. The ordinary runtime readiness endpoint remains separate.
 
 ## Configuration
 

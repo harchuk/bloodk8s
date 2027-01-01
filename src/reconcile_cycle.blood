@@ -26,6 +26,14 @@ pub fn defer_after(c:Cursor,finish:u64)->Cursor {
     move next
 }
 
+// An API-only HA controller pass needs the real serial API breathing
+// interval and cadence, but must not report a local-runtime cycle.
+pub fn controller_only_after(start:u64,finish:u64)->Cursor {
+    let gap=std.u64.saturating_add(finish,API_GAP_NS)
+    let period=std.u64.saturating_add(start,CYCLE_PERIOD_NS)
+    Cursor{stage:.Controller,deadline:if gap>period {gap}else{period}}
+}
+
 pub fn complete(c:Cursor,result:bloodk8s.reconcile_metrics.Outcome,start:u64,finish:u64)->Step {
     let began=if c.stage is .Node {start}else{c.cycle_start}
     let healthy=c.healthy && (result is .Success)
@@ -87,4 +95,16 @@ test "successful complete cycle advances freshness only after all ordered stages
     assert d.next.stage is .Node
     assert !due(d.next,1000000099)
     assert due(d.next,1000000100)
+}
+
+
+test "HA-only controller cadence never schedules a fictitious runtime stage" {
+    let short=controller_only_after(100u64,200u64)
+    assert short.stage is .Controller
+    assert !due(short,1000000099u64)
+    assert due(short,1000000100u64)
+    let long=controller_only_after(100u64,6000000100u64)
+    assert long.stage is .Controller
+    assert !due(long,6200000099u64)
+    assert due(long,6200000100u64)
 }

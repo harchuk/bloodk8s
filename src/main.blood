@@ -5,7 +5,11 @@ fn stage_result(stage:reconcile_metrics.Stage)->reconcile_metrics.Outcome needs 
         let local_runtime=ha.allow_local_runtime()
         match stage {
             .Node=>if !local_runtime {.NodeNotReady} else if node.reconcile()? {.Success} else {.NodeNotReady},
-            .Controller=>{if !node_workloads.expire_observations()? || !node.reconcile_remote()?{.StageFailed}else{cronjob.reconcile(std.sys.Clock.wall())?;controller.reconcile()?;.Success}},
+            .Controller=>if !local_runtime {
+                if ha_controller.reconcile()?{.Success}else{.StageFailed}
+            }else{
+                if !node_workloads.expire_observations()? || !node.reconcile_remote()?{.StageFailed}else{cronjob.reconcile(std.sys.Clock.wall())?;controller.reconcile()?;.Success}
+            },
             .Kubelet=>if !local_runtime {.StageFailed} else if kubelet.reconcile()? {.Success} else {.StageFailed},
             .Services=>if !local_runtime {.ServiceSync} else if services.reconcile()? {.Success} else {.ServiceSync},
             .Cycle=>.StageFailed,
@@ -56,7 +60,7 @@ layer Reconcile: http.Ticker needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std
             let changed=ha.poll()
             let after=std.sys.Clock.now()
             let delay=if changed is .Active {200000000u64}else{1000000000u64}
-            let next=reconcile_cycle.Cursor{deadline:std.u64.saturating_add(after,delay)}
+            let next=reconcile_cycle.Cursor{stage:if changed is .Active {.Controller}else{.Node},deadline:std.u64.saturating_add(after,delay)}
             std.sync.Mutex.with<reconcile_cycle.Cursor,()>(cursor,|mut value:reconcile_cycle.Cursor|{value=next.clone();()})
             std.sync.Mutex.with<u64,()>(heartbeat_at,|mut value:u64|{value=0u64;()})
             return .Continue
@@ -66,7 +70,13 @@ layer Reconcile: http.Ticker needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std
             let heartbeat=heartbeat_result()
             let after=std.sys.Clock.now()
             if heartbeat.failure is .Some(failure) {
-                if role is .Active {ha.fence()}
+                if role is .Active {
+                    // This is an actual HA ownership failure, not a local
+                    // runtime reconciliation attempt or a fake stage error.
+                    ha.fence()
+                    std.sys.Stdio.eprintln("HA control-plane heartbeat failed; writer fenced")
+                    return .Continue
+                }
                 // Failed prerequisite aborts this stage and cycle, including
                 // any later CRI/CNI actions. Retry only the same lease, never
                 // silently acquire a new writer or fall back to local state.
@@ -85,9 +95,21 @@ layer Reconcile: http.Ticker needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std
                 return .Continue
             }
         }
+        if role is .Active {
+            // API-only HA executes the same real controller branch (including
+            // remote node/runtime observation expiry) without pretending the
+            // local Node/Kubelet/Services or runtime cycle ran.
+            let start=std.sys.Clock.now()
+            let result=stage_result(.Controller)
+            if result is .Io || result is .Malformed || result is .Json {ha.fence()}
+            let finish=std.sys.Clock.now()
+            reconcile_metrics.report(.Controller,result,start,finish)
+            let next=reconcile_cycle.controller_only_after(start,std.sys.Clock.now())
+            std.sync.Mutex.with<reconcile_cycle.Cursor,()>(cursor,|mut value:reconcile_cycle.Cursor|{value=next.clone();()})
+            return .Continue
+        }
         let start=std.sys.Clock.now()
         let result=stage_result(c.stage)
-        if role is .Active && (result is .Io || result is .Malformed || result is .Json){ha.fence()}
         let finish=std.sys.Clock.now()
         let next=finish_stage(c,result,start,finish)
         std.sync.Mutex.with<reconcile_cycle.Cursor,()>(cursor,|mut value:reconcile_cycle.Cursor|{value=next.clone();()})
