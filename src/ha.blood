@@ -73,12 +73,17 @@ pub fn allow_resource_requests()->bool needs {std.sys.Fs} {
         _=>false,
     }
 }
-// The authenticated probe is active-only and checks the actual remote epoch
-// and lease without refreshing them. It is not runtime readiness.
+// Ownership-specific authenticated probe: actual bounded linearizable
+// epoch/lease/mode/policy proof, not a full resource scan or runtime readiness.
 pub fn leader_ready()->bool needs {std.sys.Fs,std.sys.Process} {
-    if !(role() is .Active) || !allow_resource_requests(){return false}
-    let current:Option<bloodk8s.store.Snapshot>=try bloodk8s.store.read()
-    current.is_some()
+    if !(role() is .Active){return false}
+    let .Some(pending):Option<bool>=try std.sys.Fs.exists("ha-auth.pending") else{return false}
+    if pending{return false}
+    let .Some(config):Option<Option<bloodk8s.etcd_store.Config>>=try bloodk8s.etcd_store.config() else{return false}
+    let .Some(c)=config else{return false}
+    if !bloodk8s.etcd_store.is_ha(c){return false}
+    let proof:Option<()>=try bloodk8s.etcd_store.prove_current_owner(c)
+    proof.is_some()
 }
 pub fn poll()->Role needs {std.sys.Fs,std.sys.Process,std.sys.Random,std.sys.Stdio} {
     let current=role()

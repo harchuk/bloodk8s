@@ -125,5 +125,6 @@ nav:
     - API benchmarks: api-benchmark.md
     - Single-node comparison: single-node-comparison.md
     - HA failover measurement: ha-api-failover-measurement.md
+    - Bounded leader probe: benchmarks/ha-leader-probe.md
     - Authenticated etcd pacing: benchmarks/authenticated-etcd-pacing.md
     - Roadmap: roadmap.md

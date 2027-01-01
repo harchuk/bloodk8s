@@ -17,6 +17,7 @@ import subprocess
 import sys
 
 PENDING = ".tls-rotation"
+HA_AUTH_PENDING = ("ha-auth.pending", "ha-auth.rotation.json", "ha-auth.rotate.intent")
 PAIR = ("api.key", "api.crt")
 FLAGS = os.O_NOFOLLOW | os.O_CLOEXEC
 MAX_FILE = 65536
@@ -145,7 +146,17 @@ def cleanup_stage(parent, name):
     os.rmdir(name, dir_fd=parent)
     os.fsync(parent)
 
+def require_no_ha_auth_recovery(parent):
+    # HA shared-policy recovery holds the same cluster/TLS locks and may
+    # leave a durable intent after a process crash. Don't interleave a new
+    # certificate identity with that incomplete two-candidate operation.
+    # Probe with lstat semantics, including malformed/broken symlinks.
+    require(not any(exists(parent, name) for name in HA_AUTH_PENDING),
+            "HA shared authentication recovery pending; complete it before TLS rotation")
+
+
 def prepare(parent):
+    require_no_ha_auth_recovery(parent)
     require(not exists(parent, PENDING), "Pending rotation exists; use resume")
     # The active cert may be expired, but malformed/mismatched identities need
     # operator recovery rather than silent replacement.
@@ -175,6 +186,7 @@ def prepare(parent):
         raise
 
 def resume(parent):
+    require_no_ha_auth_recovery(parent)
     require(exists(parent, PENDING), "No pending rotation to resume")
     with directory(PENDING, parent) as stage:
         require(set(os.listdir(stage)) == set(PAIR), "Unexpected files in rotation staging")

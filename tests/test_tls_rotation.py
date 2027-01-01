@@ -87,6 +87,29 @@ class TLSRotation(unittest.TestCase):
         self.assertFalse((self.state / rotation.PENDING).exists())
         self.assertEqual((self.state / "api.crt").read_bytes(), b"invalid cert")
 
+    def test_ha_auth_recovery_fences_tls_mutation(self):
+        old = {name: (self.state / name).read_bytes() for name in rotation.PAIR}
+        for name in rotation.HA_AUTH_PENDING:
+            marker = self.state / name
+            marker.symlink_to(self.state / "missing-recovery-target")
+            self.rotate("rotate", ok=False)
+            self.rotate("status") # read-only status remains available
+            self.assertFalse((self.state / rotation.PENDING).exists())
+            self.assertEqual({k: (self.state / k).read_bytes() for k in old}, old)
+            marker.unlink()
+        with rotation.directory(self.state) as parent, rotation.locks(parent):
+            rotation.prepare(parent)
+        staged = {name: (self.state / rotation.PENDING / name).read_bytes() for name in rotation.PAIR}
+        marker = self.state / "ha-auth.pending"
+        marker.write_bytes(b"synthetic interrupted policy operation")
+        marker.chmod(0o600)
+        self.rotate("resume", ok=False)
+        self.assertEqual({k: (self.state / k).read_bytes() for k in old}, old)
+        self.assertEqual({k: (self.state / rotation.PENDING / k).read_bytes() for k in staged}, staged)
+        marker.unlink()
+        self.rotate("resume")
+        self.assertEqual({k: (self.state / k).read_bytes() for k in staged}, staged)
+
     def test_pending_symlink_refused(self):
         (self.state / rotation.PENDING).symlink_to(self.state / "api.key")
         self.rotate("resume", ok=False)

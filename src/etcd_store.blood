@@ -495,16 +495,28 @@ pub fn active_owner(c:Config)->Owner needs {std.sys.Fs,std.sys.Process} fails {s
     renew(c,owner.lease)?
     owner
 }
-// External side effects cannot be rolled back with an etcd transaction. Recheck
-// the actual epoch and lease immediately before each newly launched mutation.
-pub fn assert_current_owner(c:Config) needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
-    let expected=active_owner(c)?
+// A bounded actual linearizable compare-only proof. No data fetch/decode,
+// lease renewal, timestamp cache or ownership reacquisition. The digest and
+// durable mode remain part of the same transaction for HA.
+fn prove_owner(c:Config,expected:Owner) needs {std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let compares:Vec<std.json.Value>=[epoch_eq(epoch_key(c),expected.epoch),lease_eq(c,expected.lease)]
     for mode in mode_compares(c){compares.push(mode.clone())}
     let response=call(c,transaction(compares,[]))?
-    if f(response,"succeeded").as_bool()!=.Some(true) {
-        fail std.sys.IoError{kind:.Invalid,path:"etcd runtime writer fenced"}
+    let responses=f(response,"responses")
+    if f(response,"succeeded").as_bool()!=.Some(true) ||
+       (!responses.is_null() && (!responses.is_array() || responses.len()!=0u64)) {
+        fail std.sys.IoError{kind:.Invalid,path:"etcd writer fenced"}
     }
+    let _=response_revision(response)?
+}
+pub fn prove_current_owner(c:Config) needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    prove_owner(c,owner_identity(c)?)?
+}
+// External side effects cannot be rolled back with an etcd transaction.
+// Recheck the actual epoch and lease immediately before a new mutation,
+// retaining a fresh explicit renewal for this mutating path.
+pub fn assert_current_owner(c:Config) needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    prove_owner(c,active_owner(c)?)?
 }
 pub fn heartbeat_interval(ttl:u64)->u64 {
     std.num.clamp<u64>(ttl/3u64,1u64,5u64)*1000000000u64

@@ -88,8 +88,13 @@ generates a local configuration for the first API instance.
 Probe authenticated `GET /leaderz` using the dedicated shared
 leader-probe credential provisioned above.
 The probe credential cannot access Kubernetes resources or make writes.
-Only HTTP 200 means the candidate has observed the actual leased epoch
-and durable state in one linearizable transaction. HTTP 503 means
+Only HTTP 200 means the candidate established the actual writer epoch,
+lease, durable HA mode and bound API policy in one bounded linearizable
+compare-only transaction. The probe does not renew a lease or decode the
+full resource snapshot; ordinary resource reads and writes still validate
+actual encrypted data and journal, and typed reconciliation failures
+permanently fence a former active. This is ownership health, not general
+data or workload health. HTTP 503 means
 do not send resource traffic to this instance. `/livez` measures process
 liveness, not leadership; `/readyz` is not the API HA load-balancer gate.
 
