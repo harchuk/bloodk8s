@@ -5,9 +5,7 @@
 bloodk8s is developed toward a production-ready Kubernetes-compatible platform.
 The supported security boundary for the current release is an isolated, dedicated host; network exposure and untrusted multi-tenant workloads are blocked pending the security gates in [ROADMAP.md](ROADMAP.md).
 
-**Do not expose its API.** It uses plaintext HTTP on loopback and has no
-authentication, authorization, tenant isolation or
-admission control. Access to the API or the containerd socket can grant
+**Do not expose its API.** The client endpoint uses TLS 1.3 and a local administrator bearer token, with the native Blood HTTP backend restricted to loopback and enforcing the same credential. Multi-principal authorization, tenant isolation and complete admission control remain release gates. See [local authentication](docs/local-auth.md). Access to the API or the containerd socket can grant
 powerful control over a host. Containers may execute untrusted code;
 the current configuration is not a hardened sandbox.
 

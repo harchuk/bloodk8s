@@ -12,7 +12,7 @@ and industry standard interfaces, not to another orchestrator.
 
 ```mermaid
 flowchart TD
-    K[kubectl / JSON HTTP] --> A[Blood API]
+    K[kubectl / HTTPS] --> T[Local TLS transport] --> A[Blood API + bearer authentication]
     A --> S[Blood durable store]
     C[Blood controller manager] <--> S
     P[Blood scheduler] <--> S
@@ -106,5 +106,5 @@ states. HA, distributed durable storage, multi-node networking and versioned mig
 Compatibility is scoped to a JSON subset and tested kubectl commands,
 not full Kubernetes semantics, protobuf negotiation, the entire OpenAPI
 surface, CRDs, admission webhooks, Helm, server-side apply, advanced
-controllers, multi-tenancy or network policies. The current loopback API has no TLS or authentication; production deployment is gated on the security controls and tests in [SECURITY.md](SECURITY.md) and
+controllers, multi-tenancy or network policies. The loopback client API is protected by TLS and one local administrator credential; RBAC, production PKI and external exposure remain gated on the security controls and tests in [SECURITY.md](SECURITY.md) and
 [ROADMAP.md](ROADMAP.md).

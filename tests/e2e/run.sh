@@ -19,8 +19,8 @@ export KUBECONFIG="$artifacts/kubeconfig"
 export BLOODK8S_CRI_ENDPOINT="$endpoint"
 bash scripts/kubeconfig.sh > "$KUBECONFIG"
 chmod 600 "$KUBECONFIG"
-kubectl --kubeconfig="$KUBECONFIG" config view --raw -o json | jq -e '.clusters | length==1 and .[0].cluster.server=="http://127.0.0.1:8080"' >/dev/null || { echo "Refusing non-local kubeconfig" >&2; exit 1; }
-if curl -fsS --max-time 2 http://127.0.0.1:8080/version >/dev/null; then echo "API port already in use" >&2; exit 1; fi
+kubectl --kubeconfig="$KUBECONFIG" config view --raw -o json | jq -e '.clusters | length==1 and .[0].cluster.server=="https://127.0.0.1:6443" and (.[0].cluster."certificate-authority-data"|length>0)' >/dev/null || { echo "Refusing non-local kubeconfig" >&2; exit 1; }
+if (echo >/dev/tcp/127.0.0.1/8080) >/dev/null 2>&1 || (echo >/dev/tcp/127.0.0.1/6443) >/dev/null 2>&1; then echo "API port already in use" >&2; exit 1; fi
 kubec() { kubectl --kubeconfig="$KUBECONFIG" --request-timeout=15s "$@"; }
 cri() { crictl --runtime-endpoint="$endpoint" --image-endpoint="$endpoint" "$@"; }
 die() { echo "FAIL: $*" >&2; exit 1; }
@@ -132,10 +132,8 @@ kubec get namespaces -o json | jq -e 'any(.items[]; .metadata.name=="default")'
 kubec get pods -A -o json | jq -e '.items|length==0' || die 'API state is not fresh'
 
 check 'Scheduler rejects an impossible CPU/RAM request without starting a real container'
-# The API does not publish OpenAPI schemas yet. Skip client-side schema
-# download only; the server still validates objects and the real runtime is
-# checked below. All imperative acceptance commands remain unmodified.
-kubec create --validate=false -f tests/e2e/oversized.yaml
+# Standard kubectl client validates these manifests through OpenAPI v2.
+kubec create -f tests/e2e/oversized.yaml
 unschedulable() {
   kubec get pod impossible-request -o json |
     jq -e '.status.phase=="Pending" and ((.spec.nodeName // "")=="") and any(.status.conditions[]; .type=="PodScheduled" and .status=="False" and .reason=="Unschedulable")' &&
@@ -215,7 +213,7 @@ check 'Service, Pod-to-Pod, ClusterIP, and DNS through real busybox container'
 kubec expose deployment nginx --port=80
 kubec get services
 cluster_ip="$(kubec get service nginx -o json | jq -er '.spec.clusterIP | select(length>0 and .!="None")')"
-kubec create --validate=false -f tests/e2e/probe.yaml
+kubec create -f tests/e2e/probe.yaml
 probe_running() {
   kubec get pod dns-probe -o json | jq -e '.status.phase=="Running"' &&
     runtime_running "$(container_id dns-probe)"

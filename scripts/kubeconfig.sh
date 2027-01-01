@@ -1,12 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
-cat <<'YAML'
+root="$(cd "$(dirname "$0")/.." && pwd)"
+# The state owner (usually root) must generate the private kubeconfig.
+bash "$root/scripts/api-tls.sh"
+state="${BLOODK8S_STATE_DIR:-/var/lib/bloodk8s/control-plane}"
+ca="$(base64 -w0 -- "$state/api.crt")"
+token="$(bash "$root/scripts/auth-token.sh" read)"
+cat <<YAML
 apiVersion: v1
 kind: Config
 clusters:
 - name: bloodk8s
   cluster:
-    server: http://127.0.0.1:8080
+    server: https://127.0.0.1:6443
+    certificate-authority-data: "$ca"
 contexts:
 - name: bloodk8s
   context:
@@ -16,5 +23,6 @@ contexts:
 current-context: bloodk8s
 users:
 - name: local
-  user: {}
+  user:
+    token: "$token"
 YAML

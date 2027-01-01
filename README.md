@@ -10,13 +10,13 @@ The current single-node implementation includes the Kubernetes core/v1 and apps/
 
 ## Quick start
 
-Use a **disposable Linux amd64 VM** with root access, cgroups, internet access, an unused loopback port 8080, and no conflicting routes for `10.244.0.0/24` and `10.96.0.0/24`. Do not run this on a production machine or a shared Kubernetes node: the runtime setup changes networking and starts privileged daemons.
+Use a **disposable Linux amd64 VM** with root access, cgroups, internet access, an unused loopback ports 8080 and 6443, and no conflicting routes for `10.244.0.0/24` and `10.96.0.0/24`. Do not run this on a production machine or a shared Kubernetes node: the runtime setup changes networking and starts privileged daemons.
 
 Install prerequisites (Ubuntu 24.04 is the CI target; Go 1.24 or newer must be available on PATH):
 
 ```sh
 sudo apt-get update
-sudo apt-get install -y clang lld curl ca-certificates git
+sudo apt-get install -y clang lld curl ca-certificates git openssl
 git clone https://github.com/harchuk/bloodk8s.git
 cd bloodk8s
 bash scripts/install-blood.sh
@@ -36,7 +36,7 @@ In a second terminal, create a dedicated kubeconfig. Use this kubeconfig only fo
 
 ```sh
 umask 077
-bash scripts/kubeconfig.sh > ./kubeconfig
+sudo bash scripts/kubeconfig.sh > ./kubeconfig
 export KUBECONFIG="$PWD/kubeconfig"
 kubectl version --client
 kubectl get nodes
@@ -55,7 +55,7 @@ kubectl get services
 kubectl delete deployment nginx
 ```
 
-Use kubectl v1.30.0 as the compatibility baseline. OpenAPI schema publication is not implemented yet: use `kubectl create --validate=false -f manifest.yaml` for supported manifest objects; server-side validation still runs. The API listens on `127.0.0.1:8080`, uses plaintext HTTP and has no authentication. Keep it isolated.
+Use kubectl v1.30.0 as the compatibility baseline. OpenAPI v2 JSON and protobuf schemas describe supported resources; standard kubectl manifest creation and explain use them. Server admission remains authoritative; v3, managed fields and Server-Side Apply are pending. The client API uses TLS 1.3 at `https://127.0.0.1:6443` with a pinned certificate and one local administrator bearer token. The native Blood backend on loopback port 8080 also requires the token. RBAC and production PKI remain release gates; keep both ports isolated. See [local API authentication](docs/local-auth.md).
 
 Stop the foreground control plane with Ctrl-C, then run:
 
@@ -89,6 +89,8 @@ successful cluster operation.
 - [Validation evidence and outstanding E2E gates](docs/validation.md)
 - [API contract](docs/kubectl-contract.md)
 - [Live watch semantics](docs/watch.md)
+- [Metrics](docs/metrics.md)
+- [Local TLS and authentication](docs/local-auth.md)
 - [Contributing](CONTRIBUTING.md)
 - [Security](SECURITY.md)
 

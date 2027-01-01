@@ -135,6 +135,7 @@ pub layer Watch: http.Exchange needs {http.App,std.sys.Fs,std.sys.Clock} {
         http.App.routes(mut b)?
     }
     fn handle(meta:http.RequestMeta, mut req:http.Request, _body:http.CompletedBody)->http.Outcome {
+        if !bloodk8s.auth.authorized(req) {return .Reply(bloodk8s.auth.unauthorized())}
         if req.method()!=.Get || req.route_id==http.NO_ROUTE {return .Reply(http.App.handle(mut req))}
         let raw=std.bytes.to_str(req.query()) ?? ""
         let .Ok(q)=try http.parse_query_pairs(raw) else{return .Reply(http.App.handle(mut req))}

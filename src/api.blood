@@ -351,6 +351,7 @@ fn dispatch(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Clock,std
         "/api"=>return json(200,parse(r#"{"kind":"APIVersions","apiVersion":"v1","versions":["v1"],"serverAddressByClientCIDRs":[]}"#)),
         "/apis"=>return json(200,set(parse(r#"{"kind":"APIGroupList","apiVersion":"v1"}"#),"groups",arr([parse(APPS)]))),
         "/apis/apps"=>return json(200,parse(APPS)),
+        "/openapi/v2"=>return bloodk8s.openapi.response(req)?,
         "/api/v1"=>return discover("v1"),
         "/apis/apps/v1"=>return discover("apps/v1"),
         "/metrics"=>return bloodk8s.metrics.response()?,
@@ -421,7 +422,7 @@ fn dispatch(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Clock,std
 pub layer Api: http.App needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio} {
     fn routes(mut b:http.RouterBuilder) fails {http.RouteConflict} {
         let id=1u32
-        for path in ["/version","/api","/apis","/apis/apps","/api/v1","/apis/apps/v1","/healthz","/livez","/readyz","/metrics"]{b.add(.Get,path,id)?;id+=1}
+        for path in ["/version","/api","/apis","/apis/apps","/api/v1","/apis/apps/v1","/openapi/v2","/healthz","/livez","/readyz","/metrics"]{b.add(.Get,path,id)?;id+=1}
         for kind in ["nodes","namespaces"] {
             let coll="/api/v1/$kind"
             let item=coll.clone();item.push("/{name}")

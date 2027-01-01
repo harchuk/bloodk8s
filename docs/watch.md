@@ -26,8 +26,7 @@ The semantics follow the
   Explicit sendInitialEvents, resourceVersionMatch, and continue options
   are rejected, not silently accepted.
 
-The service has no authentication and binds localhost only. Watch must not
-be exposed independently from authorization if adding an auth layer later.
+The watch stream uses the same bearer-authenticated Blood Exchange as REST endpoints, through the local TLS adapter. Multi-principal authorization is a separate release gate.
 
 ## Evidence
 

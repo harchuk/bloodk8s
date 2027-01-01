@@ -5,16 +5,18 @@ umask 077
 root="$(cd "$(dirname "$0")/.." && pwd)"
 k="${KUBECTL:-kubectl}"
 server="$(realpath "${BLOODK8S_BIN:-$root/bin/bloodk8s}")"
+tls="$(realpath "$root/bin/blood-tls")"
 cri="$(realpath "${BLOOD_CRI_BIN:-$root/bin/blood-cri}")"
-[[ -x "$server" && -x "$cri" ]] || { echo "Run scripts/build.sh first or set binary paths" >&2; exit 1; }
+[[ -x "$server" && -x "$cri" && -x "$tls" ]] || { echo "Run scripts/build.sh first or set binary paths" >&2; exit 1; }
 command -v "$k" >/dev/null
 "$k" version --client -o json | python3 -c 'import sys,json; assert json.load(sys.stdin)["clientVersion"]["gitVersion"]=="v1.30.0", "pin kubectl v1.30.0"'
 [[ ! -e /run/bloodk8s/containerd.sock && ! -L /run/bloodk8s/containerd.sock ]] || { echo "Refusing API-only test with a configured runtime socket" >&2; exit 1; }
 python3 - <<'PY'
 import socket
-with socket.socket() as s:
-    try: s.bind(("127.0.0.1",8080))
-    except OSError: raise SystemExit("Refusing test: localhost:8080 already in use")
+for port in (8080,6443):
+    with socket.socket() as s:
+        try: s.bind(("127.0.0.1",port))
+        except OSError: raise SystemExit(f"Refusing test: localhost:{port} already in use")
 PY
 work="$(mktemp -d)"
 pid=""
@@ -37,28 +39,16 @@ cat >"$work/bin/blood-cri" <<'SH'
 exec "$BLOODK8S_TEST_CRI_BIN" --endpoint "$BLOODK8S_TEST_CRI_SOCKET" "$@"
 SH
 chmod +x "$work/bin/blood-cri"
-cat >"$KUBECONFIG" <<'YAML'
-apiVersion: v1
-kind: Config
-clusters:
-- name: local
-  cluster:
-    server: http://127.0.0.1:8080
-contexts:
-- name: local
-  context: {cluster: local, user: local, namespace: default}
-current-context: local
-users:
-- name: local
-  user: {}
-YAML
+export BLOODK8S_STATE_DIR="$work"
+bash "$root/scripts/kubeconfig.sh" >"$KUBECONFIG"
+printf 'Authorization: Bearer %s\n' "$(bash "$root/scripts/auth-token.sh" read)" >"$work/auth-header"
 kc() { "$k" --request-timeout=10s --cache-dir="$work/cache" "$@"; }
 start() {
-    (cd "$work"; exec "$server") >>"$work/server.log" 2>&1 &
+    (cd "$work"; exec bash "$root/scripts/serve-api.sh" "$server" "$tls") >>"$work/server.log" 2>&1 &
     pid=$!
     for _ in $(seq 1 80); do
         kill -0 "$pid" 2>/dev/null || { echo "Server exited" >&2; return 1; }
-        if curl -fsS --max-time 1 http://127.0.0.1:8080/healthz >/dev/null 2>&1; then return 0; fi
+        if curl --cacert "$work/api.crt" -fsS --max-time 1 https://127.0.0.1:6443/healthz >/dev/null 2>&1; then return 0; fi
         sleep 0.1
     done
     echo "API startup timed out" >&2; return 1
@@ -72,12 +62,42 @@ wait_pods() {
     done
     echo "Expected $want Pending pods" >&2; return 1
 }
-http_code() { curl --max-time 5 -sS -o "$work/result" -w '%{http_code}' "$@"; }
+http_code() { curl --cacert "$work/api.crt" --header "@$work/auth-header" --max-time 5 -sS -o "$work/result" -w '%{http_code}' "$@"; }
 start
-[[ "$(http_code http://127.0.0.1:8080/readyz)" == 503 ]]
+# The HTTPS entrypoint must require certificate trust, and its direct
+# loopback HTTP backend must not bypass the native authentication guard.
+if curl -fsS --max-time 2 https://127.0.0.1:6443/healthz >/dev/null 2>&1; then
+    echo "TLS endpoint accepted without its pinned certificate" >&2; exit 1
+fi
+[[ "$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/api)" == 401 ]]
+# Watch and mutation require authentication just like GET. Reject query tokens,
+# malformed/multiple Authorization headers, and invalid credentials.
+for path in /openapi/v2 /api /api/v1/namespaces "/api/v1/namespaces?watch=true" "/api/v1/namespaces?token=invalid" /readyz; do
+    [[ "$(curl --cacert "$work/api.crt" --max-time 5 -sS -o "$work/denied" -w '%{http_code}' "https://127.0.0.1:6443$path")" == 401 ]]
+    grep -q '"reason":"Unauthorized"' "$work/denied"
+done
+[[ "$(curl --cacert "$work/api.crt" --max-time 5 -sS -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{"metadata":{"name":"unauthorized"}}' https://127.0.0.1:6443/api/v1/namespaces)" == 401 ]]
+[[ "$(curl --cacert "$work/api.crt" --max-time 5 -sS -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer invalid' https://127.0.0.1:6443/api)" == 401 ]]
+[[ "$(curl --cacert "$work/api.crt" --max-time 5 -sS -o /dev/null -w '%{http_code}' --header "@$work/auth-header" -H 'Authorization: Bearer invalid' https://127.0.0.1:6443/api)" == 401 ]]
+[[ "$(http_code https://127.0.0.1:6443/readyz)" == 503 ]]
 kc get nodes
 kc get nodes -o json | python3 -c 'import sys,json; c=json.load(sys.stdin)["items"][0]["status"]["conditions"]; assert any(x["type"]=="Ready" and x["status"]=="False" for x in c)'
 kc get namespaces
+# Native OpenAPI schema transport: standard kubectl client validates manifest
+# fields through the protobuf schema; the JSON endpoint is available for tooling.
+curl --cacert "$work/api.crt" --header "@$work/auth-header" -fsS https://127.0.0.1:6443/openapi/v2 | python3 -c 'import json,sys; s=json.load(sys.stdin); assert s["swagger"]=="2.0" and "io.bloodk8s.Pod" in s["definitions"] and "/api/v1/namespaces/{ns}/pods" in s["paths"]'
+kc explain pod.spec.containers --output=plaintext-openapiv2 | grep -F 'Container image, command'
+kc create -f "$root/tests/e2e/oversized.yaml"
+kc create -f "$root/tests/e2e/probe.yaml"
+kc delete pod impossible-request dns-probe
+cat > "$work/bad-schema.json" <<'JSON'
+{"apiVersion":"v1","kind":"Pod","metadata":{"name":"bad-schema"},"spec":{"containers":[{"name":"nginx","image":"nginx"}],"unimplementedField":true}}
+JSON
+if kc create -f "$work/bad-schema.json" >"$work/schema-error" 2>&1; then
+    echo "Unexpectedly accepted unknown schema field" >&2; exit 1
+fi
+grep -F 'unknown field "unimplementedField"' "$work/schema-error"
+kc get pods -o json | python3 -c 'import json,sys; assert not json.load(sys.stdin)["items"]'
 kc create deployment nginx --image=nginx --replicas=2
 wait_pods 2
 kc get pods
@@ -93,7 +113,7 @@ kc expose deployment nginx --port=80
 kc get services
 kc patch service nginx --type=merge -p '{"metadata":{"labels":{"test":"integration"}}}'
 kc get services -l test=integration -o json | python3 -c 'import json,sys; assert len(json.load(sys.stdin)["items"])==1'
-base=http://127.0.0.1:8080
+base=https://127.0.0.1:6443
 [[ "$(http_code -X POST -H 'Content-Type: application/json' -d '{"apiVersion":"v1","kind":"Pod","metadata":{"name":"bad"},"spec":{"containers":[]}}' "$base/api/v1/namespaces/default/pods")" == 422 ]]
 [[ "$(http_code -X PATCH -H 'Content-Type: application/merge-patch+json' -d '{"metadata":{"resourceVersion":"0"},"spec":{"replicas":1}}' "$base/apis/apps/v1/namespaces/default/deployments/nginx/scale")" == 409 ]]
 [[ "$(http_code -X PATCH -H 'Content-Type: application/merge-patch+json' -d '{"spec":{"replicas":-1}}' "$base/apis/apps/v1/namespaces/default/deployments/nginx/scale")" == 422 ]]

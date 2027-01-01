@@ -34,6 +34,8 @@ substitute for the actual acceptance run.
 
 ## P1 — Secure API and host boundary
 
+- [x] Local TLS 1.3 transport with pinned certificate and private administrator token; real HTTPS kubectl, rejection of missing/wrong/duplicate auth and streaming watch tested locally.
+
 - [ ] HTTPS listener with explicit bind configuration, certificate lifecycle
   and a kubeconfig that verifies the cluster CA; no insecure public listener.
 - [ ] Authentication for users, automation and nodes; expiry and rotation,
@@ -57,8 +59,8 @@ this gate passes.
 
 ## P2 — API and workload interoperability
 
-- [ ] Versioned OpenAPI schemas, status/error contracts, defaulting and
-  validation; support Kubernetes quantity and selector semantics.
+- [x] OpenAPI v2 JSON and protobuf for the supported subset; standard kubectl manifest creation and explain validated locally.
+- [ ] OpenAPI v3, comprehensive status/error contracts, defaulting and validation; Kubernetes quantity and selector semantics.
 - [ ] Correct list/watch resourceVersion, filtering, pagination, bookmark,
   cancellation, 410 Gone/relist, optimistic conflicts and bounded replay.
 - [ ] Declarative apply, patch and ownership; finalizers/deletion propagation,
@@ -95,6 +97,8 @@ scale-down, eviction or deletion.
 
 ## P3 — Durable cluster state and HA
 
+- [x] Fail closed on missing initialized snapshots, malformed state and invalid watch revisions; native/API restart checks passed locally.
+
 - [ ] Define a versioned storage contract with atomic writes, consistency,
   revisions, compaction, corruption detection and crash recovery.
 - [ ] Introduce a quorum-backed durable store or verified equivalent; retain
@@ -128,6 +132,8 @@ multiple supported CNI/storage integrations without embedding another
 orchestrator.
 
 ## P4 — Operations, release engineering and performance
+
+- [x] Native Prometheus aggregate state endpoint; actual kubectl metrics verified for scaled and deleted workloads.
 
 - [ ] Health/readiness endpoints with component state; structured logs,
   Prometheus-compatible metrics and trace context; component dashboards and

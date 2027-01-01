@@ -32,3 +32,11 @@ __pycache__/
 
 service-desired.json
 service-applied.json
+
+auth.token
+.auth-token.*
+
+api.crt
+api.key
+tls.lock
+.tls.*
