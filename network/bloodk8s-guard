@@ -1,0 +1,300 @@
+#!/usr/bin/env python3
+"""CNI-chain mechanism: bind one veth to its allocated IPv4/MAC and reject IPv6.
+
+No API labels or policy decisions enter this plugin. It is intentionally not
+installed/activated until its privileged transport tests and runtime migration
+are complete.
+"""
+import ipaddress
+import json
+import os
+import re
+import socket
+import struct
+import subprocess
+import sys
+from dataclasses import dataclass
+
+VERSION = "1.0.0"
+BRIDGE = "blood0"
+NETWORK = ipaddress.IPv4Network("10.244.0.0/24")
+GATEWAY = ipaddress.IPv4Address("10.244.0.1")
+NAME = re.compile(r"^[A-Za-z0-9_.-]{1,15}$")
+MAC = re.compile(r"^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$")
+MAX_INPUT = 65536
+
+
+@dataclass(frozen=True)
+class Binding:
+    host: str
+    host_index: int
+    container: str
+    container_index: int
+    netns: str
+    netnsid: int
+    ip: str
+    mac: str
+
+
+def run(*args):
+    return subprocess.run(args, check=True, text=True, capture_output=True, timeout=10).stdout
+
+
+def nsrun(netns, *args):
+    return run("nsenter", "--net=" + netns, "--", *args)
+
+
+def one_json(raw):
+    value = json.loads(raw)
+    if not isinstance(value, list) or len(value) != 1 or not isinstance(value[0], dict):
+        raise ValueError("expected one link")
+    return value[0]
+
+
+def namespace_inode(path):
+    st = os.stat(path)
+    return st.st_dev, st.st_ino
+
+
+def parse_nsid_reply(raw, seq):
+    """RTM_NEWNSID reply: rtnetlink header, aligned rtgenmsg, attributes."""
+    if len(raw) < 20:
+        raise ValueError("truncated namespace netlink reply")
+    length, kind, _, actual_seq, _ = struct.unpack_from("=IHHII", raw)
+    if length > len(raw) or length < 20 or actual_seq != seq or kind != 88:
+        raise ValueError("unexpected RTM_GETNSID reply")
+    offset = 20
+    while offset + 4 <= length:
+        size, attr = struct.unpack_from("=HH", raw, offset)
+        if size < 4 or offset + size > length:
+            raise ValueError("invalid namespace netlink attribute")
+        if attr & 0x3fff == 1 and size == 8:  # NETNSA_NSID, signed int
+            nsid, = struct.unpack_from("=i", raw, offset + 4)
+            if nsid >= 0:
+                return nsid
+        offset += (size + 3) & ~3
+    raise ValueError("kernel did not identify sandbox namespace")
+
+
+def namespace_id(path):
+    # Read-only RTM_GETNSID query by namespace FD. A peer ifindex alone is
+    # ambiguous across netns; match the host veth's actual link_netnsid too.
+    fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+    try:
+        with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, socket.NETLINK_ROUTE) as sock:
+            sock.settimeout(5)
+            sock.bind((0, 0))
+            seq = 1
+            payload = struct.pack("=B3xHHi", socket.AF_UNSPEC, 8, 3, fd)  # NETNSA_FD
+            request = struct.pack("=IHHII", 16 + len(payload), 90, 1, seq, 0) + payload
+            sock.sendto(request, (0, 0))
+            raw, sender = sock.recvfrom(65536)
+            if sender[0] != 0:
+                raise ValueError("namespace ID reply did not come from kernel")
+            return parse_nsid_reply(raw, seq)
+    finally:
+        os.close(fd)
+
+
+def interface_name(value):
+    if not isinstance(value, str) or not NAME.fullmatch(value):
+        raise ValueError("invalid interface name")
+    return value
+
+
+def mac_address(value):
+    if not isinstance(value, str) or not MAC.fullmatch(value):
+        raise ValueError("invalid MAC address")
+    if int(value[:2], 16) & 1 or value == "00:00:00:00:00:00":
+        raise ValueError("not a unicast MAC address")
+    return value
+
+
+def pod_address(value):
+    if not isinstance(value, str):
+        raise ValueError("invalid IPv4 interface address")
+    ip = ipaddress.IPv4Interface(value)
+    if ip.network != NETWORK or ip.ip in (NETWORK.network_address, NETWORK.broadcast_address, GATEWAY):
+        raise ValueError("IP not allocated within dedicated Pod subnet")
+    return str(ip.ip)
+
+
+def parse_previous(config, netns, container):
+    if config.get("cniVersion") != VERSION or config.get("name") != "bloodk8s" or config.get("type") != "bloodk8s-guard":
+        raise ValueError("unsupported CNI configuration")
+    previous = config["prevResult"]
+    interfaces, ips = previous["interfaces"], previous["ips"]
+    if not isinstance(interfaces, list) or len(interfaces) != 3 or not isinstance(ips, list) or len(ips) != 1:
+        raise ValueError("expected dedicated bridge/veth with exactly one IPv4 allocation")
+    index = ips[0].get("interface")
+    if type(index) is not int or not 0 <= index < len(interfaces):
+        raise ValueError("invalid previous result interface index")
+    endpoint = interfaces[index]
+    if endpoint.get("name") != container or endpoint.get("sandbox") != netns:
+        raise ValueError("previous result is not bound to requested sandbox")
+    if ips[0].get("gateway") != str(GATEWAY):
+        raise ValueError("wrong Pod gateway")
+    ip = pod_address(ips[0]["address"])
+    mac = mac_address(endpoint["mac"])
+    hosts = [item for n, item in enumerate(interfaces) if n != index and not item.get("sandbox")]
+    bridges = [item for item in hosts if item.get("name") == BRIDGE]
+    peers = [item for item in hosts if item.get("name") != BRIDGE]
+    if len(bridges) != 1 or len(peers) != 1:
+        raise ValueError("ambiguous host veth")
+    return previous, interface_name(peers[0]["name"]), mac_address(peers[0]["mac"]), ip, mac
+
+
+def link_kind(link):
+    return link.get("linkinfo", {}).get("info_kind")
+
+
+def checked_binding(config, netns, container):
+    if not isinstance(netns, str) or not netns.startswith("/") or namespace_inode(netns) == namespace_inode("/proc/self/ns/net"):
+        raise ValueError("missing or host network namespace")
+    previous, host, host_mac, ip, mac = parse_previous(config, netns, container)
+    bridge = one_json(run("ip", "-j", "-d", "link", "show", "dev", BRIDGE))
+    host_link = one_json(run("ip", "-j", "-d", "link", "show", "dev", host))
+    pod_link = one_json(nsrun(netns, "ip", "-j", "-d", "addr", "show", "dev", container))
+    if link_kind(bridge) != "bridge" or link_kind(host_link) != "veth" or link_kind(pod_link) != "veth":
+        raise ValueError("not a dedicated bridge/veth pair")
+    h, c = host_link.get("ifindex"), pod_link.get("ifindex")
+    if type(h) is not int or type(c) is not int or h <= 0 or c <= 0:
+        raise ValueError("invalid veth ifindex")
+    netnsid = namespace_id(netns)
+    if (host_link.get("master") != BRIDGE or host_link.get("link_index") != c or
+            pod_link.get("link_index") != h or host_link.get("link_netnsid") != netnsid or
+            host_link.get("address") != host_mac):
+        raise ValueError("reciprocal veth identity, namespace or bridge membership mismatch")
+    if pod_link.get("address") != mac:
+        raise ValueError("actual MAC differs from CNI allocation")
+    actual = [a for a in pod_link.get("addr_info", []) if a.get("family") == "inet"]
+    if len(actual) != 1 or actual[0].get("local") != ip or actual[0].get("prefixlen") != 24:
+        raise ValueError("actual IPv4 differs from CNI allocation")
+    return previous, Binding(host, h, container, c, netns, netnsid, ip, mac)
+
+
+def filter_specs(binding):
+    # Software-only classifier. Non-IP, non-ARP (including IPv6 and VLAN)
+    # default-deny in both directions. ARP sender identity must also match.
+    return {
+        "ingress": [
+            (100, "all", "matchall", [], "drop"),
+            (10, "ip", "flower", ["src_mac", binding.mac, "src_ip", binding.ip + "/32"], "pass"),
+            (20, "arp", "flower", ["src_mac", binding.mac, "arp_sha", binding.mac,
+                                    "arp_sip", binding.ip + "/32"], "pass"),
+        ],
+        "egress": [
+            (100, "all", "matchall", [], "drop"),
+            (10, "ip", "matchall", [], "pass"),
+            (20, "arp", "matchall", [], "pass"),
+        ],
+    }
+
+
+def tc_install(binding):
+    # Never overwrite a pre-existing qdisc or shared filters. Failed ADD
+    # leaves restrictive filters in place until CNI bridge DEL destroys veth.
+    run("tc", "qdisc", "add", "dev", binding.host, "clsact")
+    for direction, rules in filter_specs(binding).items():
+        for priority, protocol, kind, keys, action in rules:
+            run("tc", "filter", "add", "dev", binding.host, direction,
+                "protocol", protocol, "pref", str(priority), kind,
+                "skip_hw", *keys, "action", action)
+
+
+def ipv6_disabled(binding):
+    for name in ("all", "default", binding.container):
+        if nsrun(binding.netns, "sysctl", "-n", f"net.ipv6.conf.{name}.disable_ipv6").strip() != "1":
+            raise ValueError("IPv6 is not disabled for the Pod namespace")
+    link = one_json(nsrun(binding.netns, "ip", "-j", "addr", "show", "dev", binding.container))
+    if any(a.get("family") == "inet6" for a in link.get("addr_info", [])):
+        raise ValueError("Pod interface still has an IPv6 address")
+
+
+def disable_ipv6(binding):
+    # Namespaced sysctls only: no host sysctl or shared bridge changes.
+    for name in ("all", "default", binding.container):
+        nsrun(binding.netns, "sysctl", "-qw", f"net.ipv6.conf.{name}.disable_ipv6=1")
+    ipv6_disabled(binding)
+
+
+def tc_check(binding):
+    for direction, specs in filter_specs(binding).items():
+        rows = json.loads(run("tc", "-j", "filter", "show", "dev", binding.host, direction))
+        if not isinstance(rows, list):
+            raise ValueError("unexpected tc rule response")
+        # tc dumps an informational priority/kind row without options as well
+        # as the concrete filter. Only concrete rules with options are counted.
+        rules = [r for r in rows if isinstance(r.get("options"), dict)]
+        if len(rules) != len(specs):
+            raise ValueError("missing or extra guard filters")
+        for pref, protocol, kind, keys, expected_action in specs:
+            matches = [r for r in rules if r.get("pref") == pref]
+            if len(matches) != 1:
+                raise ValueError("ambiguous guard filter priority")
+            rule = matches[0]
+            proto = rule.get("protocol")
+            if (proto != protocol and not (protocol == "ip" and proto == "ipv4")) or rule.get("kind") != kind:
+                raise ValueError("incorrect filter protocol or classifier")
+            opts = rule["options"]
+            actions = opts.get("actions")
+            if not isinstance(actions, list) or len(actions) != 1 or actions[0].get("kind") != "gact":
+                raise ValueError("unexpected classifier action")
+            action = actions[0].get("control_action", {}).get("type")
+            if action != expected_action and not (expected_action == "pass" and action == "ok"):
+                raise ValueError("incorrect guard action")
+            actual = opts.get("keys", {})
+            for key, expected in zip(keys[::2], keys[1::2]):
+                value = actual.get(key)
+                # iproute2 may omit an exact /32 or full MAC mask.
+                permitted = {expected}
+                if expected.endswith("/32"):
+                    permitted.add(expected[:-3])
+                elif key.endswith("mac") or key == "arp_sha":
+                    permitted.add(expected + "/ff:ff:ff:ff:ff:ff")
+                if value not in permitted:
+                    raise ValueError("guard identity filter differs from allocated address")
+            if set(actual) - set(keys[::2]) - {"eth_type"}:
+                raise ValueError("unexpected guard match keys")
+
+
+def main():
+    command = os.environ.get("CNI_COMMAND")
+    if command == "VERSION":
+        print(json.dumps({"cniVersion": VERSION, "supportedVersions": [VERSION]}))
+        return
+    # CNI invokes DEL in reverse order. Keep the tc guard until bridge DEL
+    # deletes the actual veth; removing it here opens a deletion-time window.
+    if command == "DEL":
+        return
+    if command not in ("ADD", "CHECK"):
+        raise ValueError("unsupported CNI command")
+    if os.geteuid() != 0:
+        raise PermissionError("requires root on dedicated Linux CNI runtime")
+    raw = sys.stdin.buffer.read(MAX_INPUT + 1)
+    if len(raw) > MAX_INPUT:
+        raise ValueError("CNI configuration too large")
+    config = json.loads(raw)
+    netns = os.environ.get("CNI_NETNS", "")
+    container = interface_name(os.environ.get("CNI_IFNAME", ""))
+    previous, binding = checked_binding(config, netns, container)
+    if command == "ADD":
+        tc_install(binding)
+        disable_ipv6(binding)
+    ipv6_disabled(binding)
+    tc_check(binding)
+    # Revalidate reciprocal identity after all side effects.
+    _, after = checked_binding(config, netns, container)
+    if after != binding:
+        raise ValueError("sandbox veth changed during guard setup")
+    if command == "ADD":
+        previous["cniVersion"] = VERSION
+        print(json.dumps(previous))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as exc:
+        print(json.dumps({"cniVersion":VERSION,"code":100,"msg":"bloodk8s veth guard rejected configuration","details":str(exc)}))
+        sys.exit(1)

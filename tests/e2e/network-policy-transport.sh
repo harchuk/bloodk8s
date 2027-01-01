@@ -55,8 +55,10 @@ request() { ip netns exec "$1" curl --noproxy '*' -fsS --connect-timeout 1 --max
 must_allow() { request "$1" "$2" | grep -Fxq 'real bridge server'; }
 must_deny() { if request "$1" "$2" >/dev/null 2>&1; then echo "Unexpectedly reachable: $1 -> $2" >&2; exit 1; fi; }
 apply_plan() {
+  local known=""
+  if [[ $# == 2 ]]; then known=",\"knownPodIPs\":$2"; fi
   python3 "$REPO/network/service-sync.py" - --state-dir "$tmp" <<JSON
-{"services":[{"namespace":"default","name":"web","clusterIP":"10.96.0.2","ports":[{"protocol":"TCP","port":80,"endpoints":[{"ip":"10.244.0.2","port":8080}]}]}],"ingressPolicies":$1}
+{"services":[{"namespace":"default","name":"web","clusterIP":"10.96.0.2","ports":[{"protocol":"TCP","port":80,"endpoints":[{"ip":"10.244.0.2","port":8080}]}]}],"ingressPolicies":$1$known}
 JSON
 }
 # First prove unrestricted same-bridge and DNAT traffic.
@@ -82,4 +84,26 @@ iptables -t filter -nvxL BLOODK8S-INGRESS | awk '$3=="DROP" && $1>0 {found=1} EN
 apply_plan '[]'
 must_allow "$blocked" 10.244.0.2:8080
 must_allow "$blocked" 10.96.0.2:80
-echo "PASS: direct same-bridge IPv4 and Service DNAT ingress transport"
+# Explicit managed-IP quarantine is independent of destination isolation:
+# an address omitted from the fresh observed-sandbox snapshot must not talk.
+apply_plan '[]' '["10.244.0.2","10.244.0.3"]'
+must_allow "$allowed" 10.244.0.2:8080
+must_allow "$allowed" 10.96.0.2:80
+must_deny "$blocked" 10.244.0.2:8080
+must_deny "$blocked" 10.96.0.2:80
+iptables -t filter -nvxL BLOODK8S-QSRC | awk '$3=="DROP" && $1>0 {found=1} END {exit !found}'
+# A legacy writer cannot silently disable the quarantine.
+if apply_plan '[]' >/dev/null 2>&1; then
+  echo "Legacy snapshot disabled quarantine" >&2; exit 1
+fi
+must_deny "$blocked" 10.244.0.2:8080
+# A no-longer-observed destination is quarantined even if a stale Service
+# still DNATs to the address; it may only be released by a fresh plan.
+apply_plan '[]' '["10.244.0.3","10.244.0.4"]'
+must_deny "$allowed" 10.244.0.2:8080
+must_deny "$allowed" 10.96.0.2:80
+iptables -t filter -nvxL BLOODK8S-QDST | awk '$3=="DROP" && $1>0 {found=1} END {exit !found}'
+apply_plan '[]' '["10.244.0.2","10.244.0.3","10.244.0.4"]'
+must_allow "$blocked" 10.244.0.2:8080
+must_allow "$blocked" 10.96.0.2:80
+echo "PASS: direct same-bridge IPv4, Service DNAT ingress and managed-IP quarantine transport"

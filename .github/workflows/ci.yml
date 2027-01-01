@@ -35,6 +35,8 @@ jobs:
         run: bash scripts/build.sh
       - name: Unit, native codec, protocol and integration tests
         run: bash scripts/test.sh
+      - name: Record tested binary digests
+        run: (cd bin && sha256sum bloodk8s blood-cri blood-tls > SHA256SUMS)
       - name: Publish exact tested binaries for independent acceptance jobs
         uses: actions/upload-artifact@v4
         with:
@@ -43,6 +45,7 @@ jobs:
             bin/bloodk8s
             bin/blood-cri
             bin/blood-tls
+            bin/SHA256SUMS
           if-no-files-found: error
           retention-days: 2
 
@@ -56,7 +59,10 @@ jobs:
         with:
           name: bloodk8s-tested-binaries-${{ github.sha }}
           path: bin/
-      - run: chmod 0755 bin/bloodk8s bin/blood-cri bin/blood-tls
+      - name: Verify tested binary digests and permissions
+        run: |
+          (cd bin && sha256sum -c SHA256SUMS)
+          chmod 0755 bin/bloodk8s bin/blood-cri bin/blood-tls
       - uses: ./.github/actions/pinned-kubectl
       - name: Real kubectl TLS API integration (without runtime)
         run: |
@@ -75,7 +81,10 @@ jobs:
         with:
           name: bloodk8s-tested-binaries-${{ github.sha }}
           path: bin/
-      - run: chmod 0755 bin/bloodk8s bin/blood-cri bin/blood-tls
+      - name: Verify tested binary digests and permissions
+        run: |
+          (cd bin && sha256sum -c SHA256SUMS)
+          chmod 0755 bin/bloodk8s bin/blood-cri bin/blood-tls
       - uses: ./.github/actions/pinned-kubectl
       - name: Install verified pinned etcd
         run: bash scripts/install-etcd-test.sh
@@ -100,7 +109,10 @@ jobs:
         with:
           name: bloodk8s-tested-binaries-${{ github.sha }}
           path: bin/
-      - run: chmod 0755 bin/bloodk8s bin/blood-cri bin/blood-tls
+      - name: Verify tested binary digests and permissions
+        run: |
+          (cd bin && sha256sum -c SHA256SUMS)
+          chmod 0755 bin/bloodk8s bin/blood-cri bin/blood-tls
       - uses: ./.github/actions/pinned-kubectl
       - name: Prepare dedicated containerd, CNI and DNS
         run: sudo bash scripts/setup-runtime.sh

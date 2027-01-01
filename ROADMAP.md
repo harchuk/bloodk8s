@@ -142,7 +142,9 @@ and measure recovery-time and recovery-point objectives.
 - [ ] Node network allocation, interoperable CNI lifecycle and safe IPAM
   across nodes; validate address conflicts and reclaim allocations on failure.
 - [x] Durable native read-only Endpoints and discovery/v1 EndpointSlice views from real ready Pod selectors; actual API/watch tests.
-- [x] Native ingress-only NetworkPolicy planner and explicit bridge filtering transport; API/Pod-IP quarantine integration still required.
+- [x] Native ingress-only NetworkPolicy planner, live CRI identity/quarantine publication gate model and explicit bridge filtering transport.
+- [x] Native fresh-CRI quarantine ACK model and isolated per-veth anti-spoof/IPv6 guard mechanism with tests; not installed in active CNI.
+- [ ] Connect quarantine to actual Pod create/start and verify guard enforcement before API exposure.
 - [ ] Actual NetworkPolicy API/enforcement E2E, IP-reuse quarantine, multi-node networking and scale.
 - [ ] Service types, ingress/gateway integration, external load balancing,
   secure node-to-node communication and egress controls.

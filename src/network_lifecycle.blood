@@ -1,0 +1,219 @@
+namespace bloodk8s.network_lifecycle
+
+// A pure admission boundary for a future two-phase kubelet. Caller may not
+// construct acknowledgements from durable Service cache or API Pod status.
+// Only compare a complete fresh CRI observation + storage revision to an
+// in-memory adapter acknowledgement. No API policy exposure is implied.
+pub struct Prepared {
+    boot:str,
+    revision:u64,
+    identities:std.json.Value,
+    transport:std.json.Value,
+}
+pub struct Acknowledged {
+    prepared:Prepared,
+}
+
+fn f(v:std.json.Value,k:str)->std.json.Value {bloodk8s.json.field(v,k)}
+fn s(v:std.json.Value,k:str)->str {bloodk8s.json.string(v,k)}
+fn t(v:str)->std.json.Value {bloodk8s.json.text(v)}
+fn obj()->std.json.Value {bloodk8s.json.empty()}
+fn set(v:std.json.Value,k:str,x:std.json.Value)->std.json.Value {bloodk8s.json.set(v,k,x)}
+fn items(v:std.json.Value)->Vec<std.json.Value> {bloodk8s.json.items(v)}
+fn arr(v:Vec<std.json.Value>)->std.json.Value {bloodk8s.json.array(v)}
+fn valid_ip(ip:str)->bool {
+    let p=ip.split(".")
+    if p.len()!=4 {return false}
+    let last=std.num.parse_u64(p.get(3) ?? "") ?? 999u64
+    last>=2 && last<255 && ip=="10.244.0.$last"
+}
+fn uid(pod:std.json.Value)->str {s(f(pod,"metadata"),"uid")}
+fn name(pod:std.json.Value)->str {s(f(pod,"metadata"),"name")}
+fn ns(pod:std.json.Value)->str {s(f(pod,"metadata"),"namespace")}
+fn scheduled(pod:std.json.Value)->bool {s(f(pod,"spec"),"nodeName")=="bloodk8s"}
+fn terminating(pod:std.json.Value)->bool {
+    !f(f(pod,"metadata"),"deletionTimestamp").is_null()
+}
+fn terminal(pod:std.json.Value)->bool {
+    let phase=s(f(pod,"status"),"phase")
+    let restart=s(f(pod,"spec"),"restartPolicy")
+    (restart=="Never" && (phase=="Succeeded" || phase=="Failed")) ||
+        (restart=="OnFailure" && phase=="Succeeded")
+}
+fn identity(pod:std.json.Value,status:std.json.Value)->Option<std.json.Value> {
+    let meta=f(status,"metadata")
+    let labels=f(status,"labels")
+    let ip=s(f(status,"network"),"ip")
+    let id=s(status,"id")
+    if s(status,"state")!="SANDBOX_READY" || !valid_ip(ip) || id=="" ||
+        uid(pod)=="" || ns(pod)=="" || name(pod)=="" || !scheduled(pod) ||
+        s(meta,"uid")!=uid(pod) || s(meta,"namespace")!=ns(pod) || s(meta,"name")!=name(pod) ||
+        s(labels,"bloodk8s.io/managed")!="true" ||
+        s(labels,"io.kubernetes.pod.uid")!=uid(pod) ||
+        s(labels,"io.kubernetes.pod.namespace")!=ns(pod) ||
+        s(labels,"io.kubernetes.pod.name")!=name(pod) {return .None}
+    .Some(set(set(set(obj(),"uid",t(uid(pod))),"sandboxID",t(id)),"ip",t(ip)))
+}
+
+// Only actual, freshly inspected CRI PodSandboxStatus objects enter the plan.
+// A Pod without an observation never contributes its persisted IP to the policy
+// peer set. Orphan and terminal sandboxes must be cleaned up or held in
+// quarantine. Ambiguous live identity fails the entire revision closed.
+pub fn prepare(boot:str,revision:u64,pods:Vec<std.json.Value>,observed:Vec<std.json.Value>,
+               policies:Vec<std.json.Value>,namespaces:Vec<std.json.Value>)->Option<Prepared> {
+    if boot=="" || observed.len()>253 {return .None}
+    let known:Vec<std.json.Value>=[]
+    let identities:Vec<std.json.Value>=[]
+    let projected:Vec<std.json.Value>=[]
+    for p in pods {
+        if uid(p)=="" {return .None}
+        let count=0u64
+        for other in pods {if uid(other)==uid(p) {count+=1}}
+        if count!=1u64 {return .None}
+    }
+    for actual in observed {
+        let matched=false
+        for p in pods {
+            if s(f(actual,"metadata"),"uid")!=uid(p) {continue}
+            matched=true
+            let .Some(id)=identity(p,actual) else {return .None}
+            let ip=s(id,"ip")
+            for old in identities {
+                if s(old,"uid")==uid(p) || s(old,"sandboxID")==s(id,"sandboxID") || s(old,"ip")==ip {return .None}
+            }
+            // Track every inspected address for ambiguity detection, including
+            // terminal sandboxes. Release only current, scheduled workloads.
+            identities.push(id.clone())
+            if terminal(p) || terminating(p) {break}
+            known.push(t(ip))
+            projected.push(set(p,"status",set(obj(),"podIP",t(ip))))
+            break
+        }
+        if !matched {return .None}
+    }
+    let .Some(ingress)=bloodk8s.networkpolicy.plan(policies,projected,namespaces) else {return .None}
+    // Only identities eligible for traffic are returned as an authorization
+    // set. A terminal sandbox's observed IP is quarantined, never startable.
+    let active:Vec<std.json.Value>=[]
+    for id in identities {
+        for ip in known {if ip==f(id,"ip"){active.push(id.clone());break}}
+    }
+    .Some(Prepared{boot:boot.clone(),revision:revision,identities:arr(active),transport:set(set(obj(),"knownPodIPs",arr(known)),"ingressPolicies",ingress)})
+}
+
+// Caller must receive success from the *current* real adapter invocation.
+// Failure yields no ACK; old acknowledgements are never reused after a crash.
+pub fn acknowledge(prepared:Prepared,transport_applied:bool)->Option<Acknowledged> {
+    if !transport_applied {return .None}
+    .Some(Acknowledged{prepared:prepared.clone()})
+}
+fn same(a:Prepared,b:Prepared)->bool {
+    a.boot==b.boot && a.revision==b.revision && a.identities==b.identities && a.transport==b.transport
+}
+pub fn ready(current:Prepared,ack:Option<Acknowledged>)->bool {
+    if ack is .Some(a) {same(current,a.prepared)} else {false}
+}
+pub fn can_start(current:Prepared,ack:Option<Acknowledged>,pod:std.json.Value,status:std.json.Value)->bool {
+    if !ready(current,ack) || terminal(pod) || terminating(pod) {return false}
+    let .Some(id)=identity(pod,status) else {return false}
+    for record in items(current.identities) {if record==id {return true}}
+    false
+}
+
+// Explicit in-memory transaction state. Starting a new publication
+// invalidates previous ACKs before the real side effect. Late completions
+// cannot restore permission from an older invocation.
+pub struct Gate {
+    serial:u64,
+    pending:Option<Prepared>,
+    committed:Option<Acknowledged>,
+}
+pub fn empty_gate()->Gate {Gate{serial:0u64,pending:.None,committed:.None}}
+pub fn begin(gate:Gate,current:Prepared)->Gate {
+    if gate.serial==18446744073709551615u64 {
+        return Gate{serial:gate.serial,pending:.None,committed:.None}
+    }
+    Gate{serial:gate.serial+1u64,pending:.Some(current.clone()),committed:.None}
+}
+pub fn complete(gate:Gate,serial:u64,transport_applied:bool)->Gate {
+    if serial!=gate.serial {return gate.clone()}
+    if gate.pending is .Some(current) {
+        return Gate{serial:serial,pending:.None,committed:acknowledge(current,transport_applied)}
+    }
+    gate.clone()
+}
+pub fn gate_ready(gate:Gate,current:Prepared)->bool {
+    gate.pending.is_none() && ready(current,gate.committed)
+}
+pub fn gate_start(gate:Gate,current:Prepared,pod:std.json.Value,status:std.json.Value)->bool {
+    gate.pending.is_none() && can_start(current,gate.committed,pod,status)
+}
+
+fn fixture_pod(uid_:str,name_:str,old_ip:str)->std.json.Value {
+    let meta=set(set(set(obj(),"name",t(name_)),"uid",t(uid_)),"namespace",t("default"))
+    set(set(set(obj(),"metadata",meta),"spec",set(obj(),"nodeName",t("bloodk8s"))),"status",set(obj(),"podIP",t(old_ip)))
+}
+fn fixture_status(p:std.json.Value,id:str,ip:str)->std.json.Value {
+    let labels=set(set(set(set(obj(),"bloodk8s.io/managed",t("true")),"io.kubernetes.pod.uid",t(uid(p))),"io.kubernetes.pod.name",t(name(p))),"io.kubernetes.pod.namespace",t(ns(p)))
+    set(set(set(set(set(obj(),"id",t(id)),"state",t("SANDBOX_READY")),"metadata",f(p,"metadata")),"labels",labels),"network",set(obj(),"ip",t(ip)))
+}
+test "lifecycle plan never authorizes stale persisted Pod IPs" {
+    let a=fixture_pod("uid-a","a","10.244.0.9")
+    let b=fixture_pod("uid-b","b","10.244.0.8")
+    let actual=fixture_status(a,"sandbox-a","10.244.0.2")
+    let deny=std.json.Value.parse(r#"{"metadata":{"namespace":"default"},"spec":{"podSelector":{}}}"#)?
+    let .Some(p)=prepare("boot",7,[a,b],[actual],[deny],[]) else {assert false;return}
+    assert f(p.transport,"knownPodIPs")==arr([t("10.244.0.2")])
+    assert f(p.transport,"ingressPolicies")==std.json.Value.parse(r#"[{"destinationIP":"10.244.0.2","allow":[]}]"#)?
+}
+test "lifecycle workload start requires current successful ACK and exact sandbox identity" {
+    let a=fixture_pod("uid-a","a","10.244.0.2")
+    let actual=fixture_status(a,"sandbox-a","10.244.0.2")
+    let .Some(p)=prepare("boot",7,[a.clone()],[actual.clone()],[],[]) else {assert false;return}
+    assert !can_start(p,.None,a,actual)
+    assert acknowledge(p,false).is_none()
+    let ack=acknowledge(p,true)
+    assert can_start(p,ack,a,actual)
+    let reused=fixture_status(a,"sandbox-new","10.244.0.2")
+    assert !can_start(p,ack,a,reused)
+    let .Some(next)=prepare("boot",7,[a.clone()],[reused.clone()],[],[]) else {assert false;return}
+    assert !can_start(next,ack,a,reused)
+    let .Some(newrev)=prepare("boot",8,[a.clone()],[actual.clone()],[],[]) else {assert false;return}
+    assert !can_start(newrev,ack,a,actual)
+    let .Some(restart)=prepare("restarted",7,[a.clone()],[actual.clone()],[],[]) else {assert false;return}
+    assert !can_start(restart,ack,a,actual)
+}
+test "lifecycle refuses duplicate IP ownership and unauthenticated CRI identity" {
+    let a=fixture_pod("uid-a","a","")
+    let b=fixture_pod("uid-b","b","")
+    let x=fixture_status(a,"sandbox-a","10.244.0.2")
+    let y=fixture_status(b,"sandbox-b","10.244.0.2")
+    assert prepare("boot",1,[a.clone(),b.clone()],[x.clone(),y],[],[]).is_none()
+    let bad=set(x,"labels",obj())
+    assert prepare("boot",1,[a.clone()],[bad],[],[]).is_none()
+    let stale=fixture_status(b,"sandbox-b","10.244.0.3")
+    assert prepare("boot",1,[a],[stale],[],[]).is_none()
+}
+
+test "lifecycle gate invalidates successful ACK before retry, failure or obsolete publication" {
+    let a=fixture_pod("uid-a","a","")
+    let x=fixture_status(a,"sandbox-a","10.244.0.2")
+    let .Some(p)=prepare("boot",1,[a.clone()],[x.clone()],[],[]) else {assert false;return}
+    let initial=empty_gate()
+    let publish=begin(initial,p)
+    assert !gate_ready(publish,p)
+    assert !gate_start(publish,p,a,x)
+    let done=complete(publish,publish.serial,true)
+    assert gate_ready(done,p)
+    assert gate_start(done,p,a,x)
+    let retry=begin(done,p)
+    assert !gate_start(retry,p,a,x)
+    let old=complete(retry,publish.serial,true)
+    assert !gate_ready(old,p)
+    let failed=complete(old,retry.serial,false)
+    assert !gate_ready(failed,p)
+    assert !gate_start(failed,p,a,x)
+    let third=begin(failed,p)
+    let restored=complete(third,third.serial,true)
+    assert gate_start(restored,p,a,x)
+}

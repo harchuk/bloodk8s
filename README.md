@@ -105,6 +105,7 @@ successful cluster operation.
 - [Optional etcd per-record storage](docs/etcd-records-store.md)
 - [Lease-backed etcd writer ownership](docs/etcd-writer-lease.md)
 - [Network policy planner and transport design](docs/network-policy-design.md)
+- [CNI veth identity and anti-spoof guard](docs/cni-veth-guard.md)
 - [Metrics](docs/metrics.md)
 - [Component health and readiness](docs/readiness.md)
 - [Monitoring and alerting](monitoring/README.md)

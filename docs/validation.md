@@ -7,7 +7,7 @@ All claims below distinguish native/protocol tests from real container execution
 | --- | --- |
 | Native Blood compiler, dependencies locked to release | Pass |
 | Native Blood control-plane build | Pass |
-| Blood unit tests, including scheduler resource-fit property, store/controller, node/Service and watch suites | Pass (106 local native tests including scheduler, snapshot integrity, scoped auth, RBAC, admission, selectors, metrics and runtime status) |
+| Blood unit tests, including scheduler resource-fit property, store/controller, node/Service and watch suites | Pass (110 local native tests including scheduler, snapshot integrity, scoped auth, RBAC, admission, selectors, metrics and runtime status) |
 | Go CRI transport compilation and protocol tests | 7 passed; Unix socket integration skipped in restricted executor (EPERM) |
 | Network Python unit tests | 6 passed |
 | Official checksum-verified CoreDNS 1.12.4 actual UDP DNS query and zone reload/deletion | Pass |
@@ -38,7 +38,8 @@ All claims below distinguish native/protocol tests from real container execution
 | Real etcd transport quorum test | Three etcd 3.6.18 members; independently rerun on local disposable loopback; mTLS, concurrent CAS, actual watch/compaction, leader kill, quorum loss and recovery passed ([CI 53127262815](https://github.com/harchuk/bloodk8s/actions/runs/53127262815)); transport verified independently |
 | Real etcd scoped authentication | Three-member ACL test, cross-prefix range/write/watch and mixed transaction refusal; native scoped kubectl persistence and auth config loss fail-closed |
 | Lease-backed etcd writer | Actual native competing-process refusal, expiry/resume fenced, restart UID/RV, graceful revoke in snapshot/records modes; no runtime HA |
-| Native NetworkPolicy planner/transport | 3 native planner and 8 Python renderer cases; real privileged bridge workflow added; API and Pod IP quarantine not enabled |
+| CNI veth anti-spoof guard | Pure identity/parser/rule tests and native quarantine models; isolated privileged CNI guard CI pending, not active in CNI |
+| Native NetworkPolicy planner/transport | Native planner and quarantine lifecycle (fresh CRI UID/IP/sandbox, matching ACK) tests; 10 Python renderer cases; actual direct and Service DNAT bridge transport passed in [CI 53131176431](https://github.com/harchuk/bloodk8s/actions/runs/53131176431); no API/enforcement activation yet |
 | Native optional etcd records-v1 | Actual kubectl CRUD/watch/restart/fencing, unchanged record revisions, independent 2048-event fixture with actual native RV2049/RV2050 atomic compaction/delete; bounded single writer |
 | Native optional etcd snapshot-backed API | Actual kubectl CRUD/watch/restart, stale epoch rejection, committed lost acknowledgement fail-closed/recovery, quorum and configuration loss; bounded single-writer mode, not HA |
 | Native SHA-256 snapshot migration and corruption protection | Actual SIGKILL/restart and backup/restore preserve UID and revision; reject altered payload and legacy downgrade |

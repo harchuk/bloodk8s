@@ -95,6 +95,33 @@ class ServiceSyncTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             sync.validate_ingress({"ingressPolicies":[{"destinationIP":"10.244.0.2","allow":[]}] * 2})
 
+    def test_managed_ip_quarantine_precedes_conntrack_and_applies_to_host_paths(self):
+        data = {"knownPodIPs":["10.244.0.2","10.244.0.3"],"ingressPolicies":[
+            {"destinationIP":"10.244.0.2","allow":[{"sourceIP":"10.244.0.3","protocol":"TCP","port":80}]}
+        ]}
+        ingress = sync.validate_ingress(data)
+        known = sync.validate_known(data, ingress)
+        rules = sync.render_filter(ingress, known)
+        self.assertLess(rules.index("-j BLOODK8S-QSRC"), rules.index("--ctstate ESTABLISHED,RELATED"))
+        self.assertLess(rules.index("-j BLOODK8S-QDST"), rules.index("--ctstate ESTABLISHED,RELATED"))
+        self.assertIn("-A BLOODK8S-INPUT -i blood0 -j BLOODK8S-QSRC", rules)
+        self.assertIn("-A BLOODK8S-OUTPUT -o blood0 -d 10.244.0.0/24 -j BLOODK8S-QDST", rules)
+        self.assertIn("-A BLOODK8S-QSRC -s 10.244.0.3/32 -j RETURN", rules)
+        self.assertIn("-A BLOODK8S-QDST -d 10.244.0.2/32 -j RETURN", rules)
+        self.assertIn("-A BLOODK8S-QSRC -j DROP", rules)
+        self.assertIn("-A BLOODK8S-QDST -j DROP", rules)
+        self.assertNotIn("-A BLOODK8S-QSRC -j DROP", sync.render_filter())
+        empty = sync.render_filter((), sync.validate_known({"knownPodIPs":[],"ingressPolicies":[]}, ()))
+        self.assertIn("-A BLOODK8S-QSRC -j DROP", empty)
+        self.assertIn("-A BLOODK8S-QDST -j DROP", empty)
+
+    def test_managed_ip_plan_rejects_stale_peers_or_destinations(self):
+        ingress = [("10.244.0.2", [("10.244.0.3","TCP",80)])]
+        for bad in [None, {"10.244.0.2":True}, ["10.244.0.1"], ["10.244.0.2","10.244.0.2"],
+                    ["10.244.0.2"], ["10.244.0.3"], [170655746]]:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                sync.validate_known({"knownPodIPs":bad,"ingressPolicies":[]}, ingress)
+
     def test_duplicate_cluster_ip(self):
         data = service([])
         data["services"].append(dict(data["services"][0], name="another"))

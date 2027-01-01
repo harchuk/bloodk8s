@@ -78,3 +78,41 @@ References: [Kubernetes NetworkPolicy semantics](https://kubernetes.io/docs/conc
    Exercise UDP, additive policies and default deny. Check drop counters, real
    application response and successful connectivity before/after applying policy.
 6. Only after API-to-runtime E2E succeeds advertise the supported subset.
+
+## Lifecycle admission foundation
+
+`bloodk8s.network_lifecycle` now prepares a quarantine/ingress plan from fresh,
+complete CRI PodSandboxStatus observations. It checks the real sandbox ID,
+Kubernetes UID/namespace/name, managed ownership labels, scheduled node, unique
+address, and current Pod eligibility. Persisted Pod IPs alone cannot authorize
+traffic. Terminal/deleting identities do not become active, and ambiguous or
+orphaned identities invalidate the plan. Runtime integration must supply a
+complete observation, not silently omit a sandbox when its CRI query fails.
+
+The gate invalidates old permission before a new publication attempt; a
+successful completion is tied to the current attempt, process boot identity,
+storage revision, complete plan and concrete sandbox identity. Failed or stale
+attempts cannot grant new workload start or readiness. This is an independently
+tested native state machine, not yet wired to the live kubelet.
+
+The transport accepts `knownPodIPs` only with a complete explicit ingress plan.
+It adds source/destination quarantine before conntrack allowances (including
+host INPUT/OUTPUT), drops traffic from unknown bridge sources or to
+unobserved addresses, and refuses legacy snapshots that could disable
+quarantine. The isolated real bridge E2E also verifies unknown source and
+destination drops through direct and DNAT paths, plus recovery on explicit
+readmission.
+
+Remaining security preconditions: IPv4-only CNI must also disable or drop IPv6
+link-local traffic, and per-veth source/IP/MAC checks must prevent a workload
+spoofing another currently admitted Pod IP. Address-only quarantine alone
+cannot establish tenant isolation. The lifecycle and quarantine components
+remain unadvertised until they are connected to a complete runtime gate and
+pass the privileged end-to-end suite.
+
+
+The initial explicit-rule transport passed a real privileged
+[bridge/direct and DNAT CI test](https://github.com/harchuk/bloodk8s/actions/runs/53131176431)
+on 45448de. The native quarantine publication model and expanded
+unknown-IP transport tests remain separately gated; this evidence does not
+authorize exposing the NetworkPolicy API.

@@ -21,7 +21,8 @@ DNS = "10.244.0.1"
 STATE = Path("/var/lib/bloodk8s/network")
 LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 NAT_CHAINS = ("BLOODK8S-SVC", "BLOODK8S-SNAT")
-FILTER_CHAINS = ("BLOODK8S-FORWARD", "BLOODK8S-OUTPUT", "BLOODK8S-INPUT", "BLOODK8S-INGRESS")
+FILTER_CHAINS = ("BLOODK8S-FORWARD", "BLOODK8S-OUTPUT", "BLOODK8S-INPUT", "BLOODK8S-INGRESS",
+                 "BLOODK8S-QSRC", "BLOODK8S-QDST")
 
 
 def ip_in(value, network, gateway=None):
@@ -112,6 +113,33 @@ def validate_ingress(data):
     return sorted(result.items())
 
 
+def validate_known(data, ingress):
+    """Optional exact managed-IP quarantine plan from observed sandbox state."""
+    if "knownPodIPs" not in data:
+        return None
+    if "ingressPolicies" not in data:
+        raise ValueError("quarantine requires an explicit complete ingress plan")
+    raw = data["knownPodIPs"]
+    if not isinstance(raw, list) or len(raw) > 253:
+        raise ValueError("invalid managed IP plan")
+    known = set()
+    gateway = ipaddress.IPv4Address(DNS)
+    for value in raw:
+        if not isinstance(value, str):
+            raise ValueError("managed IP must be an IPv4 string")
+        ip = ip_in(value, PODS, gateway)
+        if ip in known:
+            raise ValueError("duplicate managed IP")
+        known.add(ip)
+    for destination, rules in ingress:
+        if destination not in known:
+            raise ValueError("isolated destination is not an observed managed IP")
+        for source, _, _ in rules:
+            if source is not None and source not in known:
+                raise ValueError("allowed peer is not an observed managed IP")
+    return sorted(known)
+
+
 def render_nat(services):
     lines = ["*nat", *[f":{name} - [0:0]" for name in NAT_CHAINS],
              *[f"-F {name}" for name in NAT_CHAINS]]
@@ -127,13 +155,29 @@ def render_nat(services):
     return "\n".join(lines + ["COMMIT", ""])
 
 
-def render_filter(ingress=()):
+def render_filter(ingress=(), known=None):
     lines = ["*filter", *[f":{name} - [0:0]" for name in FILTER_CHAINS],
              *[f"-F {name}" for name in FILTER_CHAINS]]
     # DNAT precedes filter hooks; unresolved VIPs must not leak to uplink.
     lines.extend([
         f"-A BLOODK8S-FORWARD -d {SERVICES} -j REJECT",
         f"-A BLOODK8S-OUTPUT -d {SERVICES} -j REJECT",
+    ])
+    if known is not None:
+        # Quarantine unknown addresses, including old conntrack sessions,
+        # before any broad ACCEPT. Separate source/destination chains match
+        # packets after Service DNAT but before hairpin SNAT.
+        lines.extend([
+            f"-A BLOODK8S-FORWARD -i {BRIDGE} -j BLOODK8S-QSRC",
+            f"-A BLOODK8S-FORWARD -o {BRIDGE} -d {PODS} -j BLOODK8S-QDST",
+            f"-A BLOODK8S-INPUT -i {BRIDGE} -j BLOODK8S-QSRC",
+            f"-A BLOODK8S-OUTPUT -o {BRIDGE} -d {PODS} -j BLOODK8S-QDST",
+        ])
+        for ip in known:
+            lines.append(f"-A BLOODK8S-QSRC -s {ip}/32 -j RETURN")
+            lines.append(f"-A BLOODK8S-QDST -d {ip}/32 -j RETURN")
+        lines.extend(["-A BLOODK8S-QSRC -j DROP", "-A BLOODK8S-QDST -j DROP"])
+    lines.extend([
         f"-A BLOODK8S-FORWARD -o {BRIDGE} -d {PODS} -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
         f"-A BLOODK8S-FORWARD -o {BRIDGE} -d {PODS} -j BLOODK8S-INGRESS",
         f"-A BLOODK8S-FORWARD -i {BRIDGE} -s {PODS} -j ACCEPT",
@@ -229,7 +273,7 @@ def require_bridge_filter():
         raise RuntimeError("blood0 bridge IPv4 netfilter hooks are disabled")
 
 
-def apply(services, state, data, ingress=()):
+def apply(services, state, data, ingress=(), known=None):
     require_bridge_filter()
     state.mkdir(parents=True, exist_ok=True)
     with (state / "service-sync.lock").open("a") as lock:
@@ -238,15 +282,18 @@ def apply(services, state, data, ingress=()):
         # already installed by a policy-aware reconciler. Explicit [] is the
         # intentional policy removal representation.
         previous = state / "services.json"
-        if "ingressPolicies" not in data and previous.exists():
-            if validate_ingress(json.loads(previous.read_text())):
+        if previous.exists():
+            old = json.loads(previous.read_text())
+            if "ingressPolicies" not in data and validate_ingress(old):
                 raise ValueError("legacy snapshot cannot remove active ingress policy")
+            if "knownPodIPs" not in data and "knownPodIPs" in old:
+                raise ValueError("legacy snapshot cannot disable managed IP quarantine")
         for chain in NAT_CHAINS:
             ensure_chain("nat", chain)
         for chain in FILTER_CHAINS:
             ensure_chain("filter", chain)
         run(["iptables-restore", "-w", "10", "--noflush"], input=render_nat(services))
-        run(["iptables-restore", "-w", "10", "--noflush"], input=render_filter(ingress))
+        run(["iptables-restore", "-w", "10", "--noflush"], input=render_filter(ingress, known))
         ensure_hook("nat", "PREROUTING", ["-i", BRIDGE, "-d", str(SERVICES)], NAT_CHAINS[0])
         ensure_hook("nat", "OUTPUT", ["-d", str(SERVICES)], NAT_CHAINS[0])
         ensure_hook("nat", "POSTROUTING", ["-o", BRIDGE], NAT_CHAINS[1])
@@ -271,12 +318,13 @@ def main():
             data = json.load(inp)
     services = validate(data)
     ingress = validate_ingress(data)
+    known = validate_known(data, ingress)
     if args.dry_run:
-        print(render_nat(services), render_filter(ingress), render_zone(services, 1), sep="")
+        print(render_nat(services), render_filter(ingress, known), render_zone(services, 1), sep="")
     else:
         if os.geteuid() != 0:
             raise PermissionError("service sync requires root (CAP_NET_ADMIN)")
-        apply(services, args.state_dir, data, ingress)
+        apply(services, args.state_dir, data, ingress, known)
 
 
 if __name__ == "__main__":
