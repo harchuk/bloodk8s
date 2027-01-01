@@ -58,7 +58,8 @@ substitute for the actual acceptance run.
 - [x] Independent encrypted local CMS backup/restore with native AEAD verification, real restored API identity/revision/watch, wrong recipient/tamper refusal.
 - [x] Explicit encrypted etcd snapshot-v2 and records-v1 with authenticated per-key data/journal envelopes; actual 3-member create/watch/restart, escrow recovery, rotation and downgrade/tamper refusal.
 - [x] Opaque Secret API gated by encrypted storage, actual local and both remote layout CRUD/watch/RBAC/immutability and plaintext refusal tests.
-- [ ] Independent remote backup/restore, least-privilege node process and restricted CRI/storage sockets.
+- [x] Independent authenticated CMS remote escrow and recovery across distinct real etcd cluster IDs/keyrings; preserves current and retained Secret history; bounded atomic records restore.
+- [ ] Least-privilege node process and restricted CRI/storage sockets.
 - [x] Bounded TLS/native request size, active connections, body and watch limits; real 24-stream saturation and recovery.
 - [ ] Per-principal rate controls and broader untrusted-input/load/fuzz validation.
 
@@ -140,7 +141,8 @@ scale-down, eviction or deletion.
 - [x] Offline local control-plane backup/restore, verified native API object recovery.
 - [x] Authenticated encrypted offline backup with independent OpenSSL recovery and tamper rejection.
 - [x] Dedicated host runtime ownership lock and fresh per-mutation lease fence, verified lock and etcd tests; privileged competing-runtime refusal verified CI 53132639082.
-- [ ] Write-fenced point-in-time restore, remote backup/recovery across etcd cluster identities and storage schema migrations.
+- [x] Bounded atomic write-fenced point-in-time remote backup/recovery across actual independent etcd cluster identities.
+- [ ] Unbounded/history-scale restore strategy, storage schema migrations and persistent volume recovery.
 - [ ] Add safe rolling updates and mixed-version compatibility policy;
   preserve workload identity during member and leader replacement.
 

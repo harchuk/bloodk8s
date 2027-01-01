@@ -33,6 +33,12 @@ JSON
   cri exec --sync "$id" hostname | grep -Fx peer-live-0
   cri exec --sync "$(exact_container_id peer-live-1 web)" hostname | grep -Fx peer-live-1
   dns_query() { cri exec --sync "$id" nslookup "-type=$1" "$2" 10.244.0.1 2>&1; }
+  # crictl suppresses ExecSync stdout when the command exits nonzero.
+  # Preserve the actual resolver output for intentional NXDOMAIN checks;
+  # a successful transport alone is never accepted as a negative DNS result.
+  dns_negative() {
+    cri exec --sync "$id" sh -c 'nslookup -type=A "$1" 10.244.0.1 2>&1; exit 0' _ "$1"
+  }
   headless_dns() {
     local a one two srv
     a="$(dns_query A peers-live.default.svc.cluster.local.)" || return 1
@@ -51,7 +57,7 @@ JSON
   kubec delete pod peer-live-1 --wait=false
   removed_peer() {
     local gone live
-    gone="$(dns_query A peer-live-1.peers-live.default.svc.cluster.local. || true)"
+    gone="$(dns_negative peer-live-1.peers-live.default.svc.cluster.local.)" || return 1
     live="$(dns_query A peer-live-0.peers-live.default.svc.cluster.local.)" || return 1
     grep -Fqi NXDOMAIN <<<"$gone" && grep -Fq "$ip0" <<<"$live"
   }
@@ -59,7 +65,7 @@ JSON
   kubec delete service peers-live
   removed_service() {
     local gone
-    gone="$(dns_query A peers-live.default.svc.cluster.local. || true)"
+    gone="$(dns_negative peers-live.default.svc.cluster.local.)" || return 1
     grep -Fqi NXDOMAIN <<<"$gone"
   }
   wait_for 60 'headless Service deletion removes DNS without VIP allocation' removed_service

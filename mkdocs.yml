@@ -83,6 +83,7 @@ nav:
     - Etcd snapshot backend: etcd-snapshot-store.md
     - Etcd records backend: etcd-records-store.md
     - Etcd leases: etcd-writer-lease.md
+    - Etcd encrypted recovery: etcd-recovery.md
     - Network policy design: network-policy-design.md
     - NetworkPolicy API: network-policy-api.md
     - CNI veth guard: cni-veth-guard.md

@@ -115,6 +115,7 @@ successful cluster operation.
 - [Optional etcd-backed snapshot store](docs/etcd-snapshot-store.md)
 - [Optional etcd per-record storage](docs/etcd-records-store.md)
 - [Lease-backed etcd writer ownership](docs/etcd-writer-lease.md)
+- [Independent encrypted etcd recovery](docs/etcd-recovery.md)
 - [Dedicated host runtime ownership](docs/runtime-owner.md)
 - [Network policy planner and transport design](docs/network-policy-design.md)
 - [Guarded ingress NetworkPolicy API](docs/network-policy-api.md)

@@ -201,13 +201,17 @@ def assert_independent_recipient(fd, cluster_cert):
     os.lseek(fd, 0, os.SEEK_SET)
     require(quiet_openssl(["x509", "-pubkey", "-noout"], recipient) !=
             quiet_openssl(["x509", "-pubkey", "-noout"], cluster_cert),
-            "Encrypted local backup requires an independent recipient key, not the API TLS key")
+            "Encrypted backup requires an independent recipient key, not a cluster TLS key")
 
 
 def encrypt_bundle(data, cert, cluster_cert=None):
     with key_file(cert, private=False) as cert_fd:
-        if cluster_cert is not None:
-            assert_independent_recipient(cert_fd, cluster_cert)
+        # Existing local caller passes a single PEM certificate. Remote
+        # export may require independence from API, etcd client and CA keys.
+        certificates = ((cluster_cert,) if isinstance(cluster_cert, bytes)
+                        else (cluster_cert or ()))
+        for certificate in certificates:
+            assert_independent_recipient(cert_fd, certificate)
         encrypted = cms(
             ["-encrypt", "-binary", "-aes-256-gcm", "-outform", "DER",
              "-recip", f"/proc/self/fd/{cert_fd}", "-keyopt", "rsa_padding_mode:oaep",

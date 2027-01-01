@@ -99,6 +99,7 @@ jobs:
           python3 tests/etcd-lease-api-live.py
           python3 tests/etcd-encryption-api-live.py
           python3 tests/etcd-secret-api-live.py
+          python3 tests/etcd-backup-api-live.py
 
   runtime:
     needs: build

@@ -26,6 +26,7 @@ pub struct View {
     snapshot:bloodk8s.store.Snapshot,
     meta:Meta,
     epoch:Option<bloodk8s.etcd_store.Entry>=.None,
+    etcd_revision:u64=0u64,
 }
 struct KV {key:str,raw:str,mod:u64}
 fn f(v:std.json.Value,k:str)->std.json.Value {bloodk8s.json.field(v,k)}
@@ -112,7 +113,7 @@ pub fn inspect(c:bloodk8s.etcd_store.Config)->View needs {std.sys.Fs,std.sys.Pro
         if epoch.is_some() || rv.is_some() || records.len()!=0u64 || events.len()!=0u64 {
             fail std.sys.IoError{kind:.Invalid,path:"etcd incomplete records cluster"}
         }
-        return View{snapshot:bloodk8s.store.Snapshot{},meta:Meta{}}
+        return View{snapshot:bloodk8s.store.Snapshot{},meta:Meta{},etcd_revision:bloodk8s.etcd_store.response_revision(resp)?}
     }
     let .Some(format)=fmt else {fail std.sys.IoError{kind:.Invalid,path:"etcd records format"}}
     let .Some(revision)=rv else {fail std.sys.IoError{kind:.Invalid,path:"etcd logical revision"}}
@@ -135,7 +136,35 @@ pub fn inspect(c:bloodk8s.etcd_store.Config)->View needs {std.sys.Fs,std.sys.Pro
         if meta.oldest_event.is_none() {meta.oldest_event=.Some(Version{key:kv.key.clone(),mod:kv.mod,bytes:kv.raw.len()})}
         snap.events.push(event)
     }
-    View{initialized:true,snapshot:snap,meta:meta,epoch:epoch}
+    View{initialized:true,snapshot:snap,meta:meta,epoch:epoch,etcd_revision:bloodk8s.etcd_store.response_revision(resp)?}
+}
+// Prepare exact logical history and record publication without touching etcd.
+// Encryption overhead counts toward all established storage bounds. The
+// restore path intentionally imposes the smaller atomic transaction bound.
+pub fn restore_ops(c:bloodk8s.etcd_store.Config,s:bloodk8s.store.Snapshot)->Vec<std.json.Value> needs {std.sys.Fs,std.sys.Random} fails {std.sys.IoError} {
+    if s.records.len()>MAX_RECORDS || s.events.len()>JOURNAL || s.records.len()+s.events.len()+2u64>120u64 {
+        fail std.sys.IoError{kind:.Invalid,path:"etcd atomic records restore operation limit"}
+    }
+    let ops:Vec<std.json.Value>=[
+        bloodk8s.etcd_store.put_op(format_key(c),bloodk8s.etcd_store.seal_value(c,format_key(c),FORMAT)?),
+        bloodk8s.etcd_store.put_op(revision_key(c),"${s.revision}"),
+    ]
+    let bytes=0u64
+    for record in s.records {
+        let key=object_key(c,record)
+        let raw=encode(c,key,RECORD_FORMAT,std.json.encode(record))?
+        if raw.len()>MAX_ITEM {fail std.sys.IoError{kind:.Invalid,path:"etcd restored record capacity"}}
+        bytes=length_check(bytes,raw.len())?
+        ops.push(bloodk8s.etcd_store.put_op(key,raw))
+    }
+    for event in s.events {
+        let key=event_key(c,event.revision)
+        let raw=encode(c,key,EVENT_FORMAT,std.json.encode(event))?
+        if raw.len()>MAX_ITEM {fail std.sys.IoError{kind:.Invalid,path:"etcd restored event capacity"}}
+        bytes=length_check(bytes,raw.len())?
+        ops.push(bloodk8s.etcd_store.put_op(key,raw))
+    }
+    move ops
 }
 fn verdict(resp:std.json.Value,expected:Vec<str>)->bool fails {std.sys.IoError} {
     let success=f(resp,"succeeded")

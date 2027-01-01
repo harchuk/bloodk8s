@@ -29,7 +29,7 @@ SUPPORT = (
     "adapter/cri/go.mod", "adapter/cri/go.sum", "adapter/etcd/gateway.py", "adapter/etcd/README.md",
     "scripts/run.sh", "scripts/serve-api.sh", "scripts/setup-runtime.sh", "scripts/runtime-guard.py", "scripts/guarded-mode.sh",
     "scripts/systemd-health.sh", "scripts/api-tls.sh", "scripts/auth-token.sh",
-    "scripts/auth-readers.sh", "scripts/kubeconfig.sh", "scripts/state-backup.py",
+    "scripts/auth-readers.sh", "scripts/kubeconfig.sh", "scripts/state-backup.py", "scripts/remote-backup.py",
     "scripts/api-tls-rotate.py", "scripts/auth-admin-rotate.py", "scripts/storage-keys.py",
     "network/10-bloodk8s.conflist", "network/Corefile", "network/README.md",
     "network/service-sync.py", "network/bloodk8s-guard",

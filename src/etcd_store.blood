@@ -27,7 +27,7 @@ pub struct Config {
 }
 pub struct Entry { raw:str, mod:u64, lease:str="0" }
 pub struct Owner { epoch:str, lease:str }
-pub struct View { snapshot:Option<Entry>, epoch:Option<Entry> }
+pub struct View { snapshot:Option<Entry>, epoch:Option<Entry>, etcd_revision:u64=0u64 }
 
 fn obj()->std.json.Value {bloodk8s.json.empty()}
 fn t(v:str)->std.json.Value {bloodk8s.json.text(v)}
@@ -43,6 +43,7 @@ fn marker(c:Config)->str {
     let identity="${format}\n${c.cluster}\n${c.etcd_cluster_id}"
     if c.storage_encryption=="aead-v1" {"${identity}\naead-v1"} else {identity}
 }
+pub fn cluster_prefix(c:Config)->str {"/bloodk8s/${c.cluster}/"}
 pub fn records_prefix(c:Config)->str {"/bloodk8s/${c.cluster}/records-v1/"}
 
 // Remote payload encryption belongs before gateway request construction and
@@ -157,6 +158,12 @@ fn request_op(c:Config,operation:str,request:std.json.Value)->std.json.Value nee
 pub fn call(c:Config,request:std.json.Value)->std.json.Value needs {std.sys.Process} fails {std.sys.IoError,std.json.Bad} {
     request_op(c,"txn",request)?
 }
+pub fn response_revision(resp:std.json.Value)->u64 fails {std.sys.IoError} {
+    let text=s(f(resp,"header"),"revision")
+    let rev=std.num.parse_u64(text) ?? 0u64
+    if rev==0u64 || text!="${rev}" {fail std.sys.IoError{kind:.Invalid,path:"etcd transaction revision"}}
+    rev
+}
 pub fn transaction(compares:Vec<std.json.Value>,success:Vec<std.json.Value>)->std.json.Value {
     set(set(set(obj(),"compare",bloodk8s.json.array(compares)),"success",bloodk8s.json.array(success)),
         "failure",bloodk8s.json.array([]))
@@ -255,7 +262,7 @@ pub fn inspect(c:Config)->View needs {std.sys.Fs,std.sys.Process} fails {std.sys
         if v.raw.len()>MAX_ENVELOPE {fail std.sys.IoError{kind:.Invalid,path:"etcd capacity"}}
         plaintext=.Some(Entry{raw:open_value(c,snapshot_key(c),v.raw)?,mod:v.mod,lease:v.lease.clone()})
     }
-    View{snapshot:plaintext,epoch:epoch}
+    View{snapshot:plaintext,epoch:epoch,etcd_revision:response_revision(resp)?}
 }
 pub fn fresh_epoch()->str needs {std.sys.Random} fails {std.sys.IoError} {
     {
@@ -286,6 +293,65 @@ fn committed(resp:std.json.Value,expected:u64)->bool fails {std.sys.IoError} {
     }
     if (v.is_null() || v.as_bool()==.Some(false)) && (responses.is_null() || (responses.is_array() && responses.len()==0u64)) {return false}
     fail std.sys.IoError{kind:.Invalid,path:"etcd transaction verdict"}
+}
+// Backups are offline and must not export an unknown local publication outcome.
+pub fn require_offline_export(c:Config) needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed} {
+    if c.storage_encryption!="aead-v1" || !std.sys.Fs.exists(BACKEND)? ||
+       private_text(BACKEND,1024u64)?!=marker(c) || std.sys.Fs.exists(BLOCKED)? {
+        fail std.sys.IoError{kind:.Invalid,path:"etcd offline backup source"}
+    }
+}
+pub fn require_fresh_restore(c:Config) needs {std.sys.Fs} fails {std.sys.IoError} {
+    if c.storage_encryption!="aead-v1" || c.initialize ||
+       std.sys.Fs.exists(BACKEND)? || std.sys.Fs.exists(BLOCKED)? ||
+       std.sys.Fs.exists(EPOCH)? || std.sys.Fs.exists(LEASE_FILE)? ||
+       std.sys.Fs.exists(AUTH_REQUIRED)? {
+        fail std.sys.IoError{kind:.Invalid,path:"etcd restore requires new encrypted state; initialize false"}
+    }
+}
+pub fn snapshot_restore_op(c:Config,payload:str)->std.json.Value needs {std.sys.Fs,std.sys.Random} fails {std.sys.IoError} {
+    let sealed=seal_value(c,snapshot_key(c),payload)?
+    if sealed.len()>MAX_ENVELOPE {fail std.sys.IoError{kind:.Invalid,path:"etcd snapshot restore capacity"}}
+    put_op(snapshot_key(c),sealed)
+}
+// Atomic bounded initial publication. All ops are produced by native planners,
+// and no existing key anywhere under this configured prefix may be replaced.
+// The temporary leased epoch prevents another cooperating writer from claiming
+// before verification. No automatic partial/staged restore is implemented.
+pub fn restore_fresh(c:Config,ops:Vec<std.json.Value>) needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    require_fresh_restore(c)?
+    if ops.len()==0u64 || ops.len()>120u64 {fail std.sys.IoError{kind:.Invalid,path:"etcd restore transaction operation limit"}}
+    let prefix=cluster_prefix(c)
+    let compares:Vec<std.json.Value>=[prefix_absent(prefix)]
+    let next=fresh_epoch()?
+    let probe=ops.clone()
+    probe.push(put_leased_epoch(c,next,"-9223372036854775808"))
+    if transaction(compares.clone(),probe).encode().len()>1048576u64 {
+        fail std.sys.IoError{kind:.Invalid,path:"etcd restore transaction size limit"}
+    }
+    let response=call(c,transaction([],[prefix_range(prefix,1u64)]))?
+    let ranges=bloodk8s.json.items(f(response,"responses"))
+    let range=f(ranges.get(0u64) ?? .Null,"response_range")
+    let items=f(range,"kvs")
+    if f(response,"succeeded").as_bool()!=.Some(true) || ranges.len()!=1u64 ||
+       !range.is_object() || (!items.is_null() && !items.is_array()) || items.len()!=0u64 ||
+       f(range,"more").as_bool()==.Some(true) {
+        fail std.sys.IoError{kind:.Invalid,path:"etcd restore destination prefix not empty"}
+    }
+    // Sticky association before the first possibly committed transaction.
+    let _=begin(c)?
+    let lease=grant(c)?
+    let actual=ops.clone()
+    actual.push(put_leased_epoch(c,next,lease))
+    pending()?
+    let ok=committed(call(c,transaction(compares,actual.clone()))?,actual.len())?
+    if !ok {
+        finish()?
+        let _unused:Option<()>=try revoke(c,lease)
+        fail std.sys.IoError{kind:.Invalid,path:"etcd restore destination CAS conflict"}
+    }
+    save_owner(next,lease)?
+    finish()?
 }
 pub fn claim(c:Config,v:View,initial:Option<str>) needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let next=fresh_epoch()?

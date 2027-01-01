@@ -315,6 +315,98 @@ pub fn verify_encrypted_remote()->u64 needs {std.sys.Fs,std.sys.Process} fails {
     if v.epoch.is_some(){fail std.sys.IoError{kind:.Invalid,path:"remote writer active; stop first"}}
     checked_secret_mode(decode_snapshot(e.raw,MARKER_V2)?,true)?.revision
 }
+const REMOTE_BACKUP_FORMAT:str="bloodk8s-etcd-offline-escrow-v1"
+const REMOTE_BACKUP_LIMIT:u64=16777216u64
+@derive(std.Json)
+struct RemoteBackup {
+    format:str,
+    source_cluster:str,
+    source_cluster_id:str,
+    source_layout:str,
+    source_etcd_revision:u64,
+    logical_revision:u64,
+    snapshot:str,
+}
+fn build_remote_backup(c:bloodk8s.etcd_store.Config,s:Snapshot,physical:u64)->str fails {std.sys.IoError} {
+    if physical==0u64 || !valid_snapshot(s) {fail std.sys.IoError{kind:.Invalid,path:"etcd backup invariants"}}
+    require_secret_mode(s,true)?
+    let raw=std.json.encode(RemoteBackup{format:REMOTE_BACKUP_FORMAT,source_cluster:c.cluster.clone(),
+        source_cluster_id:c.etcd_cluster_id.clone(),source_layout:c.storage_format.clone(),source_etcd_revision:physical,
+        logical_revision:s.revision,snapshot:encode_snapshot(s)})
+    if raw.len()>REMOTE_BACKUP_LIMIT {fail std.sys.IoError{kind:.Invalid,path:"etcd backup size"}}
+    raw
+}
+// Same linearizable txn observes all logical values and no writer epoch.
+// Export uses only an internal pipe; the operator wrapper wraps in CMS
+// before writing any file. No remote lease acquisition or mutation.
+pub fn export_remote_backup()->str needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let .Some(c)=bloodk8s.etcd_store.config()? else{fail std.sys.IoError{kind:.Invalid,path:"etcd configuration missing"}}
+    bloodk8s.etcd_store.require_offline_export(c)?
+    if c.storage_format=="records-v1" {
+        let v=bloodk8s.etcd_records.inspect(c)?
+        if !v.initialized || v.epoch.is_some(){fail std.sys.IoError{kind:.Invalid,path:"offline etcd records backup requires no writer"}}
+        return build_remote_backup(c,v.snapshot,v.etcd_revision)?
+    }
+    let v=bloodk8s.etcd_store.inspect(c)?
+    let .Some(e)=v.snapshot else{fail std.sys.IoError{kind:.Invalid,path:"etcd snapshot missing"}}
+    if v.epoch.is_some(){fail std.sys.IoError{kind:.Invalid,path:"offline etcd snapshot backup requires no writer"}}
+    build_remote_backup(c,decode_snapshot(e.raw,MARKER_V2)?,v.etcd_revision)?
+}
+fn decode_remote_backup(raw:str)->RemoteBackup fails {std.sys.IoError,std.json.Bad} {
+    if raw.len()>REMOTE_BACKUP_LIMIT {fail std.sys.IoError{kind:.Invalid,path:"etcd backup capacity"}}
+    let value=std.json.Value.parse(raw)?
+    if !value.is_object() || value.len()!=7u64 {fail std.sys.IoError{kind:.Invalid,path:"etcd backup envelope"}}
+    let b=std.json.decode<RemoteBackup>(raw)?
+    let id=std.num.parse_u64(b.source_cluster_id) ?? 0u64
+    if b.format!=REMOTE_BACKUP_FORMAT || std.json.encode(b)!=raw || b.source_etcd_revision==0u64 ||
+       id==0u64 || b.source_cluster_id!="${id}" || b.source_cluster=="" ||
+       (b.source_layout!="records-v1" && b.source_layout!="snapshot-v2") {
+        fail std.sys.IoError{kind:.Invalid,path:"etcd backup identity"}
+    }
+    b
+}
+// The wrapper verified authenticated CMS and explicit source identity/RV.
+// Native independently validates the entire snapshot before publishing and
+// preserves UID, logical RV, retained previous/next events and object values.
+pub fn restore_remote_backup(raw:str)->u64 needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let .Some(c)=bloodk8s.etcd_store.config()? else{fail std.sys.IoError{kind:.Invalid,path:"etcd configuration missing"}}
+    bloodk8s.etcd_store.require_fresh_restore(c)?
+    let b=decode_remote_backup(raw)?
+    if b.source_layout!=c.storage_format ||
+       (b.source_cluster_id==c.etcd_cluster_id && b.source_cluster==c.cluster) {
+        fail std.sys.IoError{kind:.Invalid,path:"etcd restore must use new identity and same layout"}
+    }
+    let snapshot=decode_snapshot(b.snapshot,MARKER_V2)?
+    require_secret_mode(snapshot,true)?
+    if snapshot.revision!=b.logical_revision {fail std.sys.IoError{kind:.Invalid,path:"etcd backup logical revision"}}
+    let ops:Vec<std.json.Value>=[]
+    if c.storage_format=="records-v1" {
+        for op in bloodk8s.etcd_records.restore_ops(c,snapshot)? {ops.push(op.clone())}
+    } else {ops.push(bloodk8s.etcd_store.snapshot_restore_op(c,encode_snapshot(snapshot))?)}
+    bloodk8s.etcd_store.restore_fresh(c,ops)?
+    // Actual authoritative state read while we hold a temporary writer lease.
+    // Verify exact content before releasing the new prefix to its first API.
+    let stored=if c.storage_format=="records-v1" {bloodk8s.etcd_records.read(c)?.snapshot}
+        else {decode_snapshot(bloodk8s.etcd_store.read(c)?.raw,MARKER_V2)?}
+    require_secret_mode(stored,true)?
+    if !valid_snapshot(stored) || std.json.encode(stored)!=std.json.encode(snapshot) {
+        fail std.sys.IoError{kind:.Invalid,path:"etcd restored snapshot verification"}
+    }
+    bloodk8s.etcd_store.release_owned(c)?
+    snapshot.revision
+}
+pub fn read_remote_backup_pipe()->str needs {std.sys.Stdio,std.sys.Fs} fails {std.sys.IoError,std.Malformed} {
+    let .Some(st)=std.sys.stdin_stat() else{fail std.sys.IoError{kind:.Invalid,path:"etcd backup requires pipe"}}
+    if st.mode & 0o170000u16 != 0o010000u16 {fail std.sys.IoError{kind:.Invalid,path:"etcd backup requires pipe"}}
+    let bytes=std.sys.Stdio.read_all_bytes(REMOTE_BACKUP_LIMIT+1u64)?
+    if bytes.len()>REMOTE_BACKUP_LIMIT {fail std.sys.IoError{kind:.Invalid,path:"etcd backup capacity"}}
+    bytes.to_str()?
+}
+pub fn export_remote_backup_pipe() needs {std.sys.Stdio,std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let .Some(st)=std.sys.stdout_stat() else{fail std.sys.IoError{kind:.Invalid,path:"etcd backup requires pipe"}}
+    if st.mode & 0o170000u16 != 0o010000u16 {fail std.sys.IoError{kind:.Invalid,path:"etcd backup requires pipe"}}
+    std.sys.Stdio.write_out(std.bytes.of_str(export_remote_backup()?))?
+}
 // Read-only native verification for authenticated encrypted backup/restore.
 pub fn verify_encrypted_local()->u64 needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     if initialized_marker()?!=MARKER_V3 || std.sys.Fs.exists("cluster.backend")? || std.sys.Fs.exists("etcd.config.json")? {
