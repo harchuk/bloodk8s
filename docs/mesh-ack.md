@@ -98,3 +98,14 @@ is excluded from user Service endpoints.
 Capability is distinct from Node Ready. Node Ready, allocatable resources
 and ordinary remote scheduling stay disabled until privileged lifecycle
 and health bootstrap acceptance.
+
+Enrollment and session records retain permanent generation/sequence history.
+Every grant/rotation/revocation and registration/heartbeat mutation is
+conditionally committed against the exact authenticated, linearizable
+snapshot with its UID, resourceVersion and global revision. Storage validates
+record shape, active principal/transport uniqueness, initial state, monotonic
+transitions and retained journal continuity; generic writes and deletion of
+identity floors are refused. Ordinary assignment reads revalidate the
+certificate enrollment, exact epoch and fresh heartbeat against the same
+snapshot supplying the payload. A stale/cross-writer request must refetch or
+be denied; it cannot overwrite a newer generation or observation.

@@ -158,7 +158,7 @@ umask 077
 sudo bash scripts/auth-readers.sh metrics-token prometheus > metrics.token
 ```
 
-This principal grants only authenticated `GET /metrics` (no query mode except kubectl’s informational timeout). It cannot access discovery, readiness, API resources, watch
+This principal grants only authenticated `GET /metrics` and `GET /metrics/ha` (no query mode except kubectl’s informational timeout). It cannot access discovery, readiness, API resources, watch
 or mutations, even if an administrator creates a matching RBAC User
 RoleBinding. Static health/liveness remain unauthenticated as for all
 clients; they are not an additional grant. Remove the credential with

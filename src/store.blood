@@ -52,6 +52,7 @@ fn record_revision(r: Record) -> u64 {
     if !bloodk8s.mesh.record_valid(r.kind,r.namespace_,r.name,r.value){return 0u64}
     if !bloodk8s.mesh_protocol.record_valid(r.kind,r.namespace_,r.name,r.value){return 0u64}
     if !bloodk8s.node.capability_record_valid(r.kind,r.namespace_,r.name,r.value){return 0u64}
+    if !bloodk8s.node_agent.valid_record(r.kind,r.namespace_,r.name,r.value){return 0u64}
     if r.kind=="pods" && !bloodk8s.node_workloads.attempt_state_valid(r.value){return 0u64}
     if r.kind=="pods" && bloodk8s.node_scope.health_marked(r.value) && !bloodk8s.node_scope.health_probe(r.value,bloodk8s.json.string(bloodk8s.json.field(r.value,"spec"),"nodeName"),bloodk8s.node_scope.binding_uid(r.value),bloodk8s.node_scope.binding_epoch(r.value)){return 0u64}
     let meta = bloodk8s.json.field(r.value,"metadata")
@@ -75,9 +76,11 @@ fn valid_snapshot(s: Snapshot) -> bool {
         if e.revision != previous + 1u64 || record_revision(e.record) != e.revision { return false }
         if e.action=="ADDED" {
             if e.previous.is_some() {return false}
+            if bloodk8s.node_agent.identity_kind(e.record.kind) && last.contains_str(identity(e.record)){return false}
             if e.record.kind==bloodk8s.mesh.RECORD_KIND && !bloodk8s.mesh.record_initial(e.record.value){return false}
             if e.record.kind==bloodk8s.mesh_protocol.RECORD_KIND && !bloodk8s.mesh_protocol.record_initial(e.record.value){return false}
             if e.record.kind==bloodk8s.node.CAPABILITY_KIND && !bloodk8s.node.capability_record_initial(e.record.value){return false}
+            if bloodk8s.node_agent.identity_kind(e.record.kind) && !bloodk8s.node_agent.record_initial(e.record.kind,e.record.value){return false}
         } else {
             if e.action!="MODIFIED" && e.action!="DELETED" {return false}
             let .Some(old)=e.previous else {return false}
@@ -86,6 +89,12 @@ fn valid_snapshot(s: Snapshot) -> bool {
             if e.record.kind==bloodk8s.mesh.RECORD_KIND && (e.action=="DELETED" || !bloodk8s.mesh.record_transition(old.value,e.record.value)){return false}
             if e.record.kind==bloodk8s.mesh_protocol.RECORD_KIND && (e.action=="DELETED" || !bloodk8s.mesh_protocol.record_transition(old.value,e.record.value)){return false}
             if e.record.kind==bloodk8s.node.CAPABILITY_KIND && (e.action=="DELETED" || !bloodk8s.node.capability_record_transition(old.value,e.record.value)){return false}
+            if bloodk8s.node_agent.identity_kind(e.record.kind) && (e.action=="DELETED" || !bloodk8s.node_agent.record_transition(e.record.kind,old.value,e.record.value)){return false}
+            if bloodk8s.node_agent.identity_kind(e.record.kind){
+                if last.get_cloned_str(identity(e.record)) is .Some(retained){
+                    if retained.action=="DELETED" || !bloodk8s.ssa.equal(retained.record.value,old.value){return false}
+                }
+            }
             if e.record.kind=="pods" && !bloodk8s.node_workloads.attempt_transition(old.value,e.record.value){return false}
             if e.record.kind=="pods" && (bloodk8s.node_scope.health_marked(old.value) || bloodk8s.node_scope.health_marked(e.record.value)){
                 if e.action=="DELETED" || !bloodk8s.node_scope.health_marked(old.value) || !bloodk8s.node_scope.health_marked(e.record.value) ||
@@ -115,7 +124,7 @@ fn valid_snapshot(s: Snapshot) -> bool {
             if latest.revision==e.revision && e.action!="DELETED" && !keys.contains_str(key) {return false}
         }
     }
-    true
+    bloodk8s.node_agent.history_valid(s)
 }
 // Secret data is never permitted in a plaintext layout, even if a manually
 // imported current record or retained deleted/previous journal item contains
@@ -546,6 +555,16 @@ pub fn verify_encrypted_local()->u64 needs {std.sys.Fs} fails {std.sys.IoError,s
     }
     read_encrypted_local()?.revision
 }
+// Restore rewinds logical state; unlike regular encrypted validation/export,
+ // never authorize a remote worker/session/mesh/runtime-bound historical lease.
+pub fn verify_encrypted_local_restore()->u64 needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    if initialized_marker()?!=MARKER_V3 || std.sys.Fs.exists("cluster.backend")? || std.sys.Fs.exists("etcd.config.json")? {
+        fail std.sys.IoError{kind:.Invalid,path:"encrypted local restore requires local snapshot"}
+    }
+    let snapshot=read_encrypted_local()?
+    if !bloodk8s.worker_restore.safe(snapshot){fail std.sys.IoError{kind:.Invalid,path:"worker history requires coordinated recovery"}}
+    snapshot.revision
+}
 // Invoked only by the offline storage-key utility while holding cluster.lock.
 // Context is durably published BEFORE entering this function. A crash before
 // v3 publication is explicit pending state; normal startup refuses it.
@@ -639,6 +658,7 @@ fn put_checked(kind:str,ns:str,name:str,value:std.json.Value,expected:Option<Exp
     if !bloodk8s.mesh.record_valid(kind,ns,name,value){fail std.sys.IoError{kind:.Invalid,path:"Mesh ledger storage policy"}}
     if !bloodk8s.mesh_protocol.record_valid(kind,ns,name,value){fail std.sys.IoError{kind:.Invalid,path:"Mesh ACK storage policy"}}
     if !bloodk8s.node.capability_record_valid(kind,ns,name,value){fail std.sys.IoError{kind:.Invalid,path:"Worker capability storage policy"}}
+    if !bloodk8s.node_agent.valid_record(kind,ns,name,value){fail std.sys.IoError{kind:.Invalid,path:"Node identity storage policy"}}
     if kind=="secrets" || bloodk8s.json.string(value,"kind")=="Secret" {
         if kind!="secrets" || !secrets_enabled() || ns=="" || !bloodk8s.admission.resource_name("namespaces",ns) || !bloodk8s.admission.resource_name("secrets",name) || !bloodk8s.secret.valid_stored(value) {
             fail std.sys.IoError{kind:.Invalid,path:"Secret storage policy"}
@@ -687,6 +707,13 @@ fn put_checked(kind:str,ns:str,name:str,value:std.json.Value,expected:Option<Exp
                 if !before || bloodk8s.node_scope.binding_uid(old.value)!=bloodk8s.node_scope.binding_uid(value) || bloodk8s.node_scope.binding_epoch(old.value)!=bloodk8s.node_scope.binding_epoch(value){fail std.sys.IoError{kind:.Invalid,path:"Worker health probe immutable ownership"}}
             }
         }
+    }
+    if bloodk8s.node_agent.identity_kind(kind){
+        let .Some(want)=expected else{fail std.sys.IoError{kind:.Invalid,path:"Node identity requires exact global CAS"}}
+        if want.global_rv.is_none() || !bloodk8s.node_agent.proposed_valid(s,kind,name,value){fail std.sys.IoError{kind:.Invalid,path:"Node identity current enrollment policy"}}
+        if existing is .Some(old){
+            if !bloodk8s.node_agent.record_transition(kind,old.value,value){fail std.sys.IoError{kind:.Invalid,path:"Node identity transition"}}
+        }else if !bloodk8s.node_agent.record_initial(kind,value){fail std.sys.IoError{kind:.Invalid,path:"Node identity initial state"}}
     }
     if kind==bloodk8s.node.CAPABILITY_KIND {
         let .Some(want)=expected else{fail std.sys.IoError{kind:.Invalid,path:"Worker capability requires exact global CAS"}}
@@ -751,6 +778,7 @@ fn remove_checked(kind:str,ns:str,name:str,expected:Option<ExpectedRecord>)->boo
     if kind==bloodk8s.mesh.RECORD_KIND{fail std.sys.IoError{kind:.Invalid,path:"Mesh ledger cannot be removed"}}
     if kind==bloodk8s.mesh_protocol.RECORD_KIND{fail std.sys.IoError{kind:.Invalid,path:"Mesh ACK sequence floor cannot be removed"}}
     if kind==bloodk8s.node.CAPABILITY_KIND{fail std.sys.IoError{kind:.Invalid,path:"Worker capability sequence floor cannot be removed"}}
+    if bloodk8s.node_agent.identity_kind(kind){fail std.sys.IoError{kind:.Invalid,path:"Node identity generation/session floor cannot be removed"}}
     let observed=observe()?
     let remote=observed.remote
     let mod=observed.mod

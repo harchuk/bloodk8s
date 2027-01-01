@@ -75,6 +75,28 @@ sudo python3 scripts/state-backup.py --state-dir /var/lib/bloodk8s/recovered \
   --key-pass-file /recovery-keys/passphrase
 ```
 
+**Remote worker recovery fence:** backup/export still preserves valid enrolled
+node/session, mesh and worker runtime history (including retained deleted or
+previous records), but ordinary local restore refuses any such source
+snapshot. In-place replacement also refuses an existing destination with such
+history even if the incoming snapshot is older and worker-free. This avoids
+rewinding a stale certificate enrollment, session/sequence/epoch, mesh lease,
+capability or remote Pod assignment under a reused node CA. A built-in
+`bloodk8s` Node and its ordinary local Pod binding are supported unchanged.
+An existing corrupt/unknown destination is refused; restore only to a fresh
+isolated directory and handle the old state separately. The existing narrow
+plaintext missing-snapshot repair remains available only when the incoming
+backup is worker-free and the destination has no node-identity, worker or
+mesh artifacts (including broken symlinks). Encrypted missing/corrupt state
+does not pass native verification.
+Do not delete node/mesh tombstones, trim the journal or remove the native
+guard to force recovery. Coordinated worker quarantine, recovery generation,
+certificate reenrollment and reapplication of independently verified
+network/runtime leases are required before remote-worker DR can be supported.
+This guard applies to plaintext/legacy local snapshots and encrypted local
+CMS bundles; encrypted restore invokes native strict verification on staged
+ciphertext and current destination without writing plaintext to disk.
+
 If the cluster uses [encrypted local snapshot storage](storage-encryption.md), this authenticated CMS mode is mandatory. The v3 encrypted-local bundle retains the exact ciphertext, initialization marker, encryption context and entire keyring along with API identity. Native Blood verifies the authenticated snapshot and all logical invariants before export and before restore publication. The recipient key must differ from the API TLS key, including when the API certificate is copied elsewhere. The bundle is decrypted only in memory; staged operational key files have mode 0600 in an owner-private 0700 directory, and the restored snapshot remains encrypted. For in-place restore, both encryption context and keyring must exactly match the destination (including active ID and retained previous keys); key rotation and bearer/reader revocation are never rolled back in place. Restore to a new isolated directory if the identities differ. Do not reuse original runtime state; follow recovery prerequisites above.
 
 Omit `--key-pass-file` only for an unencrypted PEM recovery key. Explicit

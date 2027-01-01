@@ -1,0 +1,84 @@
+namespace bloodk8s.ha_metrics
+
+// This process's durable operational role is not evidence of remote
+// authority. Never turn these observations into a leader election input.
+pub enum LocalRole {Standalone,Standby,Active,Fenced}
+struct Counters {
+    proof_success:u64=0u64,
+    proof_failure:u64=0u64,
+    promotions:u64=0u64,
+    fences:u64=0u64,
+}
+fn observe_proof(mut c:Counters,ok:bool) {
+    if ok {c.proof_success=std.u64.saturating_add(c.proof_success,1u64)}
+    else {c.proof_failure=std.u64.saturating_add(c.proof_failure,1u64)}
+}
+fn render(c:Counters,role:LocalRole)->str {
+    let current=match role {.Standalone=>"standalone",.Standby=>"standby",.Active=>"active",.Fenced=>"fenced"}
+    let out="# HELP bloodk8s_ha_local_role Effective local process role, not remote writer authority.\n# TYPE bloodk8s_ha_local_role gauge\n"
+    for name in ["standalone","standby","active","fenced"] {
+        let value=if name==current {1u64}else{0u64}
+        out.push("bloodk8s_ha_local_role{role=\"$name\"} $value\n")
+    }
+    out.push("# HELP bloodk8s_ha_leader_proofs_total Completed authenticated leader probe comparisons attempted against the actual datastore.\n# TYPE bloodk8s_ha_leader_proofs_total counter\n")
+    out.push("bloodk8s_ha_leader_proofs_total{outcome=\"success\"} ${c.proof_success}\n")
+    out.push("bloodk8s_ha_leader_proofs_total{outcome=\"failure\"} ${c.proof_failure}\n")
+    out.push("# HELP bloodk8s_ha_promotions_total Successfully published durable active role transitions in this process.\n# TYPE bloodk8s_ha_promotions_total counter\n")
+    out.push("bloodk8s_ha_promotions_total ${c.promotions}\n")
+    out.push("# HELP bloodk8s_ha_fences_total Successfully published new durable fence markers in this process.\n# TYPE bloodk8s_ha_fences_total counter\n")
+    out.push("bloodk8s_ha_fences_total ${c.fences}\n")
+    move out
+}
+pub service Stats {
+    fn proof(ok:bool);
+    fn promoted();
+    fn fenced();
+    fn exposition(role:LocalRole)->str;
+}
+pub layer Memory:Stats {
+    let counters:std.sync.Mutex<Counters>=std.sync.Mutex.new<Counters>(Counters{})
+    fn proof(ok:bool) {
+        std.sync.Mutex.with<Counters,()>(counters,|mut c:Counters|{observe_proof(mut c,ok)})
+    }
+    fn promoted() {
+        std.sync.Mutex.with<Counters,()>(counters,|mut c:Counters|{c.promotions=std.u64.saturating_add(c.promotions,1u64);()})
+    }
+    fn fenced() {
+        std.sync.Mutex.with<Counters,()>(counters,|mut c:Counters|{c.fences=std.u64.saturating_add(c.fences,1u64);()})
+    }
+    fn exposition(role:LocalRole)->str {
+        let snapshot=std.sync.Mutex.with<Counters,Counters>(counters,|mut c:Counters|{c.clone()})
+        render(snapshot,role)
+    }
+}
+pub fn response(role:LocalRole)->http.Response needs {Stats} {
+    http.Response.text(200,Stats.exposition(role))
+        .with_content_type("text/plain; version=0.0.4; charset=utf-8")
+        .with_added_header("Cache-Control","no-store")
+}
+test "HA role exposition is bounded and counters start unobserved" {
+    let text=render(Counters{},.Standby)
+    assert text.contains("bloodk8s_ha_local_role{role=\"standby\"} 1\n")
+    assert text.contains("bloodk8s_ha_local_role{role=\"active\"} 0\n")
+    assert text.contains("bloodk8s_ha_leader_proofs_total{outcome=\"success\"} 0\n")
+    assert !text.contains("bloodk8s_objects")
+    assert !text.contains("bloodk8s_store_revision")
+}
+test "HA telemetry observes completed outcomes and saturates" {
+    let c=Counters{proof_success:18446744073709551615u64}
+    observe_proof(mut c,true)
+    observe_proof(mut c,false)
+    assert c.proof_success==18446744073709551615u64
+    assert c.proof_failure==1u64
+    provide {Memory} {
+        Stats.proof(true)
+        Stats.proof(false)
+        Stats.promoted()
+        Stats.fenced()
+        let text=Stats.exposition(.Fenced)
+        assert text.contains("bloodk8s_ha_local_role{role=\"fenced\"} 1\n")
+        assert text.contains("bloodk8s_ha_leader_proofs_total{outcome=\"success\"} 1\n")
+        assert text.contains("bloodk8s_ha_promotions_total 1\n")
+        assert text.contains("bloodk8s_ha_fences_total 1\n")
+    }
+}

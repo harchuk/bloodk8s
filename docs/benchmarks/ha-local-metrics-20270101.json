@@ -1,0 +1,29 @@
+{
+  "actual_ha": {
+    "actual_lost_compare_response_counted": true,
+    "actual_transport_fault_completed_proof_failures": 1,
+    "auth_scope_verified": true,
+    "primary_fences": 1,
+    "primary_promotions": 1,
+    "promtool_live_verified": true,
+    "replacement_promotions": 1,
+    "restart_counters_reset": true,
+    "runtime_ha_verified": false,
+    "standby_and_fenced_local_metrics": true,
+    "standby_cluster_metrics_denied": true,
+    "status": "passed",
+    "successful_remote_proof_delta": 1
+  },
+  "date": "2027-01-01",
+  "native_sha256": "313676d445baaa524cab84a89c78f74f53352503f574bab97516c8bc454277fc",
+  "native_tests": {
+    "failed": 0,
+    "passed": 203
+  },
+  "native_typecheck": "passed",
+  "pinned_build": "passed",
+  "scope": "actual-ha-local-metrics-auth-proofs",
+  "source_baseline": "7d63fce plus offline shared policy rotation changes; isolated HA metrics patch",
+  "standalone_full_api_integration": "passed, exit 0; actual TLS kubectl, reconciliation/persistence, no runtime",
+  "standalone_monitoring_scope": "passed"
+}

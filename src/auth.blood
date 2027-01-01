@@ -231,7 +231,7 @@ pub fn authorize(req: http.Request)->Access needs {std.sys.Fs,std.sys.Process,st
         return credential_access(decision,user,"leader-probe",ns,candidate)
     }
     if ns=="--" {
-        let decision:Decision=if req.method()==.Get && req.route_id!=http.NO_ROUTE && path=="/metrics" && metrics_query(req) {.Allow}else{.Forbidden}
+        let decision:Decision=if req.method()==.Get && req.route_id!=http.NO_ROUTE && (path=="/metrics" || path=="/metrics/ha") && metrics_query(req) {.Allow}else{.Forbidden}
         return credential_access(decision,user,"metrics",ns,candidate)
     }
     if ns=="-" {

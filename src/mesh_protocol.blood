@@ -261,11 +261,12 @@ test "mesh ACK lease is exact current durable plan, monotonic CAS and expiry" {
         let key="AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="
         let .Some(_)=bloodk8s.mesh_state.initialize(cluster)? else{assert false;return}
         let node=bloodk8s.store.put("nodes","","node-a",std.json.Value.parse(r#"{"kind":"Node","metadata":{"name":"node-a"},"status":{"conditions":[{"type":"Ready","status":"False"}]}}"#)?)?
-        let enrollment=bloodk8s.store.put("nodeenrollments","","node-a",std.json.Value.parse(r#"{"kind":"BloodNodeEnrollment","metadata":{"name":"node-a"},"spec":{"fingerprint":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","generation":1,"active":true,"transportIPv4":"192.168.1.2","transportPort":51820,"transportPublicKey":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="}}"#)?)?
+        let enrollment=bloodk8s.node_agent.test_persist_identity("nodeenrollments","node-a",std.json.Value.parse(r#"{"kind":"BloodNodeEnrollment","metadata":{"name":"node-a"},"spec":{"fingerprint":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","generation":1,"active":true,"transportIPv4":"192.168.1.2","transportPort":51820,"transportPublicKey":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="}}"#)?)?
         let eid=s(f(enrollment,"metadata"),"uid");let nid=s(f(node,"metadata"),"uid")
         let ss=set(set(set(set(set(obj(),"epoch",t(epoch)),"enrollmentGeneration",n(1u64)),"enrollmentUid",t(eid)),"registrationNonce",t(fingerprint)),"previousEpoch",t(""))
         let agent=set(set(set(set(obj(),"kind",t("BloodNodeSession")),"metadata",set(obj(),"name",t("node-a"))),"spec",ss),"status",std.json.Value.parse(r#"{"sequence":1,"lastHeartbeatUnixSeconds":100,"observed":{"runtimeReady":true,"networkReady":true,"cpuMilli":1000,"memoryBytes":1048576,"pods":10}}"#)?)
-        let _=bloodk8s.store.put("nodeagents","","node-a",agent)?
+        let _=bloodk8s.node_agent.test_persist_identity("nodeagents","node-a",bloodk8s.node_agent.test_initial_session(agent))?
+        let _=bloodk8s.node_agent.test_persist_identity("nodeagents","node-a",agent)?
         let candidate=bloodk8s.mesh.Attachment{name:"node-a",uid:nid,enrollment_uid:eid,enrollment_generation:1u64,epoch:epoch.clone(),ip:"192.168.1.2",port:51820u64,key,slot:0u64}
         let .Some(_)=bloodk8s.mesh_state.allocate(0u64,candidate)? else{assert false;return}
         let snapshot=bloodk8s.store.read()?
@@ -299,7 +300,7 @@ test "mesh ACK lease is exact current durable plan, monotonic CAS and expiry" {
         // Genuine durable renewal while the previous ACK is still live.
         let status=set(set(f(agent,"status"),"sequence",n(2u64)),"lastHeartbeatUnixSeconds",n(105u64))
         let updated_agent=set(agent,"status",status)
-        let _=bloodk8s.store.put("nodeagents","","node-a",updated_agent)?
+        let _=bloodk8s.node_agent.test_persist_identity("nodeagents","node-a",updated_agent)?
         let prior=bloodk8s.store.read()?
         let spec2=set(set(set(spec,"sequence",n(2u64)),"observedUnixSeconds",n(105u64)),"leaseUntilUnixSeconds",n(135u64))
         let ack2=set(ack,"spec",spec2)
@@ -311,13 +312,13 @@ test "mesh ACK lease is exact current durable plan, monotonic CAS and expiry" {
         // Lease gap: a correctly current re-ACK cannot resurrect proofs
         // from the old expired authorization window.
         let status3=set(set(status,"sequence",n(3u64)),"lastHeartbeatUnixSeconds",n(136u64))
-        let _=bloodk8s.store.put("nodeagents","","node-a",set(agent,"status",status3))?
+        let _=bloodk8s.node_agent.test_persist_identity("nodeagents","node-a",set(agent,"status",status3))?
         let before3=bloodk8s.store.read()?
         let spec3=set(set(set(spec,"sequence",n(3u64)),"observedUnixSeconds",n(136u64)),"leaseUntilUnixSeconds",n(166u64))
         let .Some(_)=bloodk8s.store.put_if_version_at_revision(RECORD_KIND,"","node-a",s(f(saved2,"metadata"),"uid"),s(f(saved2,"metadata"),"resourceVersion"),before3.revision,set(ack,"spec",spec3))? else{assert false;return}
         assert continuity_floor(bloodk8s.store.read()?,"node-a",137u64)==.Some(136u64)
         let changed=set(enrollment,"spec",set(set(f(enrollment,"spec"),"active",.Bool{value:false}),"generation",n(2u64)))
-        let _=bloodk8s.store.put("nodeenrollments","","node-a",changed)?
+        let _=bloodk8s.node_agent.test_persist_identity("nodeenrollments","node-a",changed)?
         assert current_ack(bloodk8s.store.read()?,"node-a",137u64).is_none()
         assert continuity_floor(bloodk8s.store.read()?,"node-a",137u64).is_none()
     }

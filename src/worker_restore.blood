@@ -1,0 +1,51 @@
+namespace bloodk8s.worker_restore
+
+fn f(v:std.json.Value,k:str)->std.json.Value{bloodk8s.json.field(v,k)}
+fn s(v:std.json.Value,k:str)->str{bloodk8s.json.string(v,k)}
+
+pub fn requires_fencing(record:bloodk8s.store.Record)->bool{
+    let value=record.value
+    let kind=record.kind
+    let object_kind=s(value,"kind")
+    if kind=="nodeenrollments" || kind=="nodeagents" || kind=="nodecapabilities" ||
+      kind=="meshledgers" || kind=="meshacks" || kind=="workerattempts" ||
+      kind.starts_with("worker") || kind.starts_with("mesh") || (kind.starts_with("node") && kind!="nodes") ||
+      object_kind.starts_with("BloodNode") || object_kind.starts_with("BloodMesh") ||
+      object_kind.starts_with("BloodWorker"){return true}
+    if kind=="nodes" || object_kind=="Node"{return record.name!="bloodk8s"}
+    if kind=="pods" || object_kind=="Pod"{
+        let spec=f(value,"spec")
+        let annotations=f(f(value,"metadata"),"annotations")
+        if (!spec.is_null() && !spec.is_object()) || (!annotations.is_null() && !annotations.is_object()){return true}
+        let node=f(spec,"nodeName")
+        if !node.is_null() && node.as_str().is_none(){return true}
+        let name=s(spec,"nodeName")
+        if name!="" && name!="bloodk8s"{return true}
+        for key in ["bloodk8s.io/binding-node-epoch","bloodk8s.io/node-report-sequence","bloodk8s.io/node-sandbox-proof",
+                    "bloodk8s.io/worker-health-probe","bloodk8s.io/worker-attempt-floor","bloodk8s.io/node-container-attempts"]{
+            if (try annotations.get(key)) is .Ok(_){return true}
+        }
+        if name!="bloodk8s" && (try annotations.get("bloodk8s.io/binding-node-uid")) is .Ok(_){return true}
+    }
+    false
+}
+
+pub fn safe(snapshot:bloodk8s.store.Snapshot)->bool{
+    for record in snapshot.records{if requires_fencing(record){return false}}
+    for event in snapshot.events{
+        if requires_fencing(event.record){return false}
+        if event.previous is .Some(record){if requires_fencing(record){return false}}
+    }
+    true
+}
+
+test "local restore remote identity history fence preserves standalone local bindings"{
+    let local=bloodk8s.store.Record{kind:"nodes",name:"bloodk8s",namespace_:"",value:std.json.Value.parse(r#"{"kind":"Node","metadata":{"name":"bloodk8s"}}"#)?}
+    let pod=bloodk8s.store.Record{kind:"pods",name:"p",namespace_:"default",value:std.json.Value.parse(r#"{"kind":"Pod","metadata":{"name":"p","annotations":{"bloodk8s.io/binding-node-uid":"bloodk8s-1"}},"spec":{"nodeName":"bloodk8s"}}"#)?}
+    assert safe(bloodk8s.store.Snapshot{records:[local.clone(),pod.clone()]})
+    let remote=bloodk8s.store.Record{kind:"pods",name:"p",namespace_:"default",value:std.json.Value.parse(r#"{"kind":"Pod","metadata":{"name":"p"},"spec":{"nodeName":"worker-a"}}"#)?}
+    assert !safe(bloodk8s.store.Snapshot{records:[remote.clone()]})
+    assert !safe(bloodk8s.store.Snapshot{events:[bloodk8s.store.Event{revision:1u64,action:"MODIFIED",record:pod,previous:.Some(remote)}]})
+    let identity=bloodk8s.store.Record{kind:"nodeagents",name:"worker-a",namespace_:"",value:std.json.Value.parse(r#"{"kind":"BloodNodeSession"}"#)?}
+    assert !safe(bloodk8s.store.Snapshot{events:[bloodk8s.store.Event{revision:1u64,action:"ADDED",record:identity}]})
+}

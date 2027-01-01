@@ -60,21 +60,6 @@ def fixture_snapshot(state,epochs):
     envelope.update(payload=payload,sha256=hashlib.sha256(payload.encode()).hexdigest())
     path.write_text(json.dumps(envelope,separators=(",",":")))
 
-def fixture_expire_heartbeat(state,name):
-    path=state/"cluster.json"
-    envelope=json.loads(path.read_text())
-    snapshot=json.loads(envelope["payload"])
-    r=next(r for r in snapshot["records"] if r["kind"]=="nodeagents" and r["name"]==name)
-    previous=copy.deepcopy(r)
-    snapshot["revision"]+=1
-    r["value"]["metadata"]["resourceVersion"]=str(snapshot["revision"])
-    r["value"]["status"]["lastHeartbeatUnixSeconds"]=int(time.time())-31
-    snapshot["events"].append(dict(revision=snapshot["revision"],action="MODIFIED",record=copy.deepcopy(r),previous=previous))
-    assert len(snapshot["events"])<2048
-    payload=json.dumps(snapshot,separators=(",",":"),ensure_ascii=False)
-    envelope.update(payload=payload,sha256=hashlib.sha256(payload.encode()).hexdigest())
-    path.write_text(json.dumps(envelope,separators=(",",":")))
-
 def main():
     os.umask(0o077)
     for port in (8080,6443):
@@ -279,9 +264,10 @@ def main():
             assert updated["reportSequence"]==2
             want(422,"PATCH",adminpod,{"metadata":{"annotations":{REPORT_SEQ:"9"}}},admin_auth=True,headers={"Content-Type":"application/merge-patch+json"})
             want(422,"PATCH",adminpod,{"metadata":{"annotations":{"bloodk8s.io/node-container-attempts":"[]"}}},admin_auth=True,headers={"Content-Type":"application/merge-patch+json"})
-            # Offline change only the disposable receipt time, preserving exact
-            # journal. Proof of freshness rejection needs no 30-second sleep.
-            stop(p);fixture_expire_heartbeat(state,"worker-a");p=start()
+            # Durable receipt timestamps are monotonic and cannot be edited
+            # backwards, even in the disposable fixture. Let a real lease
+            # age out across process restart.
+            stop(p);time.sleep(31.2);p=start()
             want(403,"GET",ap,identity="a")
             want(403,"POST",mine+"/status",{**body,"sequence":3,"resourceVersion":updated["metadata"]["resourceVersion"]},identity="a")
             heartbeat("a")

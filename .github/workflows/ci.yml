@@ -76,6 +76,7 @@ jobs:
           bash tests/secret-api-live.sh
           bash tests/secret-env-api-live.sh
           python3 tests/node-identity-live.py
+          python3 tests/node-identity-concurrency-live.py
           BLOODK8S_TEST_WORKER_BIN="$PWD/bin/bloodk8s-worker" BLOODK8S_TEST_WORKER_TRANSPORT="$PWD/scripts/worker-transport.py" python3 tests/node-workloads-live.py
           python3 tests/mesh-protocol-live.py
           python3 tests/worker-heartbeat-live.py
@@ -410,6 +411,49 @@ jobs:
         if: always()
         with:
           name: ha-ambiguous-records-${{ github.sha }}
+          path: build/ha-evidence/
+          if-no-files-found: warn
+          retention-days: 14
+
+  ha-local-metrics:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bloodk8s-tested-binaries-${{ github.sha }}
+          path: bin/
+      - name: Verify tested binary digests and permissions
+        run: |
+          (cd bin && sha256sum -c SHA256SUMS)
+          chmod 0755 bin/bloodk8s bin/bloodk8s-worker bin/blood-cri bin/blood-tls
+      - uses: ./.github/actions/pinned-kubectl
+      - name: Install verified pinned etcd
+        run: bash scripts/install-etcd-test.sh
+      - name: Install checksum-pinned promtool
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          archive=prometheus-3.5.0.linux-amd64.tar.gz
+          curl -fLSs --retry 2 --max-time 120 "https://github.com/prometheus/prometheus/releases/download/v3.5.0/$archive" -o "$archive"
+          printf 'e811827af26d822afb09a4f28314f61b618b12cff5369835a67f674d8b46f39a  %s\n' "$archive" | sha256sum --check --strict
+          tar -xzOf "$archive" prometheus-3.5.0.linux-amd64/promtool > promtool
+          chmod 755 promtool
+          ./promtool --version
+      - name: Actual HA-local metrics and leader proof outcomes
+        env:
+          BLOODK8S_HA_TEST_DISPOSABLE: "1"
+          PROMTOOL: ${{ runner.temp }}/promtool
+        run: |
+          set -o pipefail
+          mkdir -p build/ha-evidence
+          python3 tests/ha-metrics-live.py | tee build/ha-evidence/local-metrics.jsonl
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ha-local-metrics-${{ github.sha }}
           path: build/ha-evidence/
           if-no-files-found: warn
           retention-days: 14

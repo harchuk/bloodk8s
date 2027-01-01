@@ -87,11 +87,11 @@ test "mesh allocation commits only exact enrolled current epoch and durable glob
         let key="AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="
         assert initialize(cluster)?.is_some()
         let node=bloodk8s.store.put("nodes","","node-a",std.json.Value.parse(r#"{"kind":"Node","metadata":{"name":"node-a"},"spec":{}}"#)?)?
-        let enrollment=bloodk8s.store.put("nodeenrollments","","node-a",std.json.Value.parse(r#"{"kind":"BloodNodeEnrollment","metadata":{"name":"node-a"},"spec":{"fingerprint":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","generation":1,"active":true,"transportIPv4":"192.168.1.2","transportPort":51820,"transportPublicKey":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="}}"#)?)?
+        let enrollment=bloodk8s.node_agent.test_persist_identity("nodeenrollments","node-a",std.json.Value.parse(r#"{"kind":"BloodNodeEnrollment","metadata":{"name":"node-a"},"spec":{"fingerprint":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","generation":1,"active":true,"transportIPv4":"192.168.1.2","transportPort":51820,"transportPublicKey":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="}}"#)?)?
         let enrollment_uid=s(f(enrollment,"metadata"),"uid")
         let agent=std.json.Value.parse(r#"{"kind":"BloodNodeSession","metadata":{"name":"node-a"},"spec":{"epoch":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","enrollmentGeneration":1,"registrationNonce":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd","previousEpoch":""},"status":{"sequence":0,"lastHeartbeatUnixSeconds":0,"observed":null}}"#)?
         let agent=bloodk8s.json.set(agent,"spec",bloodk8s.json.set(f(agent,"spec"),"enrollmentUid",bloodk8s.json.text(enrollment_uid)))
-        let _=bloodk8s.store.put("nodeagents","","node-a",agent)?
+        let _=bloodk8s.node_agent.test_persist_identity("nodeagents","node-a",agent)?
         let candidate=bloodk8s.mesh.Attachment{name:"node-a",uid:s(f(node,"metadata"),"uid"),enrollment_uid,enrollment_generation:1u64,epoch,ip:"192.168.1.2",port:51820u64,key,slot:0u64}
         let wrong=candidate.clone();wrong.epoch="eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
         assert allocate(0u64,wrong)?.is_none()

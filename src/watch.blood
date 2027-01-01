@@ -172,7 +172,7 @@ fn read_store()->Option<bloodk8s.store.Snapshot> needs {std.sys.Fs,std.sys.Proce
     (try bloodk8s.store.read()).ok()
 }
 
-fn dispatch(meta:http.RequestMeta,mut req:http.Request,states:std.sync.Mutex<Vec<WatchState>>)->http.Outcome needs {http.App,std.sys.Fs,std.sys.Clock,std.sys.Stdio,std.sys.Process,bloodk8s.services.SyncClock} {
+fn dispatch(meta:http.RequestMeta,mut req:http.Request,states:std.sync.Mutex<Vec<WatchState>>)->http.Outcome needs {http.App,std.sys.Fs,std.sys.Clock,std.sys.Stdio,std.sys.Process,bloodk8s.services.SyncClock,bloodk8s.ha_metrics.Stats} {
     let access=bloodk8s.auth.authorize(req)
     let method=req.method()
     let path=std.bytes.to_str(req.path()) ?? ""
@@ -195,6 +195,9 @@ fn dispatch(meta:http.RequestMeta,mut req:http.Request,states:std.sync.Mutex<Vec
         return .Reply(http.Response.text(if ready {200u16}else{503u16},if ready {"ok"}else{"not leader"})
             .with_added_header("Cache-Control","no-store"))
     }
+    // Local operational telemetry is authorized before bypassing the
+    // active-resource gate. It performs no datastore or authority read.
+    if method==.Get && path=="/metrics/ha" {return .Reply(bloodk8s.ha.metrics_response())}
     if path!="/livez" && path!="/healthz" && !bloodk8s.ha.allow_resource_requests(){
         return failure(503u16,"ServiceUnavailable","Control-plane writer unavailable")
     }
@@ -296,7 +299,7 @@ fn outcome_status(outcome:http.Outcome)->u16 {
     }
 }
 
-pub layer Watch: http.Exchange needs {http.App,std.sys.Fs,std.sys.Clock,std.sys.Stdio,std.sys.Process,bloodk8s.reconcile_metrics.Stats,bloodk8s.services.SyncClock} {
+pub layer Watch: http.Exchange needs {http.App,std.sys.Fs,std.sys.Clock,std.sys.Stdio,std.sys.Process,bloodk8s.reconcile_metrics.Stats,bloodk8s.services.SyncClock,bloodk8s.ha_metrics.Stats} {
     let states:std.sync.Mutex<Vec<WatchState>>=std.sync.Mutex.new<Vec<WatchState>>([])
     fn routes(mut b:http.RouterBuilder) fails {http.RouteConflict} {
         http.App.routes(mut b)?
@@ -308,7 +311,7 @@ pub layer Watch: http.Exchange needs {http.App,std.sys.Fs,std.sys.Clock,std.sys.
         let watching=requested_watch(req)
         let outcome=dispatch(meta,mut req,states)
         // Do not measure scrapes, which otherwise create self-induced GETs.
-        if path!="/metrics" {
+        if path!="/metrics" && path!="/metrics/ha" {
             bloodk8s.reconcile_metrics.Stats.record_api(method,watching,outcome_status(outcome),start,std.sys.Clock.now())
         }
         move outcome

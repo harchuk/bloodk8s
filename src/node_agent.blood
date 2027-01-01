@@ -118,17 +118,143 @@ fn session_valid(v:std.json.Value)->bool {
     let spec=f(v,"spec")
     let status=f(v,"status")
     if !bloodk8s.admission.only(spec,["epoch","enrollmentGeneration","enrollmentUid","registrationNonce","previousEpoch"]) || spec.len()!=5u64 ||
-       !hex64(s(spec,"epoch")) || !hex64(s(spec,"registrationNonce")) || (s(spec,"previousEpoch")!="" && !hex64(s(spec,"previousEpoch"))) || s(spec,"enrollmentUid")=="" ||
+       !hex64(s(spec,"epoch")) || !hex64(s(spec,"registrationNonce")) || f(spec,"previousEpoch").as_str().is_none() || s(spec,"previousEpoch")==s(spec,"epoch") || (s(spec,"previousEpoch")!="" && !hex64(s(spec,"previousEpoch"))) || s(spec,"enrollmentUid")=="" ||
        (f(spec,"enrollmentGeneration").as_u64() ?? 0u64)==0u64 || (f(spec,"enrollmentGeneration").as_u64() ?? 0u64)>MAX_SEQ{return false}
     if !bloodk8s.admission.only(status,["sequence","lastHeartbeatUnixSeconds","observed"]) || status.len()!=3u64{return false}
     let .Some(seq)=f(status,"sequence").as_u64() else{return false}
     let .Some(when)=f(status,"lastHeartbeatUnixSeconds").as_u64() else{return false}
     seq<=MAX_SEQ && ((seq==0u64 && when==0u64 && f(status,"observed").is_null()) || (seq>0u64 && when>0u64 && observed_valid(f(status,"observed"))))
 }
+pub fn identity_kind(kind:str)->bool{kind=="nodeenrollments" || kind=="nodeagents"}
 pub fn valid_record(kind:str,ns:str,name:str,v:std.json.Value)->bool {
-    if kind=="nodeenrollments" {return ns=="" && node_name(name) && s(v,"kind")=="BloodNodeEnrollment" && enrollment_valid(v)}
-    if kind=="nodeagents" {return ns=="" && node_name(name) && s(v,"kind")=="BloodNodeSession" && session_valid(v)}
-    s(v,"kind")!="BloodNodeEnrollment" && s(v,"kind")!="BloodNodeSession"
+    if !identity_kind(kind){return s(v,"kind")!="BloodNodeEnrollment" && s(v,"kind")!="BloodNodeSession"}
+    if ns!="" || !node_name(name) || s(f(v,"metadata"),"name")!=name ||
+       !bloodk8s.admission.only(f(v,"metadata"),["name","uid","resourceVersion"]) || !bloodk8s.ssa.duplicate_free(v){return false}
+    if kind=="nodeenrollments" {
+        return bloodk8s.admission.only(v,["kind","metadata","spec"]) && v.len()==3u64 &&
+            s(v,"kind")=="BloodNodeEnrollment" && enrollment_valid(v)
+    }
+    bloodk8s.admission.only(v,["kind","metadata","spec","status"]) && v.len()==4u64 &&
+       s(v,"kind")=="BloodNodeSession" && session_valid(v)
+}
+fn lookup(snapshot:bloodk8s.store.Snapshot,kind:str,name:str)->Option<std.json.Value>{
+    for r in snapshot.records{if r.kind==kind && r.namespace_=="" && r.name==name{return .Some(r.value.clone())}}
+    .None
+}
+fn generation(v:std.json.Value,key:str)->u64{f(f(v,"spec"),key).as_u64() ?? 0u64}
+fn first_session(v:std.json.Value)->bool{
+    let spec=f(v,"spec");let status=f(v,"status")
+    session_valid(v) && s(spec,"previousEpoch")=="" && f(status,"sequence").as_u64()==.Some(0u64)
+}
+pub fn record_initial(kind:str,v:std.json.Value)->bool{
+    if kind=="nodeenrollments"{return enrollment_valid(v) && generation(v,"generation")==1u64 && f(f(v,"spec"),"active").as_bool()==.Some(true)}
+    if kind=="nodeagents"{return first_session(v)}
+    false
+}
+fn transport_equal(a:std.json.Value,b:std.json.Value)->bool{
+    f(a,"transportIPv4")==f(b,"transportIPv4") && f(a,"transportPublicKey")==f(b,"transportPublicKey") && f(a,"transportPort")==f(b,"transportPort")
+}
+pub fn record_transition(kind:str,old:std.json.Value,next:std.json.Value)->bool{
+    let a=f(old,"spec");let b=f(next,"spec")
+    if kind=="nodeenrollments"{
+        let ag=generation(old,"generation");let bg=generation(next,"generation")
+        if !enrollment_valid(old) || !enrollment_valid(next) || ag>=MAX_SEQ || bg!=ag+1u64{return false}
+        if f(b,"active").as_bool()==.Some(false){
+            return f(a,"active").as_bool()==.Some(true) && f(a,"fingerprint")==f(b,"fingerprint") && transport_equal(a,b)
+        }
+        return true
+    }
+    if kind!="nodeagents" || !session_valid(old) || !session_valid(next){return false}
+    let ag=generation(old,"enrollmentGeneration");let bg=generation(next,"enrollmentGeneration")
+    if f(a,"enrollmentUid")!=f(b,"enrollmentUid") || bg<ag{return false}
+    let ae=s(a,"epoch");let be=s(b,"epoch");let as_=f(old,"status");let bs=f(next,"status")
+    let previous=f(as_,"sequence").as_u64() ?? 0u64;let sequence=f(bs,"sequence").as_u64() ?? 0u64
+    if ag==bg && ae==be{
+        // Heartbeat: immutable session identity, exact next sequence and
+        // nondecreasing server receipt time. No generic stale overwrite.
+        bloodk8s.ssa.equal(a,b) && previous<MAX_SEQ && sequence==previous+1u64 &&
+          (f(bs,"lastHeartbeatUnixSeconds").as_u64() ?? 0u64)>=(f(as_,"lastHeartbeatUnixSeconds").as_u64() ?? 0u64)
+    }else{
+        // Registration rotates epoch/nonce, resets only this new session.
+        // A newer enrollment generation starts with no previous epoch, but
+        // the durable session record UID and enrollment UID remain stable.
+        if ae==be || f(a,"registrationNonce")==f(b,"registrationNonce") || sequence!=0u64{return false}
+        if ag==bg{s(b,"previousEpoch")==ae}else{s(b,"previousEpoch")==""}
+    }
+}
+// Recheck uniqueness/current enrollment against the EXACT snapshot used in
+// the global/object CAS, independently of API-level prevalidation.
+pub fn proposed_valid(snapshot:bloodk8s.store.Snapshot,kind:str,name:str,v:std.json.Value)->bool{
+    if !identity_kind(kind) || !valid_record(kind,"",name,v){return false}
+    if kind=="nodeenrollments"{
+        let spec=f(v,"spec");let count=0u64;let exists=false
+        for r in snapshot.records{
+            if r.kind!="nodeenrollments" || r.namespace_!=""{continue}
+            count+=1u64
+            if r.name==name{exists=true;continue}
+            let prior=f(r.value,"spec")
+            if f(spec,"active").as_bool()!=.Some(true) || f(prior,"active").as_bool()!=.Some(true){continue}
+            if f(prior,"fingerprint")==f(spec,"fingerprint"){return false}
+            if !f(spec,"transportIPv4").is_null() && (f(prior,"transportIPv4")==f(spec,"transportIPv4") ||
+              f(prior,"transportPublicKey")==f(spec,"transportPublicKey")){return false}
+        }
+        return exists || count<MAX_NODES
+    }
+    let .Some(e)=lookup(snapshot,"nodeenrollments",name) else{return false}
+    let spec=f(v,"spec")
+    valid_record("nodeenrollments","",name,e) && f(f(e,"spec"),"active").as_bool()==.Some(true) &&
+      f(f(e,"metadata"),"uid")==f(spec,"enrollmentUid") && f(f(e,"spec"),"generation")==f(spec,"enrollmentGeneration")
+}
+// Loaded durable snapshot may retain stale sessions after a revocation or
+// an enrollment rotation. Permit that history, never a session ahead of or
+// detached from its permanent enrollment UID, nor duplicate active identities.
+pub fn history_valid(snapshot:bloodk8s.store.Snapshot)->bool{
+    // One scan of potentially large workload snapshots; the bounded
+    // private identity set is compared separately, never N full scans.
+    let enrollments:Vec<bloodk8s.store.Record>=[]
+    let sessions:Vec<bloodk8s.store.Record>=[]
+    for r in snapshot.records{
+        if r.kind=="nodeenrollments"{if enrollments.len()>=MAX_NODES{return false};enrollments.push(r.clone())}
+        else if r.kind=="nodeagents"{if sessions.len()>=MAX_NODES{return false};sessions.push(r.clone())}
+    }
+    for i in 0u64..enrollments.len(){
+        let es=f(enrollments[i].value,"spec")
+        if f(es,"active").as_bool()!=.Some(true){continue}
+        for j in 0u64..i{
+            let other=f(enrollments[j].value,"spec")
+            if f(other,"active").as_bool()!=.Some(true){continue}
+            if f(es,"fingerprint")==f(other,"fingerprint"){return false}
+            if !f(es,"transportIPv4").is_null() && (f(es,"transportIPv4")==f(other,"transportIPv4") ||
+                f(es,"transportPublicKey")==f(other,"transportPublicKey")){return false}
+        }
+    }
+    for session in sessions{
+        let enrollment:Option<std.json.Value>=.None
+        for r in enrollments{if r.name==session.name{enrollment=.Some(r.value.clone());break}}
+        let .Some(e)=enrollment else{return false}
+        let spec=f(session.value,"spec");let es=f(e,"spec")
+        let eg=f(es,"generation").as_u64() ?? 0u64;let sg=f(spec,"enrollmentGeneration").as_u64() ?? 0u64
+        if s(f(e,"metadata"),"uid")!=s(spec,"enrollmentUid") || sg>eg || sg==0u64 ||
+            (sg==eg && f(es,"active").as_bool()!=.Some(true)){return false}
+    }
+    true
+}
+pub fn persist_identity(snapshot:bloodk8s.store.Snapshot,kind:str,name:str,v:std.json.Value)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
+    if !identity_kind(kind){return .None}
+    if lookup(snapshot,kind,name) is .Some(old){
+        let meta=f(old,"metadata")
+        return bloodk8s.store.put_if_version_at_revision(kind,"",name,s(meta,"uid"),s(meta,"resourceVersion"),snapshot.revision,v)?
+    }
+    bloodk8s.store.put_if_absent_at_revision(kind,"",name,snapshot.revision,v)?
+}
+// Used only by native test fixture setup; same exact production CAS and
+// storage transition checks. No unchecked fixture write path.
+pub fn test_persist_identity(kind:str,name:str,v:std.json.Value)->std.json.Value needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
+    let .Some(saved)=persist_identity(bloodk8s.store.read()?,kind,name,v)? else{fail std.sys.IoError{kind:.Invalid,path:"identity fixture CAS"}}
+    saved
+}
+pub fn test_initial_session(v:std.json.Value)->std.json.Value{
+    set(v,"status",set(set(set(obj(),"sequence",n(0u64)),"lastHeartbeatUnixSeconds",n(0u64)),"observed",.Null))
 }
 fn own_session(id:Identity,v:std.json.Value)->bool {
     let spec=f(v,"spec")
@@ -146,7 +272,9 @@ fn conflict()->http.Response {failure(409u16,"Conflict","Node enrollment or sess
 fn read_body(req:http.Request)->Option<std.json.Value> {
     if req.body_bytes().len()>4096u64 || req.header("Content-Type")!=.Some("application/json"){return .None}
     let .Some(raw):Option<str>=try std.bytes.to_str(req.body_bytes()) else{return .None}
-    try std.json.Value.parse(raw)
+    let .Some(v):Option<std.json.Value>=try std.json.Value.parse(raw) else{return .None}
+    if !bloodk8s.ssa.duplicate_free(v){return .None}
+    .Some(v)
 }
 fn record(kind:str,name:str,spec:std.json.Value)->std.json.Value {
     set(set(set(obj(),"kind",t(kind)),"metadata",set(obj(),"name",t(name))),"spec",spec)
@@ -163,8 +291,9 @@ fn enroll(req:http.Request,name:str)->http.Response needs {std.sys.Fs,std.sys.Cl
     let access=bloodk8s.auth.authorize(req)
     if access.decision!=.Allow || access.mode!="admin"{return forbidden()}
     if req.query().len()!=0u64{return invalid()}
-    let old=(bloodk8s.store.get("nodeenrollments","",name)?) ?? .Null
-    if req.method()==.Get {if old.is_null(){return failure(404u16,"NotFound","Node enrollment not found")};return response(200u16,old)}
+    let snapshot=bloodk8s.store.read()?
+    let old=lookup(snapshot,"nodeenrollments",name) ?? .Null
+    if req.method()==.Get {if req.body_bytes().len()!=0u64{return invalid()};if old.is_null(){return failure(404u16,"NotFound","Node enrollment not found")};return response(200u16,old)}
     let previous=f(old,"spec")
     let generation=f(previous,"generation").as_u64() ?? 0u64
     if generation>=MAX_SEQ{return conflict()}
@@ -176,17 +305,19 @@ fn enroll(req:http.Request,name:str)->http.Response needs {std.sys.Fs,std.sys.Cl
            !transport_fields(body,1u64) || !hex64(s(body,"fingerprint")){return invalid()}
         fingerprint=s(body,"fingerprint")
         transport=body.clone()
-        let rows=bloodk8s.store.list("nodeenrollments","")?
-        if old.is_null() && rows.len()>=MAX_NODES{return failure(429u16,"TooManyRequests","Node enrollment limit reached")}
-        for item in rows {
-            if s(f(item,"metadata"),"name")!=name && f(f(item,"spec"),"active").as_bool()==.Some(true){
-                let prior=f(item,"spec")
+        let total=0u64
+        for row in snapshot.records{
+            if row.kind!="nodeenrollments" || row.namespace_!=""{continue}
+            total+=1u64
+            if row.name!=name && f(f(row.value,"spec"),"active").as_bool()==.Some(true){
+                let prior=f(row.value,"spec")
                 if s(prior,"fingerprint")==fingerprint{return conflict()}
                 if !f(transport,"transportIPv4").is_null() &&
                    (f(prior,"transportIPv4")==f(transport,"transportIPv4") ||
                     f(prior,"transportPublicKey")==f(transport,"transportPublicKey")){return conflict()}
             }
         }
+        if old.is_null() && total>=MAX_NODES{return failure(429u16,"TooManyRequests","Node enrollment limit reached")}
     } else if req.method()==.Delete {
         if old.is_null(){return failure(404u16,"NotFound","Node enrollment not found")}
         if req.body_bytes().len()!=0u64{return invalid()}
@@ -195,10 +326,15 @@ fn enroll(req:http.Request,name:str)->http.Response needs {std.sys.Fs,std.sys.Cl
     // Every explicit grant/rotation/revocation advances generation, even if
     // same certificate fingerprint. Never delete tombstone/generation history.
     let spec=copy_transport(set(set(set(obj(),"fingerprint",t(fingerprint)),"generation",n(generation+1u64)),"active",yes(req.method()==.Post)),transport)
-    response(if old.is_null(){201u16}else{200u16},bloodk8s.store.put("nodeenrollments","",name,record("BloodNodeEnrollment",name,spec))?)
+    let .Some(updated)=persist_identity(snapshot,"nodeenrollments",name,record("BloodNodeEnrollment",name,spec))? else{return conflict()}
+    response(if old.is_null(){201u16}else{200u16},updated)
 }
 fn node_request(req:http.Request,id:Identity,action:str)->http.Response needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
-    let stored=(bloodk8s.store.get("nodeagents","",id.name)?) ?? .Null
+    let snapshot=bloodk8s.store.read()?
+    let .Some(enrollment)=lookup(snapshot,"nodeenrollments",id.name) else{return forbidden()}
+    let .Some(current)=identity_from_enrollment(id.name,id.fingerprint,enrollment) else{return forbidden()}
+    if current.generation!=id.generation || current.enrollment_uid!=id.enrollment_uid{return forbidden()}
+    let stored=lookup(snapshot,"nodeagents",id.name) ?? .Null
     let old:std.json.Value=if own_session(id,stored){stored.clone()}else{.Null}
     let old_spec=f(old,"spec")
     let old_status=f(old,"status")
@@ -216,12 +352,14 @@ fn node_request(req:http.Request,id:Identity,action:str)->http.Response needs {s
         // Idempotent retry of last accepted registration only. An old request
         // cannot roll a later epoch back or fence the active worker anew.
         if !old.is_null() && s(old_spec,"registrationNonce")==nonce && s(old_spec,"previousEpoch")==preceding{return response(200u16,session_reply(old))}
-        if preceding!=old_epoch{return conflict()}
+        if preceding!=old_epoch || (!stored.is_null() && s(f(stored,"spec"),"registrationNonce")==nonce){return conflict()}
         let epoch=bloodk8s.etcd_store.fresh_epoch()?
+        if !stored.is_null() && s(f(stored,"spec"),"epoch")==epoch{return conflict()}
         let spec=set(set(set(set(set(obj(),"epoch",t(epoch)),"enrollmentGeneration",n(id.generation)),"enrollmentUid",t(id.enrollment_uid)),"registrationNonce",t(nonce)),"previousEpoch",t(preceding))
         let status=set(set(set(obj(),"sequence",n(0u64)),"lastHeartbeatUnixSeconds",n(0u64)),"observed",.Null)
         let next=set(record("BloodNodeSession",id.name,spec),"status",status)
-        return response(200u16,session_reply(bloodk8s.store.put("nodeagents","",id.name,next)?))
+        let .Some(updated)=persist_identity(snapshot,"nodeagents",id.name,next)? else{return conflict()}
+        return response(200u16,session_reply(updated))
     }
     if !bloodk8s.admission.only(body,["epoch","sequence","observed"]) || body.len()!=3u64 || !hex64(s(body,"epoch")) || !observed_valid(f(body,"observed")){return invalid()}
     let .Some(seq)=f(body,"sequence").as_u64() else{return invalid()}
@@ -231,7 +369,7 @@ fn node_request(req:http.Request,id:Identity,action:str)->http.Response needs {s
     // Refuse receipt-time regression; never trust the client's clock.
     if now<(f(old_status,"lastHeartbeatUnixSeconds").as_u64() ?? 0u64){return failure(503u16,"ServiceUnavailable","Node observation clock regressed")}
     let status=set(set(set(obj(),"sequence",n(seq)),"lastHeartbeatUnixSeconds",n(now)),"observed",f(body,"observed"))
-    let updated=bloodk8s.store.put("nodeagents","",id.name,set(old,"status",status))?
+    let .Some(updated)=persist_identity(snapshot,"nodeagents",id.name,set(old,"status",status))? else{return conflict()}
     response(200u16,session_reply(updated))
 }
 pub fn handle(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
@@ -264,4 +402,66 @@ test "node enrollment transport is optional or an exact validated operator tuple
     assert !transport_fields(set(baseline,"transportIPv4",t("192.168.1.2")),1u64)
     assert !transport_fields(set(complete,"transportIPv4",t("10.244.2.3")),1u64)
     assert !transport_fields(set(complete,"transportPort",.Null),1u64)
+}
+
+test "durable enrollment/session CAS rejects stale concurrent heartbeat, revoke and epoch rollback"{
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed}{
+        let fp="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        let epoch="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        let nonce="cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        let es=set(set(set(obj(),"fingerprint",t(fp)),"generation",n(1u64)),"active",yes(true))
+        let enrollment=record("BloodNodeEnrollment","worker-a",es)
+        let empty=bloodk8s.store.read()?
+        let unchecked:Option<std.json.Value>=try bloodk8s.store.put("nodeenrollments","","worker-a",enrollment)
+        assert unchecked.is_none()
+        let bad_initial:Option<Option<std.json.Value>>=try persist_identity(empty,"nodeenrollments","worker-a",set(enrollment,"spec",set(es,"generation",n(2u64))))
+        assert bad_initial.is_none()
+        let .Some(e)=persist_identity(empty,"nodeenrollments","worker-a",enrollment)? else{assert false;return}
+        assert persist_identity(empty,"nodeenrollments","worker-a",enrollment)?.is_none()
+        let observed=bloodk8s.store.read()?
+        let duplicate=record("BloodNodeEnrollment","worker-b",es)
+        assert !proposed_valid(observed,"nodeenrollments","worker-b",duplicate)
+        let dupe:Option<Option<std.json.Value>>=try persist_identity(observed,"nodeenrollments","worker-b",duplicate)
+        assert dupe.is_none()
+        let enrollment_uid=s(f(e,"metadata"),"uid")
+        let ss=set(set(set(set(set(obj(),"epoch",t(epoch)),"enrollmentGeneration",n(1u64)),"enrollmentUid",t(enrollment_uid)),"registrationNonce",t(nonce)),"previousEpoch",t(""))
+        let session=test_initial_session(record("BloodNodeSession","worker-a",ss))
+        let .Some(s0)=persist_identity(observed,"nodeagents","worker-a",session)? else{assert false;return}
+        let obs=std.json.Value.parse(r#"{"runtimeReady":false,"networkReady":false,"cpuMilli":1000,"memoryBytes":1048576,"pods":1}"#)?
+        let status=set(set(set(obj(),"sequence",n(1u64)),"lastHeartbeatUnixSeconds",n(100u64)),"observed",obs)
+        let s1=set(s0,"status",status)
+        let concurrent=bloodk8s.store.read()?
+        let .Some(first)=persist_identity(concurrent,"nodeagents","worker-a",s1)? else{assert false;return}
+        assert persist_identity(concurrent,"nodeagents","worker-a",s1)?.is_none()
+        let latest=bloodk8s.store.read()?
+        let stale_repeat:Option<Option<std.json.Value>>=try persist_identity(latest,"nodeagents","worker-a",s1)
+        assert stale_repeat.is_none()
+        let back=set(first,"status",set(set(status,"sequence",n(2u64)),"lastHeartbeatUnixSeconds",n(99u64)))
+        let regressed:Option<Option<std.json.Value>>=try persist_identity(latest,"nodeagents","worker-a",back)
+        assert regressed.is_none()
+        let s2=set(first,"status",set(set(status,"sequence",n(2u64)),"lastHeartbeatUnixSeconds",n(101u64)))
+        let revoke=set(e,"spec",set(set(es,"generation",n(2u64)),"active",yes(false)))
+        let .Some(revoked)=persist_identity(latest,"nodeenrollments","worker-a",revoke)? else{assert false;return}
+        assert persist_identity(latest,"nodeagents","worker-a",s2)?.is_none()
+        let after=bloodk8s.store.read()?
+        assert !proposed_valid(after,"nodeagents","worker-a",s2)
+        let denied:Option<Option<std.json.Value>>=try persist_identity(after,"nodeagents","worker-a",s2)
+        assert denied.is_none()
+        let rotated=set(revoked,"spec",set(set(set(es,"generation",n(3u64)),"active",yes(true)),"fingerprint",t("dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd")))
+        let .Some(_)=persist_identity(after,"nodeenrollments","worker-a",rotated)? else{assert false;return}
+        let current=bloodk8s.store.read()?
+        let old_gen:Option<Option<std.json.Value>>=try persist_identity(current,"nodeagents","worker-a",s2)
+        assert old_gen.is_none()
+        let new_epoch="eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        let new_spec=set(set(set(ss,"epoch",t(new_epoch)),"enrollmentGeneration",n(3u64)),"registrationNonce",t("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"))
+        let next=test_initial_session(record("BloodNodeSession","worker-a",new_spec))
+        let .Some(registered)=persist_identity(current,"nodeagents","worker-a",next)? else{assert false;return}
+        assert f(f(registered,"metadata"),"uid")==f(f(s0,"metadata"),"uid")
+        assert s(f(registered,"spec"),"epoch")==new_epoch
+        assert f(f(registered,"status"),"sequence").as_u64()==.Some(0u64)
+        assert !record_transition("nodeagents",registered,first)
+        let remove_e:Option<bool>=try bloodk8s.store.remove("nodeenrollments","","worker-a")
+        let remove_s:Option<bool>=try bloodk8s.store.remove("nodeagents","","worker-a")
+        assert remove_e.is_none() && remove_s.is_none()
+    }
 }

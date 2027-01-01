@@ -485,11 +485,13 @@ pub fn reconcile_remote()->bool needs {std.sys.Fs,std.sys.Process,std.sys.Clock,
 
 fn test_remote_enrollment(name:str,ip:str,key:str,epoch:str,heartbeat:u64)->std.json.Value needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
     let es=set(set(set(set(set(set(obj(),"fingerprint",t("cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc")),"generation",rn(1u64)),"active",.Bool{value:true}),"transportIPv4",t(ip)),"transportPublicKey",t(key)),"transportPort",rn(51820u64))
-    let e=bloodk8s.store.put("nodeenrollments","",name,set(set(set(obj(),"kind",t("BloodNodeEnrollment")),"metadata",set(obj(),"name",t(name))),"spec",es))?
+    let e=bloodk8s.node_agent.test_persist_identity("nodeenrollments",name,set(set(set(obj(),"kind",t("BloodNodeEnrollment")),"metadata",set(obj(),"name",t(name))),"spec",es))?
     let ss=set(set(set(set(set(obj(),"epoch",t(epoch)),"enrollmentGeneration",rn(1u64)),"enrollmentUid",f(f(e,"metadata"),"uid")),"registrationNonce",t("dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd")),"previousEpoch",t(""))
     let obs:std.json.Value=if heartbeat==0u64{.Null}else{std.json.Value.parse(r#"{"runtimeReady":true,"networkReady":true,"cpuMilli":2000,"memoryBytes":1048576,"pods":10}"#) ?? .Null}
     let status=set(set(set(obj(),"sequence",rn(if heartbeat==0u64{0u64}else{1u64})),"lastHeartbeatUnixSeconds",rn(heartbeat)),"observed",obs)
-    let _=bloodk8s.store.put("nodeagents","",name,set(set(set(set(obj(),"kind",t("BloodNodeSession")),"metadata",set(obj(),"name",t(name))),"spec",ss),"status",status))?
+    let agent=set(set(set(set(obj(),"kind",t("BloodNodeSession")),"metadata",set(obj(),"name",t(name))),"spec",ss),"status",status)
+    let _=bloodk8s.node_agent.test_persist_identity("nodeagents",name,bloodk8s.node_agent.test_initial_session(agent))?
+    if heartbeat>0u64{let _=bloodk8s.node_agent.test_persist_identity("nodeagents",name,agent)?}
     e
 }
 fn test_remote_drain_mode(now:u64,bootstrap:bool) needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
@@ -508,7 +510,7 @@ test "remote Node materialization requires fresh transport enrollment; monotonic
         assert bloodk8s.store.get("nodes","","worker-a")?.is_none()
         let .Some(session)=bloodk8s.store.get("nodeagents","","worker-a")? else{assert false;return}
         let status=std.json.Value.parse(r#"{"sequence":1,"lastHeartbeatUnixSeconds":100,"observed":{"runtimeReady":true,"networkReady":true,"cpuMilli":2000,"memoryBytes":1048576,"pods":10}}"#)?
-        let _=bloodk8s.store.put("nodeagents","","worker-a",set(session,"status",status))?
+        let _=bloodk8s.node_agent.test_persist_identity("nodeagents","worker-a",set(session,"status",status))?
         test_remote_drain(100u64)?
         let .Some(node)=bloodk8s.store.get("nodes","","worker-a")? else{assert false;return}
         let snapshot=bloodk8s.store.read()?
@@ -537,7 +539,7 @@ test "remote Node materialization requires fresh transport enrollment; monotonic
         // recover same epoch; no automatic destructive retirement.
         assert !retire_allowed(bloodk8s.store.read()?,l.rows[0],131u64)
         let changed=set(e,"spec",set(set(f(e,"spec"),"active",.Bool{value:false}),"generation",rn(2u64)))
-        let _=bloodk8s.store.put("nodeenrollments","","worker-a",changed)?
+        let _=bloodk8s.node_agent.test_persist_identity("nodeenrollments","worker-a",changed)?
         test_remote_drain(110u64)?
         let pending=bloodk8s.store.read()?
         assert !retire_allowed(pending,l.rows[0],129u64) && retire_allowed(pending,l.rows[0],130u64)
@@ -550,9 +552,10 @@ test "remote Node materialization requires fresh transport enrollment; monotonic
         assert s(f(old,"metadata"),"uid")==uid && s(f(old,"spec"),"podCIDR")=="10.244.1.0/24"
         assert s(bloodk8s.json.items(f(f(old,"status"),"conditions"))[0],"reason")=="RemoteIdentityFenced"
         // Tombstoned public key cannot create another Node.
-        let _=test_remote_enrollment("worker-b","192.168.1.2",key,"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",131u64)?
+        let b_enrollment=test_remote_enrollment("worker-b","192.168.1.2",key,"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",131u64)?
         test_remote_drain(131u64)?
         assert bloodk8s.store.get("nodes","","worker-b")?.is_none()
+        let _=bloodk8s.node_agent.test_persist_identity("nodeenrollments","worker-b",set(b_enrollment,"spec",set(set(f(b_enrollment,"spec"),"active",.Bool{value:false}),"generation",rn(2u64))))?
         let _=test_remote_enrollment("worker-c","192.168.1.2","AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=","eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",131u64)?
         test_remote_drain(131u64)?
         let .Some(next)=bloodk8s.store.get("nodes","","worker-c")? else{assert false;return}

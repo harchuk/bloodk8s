@@ -525,7 +525,7 @@ pub fn active_owner(c:Config)->Owner needs {std.sys.Fs,std.sys.Process} fails {s
 // A bounded actual linearizable compare-only proof. No data fetch/decode,
 // lease renewal, timestamp cache or ownership reacquisition. The digest and
 // durable mode remain part of the same transaction for HA.
-fn prove_owner(c:Config,expected:Owner) needs {std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+pub fn prove_owner(c:Config,expected:Owner) needs {std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let compares:Vec<std.json.Value>=[epoch_eq(epoch_key(c),expected.epoch),lease_eq(c,expected.lease)]
     for mode in mode_compares(c){compares.push(mode.clone())}
     let response=call(c,transaction(compares,[]))?

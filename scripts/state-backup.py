@@ -343,6 +343,167 @@ def validate_mesh_ack_transition(event, record, previous):
                 "Mesh ACK replacement did not fence prior identity")
 
 
+NODE_ENROLLMENTS = "nodeenrollments"
+NODE_SESSIONS = "nodeagents"
+NODE_OBJECTS = {NODE_ENROLLMENTS: "BloodNodeEnrollment", NODE_SESSIONS: "BloodNodeSession"}
+NODE_MAX_SEQUENCE = (1 << 53) - 1
+NODE_MAX_ENROLLMENTS = 128
+NODE_TRANSPORT = {"transportIPv4", "transportPublicKey", "transportPort"}
+NODE_OBSERVATION = {"runtimeReady", "networkReady", "cpuMilli", "memoryBytes", "pods"}
+
+
+def node_hex(value):
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
+def valid_node_transport(spec):
+    if not NODE_TRANSPORT.intersection(spec):
+        return True
+    if not NODE_TRANSPORT <= set(spec):
+        return False
+    ip, key, port = (spec["transportIPv4"], spec["transportPublicKey"], spec["transportPort"])
+    if not isinstance(ip, str) or not isinstance(key, str) or not (type(port) is int and 1 <= port <= 65535):
+        return False
+    parts = ip.split(".")
+    if len(parts) != 4 or any(not re.fullmatch(r"0|[1-9][0-9]{0,2}", p) or int(p)>255 for p in parts):
+        return False
+    a,b,c,d=map(int,parts)
+    if not (0<a<224 and a!=127 and (a,b)!=(169,254) and (a,b)!=(10,244) and (a,b,c)!=(10,96,0) and 0<d<255):
+        return False
+    try:
+        raw=base64.b64decode(key,validate=True)
+        return len(raw)==32 and any(raw) and base64.b64encode(raw).decode("ascii")==key
+    except (ValueError,binascii.Error):
+        return False
+
+
+def validate_node_record(record,value):
+    kind=record["kind"]
+    if kind not in NODE_OBJECTS and value.get("kind") not in NODE_OBJECTS.values():
+        return
+    require(kind in NODE_OBJECTS and value.get("kind")==NODE_OBJECTS[kind] and record["namespace_"]=="" and
+            record["name"]!="bloodk8s" and re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?",record["name"]) and
+            set(value["metadata"])=={"name","uid","resourceVersion"},"Invalid node identity metadata")
+    spec=value.get("spec")
+    require(isinstance(spec,dict),"Invalid node identity spec")
+    if kind==NODE_ENROLLMENTS:
+        require(set(value)=={"kind","metadata","spec"} and
+                set(spec) in ({"fingerprint","generation","active"},{"fingerprint","generation","active"}|NODE_TRANSPORT) and
+                node_hex(spec["fingerprint"]) and type(spec["generation"]) is int and 0<spec["generation"]<=NODE_MAX_SEQUENCE and
+                type(spec["active"]) is bool and valid_node_transport(spec),"Invalid node enrollment")
+        return
+    require(set(value)=={"kind","metadata","spec","status"} and
+            set(spec)=={"epoch","enrollmentGeneration","enrollmentUid","registrationNonce","previousEpoch"} and
+            node_hex(spec["epoch"]) and node_hex(spec["registrationNonce"]) and
+            spec["previousEpoch"]!=spec["epoch"] and (spec["previousEpoch"]=="" or node_hex(spec["previousEpoch"])) and
+            isinstance(spec["enrollmentUid"],str) and bool(spec["enrollmentUid"]) and
+            type(spec["enrollmentGeneration"]) is int and 0<spec["enrollmentGeneration"]<=NODE_MAX_SEQUENCE,"Invalid node session identity")
+    status=value.get("status")
+    require(isinstance(status,dict) and set(status)=={"sequence","lastHeartbeatUnixSeconds","observed"} and
+            type(status["sequence"]) is int and 0<=status["sequence"]<=NODE_MAX_SEQUENCE and
+            type(status["lastHeartbeatUnixSeconds"]) is int and 0<=status["lastHeartbeatUnixSeconds"]<=MAX_REV,
+            "Invalid node session sequence")
+    obs=status["observed"]
+    if status["sequence"]==0:
+        require(status["lastHeartbeatUnixSeconds"]==0 and obs is None,"Invalid initial node session observation")
+    else:
+        require(status["lastHeartbeatUnixSeconds"]>0 and isinstance(obs,dict) and set(obs)==NODE_OBSERVATION and
+                all(type(obs[k]) is bool for k in ("runtimeReady","networkReady")) and
+                all(type(obs[k]) is int and 0<=obs[k]<=maximum for k,maximum in
+                    (("cpuMilli",1000000000),("memoryBytes",1125899906842624),("pods",10000))),
+                "Invalid node heartbeat observation")
+
+
+def validate_node_transition(event,record,previous):
+    kind=record["kind"]
+    if kind not in NODE_OBJECTS:return
+    value=record["value"];b=value["spec"]
+    if event["action"]=="ADDED":
+        if kind==NODE_ENROLLMENTS:
+            require(b["generation"]==1 and b["active"],"Invalid initial enrollment generation")
+        else:
+            require(value["status"]["sequence"]==0 and b["previousEpoch"]=="","Invalid initial node session")
+        return
+    require(event["action"]=="MODIFIED" and previous is not None,"Node identity history cannot be deleted")
+    old=previous["value"];a=old["spec"]
+    if kind==NODE_ENROLLMENTS:
+        require(b["generation"]==a["generation"]+1,"Node enrollment generation regressed or skipped")
+        if not b["active"]:
+            require(a["active"] and all(a.get(k)==b.get(k) for k in {"fingerprint"}|NODE_TRANSPORT),"Invalid node revocation")
+        return
+    x,y=old["status"],value["status"]
+    require(a["enrollmentUid"]==b["enrollmentUid"] and b["enrollmentGeneration"]>=a["enrollmentGeneration"],"Node enrollment identity regressed")
+    if a["epoch"]==b["epoch"]:
+        require(a==b and y["sequence"]==x["sequence"]+1 and y["lastHeartbeatUnixSeconds"]>=x["lastHeartbeatUnixSeconds"],"Node heartbeat regressed")
+    else:
+        require(y["sequence"]==0 and a["registrationNonce"]!=b["registrationNonce"] and
+                b["previousEpoch"]==(a["epoch"] if a["enrollmentGeneration"]==b["enrollmentGeneration"] else ""),
+                "Node registration did not fence prior epoch")
+
+
+def validate_node_current(records):
+    enroll={r["name"]:r["value"] for r in records if r["kind"]==NODE_ENROLLMENTS}
+    require(len(enroll)<=NODE_MAX_ENROLLMENTS,"Too many node enrollments")
+    used_fp=set();used_ip=set();used_key=set()
+    for v in enroll.values():
+        spec=v["spec"]
+        if not spec["active"]:continue
+        require(spec["fingerprint"] not in used_fp,"Duplicate active enrolled fingerprint")
+        used_fp.add(spec["fingerprint"])
+        if "transportIPv4" in spec:
+            require(spec["transportIPv4"] not in used_ip and spec["transportPublicKey"] not in used_key,"Duplicate active transport identity")
+            used_ip.add(spec["transportIPv4"]);used_key.add(spec["transportPublicKey"])
+    for r in records:
+        if r["kind"]!=NODE_SESSIONS:continue
+        spec=r["value"]["spec"];e=enroll.get(r["name"])
+        require(e is not None and e["metadata"]["uid"]==spec["enrollmentUid"],"Node session enrollment missing or mismatched")
+        current=e["spec"]
+        require(spec["enrollmentGeneration"]<=current["generation"] and
+                (current["active"] or spec["enrollmentGeneration"]<current["generation"]),"Node session enrollment generation invalid")
+
+
+WORKER_HISTORY_KINDS = {"nodeenrollments", "nodeagents", "nodecapabilities",
+                        "meshledgers", "meshacks", "workerattempts"}
+WORKER_HISTORY_OBJECTS = {"BloodNodeEnrollment", "BloodNodeSession", "BloodNodeCapability",
+                          "BloodMeshLedger", "BloodMeshAck", "BloodWorkerAttempt"}
+WORKER_ANNOTATIONS = {"bloodk8s.io/binding-node-epoch", "bloodk8s.io/node-report-sequence",
+                      "bloodk8s.io/node-sandbox-proof", "bloodk8s.io/worker-health-probe",
+                      "bloodk8s.io/worker-attempt-floor", "bloodk8s.io/node-container-attempts"}
+
+
+def worker_history(record):
+    """Historical remote worker authority cannot be revived by local rewind.
+    A built-in standalone bloodk8s Node and its local Pod binding are allowed.
+    Check current/retained event/previous records, not merely current objects.
+    """
+    kind, value = record["kind"], record["value"]
+    obj = value.get("kind", "")
+    if kind in WORKER_HISTORY_KINDS or kind.startswith(("worker","mesh")) or (kind.startswith("node") and kind!="nodes") or obj in WORKER_HISTORY_OBJECTS or (
+            isinstance(obj, str) and obj.startswith(("BloodNode", "BloodMesh", "BloodWorker"))):
+        return True
+    if kind == "nodes" or obj == "Node":
+        return record["name"] != "bloodk8s"
+    if kind == "pods" or obj == "Pod":
+        spec = value.get("spec")
+        annotations = value["metadata"].get("annotations")
+        spec = {} if spec is None else spec
+        annotations = {} if annotations is None else annotations
+        if not isinstance(spec, dict) or not isinstance(annotations, dict):
+            return True
+        node = spec.get("nodeName")
+        node = "" if node is None else node
+        if node not in ("", "bloodk8s") or WORKER_ANNOTATIONS.intersection(annotations):
+            return True
+        if "bloodk8s.io/binding-node-uid" in annotations and node != "bloodk8s":
+            return True
+    return False
+
+
+def require_worker_free(record):
+    require(not worker_history(record),
+            "Local restore refuses retained worker identity/runtime history; coordinated reenrollment and recovery fencing required")
+
+
 def record_revision(record):
     require(isinstance(record, dict) and all(isinstance(record.get(k), str)
                                              for k in ("kind", "namespace_", "name")) and
@@ -356,6 +517,7 @@ def record_revision(record):
     require(record["kind"] != "secrets" and value.get("kind") != "Secret",
             "Secret history requires authenticated encrypted storage")
     validate_mesh_ack_record(record, value)
+    validate_node_record(record,value)
     meta = value["metadata"]
     rev = meta.get("resourceVersion")
     require(not record["namespace_"] or meta.get("namespace") == record["namespace_"],
@@ -366,7 +528,7 @@ def record_revision(record):
     return int(rev)
 
 
-def validate_snapshot(raw, marker):
+def validate_snapshot(raw, marker, restore_scope=False):
     data = decode_json(raw)
     if isinstance(data, dict) and data.get("format") == SNAPSHOT_FORMAT:
         require(set(data) == {"format", "sha256", "payload"} and
@@ -405,15 +567,25 @@ def validate_snapshot(raw, marker):
                     key(previous) == key(record) and uid(previous) == uid(record),
                     "Invalid previous event identity or revision")
         validate_mesh_ack_transition(event, record, previous)
+        validate_node_transition(event,record,previous)
+        if record["kind"] in NODE_OBJECTS and key(record) in latest:
+            require(previous==latest[key(record)]["record"],"Retained node identity history is discontinuous")
+        if restore_scope:
+            require_worker_free(record)
+            if previous is not None:
+                require_worker_free(previous)
         latest[key(record)] = event
     seen = {}
     uids = set()
     for resource in data["records"]:
         require(0 < record_revision(resource) <= rev, "Invalid snapshot resource revision")
+        if restore_scope:
+            require_worker_free(resource)
         resource_key = key(resource)
         require(resource_key not in seen and uid(resource) not in uids, "Duplicate resource identity or UID")
         seen[resource_key] = resource
         uids.add(uid(resource))
+    validate_node_current(data["records"])
     # Retained last journal event must agree with materialized state. Older
     # current records may predate the bounded journal and need no event here.
     for resource_key, event in latest.items():
@@ -468,16 +640,18 @@ def validate_storage_keyring(raw):
     return active, keys
 
 
-def verify_native_encrypted(state, binary):
+def verify_native_encrypted(state, binary, restore_scope=False):
     # Native Blood verifies AEAD, logical snapshot invariants and exact context.
     # Revision is the only stdout field accepted; payload/credentials never
     # enter argv, temp plaintext snapshots or diagnostic output.
     try:
-        result = subprocess.run([str(binary), "--verify-encrypted-snapshot"], cwd=state,
+        command = "--verify-encrypted-local-restore" if restore_scope else "--verify-encrypted-snapshot"
+        result = subprocess.run([str(binary), command], cwd=state,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, timeout=180, check=True)
     except (OSError, subprocess.SubprocessError) as exc:
-        raise BackupError("Native encrypted snapshot authentication or validation failed") from exc
+        raise BackupError("Native encrypted snapshot restore validation failed (worker history requires coordinated recovery)"
+                          if restore_scope else "Native encrypted snapshot authentication or validation failed") from exc
     require(re.fullmatch(rb"[0-9]{1,20}\n", result.stdout), "Invalid native snapshot verification response")
     rev = int(result.stdout)
     require(rev <= MAX_REV, "Invalid native snapshot revision")
@@ -602,7 +776,7 @@ def restore_new(state, files, binary=NATIVE_BINARY, validate_only=False):
                 publish_file(fd, name, raw)
             os.fsync(fd)
             if files["cluster.initialized"] == MARKER_V3:
-                verify_native_encrypted(state.parent / temp, binary)
+                verify_native_encrypted(state.parent / temp, binary, restore_scope=True)
             if not validate_only:
                 rename_noreplace(parent, temp, state.name)
                 published = True
@@ -628,6 +802,8 @@ def restore(state, input_file, replace, decrypt_cert=None, decrypt_key=None, pas
             data = decrypt_bundle(data, decrypt_cert, decrypt_key, pass_file)
         files = unpack(data, protected=decrypt_key is not None)
     encrypted = files["cluster.initialized"] == MARKER_V3
+    if not encrypted:
+        validate_snapshot(files["cluster.json"], files["cluster.initialized"], restore_scope=True)
     if encrypted:
         with key_file(decrypt_cert, private=False) as fd:
             assert_independent_recipient(fd, files["api.crt"])
@@ -653,10 +829,26 @@ def restore(state, input_file, replace, decrypt_cert=None, decrypt_key=None, pas
             if encrypted:
                 require(all(read_file(dest, name, 1024) == files[name] for name in ENCRYPTION_FILES),
                         "Existing encryption context/keyring differs; restore to a new directory instead")
+                # A rewind must not erase existing worker authority even
+                # when the incoming backup contains no worker history.
+                verify_native_encrypted(state, binary, restore_scope=True)
                 # Stage only operational private files, including already-encrypted
                 # snapshot (never unwrapped CMS or plaintext snapshot). Verify
                 # before replacing the sole mutable destination snapshot.
                 restore_new(state, files, binary, validate_only=True)
+            else:
+                if exists(dest,"cluster.json"):
+                    validate_snapshot(read_file(dest,"cluster.json",MAX_SNAPSHOT),
+                                      read_file(dest,"cluster.initialized",MAX_CREDENTIAL),restore_scope=True)
+                else:
+                    # Legacy local repair may replace a missing initialized
+                    # snapshot only when there is no evidence of any worker
+                    # identity/transport/mesh state. lstat/list semantics also
+                    # treat broken symlinks as present, never as absence.
+                    artifacts=os.listdir(dest)
+                    require(not any(name in ("node-ca.crt","node-bridge.token","node-transport.json") or
+                                    name.startswith(("worker-","worker.","mesh-","mesh.")) for name in artifacts),
+                            "Missing snapshot with worker artifacts requires coordinated recovery")
             publish_file(dest, "cluster.json", files["cluster.json"], replace=True)
     else:
         restore_new(state, files, binary)

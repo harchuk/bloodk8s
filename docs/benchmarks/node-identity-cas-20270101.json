@@ -1,0 +1,22 @@
+{
+  "artifact_source": "aaf512c (isolated rebased current-root node identity CAS, alternate loopback-port build)",
+  "bloodk8s_sha256": "d260d0397501d4cf08daa85076a2b1b2fc8272bc8536db45118354bfd27ff0f1",
+  "blood_tls_sha256": "6e21bc4d9b062f88430f5c8fdf7745f6a6d92f81f0bf77a3cba771f9eb55b20d",
+  "blood_cri_sha256": "cf4600ac814a95bb2ea88c9c254e9ce16b69281d76c80c49cc5b1d20e24e14ab",
+  "command": "BLOODK8S_TEST_NATIVE_PORT=18083 BLOODK8S_TEST_TLS_PORT=16443 python3 -B tests/node-identity-concurrency-live.py",
+  "result": {
+    "capability_without_real_node_denied": true,
+    "duplicate_enrollment_fingerprint_denied": true,
+    "durable_uid_epoch_sequence_verified": true,
+    "exact_enrollment_transitions": 4,
+    "exact_session_journal_events": 10,
+    "old_heartbeat_committed_before_revoke": true,
+    "old_heartbeat_committed_before_rotation": true,
+    "parallel_per_batch": 8,
+    "parallel_same_sequence_batches": 4,
+    "runtime_ready_claimed": false,
+    "stale_generation_writes_after_fence": 0,
+    "status": "passed"
+  },
+  "scope": "Actual independent TLS clients against one real native local API reactor; concurrent arrivals, durable checksum journal and exact RV linearization prove accepted old heartbeat before generation fence; no distributed HA simultaneous-writer or runtime/Ready claim. Actual replay, duplicate JSON, nonce/epoch rotation, wrong cert/admin/direct forged bridge/capability negatives and restart were asserted. No raw identity/token/cert/epoch output."
+}

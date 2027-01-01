@@ -1,32 +1,10 @@
 #!/usr/bin/env python3
 """Real native mTLS Node materialization/mesh allocation and ACK protocol; no runtime attestation."""
-import base64, copy, hashlib, http.client, json, os, runpy, secrets, socket, ssl, subprocess, tempfile, time
+import base64, hashlib, http.client, json, os, runpy, secrets, socket, ssl, subprocess, tempfile, time
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 helpers=runpy.run_path(str(ROOT/'tests/node-identity-live.py'))
 run,cert,make_ca,fingerprint=(helpers[k] for k in ('run','cert','make_ca','fingerprint'))
-
-def modify_snapshot(state,operation):
-    path=state/'cluster.json';envelope=json.loads(path.read_text());assert envelope['format']=='bloodk8s-snapshot-v2'
-    assert hashlib.sha256(envelope['payload'].encode()).hexdigest()==envelope['sha256']
-    snapshot=json.loads(envelope['payload'])
-    def put(kind,name,uid,value):
-        value=copy.deepcopy(value);snapshot['revision']+=1
-        value['metadata'].update(name=name,uid=uid,resourceVersion=str(snapshot['revision']))
-        previous=None;record=dict(kind=kind,namespace_='',name=name,value=value)
-        for i,r in enumerate(snapshot['records']):
-            if r['kind']==kind and r['name']==name and r['namespace_']=='':previous=copy.deepcopy(r);snapshot['records'][i]=record;break
-        if previous is None:snapshot['records'].append(record)
-        snapshot['events'].append(dict(revision=snapshot['revision'],action='ADDED' if previous is None else 'MODIFIED',record=copy.deepcopy(record),previous=previous))
-    operation(snapshot,put)
-    assert len(snapshot['events'])<2048
-    payload=json.dumps(snapshot,separators=(',',':'),ensure_ascii=False);envelope.update(payload=payload,sha256=hashlib.sha256(payload.encode()).hexdigest());path.write_text(json.dumps(envelope,separators=(',',':')))
-
-def expire_session(state,name):
-    def expire(snapshot,put):
-        r=next(r for r in snapshot['records'] if r['kind']=='nodeagents' and r['name']==name);v=copy.deepcopy(r['value']);v['status']['lastHeartbeatUnixSeconds']=int(time.time())-60;put('nodeagents',name,v['metadata']['uid'],v)
-    modify_snapshot(state,expire)
-
 
 def main():
     os.umask(0o077)
@@ -177,7 +155,7 @@ def main():
             cordoned(fenced)
             want(409,'POST',mesh('a')+'/ack',ack_body(a,3),identity='a');ack('a',new,3)
             # A stale own heartbeat cannot be rescued by repeated ACK or GET.
-            stop(p);expire_session(state,'worker-a');p=start();want(403,'GET',mesh('a'),identity='a');want(403,'POST',mesh('a')+'/ack',ack_body(new,4),identity='a')
+            stop(p);time.sleep(31.2);p=start();want(403,'GET',mesh('a'),identity='a');want(403,'POST',mesh('a')+'/ack',ack_body(new,4),identity='a')
             stale=wait_node('a',lambda n:condition(n,'Ready')['reason']=='RemoteHeartbeatUnavailable')
             assert stale['metadata']['uid']==node_a['metadata']['uid']
             cordoned(stale)

@@ -49,7 +49,7 @@ pub fn target(path:str,details:bool)->Target {
     else if path.starts_with("/apis/networking.k8s.io/v1/"){group="networking";base=4u64}
     else {
         let resource=match path {
-            "/metrics"=>"metrics",
+            "/metrics"|"/metrics/ha"=>"metrics",
             "/readyz"|"/healthz"|"/livez"=>"health",
             "/api"|"/apis"|"/api/v1"|"/apis/batch"|"/apis/batch/v1"|"/apis/storage.k8s.io"|"/apis/storage.k8s.io/v1"|"/openapi/v3/apis/storage.k8s.io/v1"|"/openapi/v3/apis/batch/v1"|"/apis/apps"|"/apis/apps/v1"|"/apis/rbac.authorization.k8s.io"|"/apis/rbac.authorization.k8s.io/v1"|"/apis/discovery.k8s.io"|"/apis/discovery.k8s.io/v1"|"/apis/networking.k8s.io"|"/apis/networking.k8s.io/v1"|"/openapi/v3/apis/networking.k8s.io/v1"|"/version"|"/openapi/v2"|"/openapi/v3"|"/openapi/v3/api/v1"|"/openapi/v3/apis/apps/v1"|"/openapi/v3/apis/rbac.authorization.k8s.io/v1"|"/openapi/v3/apis/discovery.k8s.io/v1"=>"discovery",
             _=>"unknown",

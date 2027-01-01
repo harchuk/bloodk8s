@@ -150,4 +150,51 @@ PY
 reject backup backup --output "$work/corrupt-source.cms" --encrypt-to "$work/recipient.crt"
 [[ ! -e "$work/corrupt-source.cms" ]]
 cp "$work/valid-state-ciphertext" "$state/cluster.json"
-printf 'PASS: encrypted local CMS backup/recovery, independent recipient, native validation, exact identity/RV/UID/watch and post-restore encrypted mutation; wrong/tampered/partial/rotated identity refusals\n'
+# Actual enrolled mTLS worker history remains exportable, but both a new
+# restore and rewinding an existing worker-bearing destination must refuse.
+# This fixture deliberately has no CRI runtime and reports false readiness.
+python3 - "$work" "$state" "$root" <<'PYWORKER'
+import os,runpy,sys
+from pathlib import Path
+work,state,root=map(Path,sys.argv[1:])
+h=runpy.run_path(str(root/"tests/node-identity-live.py"))
+ca=work/"restore-worker-ca";h["make_ca"](ca)
+h["cert"](ca,work,"restore-worker","worker-restore")
+h["run"]("python3",root/"scripts/node-transport.py","--state-dir",state,"--ca",ca.with_suffix(".crt"),env=os.environ)
+PYWORKER
+start
+python3 - "$work" "$state" <<'PYWORKER'
+import hashlib,http.client,json,secrets,ssl,subprocess,sys
+from pathlib import Path
+work,state=map(Path,sys.argv[1:]);cert=work/"restore-worker.crt";key=work/"restore-worker.key"
+fingerprint=hashlib.sha256(subprocess.check_output(["openssl","x509","-in",str(cert),"-outform","DER"])).hexdigest()
+admin=(state/"auth.token").read_text().strip()
+ctx=ssl.create_default_context(cafile=str(state/"api.crt"))
+node=ssl.create_default_context(cafile=str(state/"api.crt"));node.load_cert_chain(str(cert),str(key))
+def request(method,path,obj=None,identity=False):
+    conn=http.client.HTTPSConnection("127.0.0.1",6443,context=node if identity else ctx,timeout=10)
+    try:
+        headers={"Content-Type":"application/json"} if obj is not None else {}
+        if not identity:headers["Authorization"]="Bearer "+admin
+        conn.request(method,path,json.dumps(obj) if obj is not None else None,headers)
+        r=conn.getresponse();return r.status,json.loads(r.read())
+    finally:conn.close()
+code,e=request("POST","/internal/v1/node-enrollments/worker-restore",{"fingerprint":fingerprint})
+assert code==201
+path="/internal/v1/nodes/worker-restore"
+code,s=request("POST",path+"/register",{"previousEpoch":"","nonce":secrets.token_hex(32),"enrollmentGeneration":e["spec"]["generation"]},True)
+assert code==200 and s["enrollmentUid"]==e["metadata"]["uid"]
+code,h=request("POST",path+"/heartbeat",{"epoch":s["epoch"],"sequence":1,
+   "observed":{"runtimeReady":False,"networkReady":False,"cpuMilli":0,"memoryBytes":0,"pods":0}},True)
+assert code==200 and h["sequence"]==1
+code,nodes=request("GET","/api/v1/nodes");assert code==200 and all(n["metadata"]["name"]!="worker-restore" for n in nodes["items"])
+PYWORKER
+stop
+backup backup --output "$work/worker-history.cms" --encrypt-to "$work/recipient.crt"
+cp "$state/cluster.json" "$work/worker-history-ciphertext"
+reject recover "$work/worker-restore-refused" restore --input "$work/worker-history.cms" --recipient-cert "$work/recipient.crt" --decrypt-with "$work/recipient.key"
+[[ ! -e "$work/worker-restore-refused" ]]
+reject recover "$state" restore --input "$work/checkpoint.cms" --recipient-cert "$work/recipient.crt" --decrypt-with "$work/recipient.key" --replace
+cmp -s "$state/cluster.json" "$work/worker-history-ciphertext"
+[[ -z "$(find "$work" -maxdepth 1 -type d -name '.restore-*' -print -quit)" ]]
+printf 'PASS: encrypted local CMS backup/recovery, independent recipient, native validation, exact identity/RV/UID/watch and post-restore encrypted mutation; wrong/tampered/partial/rotated identity and enrolled worker history restore refusals\n'

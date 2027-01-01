@@ -293,6 +293,10 @@ pub fn handle(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Process
     let .Some(now)=now_seconds() else{return failure(503u16,"ServiceUnavailable","Node workload clock unavailable")}
     if !fresh(session,now){return forbidden()}
     let snapshot=bloodk8s.store.read()?
+    // Every read and write uses the same authenticated enrollment, live
+    // epoch and fresh heartbeat as the snapshot holding the assigned Pod.
+    // Do not expose payload from a post-revocation or replacement snapshot.
+    if !snapshot_identity(snapshot,identity,route_.epoch,now){return forbidden()}
     let .Some(node)=node_in(snapshot,route_.name) else{return forbidden()}
     if route_.action=="list"{
         if req.body_bytes().len()>0u64{return failure(400u16,"BadRequest","GET body unsupported")}
@@ -317,8 +321,6 @@ pub fn handle(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Process
     if raw.len()==0u64 || raw.len()>max{return failure(400u16,"BadRequest","Node workload report size invalid")}
     if (req.header("Content-Type") ?? "")!="application/json"{return failure(415u16,"UnsupportedMediaType","JSON node workload report required")}
     let .Some(body):Option<std.json.Value>=try std.json.Value.parse(std.bytes.to_str(raw) ?? "") else{return failure(400u16,"BadRequest","Malformed node workload report")}
-    // Recheck durable session/enrollment from the same snapshot used by CAS.
-    if !snapshot_identity(snapshot,identity,route_.epoch,now){return forbidden()}
     let prepared=if route_.action=="runtime-report"{prepare_runtime_report(snapshot,p,node,identity,route_.epoch,now,body)}else{prepare_report(p,body)}
     if prepared.code==403u16{return forbidden()}
     if prepared.code==409u16{return conflict()}
@@ -776,12 +778,13 @@ test "runtime report protocol requires current ledger ACK UID RV CIDR and expire
         let key="AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="
         assert bloodk8s.mesh_state.initialize(cluster)?.is_some()
         let node=bloodk8s.store.put("nodes","","node-a",parse(r#"{"kind":"Node","metadata":{"name":"node-a"},"status":{"conditions":[{"type":"Ready","status":"False"}]}}"#))?
-        let e=bloodk8s.store.put("nodeenrollments","","node-a",parse(r#"{"kind":"BloodNodeEnrollment","metadata":{"name":"node-a"},"spec":{"fingerprint":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","generation":1,"active":true,"transportIPv4":"192.168.1.2","transportPort":51820,"transportPublicKey":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="}}"#))?
+        let e=bloodk8s.node_agent.test_persist_identity("nodeenrollments","node-a",parse(r#"{"kind":"BloodNodeEnrollment","metadata":{"name":"node-a"},"spec":{"fingerprint":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","generation":1,"active":true,"transportIPv4":"192.168.1.2","transportPort":51820,"transportPublicKey":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="}}"#))?
         let eid=s(f(e,"metadata"),"uid");let nid=s(f(node,"metadata"),"uid")
         let id=bloodk8s.node_agent.Identity{name:"node-a",fingerprint:fingerprint.clone(),generation:1u64,enrollment_uid:eid.clone()}
         let ss=set(set(set(set(set(obj(),"epoch",t(epoch)),"enrollmentGeneration",num(1u64)),"enrollmentUid",t(eid)),"registrationNonce",t(fingerprint)),"previousEpoch",t(""))
         let agent=set(set(set(set(obj(),"kind",t("BloodNodeSession")),"metadata",set(obj(),"name",t("node-a"))),"spec",ss),"status",parse(r#"{"sequence":1,"lastHeartbeatUnixSeconds":100,"observed":{"runtimeReady":false,"networkReady":false,"cpuMilli":1000,"memoryBytes":1048576,"pods":10}}"#))
-        let _=bloodk8s.store.put("nodeagents","","node-a",agent)?
+        let _=bloodk8s.node_agent.test_persist_identity("nodeagents","node-a",bloodk8s.node_agent.test_initial_session(agent))?
+        let _=bloodk8s.node_agent.test_persist_identity("nodeagents","node-a",agent)?
         let candidate=bloodk8s.mesh.Attachment{name:"node-a",uid:nid.clone(),enrollment_uid:eid.clone(),enrollment_generation:1u64,epoch:epoch.clone(),ip:"192.168.1.2",port:51820u64,key,slot:0u64}
         let .Some(_)=bloodk8s.mesh_state.allocate(0u64,candidate)? else{assert false;return}
         let p0=parse(r#"{"kind":"Pod","metadata":{"name":"p","namespace":"default"},"spec":{"containers":[{"name":"main","image":"busybox:1.36"}],"restartPolicy":"Never"},"status":{"phase":"Pending"}}"#)

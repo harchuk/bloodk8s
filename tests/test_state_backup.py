@@ -408,12 +408,13 @@ class StateBackupTests(unittest.TestCase):
                                events=[dict(revision=1,action="ADDED",record=first,previous=None),
                                        dict(revision=2,action=action,record=second,previous=first)])).encode()
 
-    def test_mesh_ack_history_roundtrip(self):
+    def test_mesh_ack_history_export_preserved_restore_fenced(self):
         raw = self.mesh_ack_snapshot()
         self.write(self.state / "cluster.json", raw)
         self.export()
-        self.call("restore", "--input", self.output, state=self.restored)
-        self.assertEqual((self.restored / "cluster.json").read_bytes(), raw)
+        self.assertEqual(base64.b64decode(json.loads(self.output.read_bytes())["files"]["cluster.json"]["data"]),raw)
+        self.call("restore", "--input", self.output, state=self.restored, ok=False)
+        self.assertFalse(self.restored.exists())
 
     def test_mesh_ack_corrupt_history_refused(self):
         mutations = (
@@ -431,6 +432,113 @@ class StateBackupTests(unittest.TestCase):
         self.write(self.state / "cluster.json", self.mesh_ack_snapshot(action="DELETED"))
         self.call("backup", "--output", self.output, ok=False)
         self.assertFalse(self.output.exists())
+
+    def node_history(self):
+        def rec(kind,object_kind,rv,uid,spec,status=None,name="worker-a"):
+            value=dict(kind=object_kind,metadata=dict(name=name,uid=uid,resourceVersion=str(rv)),spec=spec)
+            if status is not None:value["status"]=status
+            return dict(kind=kind,namespace_="",name=name,value=value)
+        e=rec("nodeenrollments","BloodNodeEnrollment",1,"bloodk8s-1",dict(fingerprint="a"*64,generation=1,active=True,
+              transportIPv4="192.168.1.2",transportPublicKey="AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",transportPort=51820))
+        initial=rec("nodeagents","BloodNodeSession",2,"bloodk8s-2",dict(epoch="b"*64,enrollmentGeneration=1,
+              enrollmentUid="bloodk8s-1",registrationNonce="c"*64,previousEpoch=""),
+              dict(sequence=0,lastHeartbeatUnixSeconds=0,observed=None))
+        hb=copy.deepcopy(initial);hb["value"]["metadata"]["resourceVersion"]="3"
+        hb["value"]["status"]=dict(sequence=1,lastHeartbeatUnixSeconds=100,observed=dict(runtimeReady=False,networkReady=False,cpuMilli=0,memoryBytes=0,pods=0))
+        revoked=copy.deepcopy(e);revoked["value"]["metadata"]["resourceVersion"]="4";revoked["value"]["spec"].update(generation=2,active=False)
+        return dict(revision=4,records=[revoked,hb],events=[
+            dict(revision=1,action="ADDED",record=e,previous=None),
+            dict(revision=2,action="ADDED",record=initial,previous=None),
+            dict(revision=3,action="MODIFIED",record=hb,previous=initial),
+            dict(revision=4,action="MODIFIED",record=revoked,previous=e)])
+
+    def test_worker_identity_history_export_preserved_and_restore_fenced(self):
+        raw=json.dumps(self.node_history()).encode()
+        self.export() # safe incoming nonworker checkpoint
+        self.write(self.state/"cluster.json",raw)
+        self.call("restore","--input",self.output,"--replace",ok=False)
+        self.assertEqual((self.state/"cluster.json").read_bytes(),raw)
+        self.output.unlink();self.export()
+        self.assertEqual(base64.b64decode(json.loads(self.output.read_bytes())["files"]["cluster.json"]["data"]),raw)
+        self.call("restore","--input",self.output,state=self.restored,ok=False)
+        self.assertFalse(self.restored.exists())
+
+    def test_worker_identity_history_regression_refused_on_export(self):
+        # Mutate synthetic history in memory; all outer checksums are valid.
+        mutations=(
+            lambda h:h["records"][0]["value"]["spec"].update(generation=3),
+            lambda h:h["records"][0]["value"]["spec"].update(fingerprint="d"*64),
+            lambda h:h["records"][1]["value"]["status"].update(sequence=2),
+            lambda h:h["records"][1]["value"]["status"].update(lastHeartbeatUnixSeconds=0),
+            lambda h:h["events"][1]["record"]["value"]["spec"].update(previousEpoch="b"*64),
+            lambda h:h["events"][0]["record"]["value"]["spec"].update(transportIPv4="10.244.2.3"),
+            lambda h:h["records"][1]["value"]["spec"].update(enrollmentUid="other"),
+            lambda h:h["events"][2].update(action="DELETED"),
+        )
+        for mutate in mutations:
+            h=self.node_history();mutate(h)
+            self.write(self.state/"cluster.json",json.dumps(h).encode())
+            self.call("backup","--output",self.output,ok=False)
+            self.assertFalse(self.output.exists())
+
+    def test_node_current_uniqueness_and_retained_chain_refused(self):
+        for same_fingerprint in (True,False):
+            e=self.node_history()["events"][0]["record"]
+            other=copy.deepcopy(e);other["name"]="worker-b";other["value"]["metadata"].update(name="worker-b",uid="bloodk8s-2",resourceVersion="2")
+            if not same_fingerprint:other["value"]["spec"]["fingerprint"]="d"*64
+            raw=json.dumps(dict(revision=2,records=[e,other],events=[dict(revision=1,action="ADDED",record=e,previous=None),dict(revision=2,action="ADDED",record=other,previous=None)])).encode()
+            self.write(self.state/"cluster.json",raw)
+            self.call("backup","--output",self.output,ok=False)
+        for generation in (2,3):
+            h=self.node_history()
+            # All session records remain structurally and transition valid,
+            # but current inactive/newer enrollment cannot authorize them.
+            h["events"][1]["record"]["value"]["spec"]["enrollmentGeneration"]=generation
+            h["records"][1]["value"]["spec"]["enrollmentGeneration"]=generation
+            self.write(self.state/"cluster.json",json.dumps(h).encode())
+            self.call("backup","--output",self.output,ok=False)
+        h=self.node_history()
+        false_predecessor=copy.deepcopy(h["events"][2]["previous"])
+        false_predecessor["value"]["spec"]["registrationNonce"]="d"*64
+        h["events"][2]["previous"]=false_predecessor
+        h["records"][1]["value"]["spec"]["registrationNonce"]="d"*64
+        self.write(self.state/"cluster.json",json.dumps(h).encode())
+        self.call("backup","--output",self.output,ok=False)
+        self.assertFalse(self.output.exists())
+
+    def test_compacted_first_node_transition_is_valid_for_export_only(self):
+        h=self.node_history()
+        # Retain revisions 2..2049, so the predecessor of the first retained
+        # enrollment MODIFIED is present only in that event's previous.
+        e=h["events"][0]["record"];r=copy.deepcopy(e)
+        r["value"]["metadata"]["resourceVersion"]="2";r["value"]["spec"]["generation"]=2
+        prior=None;events=[dict(revision=2,action="MODIFIED",record=r,previous=e)]
+        for rv in range(3,2050):
+            rec=dict(kind="configmaps",namespace_="default",name="other",value={"metadata":{"name":"other","namespace":"default","uid":"bloodk8s-3","resourceVersion":str(rv)}})
+            events.append(dict(revision=rv,action="MODIFIED" if prior else "ADDED",record=rec,previous=prior));prior=rec
+        raw=json.dumps(dict(revision=2049,records=[r,prior],events=events)).encode()
+        self.write(self.state/"cluster.json",raw);self.export()
+        self.call("restore","--input",self.output,state=self.restored,ok=False)
+        self.assertFalse(self.restored.exists())
+
+    def test_retained_remote_pod_even_when_deleted_blocks_restore(self):
+        p=dict(kind="pods",namespace_="default",name="remote",value={
+            "kind":"Pod","metadata":{"namespace":"default","name":"remote","uid":"bloodk8s-1","resourceVersion":"1"},
+            "spec":{"nodeName":"worker-a"}})
+        deleted=copy.deepcopy(p);deleted["value"]["metadata"]["resourceVersion"]="2"
+        raw=json.dumps(dict(revision=2,records=[],events=[dict(revision=1,action="ADDED",record=p,previous=None),
+          dict(revision=2,action="DELETED",record=deleted,previous=p)])).encode()
+        self.write(self.state/"cluster.json",raw);self.export()
+        self.call("restore","--input",self.output,state=self.restored,ok=False)
+        self.assertFalse(self.restored.exists())
+
+    def test_standalone_local_node_pod_restore_unchanged(self):
+        n=dict(kind="nodes",namespace_="",name="bloodk8s",value={"kind":"Node","metadata":{"name":"bloodk8s","uid":"bloodk8s-1","resourceVersion":"1"}})
+        p=dict(kind="pods",namespace_="default",name="p",value={"kind":"Pod","metadata":{"name":"p","namespace":"default","uid":"bloodk8s-2","resourceVersion":"2","annotations":{"bloodk8s.io/binding-node-uid":"bloodk8s-1"}},"spec":{"nodeName":"bloodk8s"}})
+        raw=json.dumps(dict(revision=2,records=[n,p],events=[dict(revision=1,action="ADDED",record=n,previous=None),dict(revision=2,action="ADDED",record=p,previous=None)])).encode()
+        self.write(self.state/"cluster.json",raw);self.export()
+        self.call("restore","--input",self.output,state=self.restored)
+        self.assertEqual((self.restored/"cluster.json").read_bytes(),raw)
 
     def test_optional_reader_expiry_roundtrip_and_revocation_not_rolled_back(self):
         # An expired row remains valid security state for backup/recovery;
@@ -530,6 +638,9 @@ class StateBackupTests(unittest.TestCase):
         self.export()
         (self.state / "cluster.json").unlink()
         self.call("backup", "--output", self.root / "missing.json", ok=False)
+        marker=self.state/"node-ca.crt";marker.symlink_to(self.root/"missing-node-ca")
+        self.call("restore","--input",self.output,"--replace",ok=False)
+        self.assertFalse((self.state/"cluster.json").exists());marker.unlink()
         self.call("restore", "--input", self.output, "--replace")
         self.assertEqual((self.state / "cluster.json").read_bytes(), snapshot())
         (self.state / "cluster.lock").unlink()

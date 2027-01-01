@@ -41,7 +41,7 @@ fn finish_stage(c:reconcile_cycle.Cursor,result:reconcile_metrics.Outcome,start:
     // after it, not from an earlier sampled reactor or stage timestamp.
     reconcile_cycle.defer_after(step.next,std.sys.Clock.now())
 }
-layer Reconcile: http.Ticker needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock,reconcile_metrics.Stats,runtime_retry.Retry,probe.Probes,services.SyncClock,std.sys.Random} {
+layer Reconcile: http.Ticker needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock,reconcile_metrics.Stats,runtime_retry.Retry,probe.Probes,services.SyncClock,std.sys.Random,bloodk8s.ha_metrics.Stats} {
     let cursor:std.sync.Mutex<reconcile_cycle.Cursor>=std.sync.Mutex.new<reconcile_cycle.Cursor>(reconcile_cycle.Cursor{})
     let heartbeat_at:std.sync.Mutex<u64>=std.sync.Mutex.new<u64>(0u64)
     fn on_tick(_now_ms:u64)->http.TickAction {
@@ -118,7 +118,7 @@ layer Reconcile: http.Ticker needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std
 }
 
 pub fn main() fails {std.sys.IoError,std.Malformed,std.json.Bad,http.RouteConflict} {
-    provide {std.sys.Host,bloodk8s.reconcile_metrics.Memory,bloodk8s.runtime_retry.Memory,bloodk8s.probe.Memory,bloodk8s.services.SyncMemory,bloodk8s.api.Api,bloodk8s.watch.Watch,Reconcile,http.SseHub.None,http.WorkerLane.None,http.PipeLane.None} {
+    provide {std.sys.Host,bloodk8s.reconcile_metrics.Memory,bloodk8s.ha_metrics.Memory,bloodk8s.runtime_retry.Memory,bloodk8s.probe.Memory,bloodk8s.services.SyncMemory,bloodk8s.api.Api,bloodk8s.watch.Watch,Reconcile,http.SseHub.None,http.WorkerLane.None,http.PipeLane.None} {
         let args=std.os.args()
         if args.len()==1u64 && (args.get(0u64) ?? "")=="--release-etcd-writer" {
             if bloodk8s.etcd_store.config()? is .Some(c) {bloodk8s.etcd_store.release_owned(c)?}
@@ -150,6 +150,11 @@ pub fn main() fails {std.sys.IoError,std.Malformed,std.json.Bad,http.RouteConfli
         }
         if args.len()==1u64 && (args.get(0u64) ?? "")=="--verify-encrypted-remote" {
             let rev=bloodk8s.store.verify_encrypted_remote()?
+            std.sys.Stdio.write_out(std.bytes.of_str("${rev}\n"))?
+            return
+        }
+        if args.len()==1u64 && (args.get(0u64) ?? "")=="--verify-encrypted-local-restore" {
+            let rev=bloodk8s.store.verify_encrypted_local_restore()?
             std.sys.Stdio.write_out(std.bytes.of_str("${rev}\n"))?
             return
         }
