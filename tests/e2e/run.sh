@@ -487,7 +487,15 @@ service_removed() {
   # Verify an explicit negative DNS response in the actual Pod. Some
   # BusyBox builds render RCODE 3 as "Name does not resolve" rather than
   # the literal NXDOMAIN; do not mistake timeouts for deletion.
-  answer="$(cri exec --sync --timeout 10 "$probe_id" nslookup -type=A nginx.default.svc.cluster.local. 10.244.0.1 2>&1 || true)"
+  # The CRI ExecSync CLI drops stdout for a nonzero command result.
+  # A negative lookup naturally fails; wrap it so we can inspect the real
+  # client output and status, rather than losing the DNS error text.
+  answer="$(cri exec --sync --timeout 10 "$probe_id" sh -c '
+    nslookup -type=A nginx.default.svc.cluster.local. 10.244.0.1 2>&1
+    rc=$?
+    printf "\nlookup_exit=%s\n" "$rc"
+    exit 0
+  ' 2>&1)" || return 1
   printf '%s\n' "$answer"
   if grep -Fq "$cluster_ip" <<<"$answer" || grep -Eiq 'timed out|no servers could be reached|connection refused|SERVFAIL' <<<"$answer"; then return 1; fi
   grep -Eiq 'NXDOMAIN|name does not resolve|cannot resolve|can.t resolve|can.t find|no answer' <<<"$answer" || return 1
