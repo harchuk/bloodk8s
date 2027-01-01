@@ -253,6 +253,26 @@ def main():
                 marker="blood-worker-actual-http"
                 def exec_sync(*args):
                     return cli("exec","--sync","--timeout","5",cid,*args)
+                def local_service_evidence():
+                    # Only test-owned chains and the disposable runner's
+                    # FORWARD default/counters; preserve all rules and state.
+                    commands=[("forward-policy",["iptables","-w","5","-S","FORWARD"]),
+                              ("forward-counters",["iptables","-w","5","-nvxL","FORWARD"]),
+                              ("service-fence",["iptables","-w","5","-nvxL","BLOODK8S-MESH-FENCE"]),
+                              ("service-block",["iptables","-w","5","-nvxL","BLOODK8S-MESH-BLOCK"]),
+                              ("service-DNAT",["iptables","-w","5","-t","nat","-nvxL","BLOODK8S-MESH-SVC"]),
+                              ("service-SNAT",["iptables","-w","5","-t","nat","-nvxL","BLOODK8S-MESH-SNAT"]),
+                              ("test-VIP-conntrack",["conntrack","-L","-p","tcp","--orig-dst",vip])]
+                    for label_,argv in commands:
+                        try:
+                            result=subprocess.run(argv,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=6)
+                            print("Actual diagnostic "+label_+": "+result.stdout[:3500],flush=True)
+                        except (OSError,subprocess.SubprocessError) as exc:print("Actual diagnostic "+label_+" unavailable: "+type(exc).__name__,flush=True)
+                    for name in ("receipt.json","worker-services.json","worker-services-error.json"):
+                        try:
+                            state_=json.loads((runtime/"mesh-services"/name).read_text())
+                            print("Actual diagnostic local "+name+": "+json.dumps({k:state_.get(k) for k in ("applied","dnsReady","stateRevision","expiresAt","stage","category","services","podBindings")}),flush=True)
+                        except (OSError,ValueError) as exc:print("Actual diagnostic local "+name+" unavailable: "+type(exc).__name__,flush=True)
                 def bounded_check(label,fn,predicate,seconds):
                     until=time.monotonic()+seconds;last="no result"
                     while time.monotonic()<until:
@@ -265,8 +285,9 @@ def main():
                         except (subprocess.CalledProcessError,subprocess.TimeoutExpired) as exc:
                             raw=exc.output or ""
                             if isinstance(raw,bytes):raw=raw.decode(errors="replace")
-                            last=(type(exc).__name__+": "+raw[:300]).replace("\n"," ")
+                            last=(type(exc).__name__+": "+raw[-600:]).replace("\n"," ")
                         time.sleep(.5)
+                    if label in ("direct ClusterIP HTTP","Service FQDN HTTP"):local_service_evidence()
                     raise AssertionError("actual in-Pod "+label+" unavailable before bounded deadline: "+last+"\n"+(work/"worker.log").read_text()[-6000:])
                 def pod_http(url):return exec_sync("wget","-T","4","-q","-O","-",url)
                 def resolver_ok(raw):

@@ -8,6 +8,7 @@ if [[ ${1:-} != --inside ]]; then
   command -v wg >/dev/null || { echo 'Install wireguard-tools'; exit 1; }
   modprobe wireguard
   modprobe xt_time
+  modprobe br_netfilter
   exec unshare --mount --net --propagation private bash "$0" --inside
 fi
 mount -t sysfs sysfs /sys
@@ -319,6 +320,21 @@ echo 'PASS: real per-node routed encrypted Pod traffic, spoof denial, peer retir
 # obtain exact DNS/Service proof (VIP resolves but cannot forward). Ready
 # update then enables actual same-bridge hairpin HTTP. No fake CRI status is
 # injected: this is privileged dataplane mechanism acceptance only.
+# Match real worker bridge-nf setting. Remove only the exact foreign
+# ACCEPT inserted earlier by this disposable precedence fixture, then
+# prove the same ready local Service with ACCEPT and restrictive DROP
+# policies, without changing any real host table.
+ip -n "$a" link set dev blood0 type bridge nf_call_iptables 1
+ip netns exec "$a" unshare --mount --propagation private sh -c 'mount -t sysfs sysfs /sys; test "$(cat /sys/class/net/blood0/bridge/nf_call_iptables)" = 1'
+ip netns exec "$a" iptables -w 5 -D FORWARD -j ACCEPT
+hairpin_evidence(){
+  ip netns exec "$a" iptables -w 5 -nvxL FORWARD
+  ip netns exec "$a" iptables -w 5 -nvxL BLOODK8S-MESH-FENCE
+  ip netns exec "$a" iptables -w 5 -nvxL BLOODK8S-MESH-BLOCK
+  ip netns exec "$a" iptables -w 5 -t nat -nvxL BLOODK8S-MESH-SVC
+  ip netns exec "$a" iptables -w 5 -t nat -nvxL BLOODK8S-MESH-SNAT
+  ip netns exec "$a" conntrack -L -p tcp --orig-dst 10.96.0.2 || true
+}
 ip -n "$a" link set dev vp-1 type bridge_slave hairpin on
 echo 'node-a local HTTP' > "$tmp/web/index.html"
 local_digest=$(jq -er .digest "$tmp/state-a/receipt.json")
@@ -340,8 +356,20 @@ if vip >/dev/null 2>&1;then echo 'reserved-only Service unexpectedly forwards';e
 local_plan 11 true
 fixture apply < "$tmp/worker-a/next" | jq -e '.applied and .dnsReady and .stateRevision==11 and .meshGeneration==3'
 wait_worker 11
-vip | grep -Fxq 'node-a local HTTP'
+if ! vip | grep -Fxq 'node-a local HTTP';then
+  echo 'FAIL: real no-peer hairpin with br_netfilter and baseline ACCEPT policy';hairpin_evidence;exit 1
+fi
+echo 'PASS: real no-peer hairpin with br_netfilter and baseline ACCEPT policy'
 dns web.default.svc.cluster.local A | grep -Fxq 10.96.0.2
+# Restrictive default is common on Linux workers with a system Docker
+# firewall. Dedicated local Service traffic must still work without
+# weakening policy or unrelated rules.
+ip netns exec "$a" iptables -w 5 -P FORWARD DROP
+if ! vip | grep -Fxq 'node-a local HTTP';then
+  echo 'FAIL: exact current local Service under restrictive FORWARD DROP';hairpin_evidence;exit 1
+fi
+hairpin_evidence
+echo 'PASS: real same-worker local Service under restrictive FORWARD DROP'
 # A foreign earlier NAT RETURN cannot count as exact proof. A fresh plan
 # repairs only its own hook, while the foreign rule remains present.
 ip netns exec "$a" iptables -w 5 -t nat -I PREROUTING 1 -i blood0 -j RETURN

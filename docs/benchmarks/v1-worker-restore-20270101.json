@@ -1,0 +1,60 @@
+{
+  "actual_api_listeners_closed_after_run": true,
+  "actual_log_sha256": "3be09b4799d6a05276714379f83ea5d09ab31616c0d82683be4547130b435c5b",
+  "blood_compiler": "0.0.29",
+  "cases": [
+    {
+      "active_local_remote_writer_backup_refused": true,
+      "actual_revoked_worker_history_in_v1_escrow": true,
+      "encrypted_data_resealed": true,
+      "exact_restored_uid_rv_configmap_secret_and_deleted_watch_history": true,
+      "exact_source_logical_physical_revision_and_independent_authenticated_cms": true,
+      "independent_actual_three_member_destination": true,
+      "layout": "snapshot-v2",
+      "ordinary_local_node_compatible_restore": true,
+      "oversized_transaction_refused_before_mutation": null,
+      "runtime_dr_verified": false,
+      "source_quorum_stopped_during_restore": true,
+      "status": "passed",
+      "worker_history_restore_refused_before_prefix_or_local_owner_mutation": true,
+      "wrong_recipient_revision_tampered_duplicate_and_nonempty_prefix_refused": true
+    },
+    {
+      "active_local_remote_writer_backup_refused": true,
+      "actual_revoked_worker_history_in_v1_escrow": true,
+      "encrypted_data_resealed": true,
+      "exact_restored_uid_rv_configmap_secret_and_deleted_watch_history": true,
+      "exact_source_logical_physical_revision_and_independent_authenticated_cms": true,
+      "independent_actual_three_member_destination": true,
+      "layout": "records-v1",
+      "ordinary_local_node_compatible_restore": true,
+      "oversized_transaction_refused_before_mutation": true,
+      "runtime_dr_verified": false,
+      "source_quorum_stopped_during_restore": true,
+      "status": "passed",
+      "worker_history_restore_refused_before_prefix_or_local_owner_mutation": true,
+      "wrong_recipient_revision_tampered_duplicate_and_nonempty_prefix_refused": true
+    }
+  ],
+  "date_utc": "2027-01-01",
+  "etcd": "v3.6.18",
+  "fixture_exit_code": 0,
+  "fixture_sha256": "776e7adac1817e5afae3fbea299de9f0511805814e4fb6b8e71461469d6f66c5",
+  "fixture_source_commit": "d98a0d2",
+  "kubectl": "v1.30.0",
+  "native_binary_sha256": {
+    "blood-cri": "cf4600ac814a95bb2ea88c9c254e9ce16b69281d76c80c49cc5b1d20e24e14ab",
+    "blood-tls": "2691774944b12cd24c7d206eb70ee080c1ae6cd9abd44be2456d16f948f8a542",
+    "bloodk8s": "90b86abaa00331aaf93219b0304b26d7b58e9218eac283bb2043fcf281488141",
+    "bloodk8s-worker": "6b4ebb483fb62cad7bf60fa16bd3f760f525e257f624848d784c070fb1e1759e"
+  },
+  "native_source_commit": "6e2674395d030205dbc33d35a5b04cf9f2cbaad5",
+  "native_unit_tests_passed": 215,
+  "notes": [
+    "A preceding test-only kubectl raw request failed native private-protocol validation. After replacing it with exact authenticated JSON POST and empty DELETE, both layouts passed using identical native binaries and unchanged restore predicates.",
+    "The actual rejected escrow contained a real revoked worker enrollment. The shared native predicate also scans all current/retained event/previous values. Ordinary v1 predated source-mode attribution; this is not a runtime or volume DR guarantee.",
+    "This evidence applies to the listed exact artifacts and corrected fixture, not an assertion about any later revision."
+  ],
+  "schema": 1,
+  "scope": "Actual ordinary single-mode remote escrow v1 recovery compatibility and remote worker-history refusal; separate real 3-member etcd source/destination, separate layout prefixes, source stopped during recovery. Actual Kubernetes CRUD/watch uses kubectl; private node enrollment uses exact authenticated HTTPS JSON."
+}
