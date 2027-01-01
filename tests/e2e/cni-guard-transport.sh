@@ -39,6 +39,7 @@ cleanup() {
 }
 trap cleanup EXIT
 mkdir -p "$tmp/bin" "$tmp/ipam"
+install -d -m 0700 "$tmp/receipts"
 tar -xzf "$2" -C "$tmp/bin"
 make_pod() {
   local ns=$1
@@ -48,7 +49,7 @@ make_pod() {
     "$REPO/network/10-bloodk8s.conflist" > "$tmp/$ns-config.json"
   CNI_COMMAND=ADD CNI_CONTAINERID="$ns" CNI_NETNS="/run/netns/$ns" CNI_IFNAME=eth0 CNI_PATH="$tmp/bin" \
     "$tmp/bin/bridge" < "$tmp/$ns-config.json" > "$tmp/$ns-result.json"
-  jq '{name:"bloodk8s",type:"bloodk8s-guard",cniVersion:"1.0.0",prevResult:.}' "$tmp/$ns-result.json" > "$tmp/$ns-guard.json"
+  jq --arg state "$tmp/receipts" '{name:"bloodk8s",type:"bloodk8s-guard",cniVersion:"1.0.0",stateDir:$state,prevResult:.}' "$tmp/$ns-result.json" > "$tmp/$ns-guard.json"
 }
 guard_cmd() {
   local command=$1 ns=$2
@@ -83,6 +84,10 @@ guard_cmd ADD "$server" >/dev/null
 guard_cmd ADD "$client" >/dev/null
 guard_cmd CHECK "$server"
 guard_cmd CHECK "$client"
+python3 "$REPO/network/bloodk8s-guard" --verify-receipt "$tmp/receipts" "$client" "$client_ip"
+if python3 "$REPO/network/bloodk8s-guard" --verify-receipt "$tmp/receipts" "$client" "$server_ip"; then
+  echo "Accepted wrong receipt IP" >&2; exit 1
+fi
 request | grep -Fx 'guard real IPv4 HTTP'
 # Real per-netns proof: no IPv6 address remains after ADD.
 [[ $(ip netns exec "$client" sysctl -n net.ipv6.conf.eth0.disable_ipv6) == 1 ]]
@@ -145,7 +150,10 @@ PY
 assert_increased "$before" egress
 guard_cmd CHECK "$client"
 guard_cmd DEL "$client"
-# DEL must retain the guard until the primary CNI removes the link.
-guard_cmd CHECK "$client"
+# DEL withdraws the receipt immediately but not kernel guard rules.
+if python3 "$REPO/network/bloodk8s-guard" --verify-receipt "$tmp/receipts" "$client" "$client_ip"; then
+  echo "Deleting sandbox retained an admission receipt" >&2; exit 1
+fi
+before=$(counter ingress); send_raw arp; assert_increased "$before" ingress
 request | grep -Fx 'guard real IPv4 HTTP'
 echo 'PASS: real CNI veth source IPv4/MAC/ARP guard and IPv6 drop, including CHECK/DEL'

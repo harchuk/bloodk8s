@@ -63,6 +63,36 @@ def check_local_files(fd):
     private.check_file(os.stat("cluster.json", dir_fd=fd, follow_symlinks=False))
 
 
+def remote_config(fd):
+    config = private.decode_json(private.read_file(fd, "etcd.config.json", 16384))
+    private.require(isinstance(config, dict), "Invalid etcd configuration")
+    mode = config.get("storage_encryption", "none")
+    storage_format = config.get("storage_format", "snapshot-v2")
+    private.require(mode in ("none", "aead-v1") and storage_format in ("snapshot-v2", "records-v1"), "Invalid etcd storage mode")
+    private.require(not any(private.exists(fd, name) for name in (CONTEXT, "cluster.json", "cluster.initialized")),
+                    "Local and remote storage identities cannot mix")
+    prepared = private.exists(fd, KEYRING)
+    if mode == "none":
+        private.require(not prepared, "Prepared keyring cannot activate plaintext etcd")
+        return config, mode
+    cluster, cluster_id = config.get("cluster"), config.get("etcd_cluster_id")
+    private.require(isinstance(cluster, str) and re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", cluster) and
+                    isinstance(cluster_id, str) and re.fullmatch(r"[0-9]{1,20}", cluster_id) and 0 < int(cluster_id) <= ((1 << 64)-1),
+                    "Invalid encrypted etcd identity")
+    if private.exists(fd, "cluster.backend"):
+        prefix = "bloodk8s-etcd-records-v1:" if storage_format == "records-v1" else "bloodk8s-etcd-v1:"
+        expected = f"{prefix}\n{cluster}\n{cluster_id}\naead-v1".encode("ascii")
+        private.require(private.read_file(fd, "cluster.backend", 1024) == expected, "Encrypted backend identity mismatch")
+    return config, mode
+
+
+def check_remote_files(fd):
+    config, mode = remote_config(fd)
+    if mode == "aead-v1":
+        decode(private.read_file(fd, KEYRING, 1024))
+    return config, mode
+
+
 def invoke_native(state, binary, action="--encrypt-local-state"):
     # No credential or payload on command line/stdin/logs. The Blood process
     # reads private key/state in its current directory, validates everything,
@@ -76,6 +106,10 @@ def invoke_native(state, binary, action="--encrypt-local-state"):
 def operate(state, action, binary):
     state = private.normalize(state)
     with private.directory(state, private=True) as fd:
+        if action == "verify-remote":
+            # Read-only supervisor ownership/format gate under its existing host lock.
+            check_remote_files(fd)
+            return
         if action == "verify-local":
             # Called by the supervisor while it already owns cluster.lock.
             # Read-only ownership validation; native startup verifies AEAD.
@@ -85,6 +119,29 @@ def operate(state, action, binary):
             marker = local_marker(fd)
             present = private.exists(fd, KEYRING)
             prepared = private.exists(fd, CONTEXT)
+            if action in ("init-remote", "rotate-remote"):
+                config, mode = remote_config(fd)
+                private.require(mode == "aead-v1", "Set storage_encryption to aead-v1 explicitly")
+                if action == "init-remote":
+                    private.require(not private.exists(fd, "cluster.backend") and config.get("initialize") is True,
+                                    "Remote initialization requires a fresh local state and new empty prefix")
+                    if not present:
+                        keys = {}
+                        active = new_key(keys)
+                        private.publish_file(fd, KEYRING, encode(active, keys))
+                    else:
+                        decode(private.read_file(fd, KEYRING, 1024))
+                else:
+                    private.require(private.exists(fd, "cluster.backend") and present,
+                                    "Remote rotation requires initialized encrypted state and exact existing keyring")
+                    active, keys = decode(private.read_file(fd, KEYRING, 1024))
+                    # Verify the real remote cluster and absence of an active writer
+                    # lease; never claim ownership or restart during rotation.
+                    invoke_native(state, binary, "--verify-encrypted-remote")
+                    private.require(len(keys) < MAX_KEYS, "Keyring full; no unsafe key retirement is implemented")
+                    active = new_key(keys)
+                    private.publish_file(fd, KEYRING, encode(active, keys), replace=True)
+                return
             if action == "activate-local":
                 private.require(not any(private.exists(fd, name) for name in REMOTE), "Encrypted local mode cannot use etcd")
                 private.require(marker != COMMITTED or prepared, "Committed encryption context missing")
@@ -134,6 +191,11 @@ def operate(state, action, binary):
                     active = new_key(keys)
                     private.publish_file(fd, KEYRING, encode(active, keys), replace=True)
             if action == "status":
+                if private.exists(fd, "etcd.config.json"):
+                    _, mode = check_remote_files(fd)
+                    private.require(mode == "aead-v1", "Remote keyring mode mismatch")
+                    print(f"active-key-id={active.decode('ascii')} retained-keys={len(keys)} mode=encrypted-remote")
+                    return
                 private.require(marker != COMMITTED or prepared, "Committed encryption context missing")
                 if prepared:
                     context(fd)
@@ -145,7 +207,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state-dir", default=os.environ.get("BLOODK8S_STATE_DIR", "/var/lib/bloodk8s/control-plane"))
     parser.add_argument("--binary", type=Path, default=Path(__file__).resolve().parents[1] / "bin/bloodk8s")
-    parser.add_argument("action", choices=("init", "rotate", "status", "check", "activate-local", "verify-local"))
+    parser.add_argument("action", choices=("init", "rotate", "status", "check", "activate-local", "verify-local", "init-remote", "verify-remote", "rotate-remote"))
     args = parser.parse_args()
     try:
         operate(Path(args.state_dir), args.action, args.binary.resolve())

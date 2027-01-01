@@ -7,7 +7,9 @@ state="${BLOODK8S_STATE_DIR:-/var/lib/bloodk8s/control-plane}"
 bash "$root/scripts/api-tls.sh"
 bash "$root/scripts/auth-readers.sh" check
 # Validate owner/mode and committed format before spawning TLS/native children.
-if [[ -e "$state/storage.keys" || -L "$state/storage.keys" || -e "$state/cluster.encryption" || -L "$state/cluster.encryption" ]]; then
+if [[ -e "$state/etcd.config.json" || -L "$state/etcd.config.json" ]]; then
+    python3 "$root/scripts/storage-keys.py" --state-dir "$state" verify-remote
+elif [[ -e "$state/storage.keys" || -L "$state/storage.keys" || -e "$state/cluster.encryption" || -L "$state/cluster.encryption" ]]; then
     python3 "$root/scripts/storage-keys.py" --state-dir "$state" verify-local
 fi
 native="$1"

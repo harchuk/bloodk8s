@@ -52,8 +52,9 @@ def until(f, seconds=8):
 
 
 class Client:
-    def __init__(self, version, path, work, output, env):
+    def __init__(self, version, path, work, output, env, strict):
         self.version, self.work, self.output, self.env = version, work, output, env.copy()
+        self.strict = strict
         self.ns = "matrix-" + version.lstrip("v").replace(".", "-")
         self.cache = work / self.ns
         self.cache.mkdir()
@@ -149,6 +150,8 @@ class Client:
             new = self.obj("get","configmap","manifest-config","-n",ns)
             require(new["data"]["key"]=="second" and new["metadata"]["uid"]==orig["metadata"]["uid"],"apply did not preserve UID/update data")
         self.check("manifest ConfigMap create+reapply", config_apply)
+        if self.strict:
+            self.check("protobuf auth/strict admission/no mutation", self.protobuf_rejections, "wire")
         self.check("create deployment",lambda:self.call("create","deployment","cli-deploy","-n",ns,"--image=nginx:1.28-alpine","--replicas=1"),"typed-cli")
         def wait_pods(num):
             def actual():
@@ -207,6 +210,41 @@ class Client:
         self.report["blocked"] = len(failures)
         self.output.write_text(json.dumps(self.report, indent=2) + "\n")
         return self.report
+
+    def protobuf_rejections(self):
+        # Synthetic wire bytes following official runtime.Unknown and
+        # ConfigMap descriptors. Verify the actual TLS/Blood endpoint,
+        # including native strict admission, not merely a proxy unit test.
+        def varint(n):
+            out = bytearray()
+            while n > 127:
+                out.append((n & 127) | 128)
+                n >>= 7
+            out.append(n)
+            return bytes(out)
+        def f(n, data):
+            return varint(n*8+2) + varint(len(data)) + data
+        def wire(raw):
+            return b"k8s\x00" + f(1, f(1,b"v1") + f(2,b"ConfigMap")) + f(2,raw)
+        metadata = f(1,b"wire-reject")
+        raw = f(1,metadata)
+        unknown = f(1,metadata+varint(999*8)+varint(1))
+        # Known Kubernetes BinaryData field is intentionally unsupported
+        # by native ConfigMap admission; translating it must not strip it.
+        unsupported = raw + f(3,f(1,b"raw")+f(2,b"data"))
+        header = self.work / (self.ns+"-auth-header")
+        token = subprocess.check_output(["bash",str(ROOT/"scripts/auth-token.sh"),"read"],env=self.env,text=True).strip()
+        header.write_text("Authorization: Bearer "+token+"\n")
+        endpoint = "https://127.0.0.1:6443/api/v1/namespaces/"+self.ns+"/configmaps"
+        for body, authorized, code in [(wire(raw),False,401),(wire(unknown),True,400),(wire(unsupported),True,422)]:
+            args=["curl","--cacert",str(self.work/"api.crt"),"-sS","--max-time","5","-o","/dev/null","-w","%{http_code}","-H","Content-Type: application/vnd.kubernetes.protobuf","--data-binary","@-"]
+            if authorized:
+                args.extend(["--header","@"+str(header)])
+            observed=subprocess.check_output([*args,endpoint],input=body).decode()
+            require(observed==str(code),f"expected HTTP {code}, got {observed}")
+        header.unlink()
+        require(not self.obj("get","configmaps","-n",self.ns,"--field-selector=metadata.name=wire-reject")["items"],
+                "rejected protobuf request created an object")
 
     def must_reject_ssa(self, obj):
         try:
@@ -293,7 +331,7 @@ def main():
                 until(ready,12)
                 for entry in args.client:
                     version,path=entry.split("=",1)
-                    client=Client(version,Path(path).resolve(),work,output/(version+".json"),env)
+                    client=Client(version,Path(path).resolve(),work,output/(version+".json"),env,args.require_full)
                     report["clients"].append(client.run())
             finally:
                 server.terminate()

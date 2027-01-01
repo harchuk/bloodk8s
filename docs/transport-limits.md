@@ -58,3 +58,9 @@ watch survival beyond read timeouts, partial-header timeout and connection
 cap release. The integration suite exercises actual native TLS 413/414/415/
 431 responses, native body caps and 24 concurrent watches alongside ordinary
 kubectl operations and disconnect recovery.
+
+For registered built-in collection POST requests, the TLS transport also
+accepts the official Kubernetes protobuf envelope and applies the same
+body cap to both wire bytes and translated JSON. Unknown wire fields,
+unsupported routes, ambiguous repeated fields and malformed envelopes are
+rejected before forwarding. See [protobuf request transport](protobuf-transport.md).

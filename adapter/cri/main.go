@@ -21,7 +21,9 @@ import (
 	"github.com/gogo/protobuf/jsonpb"
 	"github.com/gogo/protobuf/proto"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 	cri "k8s.io/cri-api/pkg/apis/runtime/v1"
 )
 
@@ -60,6 +62,7 @@ func lookup(name string) (operation, bool) {
 		"stop-container":   {runtime + "StopContainer", &cri.StopContainerRequest{}, &cri.StopContainerResponse{}},
 		"remove-container": {runtime + "RemoveContainer", &cri.RemoveContainerRequest{}, &cri.RemoveContainerResponse{}},
 		"exec-sync":        {runtime + "ExecSync", &cri.ExecSyncRequest{}, &cri.ExecSyncResponse{}},
+		"probe-exec":       {runtime + "ExecSync", &cri.ExecSyncRequest{}, &cri.ExecSyncResponse{}},
 	}
 	op, ok := ops[name]
 	return op, ok
@@ -93,6 +96,42 @@ func readRequest(in io.Reader, m proto.Message) error {
 	return (&jsonpb.Unmarshaler{}).Unmarshal(bytes.NewReader(raw), m)
 }
 
+// Only the result classification crosses into the Blood probe state
+// machine. Probe commands may emit credentials; never return their output.
+func validateProbe(req *cri.ExecSyncRequest, deadline time.Duration) error {
+	if req.GetContainerId() == "" || len(req.GetContainerId()) > 256 || req.GetTimeout() < 1 || req.GetTimeout() > 3 ||
+		time.Duration(req.GetTimeout())*time.Second >= deadline || len(req.GetCmd()) < 1 || len(req.GetCmd()) > 32 || req.GetCmd()[0] == "" {
+		return errors.New("invalid bounded probe request")
+	}
+	size := 0
+	for _, arg := range req.GetCmd() {
+		if len(arg) > 4096 || strings.ContainsRune(arg, 0) {
+			return errors.New("invalid bounded probe argv")
+		}
+		size += len(arg)
+		if size > 8192 {
+			return errors.New("invalid bounded probe argv")
+		}
+	}
+	return nil
+}
+func probeResult(out io.Writer, result string) error {
+	return json.NewEncoder(out).Encode(struct {
+		Result string `json:"result"`
+	}{result})
+}
+func confirmedProbeTimeout(ctx context.Context, err error) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	code := status.Code(err)
+	// Pinned containerd wraps its own per-command timeout in the runtime
+	// error. Only recognize that exact operation/error shape; transport
+	// cancellation or unrelated errors are Unknown, not liveness failure.
+	message := status.Convert(err).Message()
+	return (code == codes.Unknown || code == codes.DeadlineExceeded) && strings.HasPrefix(message, "failed to exec in container: timeout ") &&
+		strings.HasSuffix(message, ": context deadline exceeded")
+}
 func marshalResponse(out io.Writer, m proto.Message) error {
 	if err := (&jsonpb.Marshaler{EmitDefaults: true}).Marshal(out, m); err != nil {
 		return err
@@ -316,6 +355,11 @@ func runWithDialer(ctx context.Context, args []string, in io.Reader, out io.Writ
 	if err := readRequest(in, op.request); err != nil {
 		return fmt.Errorf("request: %w", err)
 	}
+	if name == "probe-exec" {
+		if err := validateProbe(op.request.(*cri.ExecSyncRequest), *timeout); err != nil {
+			return err
+		}
+	}
 	ctx, cancel := context.WithTimeout(ctx, *timeout)
 	defer cancel()
 	conn, err := grpc.NewClient("passthrough:///blood-cri", grpc.WithTransportCredentials(insecure.NewCredentials()),
@@ -327,7 +371,20 @@ func runWithDialer(ctx context.Context, args []string, in io.Reader, out io.Writ
 	}
 	defer conn.Close()
 	if err := conn.Invoke(ctx, op.method, op.request, op.response); err != nil {
+		if name == "probe-exec" {
+			if confirmedProbeTimeout(ctx, err) {
+				return probeResult(out, "failure")
+			}
+			return errors.New("CRI probe observation unavailable")
+		}
 		return fmt.Errorf("CRI %s: %w", name, err)
+	}
+	if name == "probe-exec" {
+		result := "failure"
+		if op.response.(*cri.ExecSyncResponse).GetExitCode() == 0 {
+			result = "success"
+		}
+		return probeResult(out, result)
 	}
 	if name == "logs" {
 		status := op.response.(*cri.ContainerStatusResponse).GetStatus()

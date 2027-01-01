@@ -96,6 +96,7 @@ jobs:
           python3 tests/etcd-rbac-api-live.py
           python3 tests/etcd-records-api-live.py
           python3 tests/etcd-lease-api-live.py
+          python3 tests/etcd-encryption-api-live.py
 
   runtime:
     needs: build
@@ -118,8 +119,10 @@ jobs:
       - uses: ./.github/actions/pinned-kubectl
       - name: Prepare dedicated containerd, CNI and DNS
         run: sudo bash scripts/setup-runtime.sh
-      - name: Real CoreDNS reload smoke
-        run: sudo python3 -B network/smoke-coredns.py /usr/local/lib/bloodk8s/bin/coredns
+      - name: Real CoreDNS reload and headless DNS smoke
+        run: |
+          sudo python3 -B network/smoke-coredns.py /usr/local/lib/bloodk8s/bin/coredns
+          sudo python3 -B network/smoke-headless.py /usr/local/lib/bloodk8s/bin/coredns
       - name: Real Kubernetes compatibility E2E
         run: |
           mkdir -p "$BLOODK8S_E2E_ARTIFACTS"
@@ -146,6 +149,49 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+  guarded-runtime:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      BLOODK8S_E2E_DISPOSABLE: "1"
+      BLOODK8S_E2E_ARTIFACTS: "${{ github.workspace }}/tests/e2e/artifacts"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bloodk8s-tested-binaries-${{ github.sha }}
+          path: bin/
+      - name: Verify exact tested binaries
+        run: |
+          (cd bin && sha256sum -c SHA256SUMS)
+          chmod 0755 bin/bloodk8s bin/blood-cri bin/blood-tls
+      - uses: ./.github/actions/pinned-kubectl
+      - name: Prepare fresh guarded containerd/CNI
+        run: sudo env BLOODK8S_GUARDED_RUNTIME=1 bash scripts/setup-runtime.sh
+      - name: Real guarded runtime ACK and failure recovery
+        run: |
+          mkdir -p "$BLOODK8S_E2E_ARTIFACTS"
+          sudo env PATH="/usr/local/bin:$PATH" \
+            BLOODK8S_E2E_DISPOSABLE="$BLOODK8S_E2E_DISPOSABLE" \
+            BLOODK8S_E2E_ARTIFACTS="$BLOODK8S_E2E_ARTIFACTS" \
+            bash tests/e2e/guarded-runtime.sh
+      - name: Stop runtime and collect diagnostics
+        if: always()
+        run: |
+          mkdir -p "$BLOODK8S_E2E_ARTIFACTS"
+          sudo journalctl --no-pager -n 500 > "$BLOODK8S_E2E_ARTIFACTS/guarded-journal.log" 2>&1 || true
+          sudo bash scripts/setup-runtime.sh stop || true
+          sudo find "$BLOODK8S_E2E_ARTIFACTS" -type f -exec chmod a+r {} + || true
+      - name: Upload guarded runtime diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bloodk8s-guarded-runtime-logs
+          path: tests/e2e/artifacts/
+          if-no-files-found: warn
+          retention-days: 7
+
   kubectl-compatibility:
     needs: build
     runs-on: ubuntu-24.04
@@ -167,11 +213,11 @@ jobs:
       - uses: ./.github/actions/pinned-kubectl
         with:
           version: ${{ matrix.kubectl }}
-      - name: Actual kubectl compatibility profile (known gaps remain explicit)
+      - name: Strict actual kubectl compatibility profile
         env:
           CLIENT_VERSION: ${{ matrix.kubectl }}
         run: |
-          python3 tests/kubectl-matrix.py --output-dir build/kubectl-matrix \
+          python3 tests/kubectl-matrix.py --require-full --output-dir build/kubectl-matrix \
             --client "$CLIENT_VERSION=/usr/local/bin/kubectl"
       - name: Upload actual compatibility report
         if: always()

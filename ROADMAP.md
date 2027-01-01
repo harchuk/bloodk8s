@@ -56,7 +56,8 @@ substitute for the actual acceptance run.
 - [x] Native AES-256-GCM authenticated encryption codec, private key provisioning/rotation, tamper and wrong-key restart fixture.
 - [x] Downgrade-resistant encrypted local snapshot v3 with offline activation/migration, actual API/UID/RV/watch continuity, wrong key/tamper/downgrade refusal.
 - [x] Independent encrypted local CMS backup/restore with native AEAD verification, real restored API identity/revision/watch, wrong recipient/tamper refusal.
-- [ ] Encrypted etcd persistence, Secret API, least-privilege node process and restricted CRI/storage sockets.
+- [x] Explicit encrypted etcd snapshot-v2 and records-v1 with authenticated per-key data/journal envelopes; actual 3-member create/watch/restart, escrow recovery, rotation and downgrade/tamper refusal.
+- [ ] Secret API, independent remote backup/restore, least-privilege node process and restricted CRI/storage sockets.
 - [x] Bounded TLS/native request size, active connections, body and watch limits; real 24-stream saturation and recovery.
 - [ ] Per-principal rate controls and broader untrusted-input/load/fuzz validation.
 
@@ -79,16 +80,18 @@ this gate passes.
 - [x] Real kubectl client-side apply with supported keyed strategic merge patch, stable generation and explicit directive rejection.
 - [x] Strict DeleteOptions, stale UID/resourceVersion protection and explicit unsupported grace/orphan/foreground rejection.
 - [ ] Server-side apply, field ownership, finalizers/deletion propagation,
-  multi-container/restart policies, probes and termination grace periods.
+  remaining multi-container semantics and termination grace periods.
 - [x] Explicit Deployment RollingUpdate subset (one surge, zero unavailable); native, real API and actual containerd rollout tests passed.
 - [x] Namespaced text ConfigMaps CRUD/watch, immutable and RBAC; native required/optional env key resolution.
 - [x] Native batch/v1 Jobs with bounded completion/parallelism, retries and durable terminal accounting; real kubectl API tests.
 - [x] Native batch/v1 CronJobs, bounded numeric UTC schedules and actual wall-clock launch/restart/RBAC tests.
 - [x] Native single-node DaemonSets, strict placement and recreate update, real TLS kubectl CRUD/watch/RBAC/UID persistence. Privileged runtime acceptance pending.
+- [x] Headless Service selection, IPv4 A/SRV and stable explicit peer DNS, actual CoreDNS wire/reload tested; runtime hostname/traffic acceptance pending.
 - [ ] Complete Deployment rollout/rollback and StatefulSet; Secrets, service accounts,
   volumes and supported storage lifecycle.
-- [x] Actual checksum-pinned kubectl matrix: 1.30 19/19, maintained 1.36/1.37/1.38 14/19 with explicit typed-create protobuf gap.
-- [ ] Native Kubernetes protobuf request transport, full maintained-client checks, Helm/GitOps/client library compatibility.
+- [x] Strict Kubernetes protobuf request transport via official pinned API serializers; real TLS native admission remains authoritative.
+- [x] Actual checksum-pinned kubectl matrix: 1.30/1.36/1.37/1.38 each 20/20; CI requires full profile.
+- [ ] Helm/GitOps and wider client library compatibility.
 - [ ] Evaluate CRDs and admission extension mechanisms after the core API
   and security invariants are stable.
 
@@ -107,7 +110,8 @@ operations and versions; do not claim untested Kubernetes conformance.
   cancel obsolete tasks and bound concurrent work.
 - [x] Native log query validation, bounded CRI tail and RFC3339Nano timestamps; real TLS API/wire tests.
 - [ ] Runtime lifecycle for all supported workload specifications, graceful
-  shutdown, health probes, image caching/GC, eviction and disk pressure.
+  shutdown, remaining probe types, image caching/GC, eviction and disk pressure.
+- [x] Bounded exec readiness/liveness semantics, native tests and genuine CRI wire test; actual runtime acceptance pending.
 - [ ] Formalize lifecycle, resource accounting and ownership invariants in
   executable property and state-transition tests; verify crash windows and
   stale/duplicate events rather than assuming typed effects prove correctness.
@@ -133,7 +137,7 @@ scale-down, eviction or deletion.
 - [x] Offline local control-plane backup/restore, verified native API object recovery.
 - [x] Authenticated encrypted offline backup with independent OpenSSL recovery and tamper rejection.
 - [x] Dedicated host runtime ownership lock and fresh per-mutation lease fence, verified lock and etcd tests; privileged competing-runtime acceptance pending.
-- [ ] Write-fenced point-in-time restore, encrypted remote storage and storage schema migrations.
+- [ ] Write-fenced point-in-time restore, remote backup/recovery across etcd cluster identities and storage schema migrations.
 - [ ] Add safe rolling updates and mixed-version compatibility policy;
   preserve workload identity during member and leader replacement.
 
@@ -148,9 +152,9 @@ and measure recovery-time and recovery-point objectives.
   across nodes; validate address conflicts and reclaim allocations on failure.
 - [x] Durable native read-only Endpoints and discovery/v1 EndpointSlice views from real ready Pod selectors; actual API/watch tests.
 - [x] Native ingress-only NetworkPolicy planner, live CRI identity/quarantine publication gate model and explicit bridge filtering transport.
-- [x] Native fresh-CRI quarantine ACK model and isolated per-veth anti-spoof/IPv6 guard mechanism with tests; not installed in active CNI.
-- [x] UID/sandbox/IP-bound quarantine and guarded conntrack cleanup before IP reuse, native and renderer unit tests; privileged transport acceptance pending.
-- [ ] Connect quarantine to actual Pod create/start and verify guard enforcement before API exposure.
+- [x] Native fresh-CRI quarantine ACK model and isolated per-veth anti-spoof/IPv6 guard mechanism tested on actual Linux CNI bridge (CI 53132639161); not default active CNI.
+- [x] UID/sandbox/IP-bound quarantine and guarded conntrack cleanup before IP reuse, native and renderer tests, plus privileged UDP direct/Service DNAT IP-reuse transport (CI 53132639115).
+- [ ] Guarded runtime connects quarantine to native Pod create/start in explicitly enabled fresh installation; privileged acceptance before API exposure.
 - [ ] Actual NetworkPolicy API/enforcement E2E, IP-reuse quarantine, multi-node networking and scale.
 - [ ] Service types, ingress/gateway integration, external load balancing,
   secure node-to-node communication and egress controls.

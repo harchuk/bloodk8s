@@ -37,7 +37,7 @@ pub fn allowed()->bool needs {std.sys.Fs,std.sys.Process} {
 test "CRI only explicitly observed operations are permitted without runtime ownership" {
     for op in ["status","list-containers","sandbox-status","logs"] {assert !cri_mutates(op)}
     for op in ["pull-image","run-sandbox","remove-sandbox","create-container","start-container",
-               "stop-container","remove-container","exec-sync","future-unknown-operation"] {
+               "stop-container","remove-container","exec-sync","probe-exec","future-unknown-operation"] {
         assert cri_mutates(op)
     }
 }

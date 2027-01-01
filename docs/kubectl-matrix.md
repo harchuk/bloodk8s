@@ -22,7 +22,7 @@ delete/cascade. Pending workloads are expected because no runtime
 is present. This does not claim Helm, runtime E2E, upstream version-skew
 support or Kubernetes conformance.
 
-## Observed result (2027-01-01)
+## Historical JSON-only baseline (2027-01-01)
 
 The native combined build tested locally had SHA-256
 `e6a7bb98c4c7b7942f82e41d8d64b31c74af6f1db0736986fbde8974a351ddd9`;
@@ -41,11 +41,41 @@ All three maintained clients can use JSON manifests via normal
 `kubectl apply -f`, `get`, `explain`, `scale`, `expose`, `watch` and
 `delete` in this measured subset. Their typed imperative creations
 (`kubectl create namespace/configmap/deployment/job/cronjob`) returned
-the native JSON transport's 415 UnsupportedMediaType error. These
-are **blocked commands**, not passes. Use a JSON/YAML manifest until
-the protobuf request transport is implemented. Server-side apply
+the native JSON transport's 415 UnsupportedMediaType error. These were **blocked commands**, not passes. Server-side apply
 was explicitly rejected for all tested versions, consistent with
 the documented API contract.
+
+## Measured protobuf request transport (2027-01-01)
+
+Using the **same** native Blood binary above and the new
+[bounded protobuf transport](protobuf-transport.md), the official
+stock clients passed every strict tested check (exit 0):
+
+| Client | Checks passed | Blocked | Profile |
+| --- | ---: | ---: | --- |
+| v1.30.0 | 20/20 | 0 | Tested profile passed |
+| v1.36.8 | 20/20 | 0 | Tested profile passed |
+| v1.37.4 | 20/20 | 0 | Tested profile passed |
+| v1.38.0 | 20/20 | 0 | Tested profile passed |
+
+All five previously blocked typed imperative create commands succeed.
+Each client also tested real request security: valid protobuf without
+authorization returns HTTP 401; unknown nested wire fields return 400;
+known Kubernetes ConfigMap BinaryData unsupported by native Blood
+admission is preserved and rejected with 422. No rejected request
+created an object. Other prior tested functions continue to work.
+
+The rebuilt Go adapters' exact SHA-256 values were
+`17d4d672faec33a23316e0da250869a4010069b19e877e498e76a06fb9cb2d90`
+(CRI) and
+`491ab1c9ce225ff287580575c5e5dfa2e8c8c5a35792f9d60040c48fe151829c`
+(TLS). Both actual binaries and source fixture
+`5b89ff3dc1b4112b9956d8624b304115efeaad7a` passed govulncheck
+v1.11.0 (exit 0, live DB last modified 2026-12-16 21:59:06 UTC).
+Official serializer round trips for all ten registered GVKs, malformed
+wire and size limits, authentication forwarding, Go adapter tests, vet
+and exact official descriptor regeneration passed. This is a tested
+API-only profile, not full Kubernetes compatibility or runtime conformance.
 
 ## Reproduce and interpret CI
 
@@ -58,13 +88,14 @@ python3 tests/kubectl-matrix.py --output-dir build/kubectl-matrix-strict \
 ```
 
 Reports preserve each failed command, client, exact binary digest,
-error message and compatibility profile. The ordinary CI lane accepts
-only these five explicitly known transport gaps for maintained clients,
-and verifies the rejected operations did not create an object. It fails
-on any unexpected error or missing expected behavior. Its report says
-`partial-known-gaps`, not "full compatibility". The strict production
-gate uses `--require-full` and fails until every tested command
-succeeds (apart from deliberately unsupported SSA rejection).
+error message and compatibility profile. The ordinary CI lane now uses `--require-full`. It fails on
+any incompatible tested action, including a regression to the old
+five protobuf-gap errors, and also checks the native wire rejection
+cases. The optional non-strict mode exists to compare historical
+JSON-only builds: it allows only those exact explicitly rejected
+known gaps after verifying no object was created, and its report says
+`partial-known-gaps`, not full compatibility. This lane is not
+a substitute for privileged runtime acceptance.
 
 The native server reports its semantic API target as
 `v1.30.0-bloodk8s`; the upstream Kubernetes version-skew guarantee

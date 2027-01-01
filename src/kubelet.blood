@@ -25,12 +25,14 @@ fn call_with_args(op: str, input: std.json.Value, extra:Vec<str>) -> Option<std.
     let cmd = std.sys.command("blood-cri")
     std.sys.arg(mut cmd,"--request-file")
     std.sys.arg(mut cmd,"cri-request.json")
-    let seconds=operation_deadline_seconds(op)
+    // Leave time for the dedicated runtime's 1-second IO drain plus
+    // transport overhead after the actual ExecSync command deadline.
+    let seconds=if op=="probe-exec" {std.num.min<u64>(3u64,f(input,"timeout").as_u64() ?? 1u64)+2u64}else{operation_deadline_seconds(op)}
     std.sys.arg(mut cmd,"--timeout")
     std.sys.arg(mut cmd,"${seconds}s")
     for arg in extra{std.sys.arg(mut cmd,arg)}
     std.sys.arg(mut cmd,op)
-    std.sys.timeout(mut cmd,(seconds+3u64)*1000000000u64)
+    std.sys.timeout(mut cmd,(seconds+(if op=="probe-exec"{1u64}else{3u64}))*1000000000u64)
     if bloodk8s.runtime_guard.cri_mutates(op) && !bloodk8s.runtime_guard.allowed() {
         std.sys.Stdio.eprintln("CRI mutation refused: runtime owner or etcd lease unavailable")
         return .None
@@ -39,7 +41,7 @@ fn call_with_args(op: str, input: std.json.Value, extra:Vec<str>) -> Option<std.
     if result is .Some(out) {
         if out.status == (.Code {code:0u8}) { return try std.json.Value.parse(out.stdout) }
         // Runtime errors may contain rejected environment data. Never log raw CRI errors from container creation.
-        if op=="create-container" || op=="start-container" {std.sys.Stdio.eprintln("CRI $op failed")}
+        if op=="create-container" || op=="start-container" || op=="probe-exec" {std.sys.Stdio.eprintln("CRI $op failed")}
         else {std.sys.Stdio.eprintln("CRI $op failed: ${out.stderr}")}
     }
     .None
@@ -68,7 +70,9 @@ fn sandbox_config(p:std.json.Value)->std.json.Value {
     let dns=std.json.Value.parse(r#"{"servers":["10.244.0.1"],"searches":[],"options":["ndots:5"]}"#) ?? obj()
     dns=set(dns,"searches",bloodk8s.json.array([t("$ns.svc.cluster.local"),t("svc.cluster.local"),t("cluster.local")]))
     let linux=std.json.Value.parse(r#"{"securityContext":{"namespaceOptions":{"network":"POD","pid":"CONTAINER","ipc":"POD"}}}"#) ?? obj()
-    set(set(set(set(set(set(obj(),"metadata",metadata),"hostname",t(name)),"labels",pod_labels(p)),"logDirectory",t("/var/log/bloodk8s/$uid")),"dnsConfig",dns),"linux",linux)
+    let configured=s(f(p,"spec"),"hostname")
+    let hostname=if configured!=""{configured}else{name}
+    set(set(set(set(set(set(obj(),"metadata",metadata),"hostname",t(hostname)),"labels",pod_labels(p)),"logDirectory",t("/var/log/bloodk8s/$uid")),"dnsConfig",dns),"linux",linux)
 }
 fn run_sandbox(p:std.json.Value)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} {
     let config=sandbox_config(p)
@@ -119,7 +123,7 @@ fn cri_env(env:std.json.Value)->std.json.Value {
     }
     bloodk8s.json.array(pairs)
 }
-fn create_container(p:std.json.Value,c:std.json.Value,sandbox:str,attempt:u64,env:std.json.Value)->Option<str> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} {
+fn create_container(p:std.json.Value,c:std.json.Value,sandbox:str,attempt:u64,env:std.json.Value,activation:Option<bloodk8s.network_runtime.Active>)->Option<str> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,bloodk8s.services.SyncClock} {
     let cname=s(c,"name")
     let image=s(c,"image")
     if image=="" || cname=="" {return .None}
@@ -144,9 +148,10 @@ fn create_container(p:std.json.Value,c:std.json.Value,sandbox:str,attempt:u64,en
     let linux=set(obj(),"securityContext",security)
     config=set(config,"linux",set(linux,"resources",linux_resources(c)))
     let req=set(set(reqid("podSandboxId",sandbox),"config",config),"sandboxConfig",sandbox_config(p))
+    if !bloodk8s.network_runtime.allow_workload(activation,p,sandbox){return .None}
     if call("create-container",req) is .Some(result) {
         let id=s(result,"containerId")
-        if id!="" && call("start-container",reqid("containerId",id)).is_some() {return .Some(id)}
+        if id!="" && bloodk8s.network_runtime.allow_workload(activation,p,sandbox) && call("start-container",reqid("containerId",id)).is_some() {return .Some(id)}
     }
     .None
 }
@@ -179,20 +184,68 @@ fn pod_phase(any_running:bool,any_pending:bool,any_failed:bool,ip:str)->str {
     else if any_failed {"Failed"}
     else {"Succeeded"}
 }
-fn mark_unknown(p:std.json.Value) needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+// Probe execution is a dedicated CRI operation in the exact container;
+// the adapter returns only its observed result, not command output.
+fn check_probe(uid:str,cname:str,id:str,kind:str,value:std.json.Value,mut budget:u64)->Option<bloodk8s.probe.State> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock,bloodk8s.probe.Probes} {
+    let liveness=kind=="liveness"
+    let .Some(spec)=bloodk8s.probe.parse(value,liveness) else{return .None}
+    let now=std.sys.Clock.now()
+    let state=bloodk8s.probe.Probes.get(uid,cname,id,kind,spec,now)
+    if (liveness && state.failed) || now<state.next_due || budget==0u64{return .Some(state)}
+    budget-=1u64
+    let req=set(set(reqid("containerId",id),"cmd",bloodk8s.json.array(spec.command)),"timeout",std.json.Value.from_u64(spec.timeout))
+    let response=call("probe-exec",req)
+    let result=match s(response ?? .Null,"result"){
+        "success"=>bloodk8s.probe.Result.Success,
+        "failure"=>bloodk8s.probe.Result.Failure,
+        _=>bloodk8s.probe.Result.Unknown,
+    }
+    state=bloodk8s.probe.update(state,spec,result,std.sys.Clock.now(),liveness)
+    bloodk8s.probe.Probes.record(uid,cname,id,kind,state)
+    .Some(state)
+}
+fn mark_unknown(p:std.json.Value) needs {std.sys.Fs,std.sys.Process,std.sys.Random,bloodk8s.probe.Probes} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     // Terminal observations remain final even after the CRI disappears.
     if s(f(p,"spec"),"nodeName")=="" || terminal_phase(p) {return}
     let meta=f(p,"metadata")
+    bloodk8s.probe.Probes.forget(s(meta,"uid"),"")
     let _=bloodk8s.store.put("pods",s(meta,"namespace"),s(meta,"name"),set(p,"status",unknown_status(f(p,"status"))))?
 }
-pub fn reconcile() -> bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock,bloodk8s.runtime_retry.Retry,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+// Guarded runtime reserves all needed sandboxes before any workload start.
+// No running workload is launched by this prepass.
+fn reserve_sandboxes(pods:Vec<std.json.Value>,sandboxes:Vec<std.json.Value>)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock,bloodk8s.runtime_retry.Retry} {
+    let healthy=true
+    for p in pods {
+        let spec=f(p,"spec")
+        if s(spec,"nodeName")!="bloodk8s" || terminal_phase(p) || !f(f(p,"metadata"),"deletionTimestamp").is_null() {continue}
+        let uid=s(f(p,"metadata"),"uid")
+        let found=false
+        for sb in sandboxes {
+            if s(f(sb,"labels"),"io.kubernetes.pod.uid")!=uid {continue}
+            if s(sb,"state")=="SANDBOX_READY" && !found {found=true}
+            else if !cleanup_sandbox(s(sb,"id")) {healthy=false}
+        }
+        if !found {
+            if !bloodk8s.runtime_retry.Retry.allowed(uid,"",std.sys.Clock.now()) {healthy=false;continue}
+            if run_sandbox(p).is_none() {
+                healthy=false
+                bloodk8s.runtime_retry.Retry.failed(uid,"",std.sys.Clock.now())
+            } else {bloodk8s.runtime_retry.Retry.clear(uid,"")}
+        }
+    }
+    healthy
+}
+pub fn reconcile() -> bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock,bloodk8s.runtime_retry.Retry,std.sys.Random,bloodk8s.probe.Probes,bloodk8s.services.SyncClock} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let pods=bloodk8s.store.list("pods","")?
+    let guarded=bloodk8s.network_runtime.required()
+    if guarded {bloodk8s.network_runtime.invalidate()}
     // Node reconciliation runs immediately before kubelet in the same serial
     // cycle. If its actual CRI Status operation failed, do not block the API
     // with another query to the same unreachable transport. Re-probe on the
     // next tick, and preserve final Pods / container identity accounting.
     let node=bloodk8s.store.get("nodes","","bloodk8s")? ?? .Null
     if bloodk8s.node.runtime_status_unavailable(node) {
+        if guarded {let _=bloodk8s.network_runtime.quarantine()?}
         for p in pods {mark_unknown(p)?}
         return false
     }
@@ -200,8 +253,23 @@ pub fn reconcile() -> bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.s
     let active:Vec<str>=[]
     for p in pods {active.push(s(f(p,"metadata"),"uid"))}
     bloodk8s.runtime_retry.Retry.retain(active)
+    let probe_active:Vec<str>=[]
+    let has_probe=false
+    for p in pods{
+        if !terminal_phase(p){probe_active.push(s(f(p,"metadata"),"uid"))}
+        for c in bloodk8s.json.items(f(f(p,"spec"),"containers")){
+            if !f(c,"readinessProbe").is_null() || !f(c,"livenessProbe").is_null(){has_probe=true}
+        }
+    }
+    bloodk8s.probe.Probes.retain(probe_active)
+    let cycle=bloodk8s.probe.Probes.begin()
+    // Bound actual probe calls per reconciliation and rotate traversal so
+    // busy earlier workloads cannot starve subsequent containers.
+    let budget=2u64
+    let offset=if has_probe && pods.len()>0u64{cycle%pods.len()}else{0u64}
     let healthy=true
     let .Some(sand_result)=call("list-sandboxes",owned_filter()) else {
+        if guarded {let _=bloodk8s.network_runtime.quarantine()?}
         for p in pods {mark_unknown(p)?}
         return false
     }
@@ -212,7 +280,23 @@ pub fn reconcile() -> bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.s
         for p in pods { if s(f(p,"metadata"),"uid")==uid {exists=true} }
         if !exists && !cleanup_sandbox(s(sb,"id")) {healthy=false}
     }
-    for p in pods {
+    let activation:Option<bloodk8s.network_runtime.Active>=.None
+    if guarded {
+        if !healthy || !reserve_sandboxes(pods,sandboxes) {
+            let _=bloodk8s.network_runtime.quarantine()?
+            for p in pods {mark_unknown(p)?}
+            return false
+        }
+        activation=bloodk8s.network_runtime.publish()?
+        let .Some(ready)=activation else {
+            for p in pods {mark_unknown(p)?}
+            return false
+        }
+        // Real freshly inspected statuses from the exact acknowledged plan.
+        sandboxes=ready.observed.clone()
+    }
+    for pi in 0u64..pods.len() {
+        let p=pods[(offset+pi)%pods.len()]
         let spec=f(p,"spec")
         if s(spec,"nodeName")!="bloodk8s" || terminal_phase(p) {continue}
         let meta=f(p,"metadata")
@@ -221,9 +305,10 @@ pub fn reconcile() -> bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.s
         for sb in sandboxes {if s(f(sb,"labels"),"io.kubernetes.pod.uid")==uid {
             let id=s(sb,"id")
             if s(sb,"state")=="SANDBOX_READY" && sandbox=="" {sandbox=id}
-            else {if !cleanup_sandbox(id) {healthy=false}}
+            else {if guarded {healthy=false} else if !cleanup_sandbox(id) {healthy=false}}
         }}
         if sandbox=="" {
+            if guarded {bloodk8s.network_runtime.invalidate();healthy=false;mark_unknown(p)?;continue}
             if !bloodk8s.runtime_retry.Retry.allowed(uid,"",std.sys.Clock.now()) {healthy=false;mark_unknown(p)?;continue}
             let .Some(created)=run_sandbox(p) else {
                 healthy=false
@@ -234,26 +319,39 @@ pub fn reconcile() -> bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.s
             sandbox=s(created,"id")
         }
         bloodk8s.runtime_retry.Retry.clear(uid,"")
-        let .Some(sb_status)=call("sandbox-status",reqid("podSandboxId",sandbox)) else {healthy=false;mark_unknown(p)?;continue}
+        let .Some(sb_status)=call("sandbox-status",reqid("podSandboxId",sandbox)) else {if guarded {bloodk8s.network_runtime.invalidate()};healthy=false;mark_unknown(p)?;continue}
         let current=f(sb_status,"status")
         let ip=s(f(current,"network"),"ip")
         // The prior ListPodSandbox result is only a hint. Never report
         // Running from old container observations if the current sandbox
         // status cannot confirm that its network is ready.
         if s(current,"state")!="SANDBOX_READY" || ip=="" {
+            if guarded {bloodk8s.network_runtime.invalidate()}
             healthy=false
             mark_unknown(p)?
             continue
         }
+        if guarded {
+            if activation is .Some(ready) {
+                if !bloodk8s.network_runtime.allowed(ready,p,current) {
+                    let _=bloodk8s.network_runtime.quarantine()?
+                    for pod in pods {mark_unknown(pod)?}
+                    return false
+                }
+            } else {return false}
+        }
         let .Some(cont_list)=call("list-containers",set(obj(),"filter",reqid("podSandboxId",sandbox))) else {healthy=false;mark_unknown(p)?;continue}
         let containers=bloodk8s.json.items(f(cont_list,"containers"))
         let statuses:Vec<std.json.Value>=[]
-        let all_running=true
+        let all_ready=true
         let any_running=false
         let any_failed=false
         let any_pending=false
         let old_statuses=bloodk8s.json.items(f(f(p,"status"),"containerStatuses"))
-        for c in bloodk8s.json.items(f(spec,"containers")) {
+        let desired_containers=bloodk8s.json.items(f(spec,"containers"))
+        let container_offset=if has_probe && desired_containers.len()>0u64{cycle%desired_containers.len()}else{0u64}
+        for ci in 0u64..desired_containers.len() {
+            let c=desired_containers[(container_offset+ci)%desired_containers.len()]
             let cname=s(c,"name")
             let id=""
             let attempts=0u64
@@ -274,8 +372,10 @@ pub fn reconcile() -> bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.s
             }
             let state=s(observed,"state")
             let restart=s(spec,"restartPolicy")
-            if requires_restart(restart,observed) {
+            let latched=if id!=""{bloodk8s.probe.Probes.failed(uid,cname,id)}else{false}
+            if requires_restart(restart,observed) || (latched && restart!="Never" && state=="CONTAINER_EXITED") {
                 if clear_container(id) {
+                    bloodk8s.probe.Probes.forget(uid,cname)
                     id=""
                     attempts+=1
                     observed=obj()
@@ -291,7 +391,7 @@ pub fn reconcile() -> bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.s
                     observed=obj()
                 } else if !bloodk8s.runtime_retry.Retry.allowed(uid,cname,std.sys.Clock.now()) {
                     healthy=false;waiting_retry=true;observed=obj()
-                } else if create_container(p,c,sandbox,attempts,env ?? .Null) is .Some(new_id) {
+                } else if create_container(p,c,sandbox,attempts,env ?? .Null,activation) is .Some(new_id) {
                     id=new_id
                     bloodk8s.runtime_retry.Retry.clear(uid,cname)
                     if call("container-status",reqid("containerId",id)) is .Some(r) {observed=f(r,"status")} else {healthy=false}
@@ -301,28 +401,88 @@ pub fn reconcile() -> bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.s
                 }
             } else if state=="CONTAINER_CREATED" {
                 if !bloodk8s.runtime_retry.Retry.allowed(uid,cname,std.sys.Clock.now()) {healthy=false;waiting_retry=true}
-                else if call("start-container",reqid("containerId",id)).is_none() {
+                else if !bloodk8s.network_runtime.allow_workload(activation,p,sandbox) || call("start-container",reqid("containerId",id)).is_none() {
                     healthy=false;waiting_retry=true
                     bloodk8s.runtime_retry.Retry.failed(uid,cname,std.sys.Clock.now())
                 } else {bloodk8s.runtime_retry.Retry.clear(uid,cname)}
             } else if state=="CONTAINER_RUNNING" {bloodk8s.runtime_retry.Retry.clear(uid,cname)}
+            if guarded && bloodk8s.services.SyncClock.transport().is_none() {
+                let _=bloodk8s.network_runtime.quarantine()?
+                for pod in pods {mark_unknown(pod)?}
+                return false
+            }
+            let liveness_failed=if id!=""{bloodk8s.probe.Probes.failed(uid,cname,id)}else{false}
+            let ready=s(observed,"state")=="CONTAINER_RUNNING"
+            if ready && (!f(c,"livenessProbe").is_null() || !f(c,"readinessProbe").is_null()){
+                // A mismatched/missing CRI identity cannot authorize ExecSync.
+                if id=="" || s(observed,"id")!=id{
+                    ready=false
+                    bloodk8s.probe.Probes.forget(uid,cname)
+                }else{
+                    if !f(c,"livenessProbe").is_null(){
+                        if check_probe(uid,cname,id,"liveness",f(c,"livenessProbe"),mut budget) is .Some(live){liveness_failed=live.failed}
+                        else{ready=false}
+                    }
+                    if liveness_failed{
+                        ready=false
+                        let retry_key="$cname/liveness"
+                        if bloodk8s.runtime_retry.Retry.allowed(uid,retry_key,std.sys.Clock.now()){
+                            if restart=="Never"{
+                                let stopped=call("stop-container",set(reqid("containerId",id),"timeout",std.json.Value.from_u64(2))).is_some()
+                                observed=if call("container-status",reqid("containerId",id)) is .Some(r){f(r,"status")}else{obj()}
+                                if stopped && s(observed,"state")=="CONTAINER_EXITED"{bloodk8s.runtime_retry.Retry.clear(uid,retry_key)}
+                                else{healthy=false;bloodk8s.runtime_retry.Retry.failed(uid,retry_key,std.sys.Clock.now())}
+                            }else if clear_container(id){
+                                bloodk8s.runtime_retry.Retry.clear(uid,retry_key)
+                                bloodk8s.runtime_retry.Retry.failed(uid,cname,std.sys.Clock.now())
+                                bloodk8s.probe.Probes.forget(uid,cname)
+                                id=""
+                                attempts+=1
+                                observed=obj()
+                                waiting_retry=true
+                            }else{
+                                healthy=false
+                                bloodk8s.runtime_retry.Retry.failed(uid,retry_key,std.sys.Clock.now())
+                                observed=if call("container-status",reqid("containerId",id)) is .Some(r){f(r,"status")}else{obj()}
+                            }
+                        }
+                    }else if !f(c,"readinessProbe").is_null(){
+                        ready=ready && (if check_probe(uid,cname,id,"readiness",f(c,"readinessProbe"),mut budget) is .Some(readiness){readiness.ready}else{false})
+                    }
+                }
+            }
             let running=s(observed,"state")=="CONTAINER_RUNNING"
             let terminated=s(observed,"state")=="CONTAINER_EXITED"
-            if !running {all_running=false} else {any_running=true}
-            let will_restart=requires_restart(restart,observed)
+            if !running{ready=false}
+            if !running && !liveness_failed{bloodk8s.probe.Probes.forget(uid,cname)}
+            if !ready{all_ready=false}
+            if running{any_running=true}
+            let will_restart=requires_restart(restart,observed) || (terminated && liveness_failed && restart!="Never")
             if terminated && !will_restart && (f(observed,"exitCode").as_i64() ?? 0)!=0 {any_failed=true}
             // A restartable exit cannot complete the Pod. Do not expose
             // Succeeded/Failed from a container that will be retried.
             if (!running && !terminated) || will_restart ||
                 (terminated && f(observed,"exitCode").as_i64().is_none()) {any_pending=true}
-            let detail=if running {set(obj(),"running",obj())} else if terminated {set(obj(),"terminated",set(obj(),"exitCode",f(observed,"exitCode")))} else {set(obj(),"waiting",reqid("reason",if config_error {"CreateContainerConfigError"} else if waiting_retry {"CreateBackOff"} else {"ContainerCreating"}))}
-            let st=set(set(set(set(set(set(set(obj(),"name",t(cname)),"image",f(c,"image")),"imageID",f(observed,"imageRef")),"containerID",t(if id=="" {""} else {"containerd://$id"})),"ready",.Bool {value:running}),"restartCount",std.json.Value.from_u64(attempts)),"state",detail)
+            let term=set(obj(),"exitCode",f(observed,"exitCode"))
+            if liveness_failed{term=set(term,"reason",t("LivenessProbeFailed"))}
+            let detail=if running {set(obj(),"running",obj())} else if terminated {set(obj(),"terminated",term)} else {set(obj(),"waiting",reqid("reason",if liveness_failed {"LivenessProbeFailed"} else if config_error {"CreateContainerConfigError"} else if waiting_retry {"CreateBackOff"} else {"ContainerCreating"}))}
+            let st=set(set(set(set(set(set(set(obj(),"name",t(cname)),"image",f(c,"image")),"imageID",f(observed,"imageRef")),"containerID",t(if id=="" {""} else {"containerd://$id"})),"ready",.Bool {value:ready}),"restartCount",std.json.Value.from_u64(attempts)),"state",detail)
             statuses.push(st)
         }
         let phase=pod_phase(any_running,any_pending,any_failed,ip)
-        let conditions=if phase=="Running" && all_running {std.json.Value.parse(r#"[{"type":"Ready","status":"True"},{"type":"ContainersReady","status":"True"},{"type":"PodScheduled","status":"True"}]"#) ?? .Null} else {std.json.Value.parse(r#"[{"type":"Ready","status":"False"},{"type":"PodScheduled","status":"True"}]"#) ?? .Null}
-        let status=set(set(set(set(obj(),"phase",t(phase)),"podIP",t(ip)),"containerStatuses",bloodk8s.json.array(statuses)),"conditions",conditions)
+        let conditions=if phase=="Running" && all_ready {std.json.Value.parse(r#"[{"type":"Ready","status":"True"},{"type":"ContainersReady","status":"True"},{"type":"PodScheduled","status":"True"}]"#) ?? .Null} else {std.json.Value.parse(r#"[{"type":"Ready","status":"False","reason":"ContainersNotReady"},{"type":"ContainersReady","status":"False","reason":"ContainersNotReady"},{"type":"PodScheduled","status":"True"}]"#) ?? .Null}
+        // Preserve stable status ordering even with rotating probe traversal.
+        let ordered:Vec<std.json.Value>=[]
+        for c in desired_containers{
+            for st in statuses{if s(c,"name")==s(st,"name"){ordered.push(st.clone())}}
+        }
+        let status=set(set(set(set(obj(),"phase",t(phase)),"podIP",t(ip)),"containerStatuses",bloodk8s.json.array(ordered)),"conditions",conditions)
         let _=bloodk8s.store.put("pods",s(meta,"namespace"),s(meta,"name"),set(p,"status",status))?
+    }
+    if guarded && bloodk8s.services.SyncClock.transport().is_none() {
+        let _=bloodk8s.network_runtime.quarantine()?
+        for p in pods {mark_unknown(p)?}
+        return false
     }
     healthy
 }
@@ -394,4 +554,10 @@ test "mixed running and terminal containers are never reported as completed" {
     assert !requires_restart("Never",failure)
     assert terminal_phase(std.json.Value.parse(r#"{"spec":{"restartPolicy":"Never"},"status":{"phase":"Succeeded"}}"#)?)
     assert !terminal_phase(std.json.Value.parse(r#"{"spec":{"restartPolicy":"Always"},"status":{"phase":"Failed"}}"#)?)
+}
+
+test "sandbox hostname follows valid explicit Pod hostname rather than metadata name" {
+    let p=std.json.Value.parse(r#"{"metadata":{"name":"random-id","uid":"uid","namespace":"default"},"spec":{"hostname":"peer-0","subdomain":"peers"}}"#)?
+    assert s(sandbox_config(p),"hostname")=="peer-0"
+    assert s(sandbox_config(set(p,"spec",obj())),"hostname")=="random-id"
 }

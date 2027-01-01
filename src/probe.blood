@@ -1,0 +1,220 @@
+namespace bloodk8s.probe
+
+// Supported probe subset deliberately bounds argv and timing. Commands are
+// passed as argv to CRI ExecSync, not evaluated by any host shell.
+pub struct Spec {
+    command:Vec<std.json.Value>,
+    initial_delay:u64,
+    period:u64,
+    timeout:u64,
+    success:u64,
+    failure:u64,
+}
+fn f(v:std.json.Value,k:str)->std.json.Value{bloodk8s.json.field(v,k)}
+fn number(v:std.json.Value,k:str,default_:u64,min:u64,max:u64)->Option<u64>{
+    let x=f(v,k)
+    if x.is_null(){return .Some(default_)}
+    let .Some(n)=x.as_u64() else{return .None}
+    if n<min || n>max{return .None}
+    .Some(n)
+}
+fn unique(v:std.json.Value,max:u64)->bool{
+    if v.len()>max{return false}
+    if v is .Object{keys,values:_}{
+        for i in 0u64..keys.len(){for j in 0u64..i{if keys.get(i)==keys.get(j){return false}}}
+        return true
+    }
+    false
+}
+pub fn parse(v:std.json.Value,liveness:bool)->Option<Spec>{
+    if !unique(v,6u64) || !bloodk8s.admission.only(v,["exec","initialDelaySeconds","periodSeconds","timeoutSeconds","successThreshold","failureThreshold"]){return .None}
+    let exec=f(v,"exec")
+    if !unique(exec,1u64) || !bloodk8s.admission.only(exec,["command"]){return .None}
+    let argv=f(exec,"command")
+    if !argv.is_array() || argv.len()==0u64 || argv.len()>32u64{return .None}
+    let command=bloodk8s.json.items(argv)
+    let total=0u64
+    for i in 0u64..command.len(){
+        let .Some(arg)=command[i].as_str() else{return .None}
+        if (i==0u64 && arg=="") || arg.len>4096u64{return .None}
+        let raw:[u8]=arg
+        for c in raw{if c==0u8{return .None}}
+        total=std.u64.saturating_add(total,arg.len)
+        if total>8192u64{return .None}
+    }
+    let .Some(initial_delay)=number(v,"initialDelaySeconds",0,0,600) else{return .None}
+    let .Some(period)=number(v,"periodSeconds",10,1,60) else{return .None}
+    let .Some(timeout)=number(v,"timeoutSeconds",1,1,3) else{return .None}
+    let .Some(success)=number(v,"successThreshold",1,1,if liveness{1}else{10}) else{return .None}
+    let .Some(failure)=number(v,"failureThreshold",3,1,10) else{return .None}
+    .Some(Spec{command,initial_delay,period,timeout,success,failure})
+}
+pub fn optional(v:std.json.Value,liveness:bool)->bool{
+    v.is_null() || parse(v,liveness).is_some()
+}
+pub enum Result {Success,Failure,Unknown}
+pub struct State {
+    next_due:u64,
+    successes:u64=0,
+    failures:u64=0,
+    ready:bool=false,
+    failed:bool=false,
+}
+pub fn initial(spec:Spec,now:u64)->State{
+    State{next_due:std.u64.saturating_add(now,spec.initial_delay*1000000000u64)}
+}
+pub fn update(st:State,spec:Spec,result:Result,now:u64,liveness:bool)->State{
+    let state=st.clone()
+    state.next_due=std.u64.saturating_add(now,spec.period*1000000000u64)
+    // A liveness failure is latched until this actual container ID leaves.
+    // A succeeding probe cannot undo an already-requested restart.
+    if liveness && state.failed{return state}
+    match result{
+        .Success=>{
+            state.failures=0
+            state.successes=std.num.min<u64>(spec.success,state.successes+1u64)
+            if state.successes>=spec.success{state.ready=true}
+        },
+        .Failure=>{
+            state.successes=0
+            state.failures=std.num.min<u64>(spec.failure,state.failures+1u64)
+            if state.failures>=spec.failure{
+                state.ready=false
+                if liveness{state.failed=true}
+            }
+        },
+        .Unknown=>{
+            // A missing observation never extends a readiness assertion or
+            // counts toward liveness termination.
+            state.successes=0
+            state.failures=0
+            if !liveness{state.ready=false}
+        },
+    }
+    state
+}
+struct Entry {
+    uid:str,
+    name:str,
+    id:str,
+    kind:str,
+    state:State,
+}
+pub service Probes {
+    fn begin()->u64;
+    fn get(uid:str,name:str,id:str,kind:str,spec:Spec,now:u64)->State;
+    fn record(uid:str,name:str,id:str,kind:str,state:State);
+    fn failed(uid:str,name:str,id:str)->bool;
+    fn forget(uid:str,name:str);
+    fn retain(active:Vec<str>);
+}
+pub layer Memory: Probes {
+    let cycle:std.sync.Mutex<u64>=std.sync.Mutex.new<u64>(0u64)
+    let entries:std.sync.Mutex<Vec<Entry>>=std.sync.Mutex.new<Vec<Entry>>([])
+    fn begin()->u64{
+        std.sync.Mutex.with<u64,u64>(cycle,|mut n:u64|{let v=n;n=if n==std.u64.MAX{0u64}else{n+1u64};v})
+    }
+    fn get(uid:str,name:str,id:str,kind:str,spec:Spec,now:u64)->State{
+        std.sync.Mutex.with<Vec<Entry>,State>(entries,|mut rows:Vec<Entry>|{
+            // A new actual ID must never inherit a previous readiness success.
+            let i=0u64
+            while i<rows.len(){
+                let row=rows[i]
+                if row.uid==uid && row.name==name && row.id!=id{
+                    rows.remove(i) catch {std.NotFound{}=>return initial(spec,now)}
+                }else{i+=1}
+            }
+            for row in rows{if row.uid==uid && row.name==name && row.id==id && row.kind==kind{return row.state.clone()}}
+            let state=initial(spec,now)
+            rows.push(Entry{uid:uid.clone(),name:name.clone(),id:id.clone(),kind:kind.clone(),state:state.clone()})
+            state
+        })
+    }
+    fn record(uid:str,name:str,id:str,kind:str,state:State){
+        std.sync.Mutex.with<Vec<Entry>,()>(entries,|mut rows:Vec<Entry>|{
+            for i in 0u64..rows.len(){
+                let row=rows[i]
+                if row.uid==uid && row.name==name && row.id==id && row.kind==kind{
+                    rows.replace(i,Entry{uid:uid.clone(),name:name.clone(),id:id.clone(),kind:kind.clone(),state:state.clone()}) catch {std.NotFound{}=>return}
+                    return
+                }
+            }
+        })
+    }
+    fn failed(uid:str,name:str,id:str)->bool{
+        std.sync.Mutex.with<Vec<Entry>,bool>(entries,|mut rows:Vec<Entry>|{
+            for row in rows{if row.uid==uid && row.name==name && row.id==id && row.kind=="liveness"{return row.state.failed}}
+            false
+        })
+    }
+    fn forget(uid:str,name:str){
+        std.sync.Mutex.with<Vec<Entry>,()>(entries,|mut rows:Vec<Entry>|{
+            let i=0u64
+            while i<rows.len(){
+                let row=rows[i]
+                if row.uid==uid && (name=="" || row.name==name){rows.remove(i) catch {std.NotFound{}=>return}}
+                else{i+=1}
+            }
+        })
+    }
+    fn retain(active:Vec<str>){
+        std.sync.Mutex.with<Vec<Entry>,()>(entries,|mut rows:Vec<Entry>|{
+            let i=0u64
+            while i<rows.len(){
+                let keep=false
+                for uid in active{if rows[i].uid==uid{keep=true}}
+                if keep{i+=1}else{rows.remove(i) catch {std.NotFound{}=>return}}
+            }
+        })
+    }
+}
+
+test "exec probe bounds and rejects unsupported handlers" {
+    let p=std.json.Value.parse(r#"{"exec":{"command":["sh","-c","test -f /tmp/ready"]},"initialDelaySeconds":2,"periodSeconds":3,"timeoutSeconds":1,"successThreshold":2,"failureThreshold":2}"#)?
+    assert parse(p,false).is_some()
+    assert parse(p,true).is_none()
+    for raw in [r#"{"httpGet":{"path":"/","port":80}}"#,r#"{"exec":{"command":[]}}"#,r#"{"exec":{"command":[""]}}"#,r#"{"exec":{"command":[1]}}"#,r#"{"exec":{"command":["true"]},"timeoutSeconds":4}"#,r#"{"exec":{"command":["true"]},"periodSeconds":0}"#,r#"{"exec":{"command":["true"]},"failureThreshold":0}"#,r#"{"exec":{"command":["true"]},"terminationGracePeriodSeconds":1}"#]{
+        assert parse(std.json.Value.parse(raw)?,false).is_none()
+    }
+}
+test "readiness waits for actual consecutive success and failure thresholds" {
+    let p=std.json.Value.parse(r#"{"exec":{"command":["true"]},"initialDelaySeconds":2,"periodSeconds":3,"successThreshold":2,"failureThreshold":2}"#)?
+    let spec=parse(p,false) ?? Spec{command:[],initial_delay:0,period:0,timeout:0,success:0,failure:0}
+    let state=initial(spec,1u64)
+    assert !state.ready && state.next_due==2000000001u64
+    state=update(state,spec,.Success,2000000001u64,false)
+    assert !state.ready && state.next_due==5000000001u64
+    state=update(state,spec,.Success,5000000001u64,false)
+    assert state.ready
+    state=update(state,spec,.Failure,8000000001u64,false)
+    assert state.ready
+    state=update(state,spec,.Failure,11000000001u64,false)
+    assert !state.ready
+    state=update(state,spec,.Success,14000000001u64,false)
+    state=update(state,spec,.Success,17000000001u64,false)
+    assert state.ready
+    assert !update(state,spec,.Unknown,20000000001u64,false).ready
+}
+test "liveness failure latches only on observed failures and identity resets" {
+    let p=std.json.Value.parse(r#"{"exec":{"command":["false"]},"failureThreshold":2}"#)?
+    let spec=parse(p,true) ?? Spec{command:[],initial_delay:0,period:0,timeout:0,success:0,failure:0}
+    let state=initial(spec,0)
+    state=update(state,spec,.Failure,1,true)
+    state=update(state,spec,.Unknown,2,true)
+    assert !state.failed
+    state=update(state,spec,.Failure,3,true)
+    state=update(state,spec,.Failure,4,true)
+    assert state.failed
+    assert update(state,spec,.Success,5,true).failed
+    provide {Memory} {
+        assert Probes.begin()==0u64
+        assert Probes.begin()==1u64
+        let _=Probes.get("uid","main","old","liveness",spec,0)
+        Probes.record("uid","main","old","liveness",state)
+        assert Probes.failed("uid","main","old")
+        let changed=Probes.get("uid","main","new","liveness",spec,10)
+        assert !changed.failed && !Probes.failed("uid","main","old")
+        Probes.retain([])
+        assert !Probes.failed("uid","main","new")
+    }
+}

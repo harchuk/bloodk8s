@@ -22,7 +22,7 @@ REQUIRED = {
     "adapter/etcd/gateway.py", "adapter/etcd/README.md",
     "scripts/run.sh", "scripts/serve-api.sh", "scripts/setup-runtime.sh", "scripts/systemd-health.sh",
     "scripts/api-tls.sh", "scripts/auth-token.sh", "scripts/auth-readers.sh", "scripts/kubeconfig.sh",
-    "scripts/state-backup.py", "scripts/api-tls-rotate.py", "scripts/auth-admin-rotate.py", "scripts/storage-keys.py", "scripts/runtime-guard.py", "network/service-sync.py", "network/10-bloodk8s.conflist",
+    "scripts/state-backup.py", "scripts/api-tls-rotate.py", "scripts/auth-admin-rotate.py", "scripts/storage-keys.py", "scripts/runtime-guard.py", "scripts/guarded-mode.sh", "network/service-sync.py", "network/bloodk8s-guard", "network/10-bloodk8s.conflist",
     "network/Corefile", "network/README.md", "monitoring/README.md",
     "monitoring/prometheus.yml.example", "monitoring/alerts.yml", "monitoring/alerts.test.yml",
     "packaging/systemd/bloodk8s.target", "packaging/systemd/bloodk8s-api.service",
@@ -79,7 +79,7 @@ def read_archive(archive):
             require(member.isfile(), "archive contains link or special member")
             name = str(PurePosixPath(*path.parts[1:]))
             require(allowed(name), f"unexpected candidate file: {name}")
-            executable = name.startswith(("bin/", "scripts/")) or name in ("network/service-sync.py", "adapter/etcd/gateway.py")
+            executable = name.startswith(("bin/", "scripts/")) or name in ("network/service-sync.py", "network/bloodk8s-guard", "adapter/etcd/gateway.py")
             require(member.mode == (0o755 if executable else 0o644), f"invalid file mode: {name}")
             require(member.size <= 64 * 1024 * 1024, "oversized archive member")
             total += member.size

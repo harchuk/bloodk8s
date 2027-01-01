@@ -10,6 +10,11 @@ cd "$state"
 export PATH="$root/bin:$PATH"
 export BLOODK8S_CRI_ENDPOINT="${BLOODK8S_CRI_ENDPOINT:-unix:///run/bloodk8s/containerd.sock}"
 [[ "$BLOODK8S_CRI_ENDPOINT" == unix:///run/bloodk8s/containerd.sock ]] || { echo "Only the dedicated bloodk8s socket is supported" >&2; exit 1; }
+guard_mode=$(bash "$root/scripts/guarded-mode.sh" check)
+if [[ "$guard_mode" == guarded ]]; then
+    export BLOODK8S_CNI_GUARD_VERIFY=/usr/local/lib/bloodk8s/cni/bloodk8s-guard
+    export BLOODK8S_CNI_GUARD_STATE=/var/lib/bloodk8s/network/guard-receipts
+fi
 export BLOODK8S_NETWORK_SYNC="$root/network/service-sync.py"
 export BLOODK8S_RUNTIME_GUARD="$root/scripts/runtime-guard.py"
 # Lock order: fixed per-host runtime owner, then state-dir writer. Both

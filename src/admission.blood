@@ -226,7 +226,8 @@ pub fn configmap_update(old:std.json.Value,new:std.json.Value)->bool {
 }
 
 pub fn pod(spec:std.json.Value)->bool {
-    if !only(spec,["containers","restartPolicy","nodeName","nodeSelector","tolerations","securityContext"]) || !string_fields(spec,["restartPolicy","nodeName"]){return false}
+    if !only(spec,["containers","restartPolicy","nodeName","nodeSelector","tolerations","securityContext","hostname","subdomain"]) || !string_fields(spec,["restartPolicy","nodeName","hostname","subdomain"]){return false}
+    for key in ["hostname","subdomain"]{let value=s(spec,key);if value!="" && !dns_label(value){return false}}
     if !optional_map(f(spec,"nodeSelector"),true) || !tolerations(f(spec,"tolerations")){return false}
     let pod_security=f(spec,"securityContext")
     if !bloodk8s.security.pod_context(pod_security){return false}
@@ -239,8 +240,9 @@ pub fn pod(spec:std.json.Value)->bool {
     let names:Vec<str>=[]
     let port_names:Vec<str>=[]
     for c in containers {
-        if !only(c,["name","image","imagePullPolicy","command","args","env","workingDir","ports","resources","securityContext"]){return false}
+        if !only(c,["name","image","imagePullPolicy","command","args","env","workingDir","ports","resources","securityContext","readinessProbe","livenessProbe"]){return false}
         if !string_fields(c,["name","image","imagePullPolicy","workingDir"]){return false}
+        if !bloodk8s.probe.optional(f(c,"readinessProbe"),false) || !bloodk8s.probe.optional(f(c,"livenessProbe"),true){return false}
         if bloodk8s.security.container_context(pod_security,f(c,"securityContext")).is_none(){return false}
         let name=s(c,"name")
         if !dns_label(name) || s(c,"image").trim()=="" {return false}
@@ -378,7 +380,7 @@ fn cronjob_spec(v:std.json.Value)->bool {
 }
 
 fn service(spec:std.json.Value)->bool {
-    if !only(spec,["type","selector","ports","clusterIP","clusterIPs","ipFamilies","ipFamilyPolicy"]) || !string_fields(spec,["clusterIP","type","ipFamilyPolicy"]){return false}
+    if !only(spec,["type","selector","ports","clusterIP","clusterIPs","ipFamilies","ipFamilyPolicy","publishNotReadyAddresses"]) || !string_fields(spec,["clusterIP","type","ipFamilyPolicy"]){return false}
     let kind=s(spec,"type")
     if kind!="" && kind!="ClusterIP"{return false}
     let families=f(spec,"ipFamilies")
@@ -389,15 +391,22 @@ fn service(spec:std.json.Value)->bool {
     if !ips.is_null() && (!ips.is_array() || ips.len()!=1 || (items(ips).get(0) ?? .Null).as_str()!=f(spec,"clusterIP").as_str()){return false}
     let selector=f(spec,"selector")
     if !map_strings(selector,true) || selector.len()==0{return false}
+    // Only observed Ready addresses are published. Reject a request to
+    // advertise unready endpoints instead of silently ignoring it.
+    let publish=f(spec,"publishNotReadyAddresses")
+    if !publish.is_null() && publish.as_bool()!=.Some(false){return false}
+    let headless=s(spec,"clusterIP")=="None"
     let ports=f(spec,"ports")
-    if !ports.is_array() || ports.len()==0{return false}
+    if headless {
+        if !ports.is_null() && (!ports.is_array() || ports.len()>16){return false}
+    }else if !ports.is_array() || ports.len()==0{return false}
     let names:Vec<str>=[]
     let endpoints:Vec<str>=[]
     for p in items(ports){
         if !only(p,["name","port","protocol","targetPort"]) || !string_fields(p,["name"]) || !port_number(f(p,"port")) || !valid_protocol(f(p,"protocol")){return false}
         let name=s(p,"name")
         // Service port names are DNS labels; named container targets use IANA port names.
-        if (name!="" && !dns_label(name)) || (name=="" && ports.len()>1){return false}
+        if (name!="" && (!dns_label(name) || (headless && name.len()>62))) || (name=="" && ports.len()>1){return false}
         for old in names{if old==name{return false}}
         names.push(name)
         let protocol=f(p,"protocol").as_str() ?? "TCP"
@@ -517,4 +526,16 @@ test "Job admission bounds and explicit restart policy fail closed" {
     assert !job_spec(parse(r#"{"template":{"spec":{"restartPolicy":"Always","containers":[{"name":"probe","image":"busybox"}]}}}"#))
     assert !job_create(parse(r#"{"spec":{"selector":{"matchLabels":{"a":"b"}}}}"#))
     assert !job_create(parse(r#"{"spec":{"template":{"metadata":{"labels":{"batch.kubernetes.io/controller-uid":"fake"}}}}}"#))
+}
+
+test "headless service supports no ports, strict Ready-only and safe hostname/subdomain" {
+    assert service(parse(r#"{"clusterIP":"None","selector":{"app":"peer"}}"#))
+    assert service(parse(r#"{"clusterIP":"None","clusterIPs":["None"],"selector":{"app":"peer"},"ports":[{"name":"http","port":80}],"publishNotReadyAddresses":false}"#))
+    assert service(parse(r#"{"clusterIP":"None","selector":{"app":"peer"},"ports":[{"name":"80-8080","port":80,"targetPort":8080}]}"#))
+    assert !service(parse(r#"{"clusterIP":"None","selector":{"app":"peer"},"publishNotReadyAddresses":true}"#))
+    assert !service(parse(r#"{"selector":{"app":"peer"}}"#))
+    assert !service(parse(r#"{"clusterIP":"None","selector":{}}"#))
+    assert pod(parse(r#"{"hostname":"peer-0","subdomain":"peers","containers":[{"name":"probe","image":"busybox"}]}"#))
+    assert !pod(parse(r#"{"hostname":"peer.evil","containers":[{"name":"probe","image":"busybox"}]}"#))
+    assert !pod(parse(r#"{"subdomain":"../peers","containers":[{"name":"probe","image":"busybox"}]}"#))
 }

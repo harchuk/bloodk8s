@@ -93,9 +93,11 @@ interval. DNS records exist for allocated Services even if no ready endpoints.
 The last successful desired snapshot is stored atomically for restart recovery.
 
 Current scope: IPv4, ClusterIP TCP/UDP, A records using
-`service.namespace.svc.cluster.local`, Pod search suffixes. Not covered:
-NodePort, LoadBalancer, headless Services, EndpointSlice, external IPs, SRV,
-IPv6, NetworkPolicy, transparent source-IP preservation, direct Pod DNS,
+`service.namespace.svc.cluster.local`, Pod search suffixes, EndpointSlices,
+and selector-backed headless Service A/SRV and explicit peer names. The headless
+DNS transport is verified independently; privileged container hostname/traffic
+acceptance is tracked separately. Not covered: NodePort, LoadBalancer, external IPs,
+IPv6, general NetworkPolicy, transparent source-IP preservation, arbitrary Pod DNS,
 multi-node routing, or multi-tenant firewall isolation. Host network clients
 need a default route or valid initial route towards the service CIDR to reach
 the OUTPUT DNAT path.

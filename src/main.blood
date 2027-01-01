@@ -1,6 +1,6 @@
 namespace bloodk8s
 
-fn stage_result(stage:reconcile_metrics.Stage)->reconcile_metrics.Outcome needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock,runtime_retry.Retry,services.SyncClock,std.sys.Random} {
+fn stage_result(stage:reconcile_metrics.Stage)->reconcile_metrics.Outcome needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock,runtime_retry.Retry,probe.Probes,services.SyncClock,std.sys.Random} {
     try {
         match stage {
             .Node=>if node.reconcile()? {.Success} else {.NodeNotReady},
@@ -15,7 +15,7 @@ fn stage_result(stage:reconcile_metrics.Stage)->reconcile_metrics.Outcome needs 
         std.json.Bad {..}=>.Json,
     }
 }
-fn tick() needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock,reconcile_metrics.Stats,runtime_retry.Retry,services.SyncClock,std.sys.Random} {
+fn tick() needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock,reconcile_metrics.Stats,runtime_retry.Retry,probe.Probes,services.SyncClock,std.sys.Random} {
     let cycle_start=std.sys.Clock.now()
     let healthy=true
     for stage in [reconcile_metrics.Stage.Node,.Controller,.Kubelet,.Services] {
@@ -30,7 +30,7 @@ fn tick() needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock,reconcil
     reconcile_metrics.report(.Cycle,if healthy {.Success} else {.StageFailed},cycle_start,std.sys.Clock.now())
 }
 
-layer Reconcile: http.Ticker needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock,reconcile_metrics.Stats,runtime_retry.Retry,services.SyncClock,std.sys.Random} {
+layer Reconcile: http.Ticker needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock,reconcile_metrics.Stats,runtime_retry.Retry,probe.Probes,services.SyncClock,std.sys.Random} {
     fn on_tick(_now_ms:u64)->http.TickAction {
         tick()
         .Continue
@@ -38,10 +38,15 @@ layer Reconcile: http.Ticker needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std
 }
 
 pub fn main() fails {std.sys.IoError,std.Malformed,std.json.Bad,http.RouteConflict} {
-    provide {std.sys.Host,bloodk8s.reconcile_metrics.Memory,bloodk8s.runtime_retry.Memory,bloodk8s.services.SyncMemory,bloodk8s.api.Api,bloodk8s.watch.Watch,Reconcile,http.SseHub.None,http.WorkerLane.None,http.PipeLane.None} {
+    provide {std.sys.Host,bloodk8s.reconcile_metrics.Memory,bloodk8s.runtime_retry.Memory,bloodk8s.probe.Memory,bloodk8s.services.SyncMemory,bloodk8s.api.Api,bloodk8s.watch.Watch,Reconcile,http.SseHub.None,http.WorkerLane.None,http.PipeLane.None} {
         let args=std.os.args()
         if args.len()==1u64 && (args.get(0u64) ?? "")=="--release-etcd-writer" {
             if bloodk8s.etcd_store.config()? is .Some(c) {bloodk8s.etcd_store.release_owned(c)?}
+            return
+        }
+        if args.len()==1u64 && (args.get(0u64) ?? "")=="--verify-encrypted-remote" {
+            let rev=bloodk8s.store.verify_encrypted_remote()?
+            std.sys.Stdio.write_out(std.bytes.of_str("${rev}\n"))?
             return
         }
         if args.len()==1u64 && (args.get(0u64) ?? "")=="--verify-encrypted-snapshot" {

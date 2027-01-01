@@ -46,6 +46,12 @@ class GuardTest(unittest.TestCase):
         self.assertEqual(specs["ingress"][2][3],["src_mac",b.mac,"arp_sha",b.mac,"arp_sip",b.ip+"/32"])
         self.assertNotIn("ipv6",[r[1] for r in specs["egress"]])
 
+    def test_receipt_filename_rejects_path_escape(self):
+        self.assertEqual(guard.receipt_filename("cni-sandbox-abc"),"cni-sandbox-abc.json")
+        for bad in [".","..","../escape","/tmp/file","a/b","x\n",""]:
+            with self.assertRaises(ValueError):
+                guard.receipt_filename(bad)
+
     def test_netns_reply_validation(self):
         payload=struct.pack("=B3xHHi",0,8,1,7)
         reply=struct.pack("=IHHII",16+len(payload),88,0,9,0)+payload

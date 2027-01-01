@@ -309,8 +309,10 @@ kc get replicasets -l app=nginx -o json | python3 -c 'import json,sys; assert no
 kc delete service nginx
 kc get --raw /metrics | python3 "$root/tests/metrics-check.py" --pods 0 --replicas 0 --ready-nodes 0 --deployments 0 --services 0
 bash "$root/tests/endpoints-live.sh" "$work"
+bash "$root/tests/headless-api.sh" "$work"
 bash "$root/tests/pagination-live.sh" "$work"
 bash "$root/tests/apply-live.sh" "$work"
 bash "$root/tests/delete-options-live.sh" "$work"
 bash "$root/tests/log-options-live.sh" "$work"
+bash "$root/tests/probes-api.sh" "$work"
 echo "PASS: real kubectl API/reconciliation/persistence test (no runtime; NotReady/Pending; not E2E)"

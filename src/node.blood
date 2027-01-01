@@ -88,13 +88,23 @@ fn apply_placement(current:std.json.Value,policy:Option<std.json.Value>)->std.js
 // invalid placement policy or a reachable CRI reporting NetworkReady=False.
 // Only the former bypasses further CRI requests in the same serial tick.
 fn readiness_reason(observed:bool,placement_valid:bool,healthy:bool)->str {
-    if !observed {"RuntimeStatusUnavailable"}
-    else if !placement_valid {"InvalidNodePlacementConfig"}
+    if !placement_valid {"InvalidNodePlacementConfig"}
+    else if !observed {"RuntimeStatusUnavailable"}
     else if healthy {"RuntimeAndNetworkReady"}
     else {"RuntimeOrNetworkNotReady"}
 }
 pub fn runtime_status_unavailable(node:std.json.Value)->bool {
-    for condition in bloodk8s.json.items(f(f(node,"status"),"conditions")) {
+    let conditions=bloodk8s.json.items(f(f(node,"status"),"conditions"))
+    // Transport observation is independent of placement policy, capacity, and
+    // reachable CRI RuntimeReady/NetworkReady conditions. Keep the standard
+    // Ready reason meaningful while avoiding a second failed runtime query.
+    for condition in conditions {
+        if s(condition,"type")=="Bloodk8sRuntimeReachable" {
+            return s(condition,"status")=="False" && s(condition,"reason")=="RuntimeStatusUnavailable"
+        }
+    }
+    // Legacy snapshots written before the independent condition was added.
+    for condition in conditions {
         if s(condition,"type")=="Ready" && s(condition,"status")=="False" &&
             s(condition,"reason")=="RuntimeStatusUnavailable" {return true}
     }
@@ -118,7 +128,9 @@ pub fn reconcile()->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys
     let capacity=set(set(set(obj(),"cpu",t("${cpu}")),"memory",t("${mem}")),"pods",t("250"))
     let reason=readiness_reason(observed,placement_valid,healthy)
     let condition=set(set(set(obj(),"type",t("Ready")),"status",t(if healthy {"True"} else {"False"})),"reason",t(reason))
-    let status=set(set(set(obj(),"capacity",capacity.clone()),"allocatable",capacity),"conditions",bloodk8s.json.array([condition]))
+    let reachability=set(set(set(obj(),"type",t("Bloodk8sRuntimeReachable")),"status",t(if observed {"True"} else {"False"})),
+        "reason",t(if observed {"RuntimeStatusAvailable"} else {"RuntimeStatusUnavailable"}))
+    let status=set(set(set(obj(),"capacity",capacity.clone()),"allocatable",capacity),"conditions",bloodk8s.json.array([condition,reachability]))
     let _=bloodk8s.store.put("nodes","",NODE_NAME,set(current,"status",status))?
     healthy
 }
@@ -167,7 +179,7 @@ test "placement policy persists applied labels and taints; invalid input cords w
 }
 
 test "failed transport is distinct from reachable runtime and invalid placement policy" {
-    assert readiness_reason(false,false,false)=="RuntimeStatusUnavailable"
+    assert readiness_reason(false,false,false)=="InvalidNodePlacementConfig"
     assert readiness_reason(false,true,false)=="RuntimeStatusUnavailable"
     assert readiness_reason(true,false,false)=="InvalidNodePlacementConfig"
     assert readiness_reason(true,true,false)=="RuntimeOrNetworkNotReady"
@@ -175,7 +187,11 @@ test "failed transport is distinct from reachable runtime and invalid placement 
     let unavailable=std.json.Value.parse(r#"{"status":{"conditions":[{"type":"Ready","status":"False","reason":"RuntimeStatusUnavailable"}]}}"#)?
     let cordoned=std.json.Value.parse(r#"{"status":{"conditions":[{"type":"Ready","status":"False","reason":"InvalidNodePlacementConfig"}]}}"#)?
     let network=std.json.Value.parse(r#"{"status":{"conditions":[{"type":"Ready","status":"False","reason":"RuntimeOrNetworkNotReady"}]}}"#)?
+    let simultaneous=std.json.Value.parse(r#"{"status":{"conditions":[{"type":"Ready","status":"False","reason":"InvalidNodePlacementConfig"},{"type":"Bloodk8sRuntimeReachable","status":"False","reason":"RuntimeStatusUnavailable"}]}}"#)?
+    let reachable=std.json.Value.parse(r#"{"status":{"conditions":[{"type":"Ready","status":"False","reason":"InvalidNodePlacementConfig"},{"type":"Bloodk8sRuntimeReachable","status":"True","reason":"RuntimeStatusAvailable"}]}}"#)?
     assert runtime_status_unavailable(unavailable)
+    assert runtime_status_unavailable(simultaneous)
+    assert !runtime_status_unavailable(reachable)
     assert !runtime_status_unavailable(cordoned)
     assert !runtime_status_unavailable(network)
     assert !runtime_status_unavailable(.Null)

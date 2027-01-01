@@ -1,6 +1,7 @@
 """Owner-only key provisioning tests; no real cluster or credentials."""
 import base64
 import fcntl
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -55,6 +56,32 @@ class StorageKeys(unittest.TestCase):
         (self.state/'cluster.json').write_bytes(b'not a real cluster')
         self.run_action('rotate', False)
         self.assertEqual(first, self.keyring.read_bytes())
+
+    def test_remote_mode_requires_explicit_new_prefix_and_keyring(self):
+        config = self.state / 'etcd.config.json'
+        cfg = {'cluster':'remote-probe','etcd_cluster_id':'123','initialize':True,
+               'storage_format':'records-v1','storage_encryption':'aead-v1'}
+        def write():
+            config.write_text(json.dumps(cfg));config.chmod(0o600)
+        write()
+        self.run_action('verify-remote', False)  # missing keyring
+        self.run_action('init', False)           # use explicit remote action
+        self.run_action('init-remote')
+        original = self.keyring.read_bytes()
+        self.run_action('verify-remote')
+        self.run_action('init-remote')
+        self.assertEqual(self.keyring.read_bytes(), original)
+        cfg['storage_encryption']='none';write()
+        self.run_action('verify-remote', False)
+        cfg['storage_encryption']='aead-v1';write()
+        marker=self.state/'cluster.backend'
+        marker.write_bytes(b'bloodk8s-etcd-records-v1:\nremote-probe\n123\naead-v1');marker.chmod(0o600)
+        self.run_action('verify-remote')
+        self.run_action('init-remote', False)  # never regenerate initialized keyring
+        self.keyring.unlink()
+        self.run_action('verify-remote', False)
+        self.run_action('init-remote', False)
+        self.assertFalse(self.keyring.exists())
 
     def test_no_symlink_hardlink_or_insecure_keyring(self):
         self.run_action('init')

@@ -224,6 +224,8 @@ source tests/e2e/cronjobs.sh
 cronjobs_e2e
 source tests/e2e/configmaps.sh
 configmaps_e2e
+source tests/e2e/headless.sh
+headless_e2e
 
 check 'Scheduler rejects an impossible CPU/RAM request without starting a real container'
 # Standard kubectl client validates these manifests through OpenAPI v2.
@@ -239,6 +241,8 @@ source tests/e2e/resource-limits.sh
 resource_limits_e2e
 source tests/e2e/pod-lifecycle.sh
 pod_lifecycle_e2e
+source tests/e2e/exec-probes.sh
+exec_probes_e2e
 source tests/e2e/security-context.sh
 security_context_e2e
 

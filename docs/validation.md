@@ -32,11 +32,12 @@ All claims below distinguish native/protocol tests from real container execution
 | Downgrade-resistant encrypted local snapshot | Actual TLS kubectl migration interrupted before/after publication, ConfigMap UID/RV/watch history preserved; restart/key rotation, tamper/wrong/missing key/plaintext downgrade refused; offline CMS backup/restore with independent recipient verified separately |
 | Encrypted local backup/restore | Real independent CMS recipient, inner AEAD and logical validation, restored API object UID/RV/data/watch history and subsequent encrypted mutation; refuses running cluster, wrong recipient, corrupted outer/inner ciphertext and plaintext export |
 | Native authenticated encryption codec | Real separate-process synthetic Secret/journal ciphertext persistence, tamper/wrong key/context/mode and key rotation test; activated encrypted local storage now uses this codec |
+| Headless Service DNS | Real pinned CoreDNS A/SRV, distinct stable peer names, reload and departed peer NXDOMAIN; actual CRI hostname and peer traffic acceptance pending |
 | Native DaemonSet | Actual TLS kubectl CRUD/watch/RBAC, node selector/taints, replacement UID, restart identity and cascade; unrelated Pod collision not adopted; privileged CRI test pending |
 | Runtime ownership fence | Kernel flock and real etcd compare guard; fresh lease check before CRI/CNI mutations, second-owner privileged acceptance pending |
-| Quarantined IP reuse | UID/sandbox/IP binding and conntrack orig/reply purge tests; privileged UDP transport acceptance pending |
+| Quarantined IP reuse | UID/sandbox/IP binding and conntrack orig/reply purge tests; actual privileged UDP direct/Service DNAT IP reuse passed in CI 53132639115 |
 | Native log tail/timestamps | Go1.26 CRI physical log framing, bounded read, actual TLS options/OpenAPI and unavailable-runtime rejection; actual container output E2E pending |
-| Kubectl maintained-version matrix | v1.30.0 19/19, v1.36.8/v1.37.4/v1.38.0 each 14/19; exact five typed protobuf create operations rejected 415, no object created; manifest operations pass |
+| Kubectl maintained-version matrix | Real pinned v1.30.0, v1.36.8, v1.37.4 and v1.38.0 each 20/20 with strict typed protobuf transport, native auth/strict admission, rejected requests leave no objects |
 | Native optimistic update conflicts and current-revision LIST pagination | Real TLS kubectl JSON and Table chunking, expired/tampered cursors, exact revision and stale Scale/PUT/PATCH tests passed |
 | Bounded structured API audit | Real mutation/denial, redaction, rollover and fail-closed permission checks passed in combined native TLS integration |
 | Native Roles/RoleBindings, grants, revocation and namespace isolation | Pass via real TLS kubectl; cluster-wide RBAC remains unsupported |
@@ -44,8 +45,9 @@ All claims below distinguish native/protocol tests from real container execution
 | Offline authenticated encryption and recovery | 22 Python tests, including independent OpenSSL decryption, tamper and wrong-key rejection, pending TLS rotation refusal |
 | Real etcd transport quorum test | Three etcd 3.6.18 members; independently rerun on local disposable loopback; mTLS, concurrent CAS, actual watch/compaction, leader kill, quorum loss and recovery passed ([CI 53127262815](https://github.com/harchuk/bloodk8s/actions/runs/53127262815)); transport verified independently |
 | Real etcd scoped authentication | Three-member ACL test, cross-prefix range/write/watch and mixed transaction refusal; native scoped kubectl persistence and auth config loss fail-closed |
+| Encrypted etcd snapshot-v2 and records-v1 | Actual 3-member etcd, native kubectl CRUD/watch/restart UID/RV, ciphertext-only objects/journal, wrong/missing key refusal, downgrade, tamper/cross-prefix rejection, escrowed keyring recovery on original cluster identity and offline rotation; no plaintext prefix migration |
 | Lease-backed etcd writer | Actual native competing-process refusal, expiry/resume fenced, restart UID/RV, graceful revoke in snapshot/records modes; no runtime HA |
-| CNI veth anti-spoof guard | Pure identity/parser/rule tests and native quarantine models; isolated privileged CNI guard CI pending, not active in CNI |
+| CNI veth anti-spoof guard | Real isolated CNI bridge guard passed [CI 53132639161](https://github.com/harchuk/bloodk8s/actions/runs/53132639161); no default activation |
 | Native NetworkPolicy planner/transport | Native planner and quarantine lifecycle (fresh CRI UID/IP/sandbox, matching ACK) tests; 10 Python renderer cases; actual direct and Service DNAT bridge transport passed in [CI 53131176431](https://github.com/harchuk/bloodk8s/actions/runs/53131176431); no API/enforcement activation yet |
 | Native optional etcd records-v1 | Actual kubectl CRUD/watch/restart/fencing, unchanged record revisions, independent 2048-event fixture with actual native RV2049/RV2050 atomic compaction/delete; bounded single writer |
 | Native optional etcd snapshot-backed API | Actual kubectl CRUD/watch/restart, stale epoch rejection, committed lost acknowledgement fail-closed/recovery, quorum and configuration loss; bounded single-writer mode, not HA |
@@ -55,6 +57,7 @@ All claims below distinguish native/protocol tests from real container execution
 | API-only benchmark | At b01b7d5, 100 mutations and 200 ordered watch deliveries, 10s mixed-read soak 1028 requests/s p95 7.17ms on measured host; not runtime/SLA |
 | Named and administrator credential lifecycle | Real TLS old-token and watch revocation, expiry, scoped new credentials and offline admin rotation retain identities/state; full independent real TLS suite passed |
 | TLS rotation | 5 real OpenSSL tests plus TLS kubectl trust transition; old pin rejected, UID and tokens preserved |
+| Exec readiness/liveness probes | Native thresholds, timing, failure/unknown distinctions and real CRI ExecSync wire tests, actual kubectl strict admission; privileged containerd lifecycle E2E pending |
 | Native mixed-container lifecycle | Unit checks distinguish Running vs Ready, terminal phases and Always/OnFailure/Never restart policy; actual running+terminal mixed state, both terminal Never, no recreation and sandbox cleanup passed in CI 53129139498 |
 | CRI retry/deadline | Native retry/backoff, gRPC deadline cancellation, real unavailable-image Pending/backoff and sandbox cleanup passed in CI 53127022032 |
 | Dedicated monitoring credential | Real TLS kubectl and HTTP, scope denial and revocation passed |

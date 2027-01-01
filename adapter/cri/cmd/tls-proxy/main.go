@@ -1,5 +1,5 @@
 // The Blood HTTP Exchange currently has no integrated server TLS transport.
-// This adapter handles only TLS and bounded streaming HTTP forwarding.
+// This adapter handles only TLS, bounded streaming HTTP forwarding and wire decoding.
 // Authentication, authorization, admission, API storage, watches,
 // reconciliation and runtime decisions remain in the Blood process.
 package main
@@ -198,6 +198,15 @@ func proxyHandlerWithLimits(target *url.URL, limits transportLimits) http.Handle
 		ctx, cancel := context.WithTimeout(r.Context(), ttl)
 		defer cancel()
 
+		protobufBody, mediaErr := wantsProtobuf(r)
+		if mediaErr != nil {
+			rejectProtobuf(w, r, mediaErr)
+			return
+		}
+		if protobufBody && (r.Body == nil || r.Body == http.NoBody) {
+			rejectProtobuf(w, r, errBadWire)
+			return
+		}
 		// Fully validate the bounded decoded body before dispatching any
 		// bytes upstream. This guarantees 413 for oversized chunked input,
 		// not a partial write to the native API followed by a proxy error.
@@ -221,6 +230,15 @@ func proxyHandlerWithLimits(target *url.URL, limits transportLimits) http.Handle
 			if len(r.Trailer) != 0 {
 				reject(w, r, http.StatusBadRequest, "BadRequest", "Request trailers are unsupported")
 				return
+			}
+			if protobufBody {
+				body, err = translateProtobuf(r, body, limits.bodyBytes)
+				if err != nil {
+					rejectProtobuf(w, r, err)
+					return
+				}
+				r.Header.Set("Content-Type", "application/json")
+				r.Header.Del("Content-Length")
 			}
 			r.Body = io.NopCloser(bytes.NewReader(body))
 			r.ContentLength = int64(len(body))

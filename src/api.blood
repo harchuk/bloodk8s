@@ -364,8 +364,9 @@ fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->h
     if kind=="services" {
         let spec=f(value,"spec")
         let oldip=s(f(previous,"spec"),"clusterIP")
-        if s(spec,"clusterIP")!="" && s(spec,"clusterIP")!=oldip{return invalid("ClusterIP is server allocated")}
-        if !f(spec,"clusterIPs").is_null() && (creating || f(spec,"clusterIPs")!=f(f(previous,"spec"),"clusterIPs")){return invalid("ClusterIPs is server allocated")}
+        let headless_create=creating && s(spec,"clusterIP")=="None"
+        if s(spec,"clusterIP")!="" && s(spec,"clusterIP")!=oldip && !headless_create{return invalid("ClusterIP is server allocated or immutable")}
+        if !f(spec,"clusterIPs").is_null() && ((creating && !headless_create) || (!creating && f(spec,"clusterIPs")!=f(f(previous,"spec"),"clusterIPs"))){return invalid("ClusterIPs is server allocated or immutable")}
         if creating {
             let .Some(allocated)=bloodk8s.services.allocate(spec)? else{return failure(503,"ServiceUnavailable","ClusterIP allocation failed")}
             value=set(value,"spec",allocated)

@@ -72,6 +72,58 @@ def validate(data):
     return sorted(services)
 
 
+def validate_headless(data, services):
+    """Validate concrete native DNS rows; headless Services never enter NAT."""
+    rows = data.get("headlessServices", [])
+    if not isinstance(rows, list) or len(rows) > 64:
+        raise ValueError("invalid headless service plan")
+    seen = {(ns, name) for ns, name, _, _ in services}
+    result = []
+    total_srv = 0
+    gateway = ipaddress.IPv4Address(DNS)
+    for svc in rows:
+        if not isinstance(svc, dict) or set(svc) != {"namespace", "name", "addresses", "srv"}:
+            raise ValueError("invalid headless service record")
+        ns, name = svc["namespace"], svc["name"]
+        if not isinstance(ns, str) or not isinstance(name, str) or not LABEL.fullmatch(ns) or not LABEL.fullmatch(name):
+            raise ValueError("invalid headless DNS service/namespace")
+        if (ns, name) in seen:
+            raise ValueError("duplicate DNS service identity")
+        seen.add((ns, name))
+        addresses, records = svc["addresses"], svc["srv"]
+        if not isinstance(addresses, list) or len(addresses) > 253 or not isinstance(records, list):
+            raise ValueError("invalid headless DNS rows")
+        total_srv += len(records)
+        if total_srv > 16384:
+            raise ValueError("headless SRV budget exceeded")
+        resolved = {}
+        for a in addresses:
+            if not isinstance(a, dict) or set(a) != {"ip", "hostname"} or not isinstance(a["ip"], str):
+                raise ValueError("invalid headless address")
+            ip = ip_in(a["ip"], PODS, gateway)
+            host = a["hostname"]
+            if not isinstance(host, str) or (host and not LABEL.fullmatch(host)):
+                raise ValueError("invalid headless host label")
+            if ip in resolved:
+                raise ValueError("duplicate headless endpoint IP")
+            resolved[ip] = host
+        srv = set()
+        for record in records:
+            if not isinstance(record, dict) or set(record) != {"ip", "hostname", "name", "protocol", "port"}:
+                raise ValueError("invalid headless SRV record")
+            if not isinstance(record["ip"], str):
+                raise ValueError("invalid SRV address")
+            ip = ip_in(record["ip"], PODS, gateway)
+            host, portname, proto = record["hostname"], record["name"], record["protocol"]
+            if not isinstance(host, str) or resolved.get(ip) != host:
+                raise ValueError("SRV target must be a selected headless address")
+            if not isinstance(portname, str) or len(portname) > 62 or not LABEL.fullmatch(portname) or proto not in ("TCP", "UDP"):
+                raise ValueError("invalid named SRV service port")
+            srv.add((portname, proto.lower(), port_no(record["port"]), ip, host))
+        result.append((ns, name, sorted(resolved.items()), sorted(srv)))
+    return sorted(result)
+
+
 def validate_ingress(data):
     """Validate concrete Blood planner output, not Kubernetes policies."""
     policies = data.get("ingressPolicies", [])
@@ -246,7 +298,7 @@ def render_filter(ingress=(), known=None):
     return "\n".join(lines + ["COMMIT", ""])
 
 
-def render_zone(services, serial):
+def render_zone(services, serial, headless=()):
     # Absolute owner names avoid inherited origin subtleties.
     lines = [
         "$ORIGIN cluster.local.", "$TTL 5",
@@ -255,7 +307,18 @@ def render_zone(services, serial):
     ]
     for ns, name, vip, _ in services:
         lines.append(f"{name}.{ns}.svc.cluster.local. IN A {vip}")
-    return "\n".join(lines) + "\n"
+    for ns, name, addresses, records in headless:
+        zone = f"{name}.{ns}.svc.cluster.local."
+        # The IP-derived alias is not a stable Pod identity; it only
+        # provides conventional DNS targets for unnamed endpoints.
+        for ip, hostname in addresses:
+            host = hostname or ip.replace(".", "-")
+            lines.append(f"{zone} IN A {ip}")
+            lines.append(f"{host}.{zone} IN A {ip}")
+        for portname, proto, port, ip, hostname in records:
+            host = hostname or ip.replace(".", "-")
+            lines.append(f"_{portname}._{proto}.{zone} IN SRV 0 100 {port} {host}.{zone}")
+    return "\n".join(dict.fromkeys(lines)) + "\n"
 
 
 def run(args, **kwargs):
@@ -281,7 +344,7 @@ def ensure_hook(table, parent, match, chain):
         iptables(table, "-I", parent, "1", *args)
 
 
-def atomic_zone(services, state):
+def atomic_zone(services, state, headless=()):
     zone = state / "db.cluster.local"
     serial = 0
     if zone.exists():
@@ -289,13 +352,13 @@ def atomic_zone(services, state):
         match = re.search(r"IN SOA [^\n]*\((\d+) ", previous)
         if match:
             serial = int(match.group(1))
-        if previous == render_zone(services, serial):
+        if previous == render_zone(services, serial, headless):
             return
     serial = (serial + 1) % (2 ** 32)
     fd, tmp = tempfile.mkstemp(prefix=".zone-", dir=state)
     try:
         with os.fdopen(fd, "w") as out:
-            out.write(render_zone(services, serial))
+            out.write(render_zone(services, serial, headless))
             out.flush()
             os.fsync(out.fileno())
             os.fchmod(out.fileno(), 0o644)
@@ -327,6 +390,7 @@ def require_bridge_filter():
 
 
 def apply(services, state, data, ingress=(), known=None, bindings=None):
+    headless = validate_headless(data, services)
     require_bridge_filter()
     state.mkdir(parents=True, exist_ok=True)
     with (state / "service-sync.lock").open("a") as lock:
@@ -344,6 +408,8 @@ def apply(services, state, data, ingress=(), known=None, bindings=None):
                 raise ValueError("legacy snapshot cannot disable managed IP quarantine")
             if "podBindings" not in data and "podBindings" in old:
                 raise ValueError("legacy snapshot cannot disable sandbox identity fencing")
+            if "headlessServices" not in data and old.get("headlessServices"):
+                raise ValueError("legacy snapshot cannot remove active headless DNS")
         for chain in NAT_CHAINS:
             ensure_chain("nat", chain)
         for chain in FILTER_CHAINS:
@@ -374,7 +440,7 @@ def apply(services, state, data, ingress=(), known=None, bindings=None):
         ensure_hook("filter", "FORWARD", [], FILTER_CHAINS[0])
         ensure_hook("filter", "OUTPUT", [], FILTER_CHAINS[1])
         ensure_hook("filter", "INPUT", [], FILTER_CHAINS[2])
-        atomic_zone(services, state)
+        atomic_zone(services, state, headless)
         atomic_snapshot(data, state)
 
 
@@ -391,11 +457,12 @@ def main():
         with open(args.snapshot) as inp:
             data = json.load(inp)
     services = validate(data)
+    headless = validate_headless(data, services)
     ingress = validate_ingress(data)
     known = validate_known(data, ingress)
     bindings = validate_bindings(data, known)
     if args.dry_run:
-        print(render_nat(services), render_filter(ingress, known), render_zone(services, 1), sep="")
+        print(render_nat(services), render_filter(ingress, known), render_zone(services, 1, headless), sep="")
     else:
         if os.geteuid() != 0:
             raise PermissionError("service sync requires root (CAP_NET_ADMIN)")

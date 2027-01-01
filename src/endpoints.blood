@@ -31,8 +31,10 @@ fn metadata(service:std.json.Value,object_name:str,slice:bool)->std.json.Value {
 fn target_ref(pod:std.json.Value)->std.json.Value {
     set(set(set(set(set(obj(),"apiVersion",t("v1")),"kind",t("Pod")),"name",t(name(pod))),"namespace",t(ns(pod))),"uid",t(uid(pod)))
 }
-fn address(pod:std.json.Value)->std.json.Value {
+fn address(pod:std.json.Value,service:std.json.Value)->std.json.Value {
     let a=set(set(obj(),"ip",f(f(pod,"status"),"podIP")),"targetRef",target_ref(pod))
+    let hostname=bloodk8s.services.endpoint_hostname(service,pod)
+    if hostname!=""{a=set(a,"hostname",t(hostname))}
     let node=s(f(pod,"spec"),"nodeName")
     if node!=""{a=set(a,"nodeName",t(node))}
     move a
@@ -41,6 +43,7 @@ fn slice_endpoint(a:std.json.Value)->std.json.Value {
     let conditions=set(set(set(obj(),"ready",.Bool{value:true}),"serving",.Bool{value:true}),"terminating",.Bool{value:false})
     let out=set(set(set(obj(),"addresses",arr([f(a,"ip")])),"conditions",conditions),"targetRef",f(a,"targetRef"))
     if !f(a,"nodeName").is_null(){out=set(out,"nodeName",f(a,"nodeName"))}
+    if !f(a,"hostname").is_null(){out=set(out,"hostname",f(a,"hostname"))}
     move out
 }
 struct BackendGroup {
@@ -51,6 +54,14 @@ struct BackendGroup {
 fn groups(service:std.json.Value,pods:Vec<std.json.Value>)->Vec<BackendGroup> {
     let out:Vec<BackendGroup>=[]
     let spec=f(service,"spec")
+    if s(spec,"clusterIP")=="None" && f(spec,"ports").len()==0{
+        let addresses:Vec<std.json.Value>=[]
+        for pod in pods{
+            if ns(pod)==ns(service) && uid(pod)!="" && name(pod)!="" && bloodk8s.services.pod_ready(pod) && bloodk8s.services.matches(f(spec,"selector"),pod){addresses.push(address(pod,service))}
+        }
+        if addresses.len()>0{out.push(BackendGroup{port:.Null,addresses:move addresses,key:"headless-addresses"})}
+        return move out
+    }
     for p in items(f(spec,"ports")){
         let protocol=f(p,"protocol").as_str() ?? "TCP"
         let service_port=f(p,"port").as_u64() ?? 0u64
@@ -68,13 +79,13 @@ fn groups(service:std.json.Value,pods:Vec<std.json.Value>)->Vec<BackendGroup> {
             for i in 0..out.len(){
                 if out[i].key==key{
                     let group=out[i].clone()
-                    group.addresses.push(address(pod))
+                    group.addresses.push(address(pod,service))
                     let _=try out.replace(i,group)
                     found=true
                     break
                 }
             }
-            if !found{out.push(BackendGroup{port:backend,addresses:[address(pod)],key})}
+            if !found{out.push(BackendGroup{port:backend,addresses:[address(pod,service)],key})}
         }
     }
     move out
@@ -100,14 +111,15 @@ pub fn desired(service:std.json.Value,pods:Vec<std.json.Value>)->Desired {
     let subsets:Vec<std.json.Value>=[]
     let slices:Vec<std.json.Value>=[]
     for group in groups(service,pods) {
-        subsets.push(set(set(obj(),"addresses",arr(group.addresses)),"ports",arr([group.port.clone()])))
+        let ports:Vec<std.json.Value>=if group.port.is_null(){[]}else{[group.port.clone()]}
+        subsets.push(set(set(obj(),"addresses",arr(group.addresses)),"ports",arr(ports)))
         let offset=0u64
         let chunk=0u64
         while offset<group.addresses.len(){
             let end=offset+std.num.min<u64>(100u64,group.addresses.len()-offset)
             let ep:Vec<std.json.Value>=[]
             for i in offset..end {ep.push(slice_endpoint(group.addresses[i]))}
-            slices.push(slice(service,group.key,chunk,[group.port.clone()],ep))
+            slices.push(slice(service,group.key,chunk,ports,ep))
             offset=end
             chunk+=1
         }
@@ -198,4 +210,17 @@ test "endpoint slices are bounded to a hundred actual addresses" {
     assert f(d.slices[0],"endpoints").len()==100
     assert f(d.slices[1],"endpoints").len()==5
     assert name(d.slices[0])!=name(d.slices[1])
+}
+
+test "portless headless Service publishes observed addresses and explicit matching hostnames" {
+    let svc=std.json.Value.parse(r#"{"metadata":{"name":"peers","namespace":"default","uid":"service-1"},"spec":{"type":"ClusterIP","clusterIP":"None","selector":{"app":"peer"}}}"#)?
+    let ready=std.json.Value.parse(r#"{"metadata":{"name":"peer-0","namespace":"default","uid":"pod-1","labels":{"app":"peer"}},"spec":{"hostname":"peer-0","subdomain":"peers"},"status":{"phase":"Running","podIP":"10.244.0.2","conditions":[{"type":"Ready","status":"True"}]}}"#)?
+    let d=desired(svc,[ready])
+    assert d.slices.len()==1
+    let ep=items(f(d.slices[0],"endpoints"))[0]
+    assert s(ep,"hostname")=="peer-0"
+    assert f(ep,"addresses")==std.json.Value.parse(r#"["10.244.0.2"]"#)?
+    assert f(d.slices[0],"ports").len()==0
+    let subset=items(f(d.endpoints,"subsets"))[0]
+    assert s(items(f(subset,"addresses"))[0],"hostname")=="peer-0"
 }

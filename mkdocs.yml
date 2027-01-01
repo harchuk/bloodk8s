@@ -61,8 +61,10 @@ nav:
     - CronJobs: cronjobs.md
     - ConfigMaps: configmaps.md
     - Pod logs: pod-logs.md
+    - Exec probes: exec-probes.md
     - Node placement: node-placement.md
     - Service endpoints: endpoints.md
+    - Headless Services: headless-services.md
     - Client-side apply: client-side-apply.md
   - Operator Manual:
     - Overview: operator-manual.md
@@ -80,6 +82,8 @@ nav:
     - Etcd leases: etcd-writer-lease.md
     - Network policy design: network-policy-design.md
     - CNI veth guard: cni-veth-guard.md
+    - Guarded runtime: guarded-runtime.md
+    - Guarded activation: guarded-activation.md
     - IP reuse: network-ip-reuse.md
     - Metrics: metrics.md
     - Health and readiness: readiness.md
@@ -89,6 +93,7 @@ nav:
   - API Reference:
     - Supported clients: kubectl-matrix.md
     - OpenAPI: openapi.md
+    - Protobuf transport: protobuf-transport.md
     - Watch: watch.md
     - Pagination and conflicts: pagination.md
     - Delete options: delete-options.md

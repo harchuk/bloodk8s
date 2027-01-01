@@ -27,12 +27,12 @@ SUPPORT = (
     "README.md", "ARCHITECTURE.md", "ROADMAP.md", "SECURITY.md",
     "CONTRIBUTING.md", "LICENSE", "package.blood", "package.lock",
     "adapter/cri/go.mod", "adapter/cri/go.sum", "adapter/etcd/gateway.py", "adapter/etcd/README.md",
-    "scripts/run.sh", "scripts/serve-api.sh", "scripts/setup-runtime.sh", "scripts/runtime-guard.py",
+    "scripts/run.sh", "scripts/serve-api.sh", "scripts/setup-runtime.sh", "scripts/runtime-guard.py", "scripts/guarded-mode.sh",
     "scripts/systemd-health.sh", "scripts/api-tls.sh", "scripts/auth-token.sh",
     "scripts/auth-readers.sh", "scripts/kubeconfig.sh", "scripts/state-backup.py",
     "scripts/api-tls-rotate.py", "scripts/auth-admin-rotate.py", "scripts/storage-keys.py",
     "network/10-bloodk8s.conflist", "network/Corefile", "network/README.md",
-    "network/service-sync.py",
+    "network/service-sync.py", "network/bloodk8s-guard",
     "monitoring/README.md", "monitoring/alerts.yml", "monitoring/alerts.test.yml",
     "monitoring/prometheus.yml.example",
     "packaging/systemd/bloodk8s.target", "packaging/systemd/bloodk8s-network.service",
@@ -317,7 +317,7 @@ def main():
         support.update(str(path.relative_to(stage)) for path in (stage / "docs").glob("*.md"))
         for name in sorted(support):
             data = checked_file(stage / name)
-            mode = 0o755 if name.startswith("scripts/") or name in ("network/service-sync.py", "adapter/etcd/gateway.py") else 0o644
+            mode = 0o755 if name.startswith("scripts/") or name in ("network/service-sync.py", "network/bloodk8s-guard", "adapter/etcd/gateway.py") else 0o644
             files[name] = (data, mode)
         bom, provenance = sbom_and_provenance(stage, files, commit, epoch, env, blood_tool)
         files["sbom.cdx.json"] = (bom, 0o644)

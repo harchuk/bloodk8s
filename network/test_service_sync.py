@@ -62,6 +62,49 @@ class ServiceSyncTest(unittest.TestCase):
             self.assertNotIn("nginx.default.", zone.read_text())
             self.assertIn("(2 30 10 300 5)", zone.read_text())
 
+    def test_headless_dns_has_real_selected_addresses_and_targets_without_nat(self):
+        data = service([])
+        data["headlessServices"] = [{
+            "namespace":"default","name":"peers",
+            "addresses":[{"ip":"10.244.0.2","hostname":"peer-0"},{"ip":"10.244.0.3","hostname":""}],
+            "srv":[{"ip":"10.244.0.2","hostname":"peer-0","name":"http","protocol":"TCP","port":8080},
+                   {"ip":"10.244.0.3","hostname":"","name":"http","protocol":"TCP","port":8081}]
+        }]
+        normal = sync.validate(data)
+        headless = sync.validate_headless(data, normal)
+        zone = sync.render_zone(normal, 1, headless)
+        self.assertIn("peers.default.svc.cluster.local. IN A 10.244.0.2", zone)
+        self.assertIn("peers.default.svc.cluster.local. IN A 10.244.0.3", zone)
+        self.assertIn("peer-0.peers.default.svc.cluster.local. IN A 10.244.0.2", zone)
+        self.assertIn("_http._tcp.peers.default.svc.cluster.local. IN SRV 0 100 8080 peer-0.peers.default.svc.cluster.local.", zone)
+        self.assertIn("_http._tcp.peers.default.svc.cluster.local. IN SRV 0 100 8081 10-244-0-3.peers.default.svc.cluster.local.", zone)
+        self.assertNotIn("10.244.0.2:8080", sync.render_nat(normal))
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            sync.atomic_zone(normal, path, headless)
+            original = (path/"db.cluster.local").read_text()
+            sync.atomic_zone(normal, path, headless)
+            self.assertEqual(original, (path/"db.cluster.local").read_text())
+            sync.atomic_zone(normal, path, [])
+            self.assertNotIn("peers.default", (path/"db.cluster.local").read_text())
+            self.assertIn("(2 30 10 300 5)", (path/"db.cluster.local").read_text())
+
+    def test_headless_dns_rejects_injection_unknown_srv_and_duplicate_vip_name(self):
+        row = {"namespace":"default","name":"peers",
+               "addresses":[{"ip":"10.244.0.2","hostname":"peer-0"}],"srv":[]}
+        for mutation in (
+            dict(row, name="nginx"),
+            dict(row, addresses=[{"ip":"10.244.0.1","hostname":"peer-0"}]),
+            dict(row, addresses=[{"ip":"10.244.0.2","hostname":"bad\nrecord"}]),
+            dict(row, addresses=row["addresses"]*2),
+            dict(row, srv=[{"ip":"10.244.0.3","hostname":"peer-0","name":"http","protocol":"TCP","port":80}]),
+            dict(row, srv=[{"ip":"10.244.0.2","hostname":"peer-0","name":"bad port","protocol":"TCP","port":80}]),
+        ):
+            data = service([])
+            data["headlessServices"] = [mutation]
+            with self.subTest(row=mutation), self.assertRaises(ValueError):
+                sync.validate_headless(data, sync.validate(data))
+
     def test_ingress_filter_precedes_open_pod_forwarding(self):
         data = service([])
         data["ingressPolicies"] = [

@@ -1,0 +1,160 @@
+namespace bloodk8s.network_runtime
+
+// Guarded runtime integration. The ordinary unguarded compatibility mode
+// still exposes no NetworkPolicy API. Dedicated guarded activation requires
+// the independently installed CNI receipt verifier and private receipt dir.
+pub struct Config {script:str,state:str}
+pub struct Active {
+    config:Config,
+    current:bloodk8s.network_lifecycle.Prepared,
+    gate:bloodk8s.network_lifecycle.Gate,
+    observed:Vec<std.json.Value>,
+}
+fn f(v:std.json.Value,k:str)->std.json.Value {bloodk8s.json.field(v,k)}
+fn s(v:std.json.Value,k:str)->str {bloodk8s.json.string(v,k)}
+fn t(v:str)->std.json.Value {bloodk8s.json.text(v)}
+fn obj()->std.json.Value {bloodk8s.json.empty()}
+fn set(v:std.json.Value,k:str,x:std.json.Value)->std.json.Value {bloodk8s.json.set(v,k,x)}
+fn req(key:str,value:str)->std.json.Value {set(obj(),key,t(value))}
+fn env(name:str)->str needs {std.sys.Process} {
+    let cmd=std.sys.command("printenv")
+    std.sys.arg(mut cmd,name)
+    let result:Option<std.sys.Output>=try std.sys.Process.run_status(cmd)
+    if result is .Some(out) {
+        if out.status==(.Code{code:0u8}) {return out.stdout.trim()}
+    }
+    ""
+}
+pub fn config()->Option<Config> needs {std.sys.Process} {
+    let script=env("BLOODK8S_CNI_GUARD_VERIFY")
+    let state=env("BLOODK8S_CNI_GUARD_STATE")
+    if !script.starts_with("/") || !state.starts_with("/") {return .None}
+    .Some(Config{script:script,state:state})
+}
+// Once identity-fenced state has been produced, an absent verifier is a
+// fault, not automatic downgrade to an unrestricted runtime.
+pub fn required()->bool needs {std.sys.Fs,std.sys.Process} {
+    if env("BLOODK8S_CNI_GUARD_VERIFY")!="" || env("BLOODK8S_CNI_GUARD_STATE")!="" {return true}
+    for name in ["service-desired.json","service-applied.json"] {
+        let raw:Option<str>=try std.sys.Fs.read_text(name)
+        if raw is .Some(value) {
+            let parsed:Option<std.json.Value>=try std.json.Value.parse(value)
+            if parsed is .Some(snapshot) {
+                if f(snapshot,"podBindings").is_array(){return true}
+            }
+        }
+    }
+    false
+}
+pub fn closed_transport()->std.json.Value {
+    std.json.Value.parse(r#"{"knownPodIPs":[],"ingressPolicies":[],"podBindings":[]}"#) ?? obj()
+}
+fn verify(c:Config,status:std.json.Value)->bool needs {std.sys.Process} {
+    let id=s(status,"id")
+    let ip=s(f(status,"network"),"ip")
+    if id=="" || ip=="" || s(status,"state")!="SANDBOX_READY" {return false}
+    let cmd=std.sys.command("python3")
+    std.sys.arg(mut cmd,c.script)
+    std.sys.arg(mut cmd,"--verify-receipt")
+    std.sys.arg(mut cmd,c.state)
+    std.sys.arg(mut cmd,id)
+    std.sys.arg(mut cmd,ip)
+    std.sys.timeout(mut cmd,15000000000u64)
+    let result:Option<std.sys.Output>=try std.sys.Process.run_status(cmd)
+    if result is .Some(out) {return out.status==(.Code{code:0u8})}
+    false
+}
+fn observe(c:Config)->Option<Vec<std.json.Value>> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} {
+    let filter=set(obj(),"filter",set(obj(),"labelSelector",req("bloodk8s.io/managed","true")))
+    let .Some(listed)=bloodk8s.kubelet.call("list-sandboxes",filter) else {return .None}
+    if !listed.is_object() {return .None}
+    let raw=f(listed,"items")
+    if !raw.is_null() && !raw.is_array() {return .None}
+    let out:Vec<std.json.Value>=[]
+    for sandbox in bloodk8s.json.items(raw) {
+        let id=s(sandbox,"id")
+        if id=="" {return .None}
+        let .Some(result)=bloodk8s.kubelet.call("sandbox-status",req("podSandboxId",id)) else {return .None}
+        let status=f(result,"status")
+        if s(status,"id")!=id || !verify(c,status) {return .None}
+        out.push(status)
+    }
+    .Some(out)
+}
+fn resources(snapshot:bloodk8s.store.Snapshot,kind:str)->Vec<std.json.Value> {
+    let out:Vec<std.json.Value>=[]
+    for r in snapshot.records {if r.kind==kind {out.push(r.value.clone())}}
+    out
+}
+pub fn invalidate() needs {bloodk8s.services.SyncClock} {
+    bloodk8s.services.SyncClock.set_transport(.None)
+}
+pub fn quarantine()->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Random,bloodk8s.services.SyncClock} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    invalidate()
+    // No stale endpoints survive a failed complete runtime observation.
+    let base=set(obj(),"services",bloodk8s.json.array([]))
+    let desired=bloodk8s.json.merge(base,closed_transport())
+    bloodk8s.services.apply_desired(desired,true)?
+}
+pub fn publish()->Option<Active> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Random,bloodk8s.services.SyncClock} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    invalidate()
+    let .Some(c)=config() else {let _=quarantine()?;return .None}
+    let .Some(observed)=observe(c) else {let _=quarantine()?;return .None}
+    let snapshot=bloodk8s.store.read()?
+    let pods=resources(snapshot,"pods")
+    let policies=resources(snapshot,"networkpolicies")
+    let namespaces=resources(snapshot,"namespaces")
+    let boot=bloodk8s.etcd_store.fresh_epoch()?
+    let .Some(current)=bloodk8s.network_lifecycle.prepare(boot,snapshot.revision,pods,observed,policies,namespaces) else {
+        let _=quarantine()?
+        return .None
+    }
+    let gate=bloodk8s.network_lifecycle.begin(bloodk8s.network_lifecycle.empty_gate(),current)
+    let base=bloodk8s.services.make_desired(resources(snapshot,"services"),pods)
+    let desired=bloodk8s.json.merge(base,current.transport)
+    // A new gate requires an actual successful invocation; never trust the
+    // cached service-applied file, even when the plan hasn't changed.
+    let applied=bloodk8s.services.apply_desired(desired,true)?
+    let gate=bloodk8s.network_lifecycle.complete(gate,gate.serial,applied)
+    if !bloodk8s.network_lifecycle.gate_ready(gate,current) || bloodk8s.store.read()?.revision!=snapshot.revision {
+        let _=quarantine()?
+        return .None
+    }
+    bloodk8s.services.SyncClock.set_transport(.Some(current.transport.clone()))
+    .Some(Active{config:c,current:current,gate:gate,observed:observed})
+}
+// Recheck the concrete current sandbox and live CNI guard before any create
+// or restart path. Active is scoped to the single serial kubelet reconcile.
+pub fn allowed(active:Active,pod:std.json.Value,status:std.json.Value)->bool needs {std.sys.Process,bloodk8s.services.SyncClock} {
+    let accepted=bloodk8s.services.SyncClock.transport()==.Some(active.current.transport.clone()) &&
+        bloodk8s.network_lifecycle.gate_start(active.gate,active.current,pod,status) && verify(active.config,status)
+    if !accepted {invalidate()}
+    accepted
+}
+pub fn allow_workload(active:Option<Active>,pod:std.json.Value,sandbox:str)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,bloodk8s.services.SyncClock} {
+    if active is .Some(a) {
+        let .Some(result)=bloodk8s.kubelet.call("sandbox-status",req("podSandboxId",sandbox)) else {
+            invalidate();return false
+        }
+        return allowed(a,pod,f(result,"status"))
+    }
+    !required()
+}
+
+test "guarded runtime cannot downgrade after durable sandbox identity publication" {
+    provide {std.sys.MemFs,std.sys.Process.Test} {
+        assert !required()
+        std.sys.Fs.write_durable("service-applied.json",std.bytes.of_str(r#"{"services":[],"podBindings":[]}"#),.Stable)?
+        assert required()
+        assert config().is_none()
+    }
+}
+test "guarded runtime transport memory starts empty and can be invalidated" {
+    provide {bloodk8s.services.SyncMemory} {
+        assert bloodk8s.services.SyncClock.transport().is_none()
+        bloodk8s.services.SyncClock.set_transport(.Some(closed_transport()))
+        assert bloodk8s.services.SyncClock.transport()==.Some(closed_transport())
+        invalidate()
+        assert bloodk8s.services.SyncClock.transport().is_none()
+    }
+}

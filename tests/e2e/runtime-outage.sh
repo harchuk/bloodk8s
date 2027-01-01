@@ -26,9 +26,9 @@ runtime_outage_e2e() (
     pods="$(api_pods)" || return 1
     # Retain only status/identities from real observations, not manifests or
     # secrets, so failures distinguish transport starvation from stale status.
-    jq '{nodeReady:[.status.conditions[]|select(.type=="Ready")|{status,reason}]}' <<<"$node" >"$artifacts/runtime-outage-node.json"
+    jq '{nodeReady:[.status.conditions[]|select(.type=="Ready" or .type=="Bloodk8sRuntimeReachable")|{type,status,reason}]}' <<<"$node" >"$artifacts/runtime-outage-node.json"
     jq '{pods:[.items[]|{name:.metadata.name,uid:.metadata.uid,phase:.status.phase,containers:[.status.containerStatuses[]?|{containerID,ready}]}]}' <<<"$pods" >"$artifacts/runtime-outage-pods.json"
-    jq -e 'any(.status.conditions[]; .type=="Ready" and .status=="False" and .reason=="RuntimeStatusUnavailable")' <<<"$node" &&
+    jq -e 'any(.status.conditions[]; .type=="Ready" and .status=="False" and .reason=="RuntimeStatusUnavailable") and any(.status.conditions[]; .type=="Bloodk8sRuntimeReachable" and .status=="False" and .reason=="RuntimeStatusUnavailable")' <<<"$node" &&
       jq -e '.items|length==2 and all(.[]; .status.phase=="Unknown" and (.status.containerStatuses|length>0 and all(.[]; .ready==false)))' <<<"$pods"
   }
   wait_for 60 'actual CRI unavailable -> Node NotReady and Pods Unknown' runtime_unavailable

@@ -32,6 +32,14 @@ install_deps() (
     local cmd=${entry%%:*} pkg=${entry#*:}
     command -v "$cmd" >/dev/null || pkgs+=("$pkg")
   done
+  local mode
+  mode=$(bash "$REPO/scripts/guarded-mode.sh" check)
+  if [[ ${BLOODK8S_GUARDED_RUNTIME:-} == 1 || "$mode" == guarded ]]; then
+    for entry in 'conntrack:conntrack' 'tc:iproute2' 'nsenter:util-linux'; do
+      local cmd=${entry%%:*} pkg=${entry#*:}
+      command -v "$cmd" >/dev/null || pkgs+=("$pkg")
+    done
+  fi
   if (( ${#pkgs[@]} )); then
     command -v apt-get >/dev/null || { echo "Install containerd, runc, iptables, iproute2, Python3, jq, curl, kmod first." >&2; exit 1; }
     apt-get update
@@ -65,12 +73,35 @@ install_deps() (
 )
 
 runtime_config() {
+  if [[ ${BLOODK8S_GUARDED_RUNTIME:-} == 1 ]]; then bash "$REPO/scripts/guarded-mode.sh" enable; fi
+  local mode
+  mode=$(bash "$REPO/scripts/guarded-mode.sh" check)
   install -d -m 0700 "$HOME_DIR" "$HOME_DIR/cni" "$RUN" /var/lib/bloodk8s/containerd
-  install -m 0644 network/10-bloodk8s.conflist "$HOME_DIR/cni/"
+  if [[ "$mode" == guarded ]]; then
+    install -d -m 0700 "$HOME_DIR/guard-receipts"
+    install -d -m 0755 "$LIB/cni"
+    install -m 0755 network/bloodk8s-guard "$LIB/cni/bloodk8s-guard"
+    local guarded_conf
+    guarded_conf=$(mktemp "$HOME_DIR/.cni-guarded.XXXXXX")
+    jq --arg state "$HOME_DIR/guard-receipts" '.plugins += [{type:"bloodk8s-guard",stateDir:$state}]' \
+      network/10-bloodk8s.conflist > "$guarded_conf"
+    install -m 0644 "$guarded_conf" "$HOME_DIR/cni/10-bloodk8s.conflist"
+    rm -f "$guarded_conf"
+  else
+    install -m 0644 network/10-bloodk8s.conflist "$HOME_DIR/cni/"
+  fi
   install -m 0644 network/Corefile "$HOME_DIR/Corefile"
-  local defaults major bin_setting socket_settings
+  local defaults major bin_setting socket_settings drain_setting configured
   containerd --version
   defaults=$(containerd config default)
+  # The pinned containerd 2.4.2 supports this runtime-level setting.
+  # Detect it from the actual binary for older compatible installations.
+  # Bound IO draining after an ExecSync command timeout even if a child
+  # process still holds the probe's stdout/stderr pipe open.
+  drain_setting=""
+  if grep -Eq '^[[:space:]]*drain_exec_sync_io_timeout[[:space:]]*=' <<<"$defaults"; then
+    drain_setting='  drain_exec_sync_io_timeout = "1s"'
+  fi
   major=$(sed -n 's/^version = \([0-9]*\).*$/\1/p' <<<"$defaults" | head -1)
   # Dedicated config and socket; never edit /etc/containerd/config.toml.
   case "$major" in
@@ -85,6 +116,7 @@ imports = []
   uid = 0
   gid = 0
 [plugins."io.containerd.grpc.v1.cri"]
+$drain_setting
   sandbox_image = "registry.k8s.io/pause:3.10"
   [plugins."io.containerd.grpc.v1.cri".cni]
     conf_dir = "$HOME_DIR/cni"
@@ -129,6 +161,8 @@ imports = []
 $socket_settings
 [plugins."io.containerd.cri.v1.images".pinned_images]
   sandbox = "registry.k8s.io/pause:3.10"
+[plugins."io.containerd.cri.v1.runtime"]
+$drain_setting
 [plugins."io.containerd.cri.v1.runtime".cni]
   conf_dir = "$HOME_DIR/cni"
   $bin_setting
@@ -137,7 +171,11 @@ EOF
       ;;
     *) echo "Unsupported containerd config version: $major (requires 1.7+ or 2.x)" >&2; exit 1 ;;
   esac
-  containerd --config "$HOME_DIR/containerd.toml" config dump > /dev/null
+  configured=$(containerd --config "$HOME_DIR/containerd.toml" config dump)
+  if [[ -n "$drain_setting" ]] && ! grep -Eq "^[[:space:]]*drain_exec_sync_io_timeout[[:space:]]*=[[:space:]]*['\"]1s['\"]" <<<"$configured"; then
+    echo "Dedicated CRI did not retain the bounded ExecSync IO drain setting" >&2
+    return 1
+  fi
 }
 
 ensure_bridge() {
@@ -190,8 +228,15 @@ stop_daemon() {
 prepare_runtime() {
   runtime_config
   ensure_bridge
-  # Do not clear existing state on restart; reconciliation updates the snapshot.
-  if [[ -f $HOME_DIR/services.json ]]; then
+  # A persisted binding is never a startup authorization. Guarded runtime
+  # starts with the complete quarantine before containerd/API reconciliation.
+  local mode
+  mode=$(bash "$REPO/scripts/guarded-mode.sh" check)
+  if [[ "$mode" == guarded ]]; then
+    printf '{"services":[],"knownPodIPs":[],"ingressPolicies":[],"podBindings":[]}\n' |
+      python3 "$REPO/network/service-sync.py" -
+  # Legacy runtime retains its previous Service-only behavior.
+  elif [[ -f $HOME_DIR/services.json ]]; then
     python3 "$REPO/network/service-sync.py" "$HOME_DIR/services.json"
   elif [[ ! -f $HOME_DIR/db.cluster.local ]]; then
     printf '{"services":[]}\n' | python3 "$REPO/network/service-sync.py" -

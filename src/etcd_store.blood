@@ -23,6 +23,7 @@ pub struct Config {
     auth_file:str="",
     storage_format:str="snapshot-v2",
     lease_ttl_seconds:u64=300u64,
+    storage_encryption:str="none",
 }
 pub struct Entry { raw:str, mod:u64, lease:str="0" }
 pub struct Owner { epoch:str, lease:str }
@@ -39,9 +40,27 @@ pub fn snapshot_key(c:Config)->str {"/bloodk8s/${c.cluster}/snapshot"}
 pub fn epoch_key(c:Config)->str {"/bloodk8s/${c.cluster}/writer-epoch"}
 fn marker(c:Config)->str {
     let format=if c.storage_format=="records-v1" {"bloodk8s-etcd-records-v1:"}else{"bloodk8s-etcd-v1:"}
-    "${format}\n${c.cluster}\n${c.etcd_cluster_id}"
+    let identity="${format}\n${c.cluster}\n${c.etcd_cluster_id}"
+    if c.storage_encryption=="aead-v1" {"${identity}\naead-v1"} else {identity}
 }
 pub fn records_prefix(c:Config)->str {"/bloodk8s/${c.cluster}/records-v1/"}
+
+// Remote payload encryption belongs before gateway request construction and
+// after bounded transport reads. Bind cluster identity, storage mode and the
+// exact etcd key, so even a legitimate envelope cannot move to another slot.
+fn crypto_context(c:Config,key:str)->str {
+    "bloodk8s-etcd-aead-v1:${c.etcd_cluster_id}:${c.cluster}:${c.storage_format}:${key}"
+}
+pub fn seal_value(c:Config,key:str,payload:str)->str needs {std.sys.Fs,std.sys.Random} fails {std.sys.IoError} {
+    if c.storage_encryption=="none" {return payload.clone()}
+    if c.storage_encryption!="aead-v1" {fail std.sys.IoError{kind:.Invalid,path:"etcd encryption mode"}}
+    bloodk8s.encryption.seal(bloodk8s.encryption.load()?,crypto_context(c,key),payload)?
+}
+pub fn open_value(c:Config,key:str,raw:str)->str needs {std.sys.Fs} fails {std.sys.IoError} {
+    if c.storage_encryption=="none" {return raw.clone()}
+    if c.storage_encryption!="aead-v1" {fail std.sys.IoError{kind:.Invalid,path:"etcd encryption mode"}}
+    bloodk8s.encryption.open(bloodk8s.encryption.load()?,crypto_context(c,key),raw)?
+}
 
 fn private_text(path:str,limit:u64)->str needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed} {
     let st=std.sys.Fs.lstat(path)?
@@ -82,9 +101,17 @@ pub fn config()->Option<Config> needs {std.sys.Fs} fails {std.sys.IoError,std.Ma
         !absolute(c.certificate) || !absolute(c.private_key) || !absolute(c.gateway) ||
         (c.auth_file!="" && !absolute(c.auth_file)) ||
         (c.storage_format!="snapshot-v2" && c.storage_format!="records-v1") ||
+        (c.storage_encryption!="none" && c.storage_encryption!="aead-v1") ||
         c.lease_ttl_seconds<5u64 || c.lease_ttl_seconds>300u64 {
         fail std.sys.IoError{kind:.Invalid,path:CONFIG}
     }
+    // Mode is explicit: a staged keyring cannot enable plaintext remote state,
+    // and missing keys never downgrade encrypted mode. Local marker is separate.
+    if std.sys.Fs.exists("cluster.encryption")? ||
+       (c.storage_encryption=="none" && std.sys.Fs.exists("storage.keys")?) {
+        fail std.sys.IoError{kind:.Invalid,path:"etcd encryption identity"}
+    }
+    if c.storage_encryption=="aead-v1" {let _=bloodk8s.encryption.load()?}
     if std.sys.Fs.exists(AUTH_REQUIRED)? &&
        (private_text(AUTH_REQUIRED,128u64)?!="bloodk8s-etcd-auth-v1" || c.auth_file=="") {
         fail std.sys.IoError{kind:.Invalid,path:AUTH_REQUIRED}
@@ -208,7 +235,7 @@ pub fn entry(response:std.json.Value,key:str)->Option<Entry> fails {std.sys.IoEr
     if lease!="" && lease!="0" && !valid_lease(lease) {fail std.sys.IoError{kind:.Invalid,path:"etcd lease identity"}}
     .Some(Entry{raw:decoded(s(item,"value"))?,mod:mod,lease:if lease=="" {"0"}else{lease}})
 }
-pub fn inspect(c:Config)->View needs {std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+pub fn inspect(c:Config)->View needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     if c.storage_format!="snapshot-v2" {fail std.sys.IoError{kind:.Invalid,path:"etcd storage format"}}
     let resp=call(c,transaction([],[range_op(snapshot_key(c)),range_op(epoch_key(c)),prefix_range(records_prefix(c),1u64)]))?
     let responses=f(resp,"responses")
@@ -223,8 +250,12 @@ pub fn inspect(c:Config)->View needs {std.sys.Process} fails {std.sys.IoError,st
     let snap=entry(items.get(0u64) ?? .Null,snapshot_key(c))?
     let epoch=entry(items.get(1u64) ?? .Null,epoch_key(c))?
     if snap.is_none() && epoch.is_some() {fail std.sys.IoError{kind:.Invalid,path:"etcd incomplete cluster"}}
-    if snap is .Some(v) {if v.raw.len()>MAX_ENVELOPE {fail std.sys.IoError{kind:.Invalid,path:"etcd capacity"}}}
-    View{snapshot:snap,epoch:epoch}
+    let plaintext:Option<Entry>=.None
+    if snap is .Some(v) {
+        if v.raw.len()>MAX_ENVELOPE {fail std.sys.IoError{kind:.Invalid,path:"etcd capacity"}}
+        plaintext=.Some(Entry{raw:open_value(c,snapshot_key(c),v.raw)?,mod:v.mod,lease:v.lease.clone()})
+    }
+    View{snapshot:plaintext,epoch:epoch}
 }
 pub fn fresh_epoch()->str needs {std.sys.Random} fails {std.sys.IoError} {
     {
@@ -266,11 +297,12 @@ pub fn claim(c:Config,v:View,initial:Option<str>) needs {std.sys.Fs,std.sys.Proc
         else {compares.push(absent(epoch_key(c)))}
     } else {
         let .Some(payload)=initial else {fail std.sys.IoError{kind:.Invalid,path:"etcd snapshot missing"}}
-        if payload.len()>MAX_ENVELOPE {fail std.sys.IoError{kind:.Invalid,path:"etcd capacity"}}
+        let sealed=seal_value(c,snapshot_key(c),payload)?
+        if sealed.len()>MAX_ENVELOPE {fail std.sys.IoError{kind:.Invalid,path:"etcd capacity"}}
         compares.push(absent(snapshot_key(c)))
         compares.push(absent(epoch_key(c)))
         compares.push(prefix_absent(records_prefix(c)))
-        ops.push(put_op(snapshot_key(c),payload))
+        ops.push(put_op(snapshot_key(c),sealed))
     }
     let lease=grant(c)?
     ops.push(put_leased_epoch(c,next,lease))
@@ -336,14 +368,15 @@ pub fn read(c:Config)->Entry needs {std.sys.Fs,std.sys.Process} fails {std.sys.I
     }
     snapshot
 }
-pub fn commit(c:Config,observed_mod:u64,payload:str) needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
-    if observed_mod==0u64 || payload.len()>MAX_ENVELOPE {
+pub fn commit(c:Config,observed_mod:u64,payload:str) needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let sealed=seal_value(c,snapshot_key(c),payload)?
+    if observed_mod==0u64 || sealed.len()>MAX_ENVELOPE {
         fail std.sys.IoError{kind:.Invalid,path:"etcd capacity or revision"}
     }
     let owner=active_owner(c)?
     pending()?
     let ok=committed(call(c,transaction([mod_eq(snapshot_key(c),observed_mod),epoch_eq(epoch_key(c),owner.epoch),lease_eq(c,owner.lease)],
-                                      [put_op(snapshot_key(c),payload)]))?,1u64)?
+                                      [put_op(snapshot_key(c),sealed)]))?,1u64)?
     // A transport/parse/identity failure leaves pending durable, blocking the
     // next operation until startup validates authoritative state and reclaims.
     finish()?
@@ -355,4 +388,5 @@ test "legacy remote config does not invent an authentication file" {
     assert cfg.auth_file==""
     assert cfg.storage_format=="snapshot-v2"
     assert cfg.lease_ttl_seconds==300u64
+    assert cfg.storage_encryption=="none"
 }

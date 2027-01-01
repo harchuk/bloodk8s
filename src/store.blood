@@ -182,7 +182,6 @@ struct Observed {
 }
 fn observe()->Observed needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     if bloodk8s.etcd_store.config()? is .Some(c) {
-        if has_local_encryption()? {fail std.sys.IoError{kind:.Invalid,path:"local encryption cannot use remote backend"}}
         if c.storage_format=="records-v1" {
             let v=bloodk8s.etcd_records.read(c)?
             if !valid_snapshot(v.snapshot) {fail std.sys.IoError{kind:.Invalid,path:"etcd records invariants"}}
@@ -223,7 +222,6 @@ fn commit(s:Snapshot,remote:Option<bloodk8s.etcd_store.Config>,mod:u64,records:O
 }
 pub fn migrate() needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     if bloodk8s.etcd_store.config()? is .Some(c) {
-        if has_local_encryption()? {fail std.sys.IoError{kind:.Invalid,path:"local encryption cannot use remote backend"}}
         let fresh=bloodk8s.etcd_store.begin(c)?
         if c.storage_format=="records-v1" {
             let v=bloodk8s.etcd_records.inspect(c)?
@@ -277,6 +275,22 @@ pub fn check_local_encryption_source() needs {std.sys.Fs} fails {std.sys.IoError
     if !bloodk8s.encryption.supports_payload_size(encode_snapshot(snapshot).len()) {
         fail std.sys.IoError{kind:.Invalid,path:"snapshot exceeds encrypted storage capacity"}
     }
+}
+// Offline verification of real remote data (no writer claim or lease change).
+// Used by the key lifecycle tool before rotating an initialized encrypted prefix.
+pub fn verify_encrypted_remote()->u64 needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let .Some(c)=bloodk8s.etcd_store.config()? else{fail std.sys.IoError{kind:.Invalid,path:"etcd configuration missing"}}
+    if c.storage_encryption!="aead-v1" {fail std.sys.IoError{kind:.Invalid,path:"encrypted remote storage required"}}
+    if c.storage_format=="records-v1" {
+        let v=bloodk8s.etcd_records.inspect(c)?
+        if !v.initialized || !valid_snapshot(v.snapshot){fail std.sys.IoError{kind:.Invalid,path:"etcd records invariants"}}
+        if v.epoch.is_some(){fail std.sys.IoError{kind:.Invalid,path:"remote writer active; stop first"}}
+        return v.snapshot.revision
+    }
+    let v=bloodk8s.etcd_store.inspect(c)?
+    let .Some(e)=v.snapshot else{fail std.sys.IoError{kind:.Invalid,path:"etcd snapshot missing"}}
+    if v.epoch.is_some(){fail std.sys.IoError{kind:.Invalid,path:"remote writer active; stop first"}}
+    decode_snapshot(e.raw,MARKER_V2)?.revision
 }
 // Read-only native verification for authenticated encrypted backup/restore.
 pub fn verify_encrypted_local()->u64 needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed,std.json.Bad} {

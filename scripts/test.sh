@@ -10,6 +10,7 @@ if [[ -x .deps/blood/bin/blood ]]; then export PATH="$PWD/.deps/blood/bin:$PATH"
 python3 scripts/generate-openapi.py --check
 blood check
 blood test
+bash scripts/generate-protobuf-schema.sh --check
 (cd adapter/cri && go test ./...)
 python3 -m unittest discover -s network -p "test_*.py"
 bash tests/auth-files.sh

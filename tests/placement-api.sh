@@ -24,7 +24,7 @@ sleep 1.3
 wait_node "$expect"
 # A malformed operator configuration fails closed without removing applied taints.
 write_policy '{"taints":[{"key":"a","effect":"NoExecute"}]}'
-wait_node 'n["spec"]["unschedulable"] is True and n["spec"]["taints"][0]["key"]=="example.org/pool" and any(c["reason"]=="InvalidNodePlacementConfig" and c["status"]=="False" for c in n["status"]["conditions"])'
+wait_node 'n["spec"]["unschedulable"] is True and n["spec"]["taints"][0]["key"]=="example.org/pool" and any(c["type"]=="Ready" and c["reason"]=="InvalidNodePlacementConfig" and c["status"]=="False" for c in n["status"]["conditions"]) and any(c["type"]=="Bloodk8sRuntimeReachable" and c["status"]=="False" and c["reason"]=="RuntimeStatusUnavailable" for c in n["status"]["conditions"])'
 write_policy '{"labels":{"example.org/pool":"batch"},"taints":[{"key":"example.org/pool","value":"batch","effect":"NoSchedule"}]}'
 wait_node "$expect"
 cat > "$state/placement-valid.json" <<'JSON'

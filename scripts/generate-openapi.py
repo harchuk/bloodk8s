@@ -58,9 +58,13 @@ capabilities=define("Capabilities",record({"drop":array(S)},["drop"],"Only drop:
 security_common={"runAsUser":I,"runAsGroup":I,"runAsNonRoot":B,"seccompProfile":seccomp_profile}
 pod_security=define("PodSecurityContext",record(security_common,description="Restrictive numeric UID/GID defaults inherited by workload containers. runAsNonRoot requires explicit effective positive UID."))
 container_security=define("SecurityContext",record({**security_common,"privileged":B,"allowPrivilegeEscalation":B,"readOnlyRootFilesystem":B,"capabilities":capabilities},description="Restrictive subset: positive UID/GID, privileged false, privilege escalation false, read-only rootfs true, all capabilities dropped and runtime-default seccomp."))
-container = define("Container", record({"name":S,"image":S,"imagePullPolicy":S,"command":array(S),"args":array(S),"env":merge_array(env,"name"),"workingDir":S,"ports":merge_array(container_port,"containerPort"),"resources":resources,"securityContext":container_security},["name","image"],"Container image, command, environment and resource settings."))
+exec_action=define("ExecAction",record({"command":array(S)},["command"],"Command argv executed in the actual container through CRI ExecSync."))
+probe_fields={"exec":exec_action,"initialDelaySeconds":I,"periodSeconds":I,"timeoutSeconds":I,"successThreshold":I,"failureThreshold":I}
+readiness_probe=define("ReadinessProbe",record(probe_fields,["exec"],"Exec-only readiness; observed successive successes/failures. Delay 0-600s, period 1-60s, timeout 1-3s, thresholds 1-10."))
+liveness_probe=define("LivenessProbe",record(probe_fields,["exec"],"Exec-only liveness; successThreshold=1, failureThreshold 1-10, bounded timeout 1-3s; restart follows Pod policy."))
+container = define("Container", record({"name":S,"image":S,"imagePullPolicy":S,"command":array(S),"args":array(S),"env":merge_array(env,"name"),"workingDir":S,"ports":merge_array(container_port,"containerPort"),"resources":resources,"securityContext":container_security,"readinessProbe":readiness_probe,"livenessProbe":liveness_probe},["name","image"],"Container image, command, environment and resource settings."))
 toleration = define("Toleration", record({"key":S,"operator":S,"value":S,"effect":S},description="Equal (default) or Exists for NoSchedule; omitted effect matches all supported taint effects."))
-pod_spec = define("PodSpec",record({"containers":merge_array(container,"name"),"restartPolicy":S,"nodeName":S,"nodeSelector":labelmap,"tolerations":array(toleration),"securityContext":pod_security},["containers"],"Single-node Pod specification. nodeName is scheduler-owned; nodeSelector matches exact labels."))
+pod_spec = define("PodSpec",record({"containers":merge_array(container,"name"),"restartPolicy":S,"nodeName":S,"nodeSelector":labelmap,"tolerations":array(toleration),"securityContext":pod_security,"hostname":S,"subdomain":S},["containers"],"Single-node Pod specification. nodeName is scheduler-owned; nodeSelector matches exact labels."))
 condition = define("Condition", record({"type": S,"status": S,"reason":S,"message":S,"lastTransitionTime":S,"lastHeartbeatTime":S,"lastProbeTime":S,"lastUpdateTime":S}))
 container_state = define("ContainerState", record({"running":record({"startedAt":S}),"waiting":record({"reason":S,"message":S}),"terminated":record({"exitCode":I,"reason":S,"message":S,"startedAt":S,"finishedAt":S,"containerID":S,"signal":I})}))
 container_status = define("ContainerStatus", record({"name":S,"image":S,"imageID":S,"containerID":S,"ready":B,"restartCount":I,"state":container_state,"lastState":container_state}))
@@ -79,7 +83,7 @@ object_reference=define("ObjectReference",record({"apiVersion":S,"kind":S,"name"
 cron_status=define("CronJobStatus",record({"active":array(object_reference),"lastScheduleTime":S}))
 workload_status = define("WorkloadStatus",record({"observedGeneration":I,"replicas":I,"fullyLabeledReplicas":I,"updatedReplicas":I,"readyReplicas":I,"availableReplicas":I,"unavailableReplicas":I,"conditions":array(condition)}))
 service_port = define("ServicePort",record({"name":S,"port":PORT,"targetPort":INT_OR_STRING,"protocol":S},["port"]))
-service_spec = define("ServiceSpec",record({"type":S,"selector":labelmap,"ports":merge_array(service_port,"port"),"clusterIP":S,"clusterIPs":array(S),"ipFamilies":array(S),"ipFamilyPolicy":S},["selector","ports"],"ClusterIP Services; allocation is server-owned."))
+service_spec = define("ServiceSpec",record({"type":S,"selector":labelmap,"ports":merge_array(service_port,"port"),"clusterIP":S,"clusterIPs":array(S),"ipFamilies":array(S),"ipFamilyPolicy":S,"publishNotReadyAddresses":B},["selector"],"ClusterIP or selector-based headless Service (clusterIP None); only Ready endpoints. VIP allocation is server-owned."))
 service_status = define("ServiceStatus",record({"loadBalancer":record({})}))
 namespace_spec = define("NamespaceSpec",record({}))
 namespace_status = define("NamespaceStatus",record({"phase":S}))
@@ -125,10 +129,10 @@ rbac_resource("RoleBinding",{"subjects":array(subject),"roleRef":role_ref})
 discovery_group="discovery.k8s.io"
 target_ref=define("EndpointObjectReference",record({"apiVersion":S,"kind":S,"name":S,"namespace":S,"uid":S}))
 endpoint_port=define("EndpointPort",record({"name":S,"protocol":S,"port":PORT},["port"]))
-endpoint_address=define("EndpointAddress",record({"ip":S,"nodeName":S,"targetRef":target_ref},["ip"]))
+endpoint_address=define("EndpointAddress",record({"ip":S,"nodeName":S,"hostname":S,"targetRef":target_ref},["ip"]))
 endpoint_subset=define("EndpointSubset",record({"addresses":array(endpoint_address),"ports":array(endpoint_port)}))
 endpoint_conditions=define("EndpointConditions",record({"ready":B,"serving":B,"terminating":B}))
-slice_endpoint=define("SliceEndpoint",record({"addresses":array(S),"conditions":endpoint_conditions,"targetRef":target_ref,"nodeName":S},["addresses"]))
+slice_endpoint=define("SliceEndpoint",record({"addresses":array(S),"conditions":endpoint_conditions,"targetRef":target_ref,"nodeName":S,"hostname":S},["addresses"]))
 def endpoint_resource(group,kind,props):
     schema=record({"apiVersion":S,"kind":S,"metadata":meta,**props},["apiVersion","kind","metadata",*props],"Read-only controller-managed Service endpoints derived from real Ready Pods.")
     schema[GVK]=[dict(group=group,version="v1",kind=kind)]
