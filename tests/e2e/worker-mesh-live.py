@@ -16,7 +16,29 @@ import time
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[2]
 helpers=runpy.run_path(str(ROOT/"tests/mesh-protocol-live.py"))
-run,cert,make_ca,fingerprint,modify_snapshot=(helpers[k] for k in ("run","cert","make_ca","fingerprint","modify_snapshot"))
+run,cert,make_ca,fingerprint=(helpers[k] for k in ("run","cert","make_ca","fingerprint"))
+
+def seed_stopped_snapshot(state,operation):
+    # Controlled assigned-only fixture: no synthetic runtime observation.
+    # The API process is stopped and the local state owner lock is exclusive.
+    import fcntl
+    with (state/"cluster.lock").open("rb") as owner:
+        fcntl.flock(owner,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        path=state/"cluster.json"
+        envelope=json.loads(path.read_text())
+        assert envelope["format"]=="bloodk8s-snapshot-v2"
+        assert hashlib.sha256(envelope["payload"].encode()).hexdigest()==envelope["sha256"]
+        snapshot=json.loads(envelope["payload"])
+        before=snapshot["revision"]
+        operation(snapshot)
+        assert snapshot["revision"]==before+1 and len(snapshot["events"])<2048
+        payload=json.dumps(snapshot,separators=(",",":"),ensure_ascii=False)
+        envelope.update(payload=payload,sha256=hashlib.sha256(payload.encode()).hexdigest())
+        tmp=state/"cluster.fixture-tmp"
+        with tmp.open("x") as out:
+            json.dump(envelope,out,separators=(",",":"));out.flush();os.fsync(out.fileno())
+        os.replace(tmp,path)
+        fcntl.flock(owner,fcntl.LOCK_UN)
 
 def main():
     os.umask(0o077)
@@ -112,7 +134,7 @@ def main():
             assert request("GET",service_url.replace(epoch,"f"*64 if epoch!="f"*64 else "e"*64),who="worker")[0]==503
             if execute:
                 stop(p);p=None
-                def seed(snapshot,_put):
+                def seed(snapshot):
                     # Fixture assigns only one supported Pod to the actual
                     # automatically enrolled Node, bypassing unfinished
                     # scheduler placement, not the worker or mesh lifecycle.
@@ -123,7 +145,7 @@ def main():
                     pod=dict(apiVersion="v1",kind="Pod",metadata={"name":"worker-web","namespace":"default","uid":pod_uid,"resourceVersion":str(rev),"labels":{"app":"worker-web"},"annotations":{"bloodk8s.io/binding-node-uid":node_uid,"bloodk8s.io/binding-node-epoch":epoch}},spec={"nodeName":"worker-live","restartPolicy":"Always","containers":[{"name":"web","image":"docker.io/library/busybox:1.36.1","imagePullPolicy":"IfNotPresent","command":["sh","-c","mkdir -p /www; echo blood-worker-actual-http >/www/index.html; echo blood-worker-actual-log; exec httpd -f -p 8080 -h /www"],"ports":[{"name":"http","containerPort":8080}]}]},status={"phase":"Pending"})
                     rec=dict(kind="pods",namespace_="default",name="worker-web",value=pod)
                     snapshot["records"].append(copy.deepcopy(rec));snapshot["events"].append(dict(revision=rev,action="ADDED",record=copy.deepcopy(rec),previous=None))
-                modify_snapshot(state,seed)
+                seed_stopped_snapshot(state,seed)
                 p=start()
             if execute:
                 code,svc=request("POST","/api/v1/namespaces/default/services",{"apiVersion":"v1","kind":"Service","metadata":{"name":"worker-web"},"spec":{"selector":{"app":"worker-web"},"ports":[{"name":"http","port":80,"targetPort":8080}]}})
@@ -181,6 +203,13 @@ def main():
                 sid=next(s["id"] for s in cri_json("pods","-o","json").get("items",[]) if s["metadata"]["uid"]==uid)
                 assert cri_json("inspect",cid)["status"]["state"]=="CONTAINER_RUNNING"
                 assert cri_json("inspectp",sid)["status"]["network"]["ip"]==ip
+                # Prove actual same-worker hairpin prerequisite on the exact
+                # CRI/CNI sandbox's guarded host veth, not merely config.
+                subprocess.run(["/usr/local/lib/bloodk8s/cni/bloodk8s-guard","--verify-receipt",str(runtime/"guard-receipts"),sid,ip,node["spec"]["podCIDR"],cluster,node_uid,epoch],check=True,timeout=10)
+                guard_receipt=json.loads((runtime/"guard-receipts"/(sid+".json")).read_text())
+                host_veth=guard_receipt["binding"]["host"]
+                assert (Path("/sys/class/net")/host_veth/"brport/hairpin_mode").read_text().strip()=="1", "actual guarded worker veth hairpin is not enabled"
+                print("Actual assigned worker CNI receipt and host veth hairpin verified",flush=True)
                 for _ in range(20):
                     try:
                         if "blood-worker-actual-log" in cli("logs",cid):break
@@ -208,17 +237,49 @@ def main():
                 print("Actual current assigned worker Service binding and Ready endpoint verified",flush=True)
                 vip=request("GET","/api/v1/namespaces/default/services/worker-web")[1]["spec"]["clusterIP"]
                 assert vip.startswith("10.96.")
-                # Actual in-Pod DNS and Service HTTP, not host-only socket or a
-                # fabricated endpoint. Endpoint proof may appear next sync.
-                network_deadline=time.monotonic()+45
-                while time.monotonic()<network_deadline:
-                    try:
-                        dns=cli("exec",cid,"timeout","4","nslookup","worker-web.default.svc.cluster.local")
-                        http_body=cli("exec",cid,"wget","-T","4","-q","-O","-","http://worker-web.default.svc.cluster.local/")
-                        if vip in dns and "blood-worker-actual-http" in http_body:break
-                    except (subprocess.CalledProcessError,subprocess.TimeoutExpired):pass
-                    time.sleep(.5)
-                else:raise AssertionError("actual worker Service DNS/HTTP unavailable before bounded deadline\n"+(work/"worker.log").read_text()[-6000:])
+                # CRI ExecSync is the bounded noninteractive transport used
+                # by the independently verified probe and StatefulSet tests.
+                # These are separate actual in-Pod checks, not host probes or
+                # a substituted endpoint. Distinguish application, DNS and
+                # ClusterIP data-plane errors even if the streaming Exec
+                # endpoint is unavailable independently.
+                gateway=node["spec"]["podCIDR"].split(".")[:3]+["1"]
+                gateway=".".join(gateway)
+                fqdn="worker-web.default.svc.cluster.local"
+                marker="blood-worker-actual-http"
+                def exec_sync(*args):
+                    return cli("exec","--sync","--timeout","5",cid,*args)
+                def bounded_check(label,fn,predicate,seconds):
+                    until=time.monotonic()+seconds;last="no result"
+                    while time.monotonic()<until:
+                        try:
+                            output=fn()
+                            if predicate(output):
+                                print("Actual in-Pod "+label+" verified",flush=True)
+                                return
+                            last=("unexpected output: "+output[:300]).replace("\n"," ")
+                        except (subprocess.CalledProcessError,subprocess.TimeoutExpired) as exc:
+                            raw=exc.output or ""
+                            if isinstance(raw,bytes):raw=raw.decode(errors="replace")
+                            last=(type(exc).__name__+": "+raw[:300]).replace("\n"," ")
+                        time.sleep(.5)
+                    raise AssertionError("actual in-Pod "+label+" unavailable before bounded deadline: "+last+"\n"+(work/"worker.log").read_text()[-6000:])
+                def http(url):return exec_sync("wget","-T","4","-q","-O","-",url)
+                def resolver_ok(raw):
+                    return [row.split()[1] for row in raw.splitlines() if row.split()[:1]==["nameserver"] and len(row.split())==2]==[gateway]
+                def exact_answer(raw):
+                    # BusyBox emits either 'Address:' or 'Address 1:'. The
+                    # server line may show the gateway; only the exact VIP
+                    # in an answer line is accepted.
+                    import re
+                    pattern=r"(?m)^Address(?: [0-9]+)?:[ \t]+"+re.escape(vip)+r"(?:[ \t]|$)"
+                    return re.search(pattern,raw) is not None
+                bounded_check("application localhost HTTP",lambda:http("http://127.0.0.1:8080/"),lambda out:marker in out,15)
+                bounded_check("application PodIP HTTP",lambda:http("http://"+ip+":8080/"),lambda out:marker in out,15)
+                bounded_check("configured resolver gateway",lambda:exec_sync("cat","/etc/resolv.conf"),resolver_ok,10)
+                bounded_check("exact Service A record",lambda:exec_sync("nslookup","-type=A",fqdn+".",gateway),exact_answer,30)
+                bounded_check("direct ClusterIP HTTP",lambda:http("http://"+vip+"/"),lambda out:marker in out,30)
+                bounded_check("Service FQDN HTTP",lambda:http("http://"+fqdn+"/"),lambda out:marker in out,30)
                 print("Actual in-Pod Service DNS and HTTP verified",flush=True)
                 code,_=request("DELETE",endpoint);assert code==200
                 for _ in range(120):
