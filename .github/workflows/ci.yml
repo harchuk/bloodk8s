@@ -324,6 +324,12 @@ jobs:
           set -o pipefail
           mkdir -p build/ha-lb-evidence
           python3 tests/ha-lb-native-live.py --layout "${{ matrix.layout }}" --mode sigkill | tee "build/ha-lb-evidence/${{ matrix.layout }}.jsonl"
+      - name: Actual native failover after standby TLS rotation
+        env:
+          BLOODK8S_HA_TEST_DISPOSABLE: "1"
+        run: |
+          set -o pipefail
+          python3 tests/ha-lb-native-live.py --layout "${{ matrix.layout }}" --mode sigkill --rotate-standby-tls | tee "build/ha-lb-evidence/${{ matrix.layout }}-tls-rotation.jsonl"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -540,3 +546,41 @@ jobs:
         run: |
           sudo journalctl -u bloodk8s-worker-health-ci --no-pager -n 300 || true
           sudo systemctl stop bloodk8s-worker-health-ci || true
+  ha-policy-rotation:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        layout: [records-v1, snapshot-v2]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bloodk8s-tested-binaries-${{ github.sha }}
+          path: bin/
+      - name: Verify tested binary digests and permissions
+        run: |
+          (cd bin && sha256sum -c SHA256SUMS)
+          chmod 0755 bin/bloodk8s bin/bloodk8s-worker bin/blood-cri bin/blood-tls
+      - uses: ./.github/actions/pinned-kubectl
+      - name: Install verified pinned etcd
+        run: bash scripts/install-etcd-test.sh
+      - name: Actual HA offline shared credential rotation and committed ACK-loss resume
+        env:
+          BLOODK8S_HA_TEST_DISPOSABLE: "1"
+        run: |
+          set -o pipefail
+          mkdir -p build/ha-rotation-evidence
+          python3 tests/ha-policy-rotation-live.py --layout "${{ matrix.layout }}" | tee "build/ha-rotation-evidence/${{ matrix.layout }}.jsonl"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ha-policy-rotation-${{ matrix.layout }}-${{ github.sha }}
+          path: build/ha-rotation-evidence/
+          if-no-files-found: warn
+          retention-days: 14

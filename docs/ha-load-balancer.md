@@ -25,7 +25,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 365 \
 chmod 600 "$CANDIDATE_A_STATE/api.key" "$CANDIDATE_A_STATE/api.crt"
 ```
 
-Repeat independently for `candidate-b`, using `DNS:b.bloodk8s.internal` and its own key. Generate fallback with `DNS:api.bloodk8s.internal` only and its own key. These examples are **not** a live certificate rotation command: never overwrite an existing live TLS pair. For an existing installation, schedule coordinated offline trust/key rotation and update both the client bundle and LB pins, preserving distinct health identities; automatic multi-candidate certificate rotation with these SANs is a separate operational gate. Confirm expiry before deployment.
+Repeat independently for `candidate-b`, using `DNS:b.bloodk8s.internal` and its own key. Generate fallback with `DNS:api.bloodk8s.internal` only and its own key. These examples are **not** a live certificate rotation command: never overwrite an existing live TLS pair. For an existing installation, use the coordinated one-endpoint rotation procedure below; an ordinary local rotation refuses additional HA SANs. Confirm expiry before deployment.
 
 ```sh
 # On the operator's protected primary-state host, before shared HA auth freeze:
@@ -86,6 +86,125 @@ kubectl --kubeconfig /secure/operator/ha-kubeconfig get nodes
 
 For an actual private DNS endpoint, use its canonical HTTPS hostname, not insecure certificate verification. Node clients use the same public bundle and common TLS server name, their own enrolled client cert/key, and no administrator bearer. A healthy candidate serves the client's original request and identity; the no-leader fallback returns only 503. Check failover clients with bounded retries and idempotent mutation handling; do not automatically replay uncertain non-idempotent requests.
 
+## Coordinated TLS leaf and trust rotation
+
+Rotate **one endpoint at a time**, beginning with a confirmed standby. The
+native role/etcd proof remains the only write authority; this is not a command
+to force a lease takeover. Do not rotate shared API authentication at the same
+time. The candidate tool holds the existing cluster/TLS locks and refuses any
+HA shared-auth recovery marker; the reciprocal HA auth tool refuses a staged
+TLS rotation. Schedule before any current leaf expires. A compromised key
+requires a different emergency revocation plan (an overlap bundle would retain
+its trust).
+
+Each generated LB directory now includes a private generation manifest of
+candidate inventory, stable endpoint, public-leaf/key fingerprints and exact
+SANs, and configuration/leader grant digests. Existing installations without
+this manifest must first generate and verify an equivalent current directory
+using the original current leaves and grant. Never infer a previous trust
+generation from an arbitrary CA file or edited config. Do not edit generated
+files in place.
+
+1. Stop only candidate B, after independently verifying A holds the live
+   authenticated leader lease. Confirm B's supervisor has exited. On B:
+   `python3 scripts/api-tls-rotate.py --state "$B_STATE" prepare-ha`.
+   This generates a new private key while retaining the exact supported old
+   DNS/IPv4 SAN set and validates the pair for at least 30 days. It publishes
+   an owner-only `.tls-rotation` intent; startup refuses until resume.
+   Transfer **only** `$B_STATE/.tls-rotation/api.crt` to the LB host.
+2. Make a new private config input identical to the current input except B's
+   certificate path, pointing to that staged public leaf. Generate a separate
+   directory:
+
+   ```sh
+   python3 scripts/ha-lb-config.py --config /secure/lb/input-next.json \
+     --previous-dir /secure/lb/generated --output-dir /secure/lb/generated-next
+   haproxy -c -q -f /secure/lb/generated-next/haproxy.cfg
+   ```
+
+   The generator checks the previous manifest and actual pins, refuses changes
+   to endpoint/inventory/grant, more than one changed leaf, key reuse or any
+   rotated SAN change, and requires the new cert to remain valid for 30 days.
+   `client-ca-overlap.pem` is the previous changed **public** leaf plus the
+   complete next public trust set. `client-ca.pem` is next-only. Both omit
+   private keys; the next config pins each candidate to its exact next leaf.
+3. **Before** replacing any server leaf or switching LB configuration, deploy
+   the public overlap bundle to every stock kubeconfig, worker mTLS client
+   and other API client. Keep URL/TLS server name, node client key and bearer
+   identity unchanged. Verify successful stock API and enrolled-node mTLS
+   through the old active candidate using this bundle. Do not proceed until
+   every required client has the overlap trust. Client certificate authority
+   and enrollment are not being rotated here.
+4. On B: `python3 scripts/api-tls-rotate.py --state "$B_STATE" resume`.
+   This installs the staged pair atomically per file with durable pending
+   intent, verifies key/cert match, and removes the staged key copy. If
+   interrupted, repeat resume offline; never invent a replacement key or
+   remove the pending directory manually. After restart verify B remains
+   genuinely standby/fenced and A still owns the lease. B is not eligible
+   under the old LB health pin until the next exact pin is activated.
+5. Switch the LB supervisor to the validated next config. Stop the old
+   supervised LB process before starting the new one on the same listener
+   unless the operator has independently validated HAProxy's reload and
+   listener handoff. This tested path has a short listener outage/reset;
+   overlapping client trust prevents **TLS trust gaps**, not transport gaps.
+   Confirm A still serves real API and the new pin is configured. During a
+   planned controlled failover confirm B becomes the sole native owner,
+   the same endpoint validates B's new certificate, normal resource UID/RV
+   and enrolled mTLS session survive, and the old former writer is fenced.
+6. Distribute **next-only** `client-ca.pem` to all clients after verifying
+   the old leaf is no longer served and the next config is stable. Old-only
+   clients must fail certificate verification on B; never set insecure
+   flags. Verify ordinary stock and mTLS clients again. After all clients
+   have retired the overlap bundle and the prior LB process is confirmed
+   stopped, remove the superseded private LB generation and any separately
+   retained obsolete fallback private key according to the site's key
+   destruction policy. Do not keep old private configs or keys as ad hoc
+   rollback copies. Filesystem unlink alone does not guarantee forensic
+   erasure; encrypted-disk/backup key policy is separate. The generator
+   deliberately never deletes files from a previous live generation.
+7. Only then repeat for the other candidate (after ensuring it is the
+   standby), and separately the fallback leaf. For fallback rotation create
+   an independent fresh TLS key/cert with the exact same fallback SAN set
+   and replace just `fallbackCert` and `fallbackKey` in the next input;
+   follow the same overlap/switch/retire sequence. No candidate key or
+   administrator credential belongs on the LB; its only private endpoint
+   key is the fallback's. Verify the new fallback leaf returns actual HTTPS
+   503 when no unique healthy leader is observed, and old-only trust refuses it.
+
+This process intentionally uses only **one prior changed leaf** in each
+overlap bundle; do not pipeline rotations or skip client trust retirement.
+The staged public leaf can be inspected by the operator without revealing a
+key. The old generation is not silently overwritten; rollback, before its
+private material has been retired, requires restoring a compatible verified
+pin/server pair and retaining overlap trust. If a leaf is already expired,
+or the identity/role cannot be verified, stop and use an explicit offline
+reprovisioning/recovery plan rather than bypassing TLS. Multi-host certificate
+distribution, LB service-level redundancy and uninterrupted connection
+handoff remain independent acceptance gates.
+
+### Rotation acceptance (2027-01-01)
+
+Real independent HAProxy TLS fixtures passed standby-leaf and fallback-key
+rotation, old/new public trust overlap, exact updated health pin, rejection of
+old-only client trust and same-SAN untrusted/reused keys, node mTLS passthrough
+and negative private-state/HA-auth recovery guards. Native TLS stage/cleanup
+unit tests passed 7/7 with real OpenSSL.
+
+The actual combined `records-v1` native HA fixture also passed with a running
+standby stopped, fresh HA SAN-preserving pair staged, stock and node-client
+overlap trust deployed, standby securely restarted and remaining fenced,
+standard LB switched while the same primary still owned the store, and then
+actual primary SIGKILL and standby promotion. The newly rotated candidate
+served exact acknowledged state, the unchanged node identity/session, and
+old-only trust failed TLS verification. Seven acknowledged UID/RV objects,
+zero lost writes and zero duplicate journal events; 58 actual fallback503 and
+15 transport errors during the subsequent writer transition. This is a
+same-host API-only test, **not** an availability/rotation SLA. The initial
+attempt reached ordinary client/role preflight but offline staging returned a
+nonzero exit; its exact reason was not captured. The later diagnosed rerun
+passed. CI repeats both native layouts. See [sanitized measured result and
+artifact hashes](benchmarks/ha-lb-tls-rotation-20270101.json).
+
 ## Acceptance and further gates
 
 `tests/ha-lb-live.py` drives the real checksum-pinned standard HAProxy 3.2.31 binary with independently generated TLS role fixtures. It exercises zero/two leader 503, exact body/status, distinct PKI and untrusted imposter rejection, stable hostname validation, actual TLS client certificate passthrough, least-privilege probe credential isolation, and old-session shutdown. These fixtures are not actual native control-plane replicas; the existing authentic etcd/native API failover suite measures direct replica failover separately. The actual combined same-host native HAProxy failover case is below; independently hosted control-plane and network fault acceptance remains required before claiming externally load-balanced production HA.
@@ -93,6 +212,7 @@ For an actual private DNS endpoint, use its canonical HTTPS hostname, not insecu
 ```sh
 bash scripts/install-haproxy-test.sh
 python3 tests/ha-lb-live.py
+python3 tests/ha-lb-rotation-live.py
 ```
 
 The test installer builds the pinned upstream 3.2.31 source after checking SHA-256, with OpenSSL/PCRE2/zlib; no root install. CI uses Ubuntu 24.04 build dependencies. Relevant standard HAProxy references: [3.2 configuration manual](https://docs.haproxy.org/3.2/configuration.html) (`init-state`, `http-check`, `verifyhost`, `nbsrv`, `on-marked-down`), [health-check guide](https://www.haproxy.com/documentation/haproxy-configuration-tutorials/reliability/health-checks/), [official 3.2 source releases](https://www.haproxy.org/download/3.2/src/).

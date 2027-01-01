@@ -74,8 +74,8 @@ the exact SHA-256 policy identity to an unleased etcd
 heartbeat enforces that identity; a different valid local policy is not
 an authorized standby even after writer lease expiry. The key contains
 no raw credential: do not log or routinely export it.
-Coordinated shared-policy rotation remains an outstanding production
-gate; never edit or rotate one replica's local credential files independently.
+Never edit or rotate one replica's local credential files independently.
+Use the coordinated offline rotation procedure below.
 
 ```bash
 export BLOODK8S_STATE_DIR=/var/lib/bloodk8s/ha-api-a
@@ -89,8 +89,8 @@ By default Kubernetes clients must be configured to the selected TLS
 endpoint, not the standby. The two independently provisioned TLS
 identities require appropriate trust/SAN handling at any external
 logical endpoint; no external load-balancer deployment is implied.
-Do not advertise a transparent production LB until coordinated shared
-policy rotation and external routing/trust deployment are verified. `BLOODK8S_TLS_PORT=16443 scripts/kubeconfig.sh`
+Do not advertise a transparent production LB until the external routing
+and trust deployment is verified. `BLOODK8S_TLS_PORT=16443 scripts/kubeconfig.sh`
 generates a local configuration for the first API instance.
 
 ## Routing and fencing
@@ -159,3 +159,63 @@ mutation; a different existing marker is refused. Former-active state
 stays fenced; restart only an eligible standby or newly provisioned
 exact-policy candidate. Never delete fencing files or the remote policy
 key to force promotion.
+
+
+## Coordinated offline API credential rotation
+
+Stop every API replica, retain the same encrypted storage keyring and
+independently scoped etcd transport identities, and use the original
+authoritative and standby state directories. Rotate **all** shared API
+bearers (admin, readers and leader probes) together:
+
+```bash
+python3 scripts/ha-auth-rotate.py --source /var/lib/bloodk8s/ha-api-a \
+    --destination /var/lib/bloodk8s/ha-api-b
+```
+
+Both directories must be private/offline. Native Blood first verifies
+the actual bound old policy, complete encrypted data and absent writer
+epoch. A recoverable owner-only plan stages new random bearers while
+preserving names, scopes and expiry. Both pending markers are durable
+before either local credential file is replaced. The native offline CAS
+changes only the old→new unleased policy digest, comparing mode,
+absence of writer and actual data revisions. The helper verifies the new
+policy and actual remote digest before clearing either startup gate.
+If interrupted, rerun the **same command with the same directories**:
+the exact private plan is resumed, including if a committed etcd CAS
+acknowledgement was lost. Preserve those directories and never delete
+pending/plan/intent files manually. The temporary plan contains private
+old/new tokens; it must never be uploaded, printed or included in an
+external backup. The successful command removes it last.
+
+Older candidates with the previous otherwise-valid local policy cannot
+claim the new remote identity. Rotation does not reset former-writer
+fencing markers; start an exact newly provisioned or eligible standby
+and regenerate all client/reader kubeconfigs and the load balancer's private leader-probe credential/config before restoring traffic.
+Old probes are deliberately unauthorized. This is
+coordinated **offline** API credential rotation, not online token
+overlap, distributed secret management, or storage encryption-key
+rotation.
+
+### Verified rotation recovery
+
+The January 1 exact native rotation acceptance ran against real
+three-member authenticated mTLS etcd, with encrypted records-v1 and
+snapshot-v2 layouts. In each layout the actual single-key policy CAS
+committed and its gateway acknowledgement was discarded; rerunning the
+offline command resumed the identical policy without another durable
+write. All pre-existing resource and journal key/value/mod-revision
+vectors remained byte-identical, the policy key stayed unleased, and
+actual client UID/resourceVersion/watch recovery passed. The old admin
+and leader-probe tokens, a valid stale local policy, and a previously
+active directory with the new policy were denied. Actual live writer and
+TLS lock/pending mutation refusal, pending startup/backup refusal and
+completed encrypted escrow were verified.
+
+```bash
+BLOODK8S_HA_TEST_DISPOSABLE=1 python3 tests/ha-policy-rotation-live.py --layout both
+```
+
+Tests require the pinned etcd and kubectl fixtures; do not run them
+against production. This is offline credential rotation evidence, not an
+availability SLA or a workload/runtime HA claim.

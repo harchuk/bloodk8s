@@ -141,6 +141,8 @@ def operate(state, action, binary):
                     else:
                         decode(private.read_file(fd, KEYRING, 1024))
                 else:
+                    private.require(config.get("control_plane_mode", "single") != "ha-api-only",
+                                    "Coordinated HA storage-key rotation is not implemented")
                     private.require(private.exists(fd, "cluster.backend") and present,
                                     "Remote rotation requires initialized encrypted state and exact existing keyring")
                     active, keys = decode(private.read_file(fd, KEYRING, 1024))

@@ -4,17 +4,21 @@ on:
     branches: [main]
     paths:
       - scripts/ha-lb-config.py
+      - scripts/api-tls-rotate.py
       - scripts/install-haproxy-test.sh
       - scripts/auth-readers.sh
       - tests/ha-lb-live.py
+      - tests/ha-lb-rotation-live.py
       - tests/node-identity-live.py
       - .github/workflows/ha-load-balancer.yml
   pull_request:
     paths:
       - scripts/ha-lb-config.py
+      - scripts/api-tls-rotate.py
       - scripts/install-haproxy-test.sh
       - scripts/auth-readers.sh
       - tests/ha-lb-live.py
+      - tests/ha-lb-rotation-live.py
       - tests/node-identity-live.py
       - .github/workflows/ha-load-balancer.yml
   workflow_dispatch:
@@ -34,3 +38,5 @@ jobs:
         run: bash scripts/install-haproxy-test.sh
       - name: Real TLS transport acceptance (independent role fixtures)
         run: python3 -B tests/ha-lb-live.py
+      - name: Real TLS trust-overlap and distinct key rotation
+        run: python3 -B tests/ha-lb-rotation-live.py

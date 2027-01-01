@@ -112,7 +112,7 @@ def wait_detail(client,path,predicate,label,*,node=False,deadline=60):
     raise AssertionError(label+' not observed before deadline')
 
 
-def exercise(work,cluster,layout,haproxy,mode):
+def exercise(work,cluster,layout,haproxy,mode,rotate_standby_tls=False):
     ports=free_ports(6);gate=Gate(cluster.endpoints[0]);primary=standby=proxy=None;proxylog=None
     try:
         primary=Instance(work/'primary',cluster,ports[:2],initialize=True,layout=layout,endpoint=gate.endpoint,account='ha-primary')
@@ -133,11 +133,11 @@ def exercise(work,cluster,layout,haproxy,mode):
         require(primary.token not in (out/'haproxy.cfg').read_text(),'administrator credential leaked into LB config')
         # Fixture-only diagnostics: health state transitions without any
         # request/header capture or credential logging.
-        cfg_path=out/'haproxy.cfg';cfg_text=cfg_path.read_text().replace('global\n','global\n    log stdout format raw local0\n',1).replace('defaults\n','defaults\n    log global\n',1).replace('    option httpchk\n','    option httpchk\n    option log-health-checks\n',1)
+        cfg_path=out/'haproxy-diagnostic.cfg';cfg_text=(out/'haproxy.cfg').read_text().replace('global\n','global\n    log stdout format raw local0\n',1).replace('defaults\n','defaults\n    log global\n',1).replace('    option httpchk\n','    option httpchk\n    option log-health-checks\n',1)
         cfg_path.write_text(cfg_text)
-        check=subprocess.run([str(haproxy),'-c','-q','-f',str(out/'haproxy.cfg')],capture_output=True,timeout=15)
+        check=subprocess.run([str(haproxy),'-c','-q','-f',str(cfg_path)],capture_output=True,timeout=15)
         require(check.returncode==0,'HAProxy generated config failed actual binary verification')
-        proxylog=work/'haproxy.log';f=proxylog.open('wb');proxy=subprocess.Popen([str(haproxy),'-db','-f',str(out/'haproxy.cfg')],stdout=f,stderr=f,start_new_session=True);f.close()
+        proxylog=work/'haproxy.log';f=proxylog.open('wb');proxy=subprocess.Popen([str(haproxy),'-db','-f',str(cfg_path)],stdout=f,stderr=f,start_new_session=True);f.close()
         kube=work/'lb-kubeconfig';private(kube,(primary.work/'kubeconfig').read_bytes())
         run(os.environ.get('KUBECTL','kubectl'),'--kubeconfig',kube,'config','set-cluster','bloodk8s',f'--server=https://127.0.0.1:{ports[4]}',f'--tls-server-name={COMMON}',f'--certificate-authority={out/"client-ca.pem"}','--embed-certs=true')
         client=LBClient(work,ports[4],out/'client-ca.pem',primary.token,worker,kube)
@@ -192,6 +192,57 @@ def exercise(work,cluster,layout,haproxy,mode):
         else:raise AssertionError('actual node client denial unavailable before fault')
         require(owner(cluster)==first_owner,'owner changed before intended fault')
         print(json.dumps({'phase':'pre-fault-node-role','fallback_503_samples':pre_fault_fallback,'transport_errors':pre_fault_transports}),file=sys.stderr,flush=True)
+        tls_rotation_verified=False;old_tls_context=None
+        if rotate_standby_tls:
+            # Keep the active writer uninterrupted. The standby is truly
+            # stopped and offline while its fresh key is staged and installed.
+            standby.stop()
+            old_leaf=(standby.state/'api.crt').read_bytes();old_key=(standby.state/'api.key').read_bytes()
+            policy_before={n:(standby.state/n).read_bytes() for n in ('auth.token','auth.readers','ha-auth.shared')}
+            def rotate(*args):
+                # An exited supervisor's final inherited gateway FD may
+                # briefly hold the flock. Retry only the explicit busy-lock
+                # refusal; any key/SAN/pending-policy failure is immediately fatal.
+                until=time.monotonic()+12
+                while True:
+                    res=subprocess.run([sys.executable,str(ROOT/'scripts/api-tls-rotate.py'),*args],env=standby.env,capture_output=True,timeout=35)
+                    if res.returncode==0:return
+                    if (b'Control plane or TLS provisioning is active; stop it first' not in res.stderr
+                            or time.monotonic()>=until):
+                        raise AssertionError('offline candidate TLS operation failed: '+res.stderr.decode(errors='replace')[:200])
+                    time.sleep(.2)
+            rotate('prepare-ha')
+            require((standby.state/'api.crt').read_bytes()==old_leaf,'prepare changed active leaf before trust distribution')
+            staged=standby.state/'.tls-rotation/api.crt';new_s_fp=cert_hash(staged)
+            require(new_s_fp!=s_fp and (standby.state/'.tls-rotation/api.key').read_bytes()!=old_key,'HA rotation reused previous key/leaf')
+            cfg['candidates'][1]['certificate']=str(staged);private(config,json.dumps(cfg).encode())
+            rotated=work/'lb-rotated'
+            run(sys.executable,ROOT/'scripts/ha-lb-config.py','--config',config,'--output-dir',rotated,'--previous-dir',out)
+            # Distribute only PUBLIC overlap trust while the original active
+            # server still serves. The unchanged endpoint and user identity
+            # are retained by the stock client; node identity also unchanged.
+            old_tls_context=client.context
+            run(os.environ.get('KUBECTL','kubectl'),'--kubeconfig',kube,'config','set-cluster','bloodk8s',
+                f'--certificate-authority={rotated/"client-ca-overlap.pem"}','--embed-certs=true')
+            client=LBClient(work,ports[4],rotated/'client-ca-overlap.pem',primary.token,worker,kube)
+            require(get(client,anchor['name'])==(200,anchor),'overlap trust lost real primary state')
+            require(client.detail('GET',np+'/session',node=True)[2]==p_fp,'old primary mTLS lost during overlap')
+            rotate('resume')
+            require(cert_hash(standby.state/'api.crt')==new_s_fp and not (standby.state/'.tls-rotation').exists()
+                    and not list(standby.state.glob('.tls-retired-*')),'TLS replacement not fully published')
+            require(policy_before=={n:(standby.state/n).read_bytes() for n in policy_before},'TLS rotation changed shared API policy')
+            standby.context=ssl.create_default_context(cafile=standby.state/'api.crt')
+            standby.start();await_leader(standby,503)
+            require(owner(cluster)==first_owner and native_fenced(standby.req('GET','/api/v1/namespaces')),
+                    'rotated standby obtained resource authority')
+            # Bounded supervised LB restart, not connection-transparent. No
+            # native ownership change and no weakening of health pins.
+            run(haproxy,'-c','-q','-f',rotated/'haproxy.cfg')
+            proxy.terminate();proxy.wait(timeout=20)
+            f=proxylog.open('ab');proxy=subprocess.Popen([str(haproxy),'-db','-f',str(rotated/'haproxy.cfg')],stdout=f,stderr=f,start_new_session=True);f.close()
+            wait_detail(client,'/api/v1/namespaces/'+anchor['name'],lambda r:r[0]==200 and r[2]==p_fp,'primary after LB rotation')
+            require(owner(cluster)==first_owner,'TLS pin switch changed native ownership')
+            s_fp=new_s_fp;tls_rotation_verified=True
         # During actual owner lease loss, observe authentic HTTPS 503 (not a
         # mocked response or merely native process liveness). No write replay.
         fault=time.monotonic()
@@ -218,6 +269,15 @@ def exercise(work,cluster,layout,haproxy,mode):
         require(first_new_ms is not None and gap>0,'LB did not observe fallback503 and promoted standby within deadline')
         new_owner=owner(cluster);require(new_owner is not None and new_owner!=first_owner and durable_mode(cluster)==marker,'native owner epoch did not change or HA mode marker changed')
         exact_leader_probe(standby)
+        if rotate_standby_tls:
+            # A stock client using only retired trust cannot verify the actual
+            # new standby leaf. Failure is TLS verification, never insecure retry.
+            tcp=socket.create_connection(('127.0.0.1',ports[4]),timeout=5)
+            try:
+                try: old_tls_context.wrap_socket(tcp,server_hostname=COMMON)
+                except ssl.SSLCertVerificationError: pass
+                else: raise AssertionError('old-only client trust accepted freshly rotated leader')
+            finally: tcp.close()
         code,new_ack=create(client,'ha-lb-after');require(code==201,'promoted LB first mutation failed');write_ms=(time.monotonic()-fault)*1000
         post=[new_ack]
         for i in range(2):
@@ -239,7 +299,7 @@ def exercise(work,cluster,layout,haproxy,mode):
         nodes=json.loads(client.kc('get','nodes','-o','json'))['items']
         require(all(n.get('metadata',{}).get('name')!='bloodk8s' and not any(c.get('type')=='Ready' and c.get('status')=='True' for c in n.get('status',{}).get('conditions',[])) for n in nodes),'API-only HA LB synthesized local runtime or Ready Node')
         require(proxy.poll() is None,'HAProxy exited during native transition')
-        return {'status':'passed','layout':layout,'fault':mode,'leader_lease_ttl_s':H['LEASE_TTL'],'fallback_503_count':gap,'first_fallback_ms':round(first_fallback_ms,3),'first_new_leader_read_ms':round(first_new_ms,3),'first_acknowledged_replacement_write_ms':round(write_ms,3),'transport_errors_during_transition':transport_errors,'native_fenced_responses':native_denials,'acknowledged_uid_rv_verified':len(pre)+len(post)+1,'acknowledged_writes_lost':lost,'duplicate_watch_events':duplicates,'real_owner_changed':True,'unchanged_kubeconfig_verified':True,'distinct_tls_leaf_verified':True,'native_mtls_node_session_verified':True,'stale_replica_restarted_fenced':True,'raw_kubectl_ms':round(raw_kc_ms,3),'discovery_kubectl_ms':round(discovery_kc_ms,3),'pre_fault_fallback_503_samples':pre_fault_fallback,'pre_fault_transport_errors':pre_fault_transports,'runtime_ha_verified':False}
+        return {'status':'passed','layout':layout,'fault':mode,'leader_lease_ttl_s':H['LEASE_TTL'],'fallback_503_count':gap,'first_fallback_ms':round(first_fallback_ms,3),'first_new_leader_read_ms':round(first_new_ms,3),'first_acknowledged_replacement_write_ms':round(write_ms,3),'transport_errors_during_transition':transport_errors,'native_fenced_responses':native_denials,'acknowledged_uid_rv_verified':len(pre)+len(post)+1,'acknowledged_writes_lost':lost,'duplicate_watch_events':duplicates,'real_owner_changed':True,'unchanged_kubeconfig_verified':True,'distinct_tls_leaf_verified':True,'native_mtls_node_session_verified':True,'stale_replica_restarted_fenced':True,'raw_kubectl_ms':round(raw_kc_ms,3),'discovery_kubectl_ms':round(discovery_kc_ms,3),'pre_fault_fallback_503_samples':pre_fault_fallback,'pre_fault_transport_errors':pre_fault_transports,'runtime_ha_verified':False,'rotated_standby_tls_verified':tls_rotation_verified}
     finally:
         # Exact owned processes only. Keep logs private and never report raw
         # bearer/cert/session content. Ephemeral paths/ports are not published.
@@ -261,6 +321,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--layout',choices=('records-v1','snapshot-v2'),default='records-v1')
     parser.add_argument('--mode',choices=('sigkill','transport-partition'),default='sigkill')
+    parser.add_argument('--rotate-standby-tls',action='store_true')
     args=parser.parse_args();require(os.environ.get('BLOODK8S_HA_TEST_DISPOSABLE')=='1','explicit disposable fixture required')
     runtime=Path('/run/bloodk8s/containerd.sock');require(not runtime.exists() and not runtime.is_symlink(),'refuse existing runtime')
     haproxy=Path(os.environ.get('HAPROXY_BIN',str(ROOT/'.deps/haproxy-3.2.31/haproxy')))
@@ -271,7 +332,7 @@ def main():
         try:
             for i in range(3):cluster.start(i)
             cluster.healthy([0,1,2]);rbac['gateway_client_certificate'](cluster);cluster.accounts=rbac['provision'](cluster,{'native-writer':PREFIX,'ha-primary':PREFIX,'ha-standby':PREFIX})
-            print(json.dumps(exercise(work,cluster,args.layout,haproxy,args.mode),sort_keys=True),flush=True)
+            print(json.dumps(exercise(work,cluster,args.layout,haproxy,args.mode,args.rotate_standby_tls),sort_keys=True),flush=True)
         except Exception as exc:
             print(json.dumps({'status':'failed','layout':args.layout,'fault':args.mode,'failure_type':type(exc).__name__},sort_keys=True),flush=True);raise
         finally:cluster.cleanup()

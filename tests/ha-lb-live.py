@@ -14,11 +14,11 @@ run,make_ca,cert=helpers['run'],helpers['make_ca'],helpers['cert']
 COMMON='api.bloodk8s.internal'
 
 
-def cert_server(work,tag,health=None,shared=COMMON,key_from=None):
+def cert_server(work,tag,health=None,shared=COMMON,key_from=None,days=2):
     key=work/f'{tag}.key';crt=work/f'{tag}.crt'
     subject=f'DNS:{shared},IP:127.0.0.1'
     if health:subject+=f',DNS:{health}'
-    args=['openssl','req','-x509','-sha256','-days','2','-subj',f'/CN={tag}','-addext','basicConstraints=critical,CA:FALSE','-addext','keyUsage=critical,digitalSignature,keyEncipherment','-addext','extendedKeyUsage=serverAuth','-addext','subjectAltName='+subject,'-out',crt]
+    args=['openssl','req','-x509','-sha256','-days',str(days),'-subj',f'/CN={tag}','-addext','basicConstraints=critical,CA:FALSE','-addext','keyUsage=critical,digitalSignature,keyEncipherment','-addext','extendedKeyUsage=serverAuth','-addext','subjectAltName='+subject,'-out',crt]
     if key_from:args+=['-key',key_from]
     else:args+=['-newkey','rsa:2048','-nodes','-keyout',key]
     run(*args)

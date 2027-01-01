@@ -110,6 +110,17 @@ class TLSRotation(unittest.TestCase):
         self.rotate("resume")
         self.assertEqual({k: (self.state / k).read_bytes() for k in staged}, staged)
 
+    def test_retired_new_key_cleanup_after_interruption(self):
+        self.rotate("rotate")
+        prior={n:(self.state/n).read_bytes() for n in rotation.PAIR}
+        retired=self.state/(".tls-retired-"+"a"*32)
+        retired.mkdir(mode=0o700)
+        (retired/"api.key").write_bytes(prior["api.key"]);(retired/"api.key").chmod(0o600)
+        self.rotate("resume")
+        self.assertFalse(retired.exists())
+        self.assertEqual(prior,{n:(self.state/n).read_bytes() for n in rotation.PAIR})
+        self.rotate("resume",ok=False)
+
     def test_pending_symlink_refused(self):
         (self.state / rotation.PENDING).symlink_to(self.state / "api.key")
         self.rotate("resume", ok=False)

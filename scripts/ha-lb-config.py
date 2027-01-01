@@ -125,7 +125,50 @@ def verify_cert(path, required):
     return hashlib.sha256(der).hexdigest(), hashlib.sha256(public).hexdigest(), sans, public
 
 
-def generate(config, out):
+def sha(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def metadata(config, token):
+    return {"format": "bloodk8s-ha-lb/v1", "bind": config["bind"],
+            "serverName": config["serverName"], "fallbackPort": config["fallbackPort"],
+            "grantSHA256": sha(token.encode("ascii")),
+            "candidates": sorted([{k: c[k] for k in ("name","address","healthName")}
+                                  for c in config["candidates"]], key=lambda c: c["name"])}
+
+
+def read_generation(path):
+    path = path.absolute()
+    require(path.resolve(strict=True) == path, "previous generation cannot contain symlinks")
+    info = path.lstat()
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
+            and stat.S_IMODE(info.st_mode) == 0o700, "previous generation must be private mode 0700")
+    manifest = json.loads(file_bytes(str(path/"generation.json"), 65536, private=True),
+                          object_pairs_hook=unique_object)
+    require(isinstance(manifest,dict) and set(manifest)=={"identity","leaves","configSHA256"},
+            "invalid previous generation manifest")
+    require(isinstance(manifest["identity"],dict) and manifest["identity"].get("format")=="bloodk8s-ha-lb/v1"
+            and isinstance(manifest["leaves"],dict), "invalid previous generation format")
+    require(sha(file_bytes(str(path/"haproxy.cfg"),65536,private=True))==manifest["configSHA256"],
+            "previous configuration differs from generated manifest")
+    raw = {}
+    identities = manifest["identity"]
+    bind=endpoint(identities["bind"]); common=client_san(identities["serverName"],bind)
+    names = {c["name"]: c["healthName"] for c in identities["candidates"]}
+    require(set(manifest["leaves"])==set(names)|{"fallback"}, "invalid previous leaf set")
+    # Validate actual public pins and fingerprints, never read former fallback
+    # private key into this new generation.
+    for name,sans in [(n,{common,"DNS:"+h}) for n,h in names.items()]+[("fallback",{common})]:
+        p = path/("fallback.crt" if name=="fallback" else "candidate-"+dns(name)+".crt")
+        pem = file_bytes(str(p),65536,private=True)
+        fp,pk,actual_sans,_=verify_cert(p,sans)
+        require(manifest["leaves"][name]=={"derSHA256":fp,"publicSHA256":pk,
+                "sans":sorted(actual_sans)}, "previous leaf differs from manifest")
+        raw[name]=pem.rstrip()+b"\n"
+    return manifest,raw
+
+
+def generate(config, out, previous=None):
     require(isinstance(config, dict) and set(config) == {'bind','serverName','fallbackPort','leaderGrantFile','fallbackCert','fallbackKey','candidates'},
             "invalid LB configuration keys")
     bind = endpoint(config['bind'])
@@ -137,7 +180,7 @@ def generate(config, out):
     labels, addresses, healths = set(), set(), set()
     for c in candidates:
         require(isinstance(c, dict) and set(c) == {'name','address','healthName','certificate'}, "invalid candidate configuration")
-        name = dns(c['name']); require('.' not in name and name not in labels, "candidate name must be unique DNS label")
+        name = dns(c['name']); require('.' not in name and name != 'fallback' and name not in labels, "candidate name must be unique DNS label")
         addr = endpoint(c['address']); require(addr not in addresses and addr not in (bind, fallback), "candidate endpoint collision")
         h = dns(c['healthName']); require(h not in healths and 'DNS:'+h != shared and '.' in h, "candidate health identity must be distinct exact DNS name")
         labels.add(name); addresses.add(addr); healths.add(h)
@@ -147,6 +190,11 @@ def generate(config, out):
     m = re.fullmatch(rb'--- ([0-9a-f]{64})\n', raw)
     require(m is not None, "leader probe grant must have exact --- scope")
     token = m.group(1).decode('ascii')
+    identity = metadata(config,token)
+    old_manifest,old_raw = read_generation(previous) if previous else (None,None)
+    if old_manifest:
+        require(identity == old_manifest["identity"],
+                "rotation cannot change bind, stable identity, candidate inventory or probe grant")
     # Paths are HAProxy config tokens, not shell arguments. A private new
     # directory with a deliberately narrow path alphabet prevents config injection.
     out = out.absolute()
@@ -159,7 +207,7 @@ def generate(config, out):
     require(not out.exists() and not out.is_symlink(), "output directory must not exist")
     out.mkdir(mode=0o700)
     try:
-        written = []; fingerprints = set(); public_keys = set()
+        written = []; fingerprints = set(); public_keys = set(); leaves = {}; raw_leaves = {}
         health_sans = {'DNS:'+h for h in healths}
         server_lines = []
         for c in candidates:
@@ -170,6 +218,8 @@ def generate(config, out):
             require(fp not in fingerprints and pk not in public_keys and sans.intersection(health_sans)=={'DNS:'+c['healthName']},
                     "candidate must have independent key, certificate and health SAN")
             fingerprints.add(fp); public_keys.add(pk); written.append(pem.rstrip()+b'\n')
+            leaves[c["name"]]={"derSHA256":fp,"publicSHA256":pk,"sans":sorted(sans)}
+            raw_leaves[c["name"]]=written[-1]
             server_lines.append(f"    server {c['name']} {c['address']} check check-ssl check-sni {c['healthName']} verify required ca-file {p} verifyhost {c['healthName']} ssl-min-ver TLSv1.3 init-state fully-down inter 3s fall 1 rise 1 on-marked-down shutdown-sessions")
         fallback_cert = out/'fallback.crt'; fallback_key = out/'fallback.key'
         pem = file_bytes(config['fallbackCert'], 65536); key = file_bytes(config['fallbackKey'], 65536, private=True)
@@ -183,7 +233,26 @@ def generate(config, out):
         fallback_pem=out/'fallback.pem';write(fallback_pem,pem.rstrip()+b'\n'+key.rstrip()+b'\n')
         fallback_key.unlink() # no duplicate private-key copy
         written.append(pem.rstrip()+b'\n')
+        leaves["fallback"]={"derSHA256":fp,"publicSHA256":pk,"sans":sorted(sans)}
+        raw_leaves["fallback"]=written[-1]
         write(out/'client-ca.pem',b''.join(written))
+        if old_manifest:
+            old = old_manifest["leaves"]
+            changed = [n for n in leaves if leaves[n]!=old[n]]
+            require(len(changed)==1, "rotate exactly one endpoint per generation")
+            name=changed[0]
+            require(leaves[name]["sans"]==old[name]["sans"],"rotated leaf must preserve exact SAN set")
+            require(all(leaves[name]["publicSHA256"]!=v["publicSHA256"] for v in old.values()),
+                    "rotated leaf must use a fresh independent private key")
+            p=out/("fallback.crt" if name=="fallback" else "candidate-"+name+".crt")
+            openssl("x509","-in",p,"-noout","-checkend",str(30*86400))
+            # Trust overlap is PUBLIC ONLY, one previous leaf plus all current
+            # leaves. Repeated stages retain only the immediate predecessor:
+            # never start another rotation before all clients retire old pins.
+            write(out/"client-ca-overlap.pem", b"".join(written)+old_raw[name])
+            write(out/"rotation.json",(json.dumps({"format":"bloodk8s-ha-lb-rotation/v1",
+                    "endpoint":name,"oldDER":old[name]["derSHA256"],
+                    "newDER":leaves[name]["derSHA256"]},sort_keys=True)+"\n").encode("ascii"))
         # Two separate backends: nbsrv must count only authenticated leader
         # candidates, never the always-present fallback responder.
         status='{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"ServiceUnavailable","message":"No unique healthy control-plane leader","code":503}'
@@ -230,6 +299,8 @@ frontend fallback_tls
 '''
         # Write executable configuration LAST, after all trust inputs. Do not
         # print config; it contains the only LB credential.
+        write(out/'generation.json',(json.dumps({"identity":identity,"leaves":leaves,
+             "configSHA256":sha(cfg.encode("ascii"))},sort_keys=True)+"\n").encode("ascii"))
         write(out/'haproxy.cfg',cfg.encode('ascii'))
         fd=os.open(out,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
         try:os.fsync(fd)
@@ -243,11 +314,13 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config',type=Path,required=True)
     parser.add_argument('--output-dir',type=Path,required=True)
+    parser.add_argument('--previous-dir',type=Path,
+                        help='Stage exactly one TLS leaf/key rotation with overlapping public client trust')
     args=parser.parse_args()
     try:
         config=json.loads(file_bytes(str(args.config.absolute()),65536,private=True),object_pairs_hook=unique_object)
-        generate(config,args.output_dir)
-    except (Invalid,ValueError,OSError,UnicodeError,subprocess.SubprocessError) as e:
+        generate(config,args.output_dir,args.previous_dir)
+    except (Invalid,ValueError,OSError,UnicodeError,KeyError,TypeError,subprocess.SubprocessError) as e:
         # Do not echo arbitrary source JSON, credentials, TLS material or raw
         # subprocess errors. Controlled invalid messages only.
         parser.exit(1,'HA LB configuration refused: '+(str(e) if isinstance(e,Invalid) else 'invalid input or TLS provisioning')+'\n')

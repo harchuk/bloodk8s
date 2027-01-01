@@ -83,6 +83,21 @@ class StorageKeys(unittest.TestCase):
         self.run_action('init-remote', False)
         self.assertFalse(self.keyring.exists())
 
+    def test_no_unilateral_ha_remote_key_rotation(self):
+        import importlib.util
+        spec=importlib.util.spec_from_file_location("keys",SCRIPT)
+        keys=importlib.util.module_from_spec(spec);spec.loader.exec_module(keys)
+        cfg={'cluster':'ha-probe','etcd_cluster_id':'123','initialize':True,
+             'storage_format':'records-v1','storage_encryption':'aead-v1',
+             'control_plane_mode':'ha-api-only','auth_file':'/private/account'}
+        path=self.state/'etcd.config.json';path.write_text(json.dumps(cfg));path.chmod(0o600)
+        self.run_action('init-remote')
+        original=self.keyring.read_bytes()
+        marker=self.state/'cluster.backend';marker.write_bytes(b'bloodk8s-etcd-records-v1:\nha-probe\n123\naead-v1\nha-api-only');marker.chmod(0o600)
+        with self.assertRaisesRegex(keys.private.BackupError,"Coordinated HA storage-key rotation"):
+            keys.operate(self.state,'rotate-remote',Path('/nonexistent'))
+        self.assertEqual(original,self.keyring.read_bytes())
+
     def test_no_symlink_hardlink_or_insecure_keyring(self):
         self.run_action('init')
         self.keyring.chmod(0o644)

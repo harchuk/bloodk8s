@@ -21,6 +21,8 @@ pub fn role()->Role needs {std.sys.Fs} {
     }
     if config is .Some(c) {
         if bloodk8s.etcd_store.is_ha(c) {
+            let .Some(pending):Option<bool>=try std.sys.Fs.exists("ha-auth.pending") else{return .Fenced}
+            if pending{return .Fenced}
             return match saved {"standby"=>.Standby,"active"=>.Active,_=>.Fenced}
         }
     }

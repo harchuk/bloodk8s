@@ -124,6 +124,16 @@ pub fn main() fails {std.sys.IoError,std.Malformed,std.json.Bad,http.RouteConfli
             if bloodk8s.etcd_store.config()? is .Some(c) {bloodk8s.etcd_store.release_owned(c)?}
             return
         }
+        if args.len()==1u64 && (args.get(0u64) ?? "")=="--verify-ha-policy-offline" {
+            bloodk8s.store.verify_ha_policy_offline()?
+            std.sys.Stdio.eprintln("HA offline API policy verified")
+            return
+        }
+        if args.len()==1u64 && (args.get(0u64) ?? "")=="--rotate-ha-policy" {
+            bloodk8s.store.rotate_ha_policy()?
+            std.sys.Stdio.eprintln("HA API policy rotated")
+            return
+        }
         if args.len()==1u64 && (args.get(0u64) ?? "")=="--bind-ha-policy" {
             bloodk8s.store.bind_ha_policy()?
             std.sys.Stdio.eprintln("HA API policy bound")

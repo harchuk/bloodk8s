@@ -106,8 +106,9 @@ def backup(state, output, recipient, binary):
     private.separate_credentials(state, output, recipient)
     with private.directory(output.parent) as target, private.directory(state, private=True) as source, private.locks(source):
         private.require(not private.exists(target, output.name), "Backup destination already exists")
-        private.require(not private.exists(source, "etcd.pending") and not private.exists(source, ".tls-rotation"),
-                        "Pending transaction or TLS rotation; recover it first")
+        private.require(not any(private.exists(source, name) for name in
+                            ("etcd.pending", ".tls-rotation", "ha-auth.pending", "ha-auth.rotation.json", "ha-auth.rotate.intent")),
+                        "Pending transaction or identity rotation; recover it first")
         config = configuration(source)
         certs = cluster_certificates(source, config)
         data = native(state, binary, "--export-remote-backup")

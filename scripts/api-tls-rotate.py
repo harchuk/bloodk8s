@@ -9,6 +9,8 @@ No old key or token contents are printed. Linux/openssl only.
 import argparse
 import contextlib
 import fcntl
+import ipaddress
+import re
 import os
 from pathlib import Path
 import secrets
@@ -146,6 +148,18 @@ def cleanup_stage(parent, name):
     os.rmdir(name, dir_fd=parent)
     os.fsync(parent)
 
+def clean_retired(parent):
+    names=[name for name in os.listdir(parent)
+           if re.fullmatch(r"\.tls-(?:retired|stage)-[0-9a-f]{32}",name)]
+    for name in names:
+        with directory(name,parent) as retired:
+            require(set(os.listdir(retired)) <= set(PAIR), "Unexpected unpublished/retired TLS staging members")
+            for item in os.listdir(retired):
+                read_file(retired,item)
+        cleanup_stage(parent,name)
+    return bool(names)
+
+
 def require_no_ha_auth_recovery(parent):
     # HA shared-policy recovery holds the same cluster/TLS locks and may
     # leave a durable intent after a process crash. Don't interleave a new
@@ -155,18 +169,47 @@ def require_no_ha_auth_recovery(parent):
             "HA shared authentication recovery pending; complete it before TLS rotation")
 
 
-def prepare(parent):
+def certificate_sans(cert):
+    raw = openssl(["x509", "-noout", "-ext", "subjectAltName"], cert).decode("ascii")
+    lines=raw.splitlines()
+    require(len(lines)>=2 and "Subject Alternative Name" in lines[0], "Explicit certificate SAN required")
+    names=set()
+    for item in ",".join(lines[1:]).split(","):
+        item=item.strip()
+        if item.startswith("IP Address:"):
+            ip=ipaddress.IPv4Address(item.removeprefix("IP Address:"))
+            names.add("IP:"+str(ip))
+        elif item.startswith("DNS:"):
+            host=item.removeprefix("DNS:")
+            require(1 <= len(host) <= 253 and all(re.fullmatch(
+                r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", part)
+                for part in host.split(".")), "Unsafe/noncanonical DNS SAN")
+            names.add(item)
+        else:
+            raise RotationError("Unsupported certificate SAN")
+    require("IP:127.0.0.1" in names and 1<=len(names)<=8, "Invalid native certificate SAN set")
+    return names
+
+
+def prepare(parent, preserve_ha_sans=False):
     require_no_ha_auth_recovery(parent)
     require(not exists(parent, PENDING), "Pending rotation exists; use resume")
     # The active cert may be expired, but malformed/mismatched identities need
     # operator recovery rather than silent replacement.
-    validate_pair(parent)
+    _, old_cert=validate_pair(parent)
+    clean_retired(parent)
+    names=certificate_sans(old_cert)
+    if preserve_ha_sans:
+        require(len(names)>=2 and any(x.startswith("DNS:") for x in names),
+                "HA candidate requires additional exact DNS health SAN")
+    else:
+        require(names=={"IP:127.0.0.1"}, "Additional TLS identities require prepare-ha")
     name = ".tls-stage-" + secrets.token_hex(16)
     os.mkdir(name, 0o700, dir_fd=parent)
     try:
         with directory(name, parent) as stage:
             openssl(["req", "-x509", "-newkey", "rsa:2048", "-sha256", "-nodes", "-days", "365",
-                     "-subj", "/CN=bloodk8s-local", "-addext", "subjectAltName=IP:127.0.0.1",
+                     "-subj", "/CN=bloodk8s-local", "-addext", "subjectAltName="+",".join(sorted(names)),
                      "-addext", "basicConstraints=critical,CA:FALSE",
                      "-addext", "keyUsage=critical,digitalSignature,keyEncipherment",
                      "-addext", "extendedKeyUsage=serverAuth",
@@ -176,7 +219,9 @@ def prepare(parent):
             for item in PAIR:
                 os.chmod(item, 0o600, dir_fd=stage, follow_symlinks=False)
                 fsync_file(stage, item)
-            validate_pair(stage, 30 * 86400)
+            _, new_cert=validate_pair(stage, 30 * 86400)
+            require(certificate_sans(new_cert)==names and openssl(["x509","-pubkey","-noout"],new_cert)!=
+                    openssl(["x509","-pubkey","-noout"],old_cert), "Staged TLS certificate identity/key validation failed")
             os.fsync(stage)
         os.rename(name, PENDING, src_dir_fd=parent, dst_dir_fd=parent)
         os.fsync(parent)
@@ -187,7 +232,11 @@ def prepare(parent):
 
 def resume(parent):
     require_no_ha_auth_recovery(parent)
-    require(exists(parent, PENDING), "No pending rotation to resume")
+    if not exists(parent, PENDING):
+        validate_pair(parent,0)
+        require(clean_retired(parent),"No pending rotation to resume")
+        print("Unpublished/retired TLS staging removed. Active identity unchanged.")
+        return
     with directory(PENDING, parent) as stage:
         require(set(os.listdir(stage)) == set(PAIR), "Unexpected files in rotation staging")
         key, cert = validate_pair(stage, 0)
@@ -217,6 +266,7 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("rotate", help="Generate and install a new local TLS identity")
     commands.add_parser("resume", help="Complete a durable interrupted rotation")
+    commands.add_parser("prepare-ha", help="Stage fresh key and exact existing HA SANs offline; distribute staged public leaf before resume")
     check = commands.add_parser("status", help="Check pinned identity and certificate expiry")
     check.add_argument("--min-days", type=int, default=0, help="Fail if expiry is within N days")
     args = parser.parse_args()
@@ -229,9 +279,12 @@ def main():
             elif args.command == "rotate":
                 prepare(parent)
                 resume(parent)
+            elif args.command == "prepare-ha":
+                prepare(parent, True)
+                print("HA TLS pair staged; distribute only .tls-rotation/api.crt, update overlap trust and pin, then resume.")
             else:
                 resume(parent)
-    except (RotationError, OSError, subprocess.TimeoutExpired, UnicodeError) as exc:
+    except (RotationError, ValueError, OSError, subprocess.TimeoutExpired, UnicodeError) as exc:
         # No raw error paths, key contents or OpenSSL stderr in operational logs.
         message = str(exc) if isinstance(exc, RotationError) else "Unsafe state path or I/O failure"
         print(f"TLS operation refused: {message}", file=sys.stderr)
