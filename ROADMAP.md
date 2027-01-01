@@ -86,8 +86,8 @@ operations and versions; do not claim untested Kubernetes conformance.
 
 ## P2 — Scheduling, reconciliation and runtime fidelity
 
-- [ ] Resource requests/limits, QoS, node capacity/reservations, placement
-  constraints (labels, taints/tolerations), topology and bin-packing policies.
+- [x] Native single-node nodeSelector and NoSchedule taint/toleration matching, fail-closed node policy and real admission tests.
+- [ ] Complete resource requests/limits and QoS, node reservations, topology, affinity and bin-packing policies.
 - [x] Bounded CRI request deadlines and process-local sandbox/container creation backoff.
 - [ ] Native worker queues, per-object coordination and idempotent ownership;
   cancel obsolete tasks and bound concurrent work.
@@ -149,8 +149,8 @@ orchestrator.
 - [ ] Health/readiness endpoints with component state; structured logs,
   Prometheus-compatible metrics and trace context; component dashboards and
   actionable alerts for queue depth, latency, failures and resource pressure.
-- [ ] Reproducible pinned builds, signed release artifacts, checksums, SBOM,
-  dependency scanning, compiler compatibility review and upgrade policy.
+- [x] Pinned release-candidate packaging, normalized archives, SHA-256, CycloneDX SBOM and same-host byte reproducibility.
+- [ ] Signed release artifacts, independent cross-host reproducibility, vulnerability scanning, compiler review and upgrade policy.
 - [x] Foreground supervised systemd units with runtime, DNS and API readiness; verified unit syntax and real API health checks.
 - [ ] Supported Linux/runtime version matrix and real clean-host systemd installation, upgrade, rollback and uninstall validation.
 - [ ] CI gates: unit/property tests, real protocol integration, privileged

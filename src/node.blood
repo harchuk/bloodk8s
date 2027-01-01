@@ -55,6 +55,35 @@ pub fn bootstrap() needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} fails {std.s
     let _=reconcile()?
 }
 
+// Private, operator-owned policy file beside cluster.json. A missing file
+// preserves the already applied policy from persistent state (including restore).
+// An invalid or unreadable file cords the node and retains previous policy.
+const PLACEMENT_FILE:str="node-placement.json"
+
+fn placement_policy()->Option<std.json.Value> needs {std.sys.Fs} {
+    let .Some(present):Option<bool>=try std.sys.Fs.exists(PLACEMENT_FILE) else{return .None}
+    if !present{return .Some(.Null)}
+    let .Some(raw):Option<str>=try std.sys.Fs.read_text(PLACEMENT_FILE) else{return .None}
+    if raw.len()>65536u64{return .None}
+    let .Some(value):Option<std.json.Value>=try std.json.Value.parse(raw) else{return .None}
+    if !bloodk8s.admission.node_placement(value){return .None}
+    .Some(value)
+}
+
+fn apply_placement(current:std.json.Value,policy:Option<std.json.Value>)->std.json.Value {
+    let spec=f(current,"spec")
+    let .Some(value)=policy else {
+        return set(current,"spec",set(spec,"unschedulable",.Bool{value:true}))
+    }
+    if value.is_null(){return current.clone()}
+    let labels=std.json.Value.parse(r#"{"kubernetes.io/os":"linux","kubernetes.io/arch":"amd64","kubernetes.io/hostname":"bloodk8s"}"#) ?? obj()
+    let custom=f(value,"labels")
+    if custom.is_object(){labels=bloodk8s.json.merge(labels,custom)}
+    let taints=f(value,"taints")
+    let applied=set(set(spec,"taints",if taints.is_null(){bloodk8s.json.array([])}else{taints}),"unschedulable",.Bool{value:f(value,"unschedulable").as_bool() ?? false})
+    set(set(current,"metadata",set(f(current,"metadata"),"labels",labels)),"spec",applied)
+}
+
 pub fn reconcile()->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let cpu = cpu_count(std.sys.Fs.read_text("/proc/cpuinfo")?)
     let mem = memory_bytes(std.sys.Fs.read_text("/proc/meminfo")?)
@@ -63,8 +92,13 @@ pub fn reconcile()->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} fails 
         healthy=ready(answer) && cpu>0 && mem>0
     }
     let current=bloodk8s.store.get("nodes","",NODE_NAME)? ?? (std.json.Value.parse(r#"{"apiVersion":"v1","kind":"Node","metadata":{"name":"bloodk8s","labels":{"kubernetes.io/os":"linux","kubernetes.io/arch":"amd64","kubernetes.io/hostname":"bloodk8s"}},"spec":{"podCIDR":"10.244.0.0/24","podCIDRs":["10.244.0.0/24"]}}"#) ?? obj())
+    let policy=placement_policy()
+    let placement_valid=policy.is_some()
+    healthy=healthy && placement_valid
+    let current=apply_placement(current,policy)
     let capacity=set(set(set(obj(),"cpu",t("${cpu}")),"memory",t("${mem}")),"pods",t("250"))
-    let condition=set(set(set(obj(),"type",t("Ready")),"status",t(if healthy {"True"} else {"False"})),"reason",t(if healthy {"RuntimeAndNetworkReady"} else {"RuntimeOrNetworkNotReady"}))
+    let reason=if !placement_valid {"InvalidNodePlacementConfig"} else if healthy {"RuntimeAndNetworkReady"} else {"RuntimeOrNetworkNotReady"}
+    let condition=set(set(set(obj(),"type",t("Ready")),"status",t(if healthy {"True"} else {"False"})),"reason",t(reason))
     let status=set(set(set(obj(),"capacity",capacity.clone()),"allocatable",capacity),"conditions",bloodk8s.json.array([condition]))
     let _=bloodk8s.store.put("nodes","",NODE_NAME,set(current,"status",status))?
     healthy
@@ -92,4 +126,23 @@ test "Linux procfs exposes actual node capacity" {
         assert cpu_count(cpu)>0
         assert memory_bytes(mem)>0
     }
+}
+
+test "placement policy persists applied labels and taints; invalid input cords without erasing restrictions" {
+    let node=std.json.Value.parse(r#"{"metadata":{"name":"bloodk8s","uid":"fixed","labels":{"kubernetes.io/os":"linux"}},"spec":{"podCIDR":"10.244.0.0/24"}}"#)?
+    let policy=std.json.Value.parse(r#"{"labels":{"pool":"batch"},"taints":[{"key":"pool","value":"batch","effect":"NoSchedule"}]}"#)?
+    let applied=apply_placement(node,.Some(policy))
+    assert s(f(applied,"metadata"),"uid")=="fixed"
+    assert s(f(f(applied,"metadata"),"labels"),"pool")=="batch"
+    assert s(f(f(applied,"metadata"),"labels"),"kubernetes.io/arch")=="amd64"
+    assert s(f(applied,"spec"),"podCIDR")=="10.244.0.0/24"
+    assert f(f(applied,"spec"),"taints").len()==1
+    assert apply_placement(applied.clone(),.Some(.Null))==applied
+    let invalid=apply_placement(applied.clone(),.None)
+    assert f(f(invalid,"spec"),"unschedulable").as_bool()==.Some(true)
+    assert f(f(invalid,"spec"),"taints")==f(f(applied,"spec"),"taints")
+    let cleared=apply_placement(invalid,.Some(obj()))
+    assert f(f(cleared,"spec"),"unschedulable").as_bool()==.Some(false)
+    assert f(f(cleared,"spec"),"taints").len()==0
+    assert f(f(f(cleared,"metadata"),"labels"),"pool").is_null()
 }

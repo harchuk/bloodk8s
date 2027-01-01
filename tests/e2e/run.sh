@@ -212,6 +212,8 @@ kubec get --raw /apis/apps/v1 | jq -e '[.resources[].name] | contains(["deployme
 kubec get nodes -o json | jq -e '.items | length==1 and all(.[]; any(.status.conditions[]; .type=="Ready" and .status=="True"))'
 kubec get namespaces -o json | jq -e 'any(.items[]; .metadata.name=="default")'
 kubec get pods -A -o json | jq -e '.items|length==0' || die 'API state is not fresh'
+source tests/e2e/placement.sh
+run_placement_e2e
 
 check 'Scheduler rejects an impossible CPU/RAM request without starting a real container'
 # Standard kubectl client validates these manifests through OpenAPI v2.
@@ -223,6 +225,8 @@ unschedulable() {
 }
 wait_for 30 'oversized request remains genuinely unscheduled' unschedulable
 kubec delete pod impossible-request --wait=false
+source tests/e2e/resource-limits.sh
+resource_limits_e2e
 
 check 'kubectl create deployment and two actual nginx containers'
 kubec create deployment nginx --image=nginx --replicas=2
@@ -469,3 +473,14 @@ probe_gone() {
   runtime_containers | jq -e '[(.containers // [])[]|select(.labels["io.kubernetes.pod.name"]=="dns-probe")]|length==0'
 }
 wait_for 180 'probe cleanup' probe_gone
+
+check 'Dedicated runtime and IPAM leak check'
+all_runtime_reclaimed() {
+  runtime_pods | jq -e '(.items // [])|length==0' &&
+  runtime_containers | jq -e '(.containers // [])|length==0' &&
+  # host-local stores one file named by allocated IP, plus lock/reservation
+  # metadata. Never delete these files here; require CNI DEL to reclaim them.
+  [[ -d /var/lib/cni/networks/bloodk8s ]] &&
+  [[ -z "$(find /var/lib/cni/networks/bloodk8s -maxdepth 1 -type f -name '10.244.0.*' -print)" ]]
+}
+wait_for 60 'all runtime sandboxes, containers and CNI IP allocations reclaimed' all_runtime_reclaimed

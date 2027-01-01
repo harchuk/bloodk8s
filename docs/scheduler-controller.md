@@ -13,7 +13,7 @@ and operate as a single writer. Controller ticks execute in this order:
    collisions. Create at most sixteen Pods per ReplicaSet in a pass to bound
    each tick; subsequent passes keep reconciling.
 4. Select Ready, schedulable Nodes whose allocatable CPU, memory and Pod count can admit
-   the next Pod, with matching nodeSelector labels. Reservations include already-assigned nonterminal Pods, even
+   the next Pod, with exact matching nodeSelector labels and no untolerated NoSchedule taints. Reservations include already-assigned nonterminal Pods, even
    if not yet Running, and are reread after each binding.
 5. Recalculate ReplicaSet and Deployment replica/ready/available counts from
    observed Pod status. No controller path writes a Running status.
@@ -25,9 +25,9 @@ admission rule has a Blood postcondition and property-based tests.
 
 ## Current boundaries
 
-- Single-node capacity accounting and nodeSelector, not Kubernetes scheduler plugin parity.
-  No affinities, taints/tolerations, priority/preemption, topology spreading,
-  extended resources or volume scheduling.
+- Single-node capacity accounting, exact nodeSelector and NoSchedule taint/toleration matching;
+  see [node placement policy](node-placement.md). No affinity, NoExecute eviction, PreferNoSchedule
+  soft scoring, priority/preemption, topology spreading, extended resources or volume scheduling.
 - Resource requests use CPU millicores and memory bytes. Common decimal and
   binary Kubernetes quantities are accounted conservatively at integer units;
   malformed or implausibly large quantities remain unscheduled. Limits are

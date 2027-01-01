@@ -78,7 +78,8 @@ sudo install -d -m 0755 "$release/bin" "$release/scripts" "$release/network"
 sudo install -m 0755 bin/bloodk8s bin/blood-cri bin/blood-tls "$release/bin/"
 sudo install -m 0755 scripts/run.sh scripts/serve-api.sh scripts/setup-runtime.sh \
     scripts/systemd-health.sh scripts/api-tls.sh scripts/auth-token.sh \
-    scripts/auth-readers.sh scripts/kubeconfig.sh scripts/state-backup.py "$release/scripts/"
+    scripts/auth-readers.sh scripts/kubeconfig.sh scripts/state-backup.py \
+    scripts/api-tls-rotate.py "$release/scripts/"
 sudo install -m 0755 network/service-sync.py "$release/network/"
 sudo install -m 0644 network/10-bloodk8s.conflist network/Corefile "$release/network/"
 sudo install -d -m 0755 "$release/systemd"

@@ -151,6 +151,38 @@ fn selector_matches(pod: std.json.Value, node: std.json.Value) -> bool {
     false
 }
 
+// NoSchedule blocks new placement only. An empty effect on a toleration
+// matches every supported taint effect. Equal is the default operator; Exists
+// ignores value and may use an empty key to match any key.
+fn tolerates(taint:std.json.Value,tolerance:std.json.Value)->bool {
+    if !tolerance.is_object() {return false}
+    let key=bloodk8s.json.string(taint,"key")
+    let effect=bloodk8s.json.string(taint,"effect")
+    let value=bloodk8s.json.string(taint,"value")
+    let tkey=bloodk8s.json.string(tolerance,"key")
+    let teffect=bloodk8s.json.string(tolerance,"effect")
+    let op=bloodk8s.json.string(tolerance,"operator")
+    if teffect!="" && teffect!=effect{return false}
+    if op=="Exists" {return (tkey=="" || tkey==key)}
+    (op=="" || op=="Equal") && tkey!="" && tkey==key && bloodk8s.json.string(tolerance,"value")==value
+}
+pub fn taints_tolerated(pod:std.json.Value,node:std.json.Value)->bool {
+    let taints=bloodk8s.json.field(bloodk8s.json.field(node,"spec"),"taints")
+    let tolerations=bloodk8s.json.field(bloodk8s.json.field(pod,"spec"),"tolerations")
+    if !bloodk8s.admission.tolerations(tolerations){return false}
+    if taints.is_null(){return true}
+    // A malformed or unsupported stored taint must not allow placement.
+    if !bloodk8s.admission.node_placement(bloodk8s.json.set(bloodk8s.json.empty(),"taints",taints)){return false}
+    for taint in bloodk8s.json.items(taints){
+        let matched=false
+        for tolerance in bloodk8s.json.items(tolerations){
+            if tolerates(taint,tolerance){matched=true;break}
+        }
+        if !matched{return false}
+    }
+    true
+}
+
 pub fn terminal(pod: std.json.Value) -> bool {
     let phase = bloodk8s.json.string(bloodk8s.json.field(pod, "status"), "phase")
     phase == "Failed" || phase == "Succeeded"
@@ -159,7 +191,7 @@ pub fn terminal(pod: std.json.Value) -> bool {
 pub fn choose_node(pod: std.json.Value, pods: Vec<std.json.Value>, nodes: Vec<std.json.Value>) -> Option<str> {
     let .Some(want) = requests(pod) else { return .None }
     for node in nodes {
-        if !node_ready(node) || !selector_matches(pod, node) { continue }
+        if !node_ready(node) || !selector_matches(pod, node) || !taints_tolerated(pod,node) { continue }
         let node_name = bloodk8s.json.string(bloodk8s.json.field(node, "metadata"), "name")
         if node_name.len() == 0 { continue }
         let .Some(cap) = capacity(node) else { continue }
@@ -287,4 +319,27 @@ test "scheduler respects node labels, Ready and max Pod capacity" {
     assert choose_node(good, [bound], [node.clone()]) == .None
     let cordoned = bloodk8s.json.set(node, "spec", std.json.Value.parse(r#"{"unschedulable":true}"#)?)
     assert choose_node(good, [], [cordoned]) == .None
+}
+
+test "NoSchedule requires toleration of every taint and selector match" {
+    let node=std.json.Value.parse(r#"{"metadata":{"name":"n","labels":{"pool":"batch"}},"spec":{"taints":[{"key":"pool","value":"batch","effect":"NoSchedule"},{"key":"dedicated","effect":"NoSchedule"}]},"status":{"allocatable":{"cpu":"2","memory":"1Gi"},"conditions":[{"type":"Ready","status":"True"}]}}"#)?
+    let no=std.json.Value.parse(r#"{"spec":{"nodeSelector":{"pool":"batch"}}}"#)?
+    let partial=std.json.Value.parse(r#"{"spec":{"nodeSelector":{"pool":"batch"},"tolerations":[{"key":"pool","value":"batch","effect":"NoSchedule"}]}}"#)?
+    let both=std.json.Value.parse(r#"{"spec":{"nodeSelector":{"pool":"batch"},"tolerations":[{"key":"pool","operator":"Equal","value":"batch","effect":"NoSchedule"},{"key":"dedicated","operator":"Exists"}]}}"#)?
+    let wildcard=std.json.Value.parse(r#"{"spec":{"nodeSelector":{"pool":"batch"},"tolerations":[{"operator":"Exists","effect":"NoSchedule"}]}}"#)?
+    let wrong_selector=std.json.Value.parse(r#"{"spec":{"nodeSelector":{"pool":"other"},"tolerations":[{"operator":"Exists"}]}}"#)?
+    assert choose_node(no,[],[node.clone()])==.None
+    assert choose_node(partial,[],[node.clone()])==.None
+    assert choose_node(both,[],[node.clone()])==.Some("n")
+    assert choose_node(wildcard,[],[node.clone()])==.Some("n")
+    assert choose_node(wrong_selector,[],[node])==.None
+}
+test "property: toleration cannot make unmatched value equal or override NoSchedule" (seed:u64, mut random:std.Tape){
+    let v=random.pick(10000)
+    let taint=bloodk8s.json.set(std.json.Value.parse(r#"{"key":"pool","effect":"NoSchedule"}"#)?,"value",bloodk8s.json.text("${v}"))
+    let good=bloodk8s.json.set(std.json.Value.parse(r#"{"key":"pool","operator":"Equal"}"#)?,"value",bloodk8s.json.text("${v}"))
+    assert tolerates(taint,good.clone())
+    let wrong=bloodk8s.json.set(good,"value",bloodk8s.json.text("${v+1}"))
+    assert !tolerates(taint,wrong)
+    assert !tolerates(taint,std.json.Value.parse(r#"{"key":"other","operator":"Exists"}"#)?)
 }

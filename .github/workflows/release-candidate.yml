@@ -1,0 +1,47 @@
+name: Linux amd64 release candidate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install compiler and validation prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm lld pkg-config libclang-dev binutils python3-venv curl ca-certificates
+          python3 -m venv "$RUNNER_TEMP/sbom-check"
+          "$RUNNER_TEMP/sbom-check/bin/pip" install 'jsonschema==4.26.0'
+      - name: Install checksum-pinned Blood compiler
+        run: |
+          bash scripts/install-blood.sh
+          echo "$PWD/.deps/blood/bin" >> "$GITHUB_PATH"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.12'
+          cache-dependency-path: adapter/cri/go.sum
+      - name: Rebuild candidate from the exact committed source twice
+        run: |
+          python3 scripts/package-release.py --output-dir build/candidate-a
+          python3 scripts/package-release.py --output-dir build/candidate-b
+          diff -rq build/candidate-a build/candidate-b
+      - name: Verify candidate checksums, SBOM and trusted binary smoke
+        run: |
+          bash scripts/fetch-sbom-schema.sh build/cdx-schema
+          "$RUNNER_TEMP/sbom-check/bin/python" scripts/verify-release.py --schema-dir build/cdx-schema --execute-trusted build/candidate-a/*.tar.gz
+      - name: Upload untagged candidate (not a published release)
+        uses: actions/upload-artifact@v4
+        with:
+          name: bloodk8s-linux-amd64-candidate-${{ github.sha }}
+          path: build/candidate-a/
+          if-no-files-found: error
+          retention-days: 14

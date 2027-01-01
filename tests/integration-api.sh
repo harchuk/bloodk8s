@@ -95,6 +95,7 @@ grep -q '503' "$work/systemd-ready"
 kc get nodes
 kc get nodes -o json | python3 -c 'import sys,json; c=json.load(sys.stdin)["items"][0]["status"]["conditions"]; assert any(x["type"]=="Ready" and x["status"]=="False" for x in c)'
 kc get namespaces
+bash "$root/tests/placement-api.sh" "$work"
 # Native OpenAPI schema transport: standard kubectl client validates manifest
 # fields through the protobuf schema; the JSON endpoint is available for tooling.
 curl --cacert "$work/api.crt" --header "@$work/auth-header" -fsS https://127.0.0.1:6443/openapi/v2 | python3 -c 'import json,sys; s=json.load(sys.stdin); assert s["swagger"]=="2.0" and "io.bloodk8s.Pod" in s["definitions"] and "/api/v1/namespaces/{ns}/pods" in s["paths"]'

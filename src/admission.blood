@@ -121,8 +121,58 @@ fn env_name(value:str)->bool {
     for c in b{if !alnum(c) && c!=95 && c!=45 && c!=46{return false}}
     true
 }
+// Explicitly support only NoSchedule matching. NoExecute/time-limited eviction
+// and PreferNoSchedule are not implemented, so reject them instead of ignoring.
+pub fn tolerations(value:std.json.Value)->bool {
+    if value.is_null(){return true}
+    if !value.is_array() || value.len()>64{return false}
+    for item in items(value){
+        if !only(item,["key","operator","value","effect"]) || !string_fields(item,["key","operator","value","effect"]){return false}
+        let key=s(item,"key")
+        let op=s(item,"operator")
+        let val=s(item,"value")
+        let effect=s(item,"effect")
+        if effect!="" && effect!="NoSchedule"{return false}
+        if key!="" && !qualified_key(key){return false}
+        if op=="Exists" {
+            if val!=""{return false}
+        } else if op=="" || op=="Equal"{
+            if key=="" || (val!="" && !qualified_part(val)){return false}
+        }else{return false}
+    }
+    true
+}
+// Operator-owned node placement configuration. Platform identity labels
+// stay server-owned and may not be set through local placement policy.
+pub fn node_placement(value:std.json.Value)->bool {
+    if !only(value,["labels","taints","unschedulable"]){return false}
+    let labels=f(value,"labels")
+    if !optional_map(labels,true) || labels.len()>128{return false}
+    if labels is .Object{keys,values}{
+        for i in 0..keys.len(){
+            let key=keys.get(i)
+            if key=="kubernetes.io/os" || key=="kubernetes.io/arch" || key=="kubernetes.io/hostname"{return false}
+        }
+    }
+    let cordon=f(value,"unschedulable")
+    if !cordon.is_null() && cordon.as_bool().is_none(){return false}
+    let taints=f(value,"taints")
+    if taints.is_null(){return true}
+    if !taints.is_array() || taints.len()>64{return false}
+    let seen:Vec<str>=[]
+    for item in items(taints){
+        if !only(item,["key","value","effect"]) || !string_fields(item,["key","value","effect"]){return false}
+        let key=s(item,"key")
+        let val=s(item,"value")
+        if !qualified_key(key) || (val!="" && !qualified_part(val)) || s(item,"effect")!="NoSchedule"{return false}
+        for prev in seen{if prev==key{return false}}
+        seen.push(key)
+    }
+    true
+}
 pub fn pod(spec:std.json.Value)->bool {
-    if !only(spec,["containers","restartPolicy","nodeName"]) || !string_fields(spec,["restartPolicy","nodeName"]){return false}
+    if !only(spec,["containers","restartPolicy","nodeName","nodeSelector","tolerations"]) || !string_fields(spec,["restartPolicy","nodeName"]){return false}
+    if !optional_map(f(spec,"nodeSelector"),true) || !tolerations(f(spec,"tolerations")){return false}
     let policy=s(spec,"restartPolicy")
     if policy!="" && policy!="Always" && policy!="Never" && policy!="OnFailure"{return false}
     let list=f(spec,"containers")
@@ -273,4 +323,24 @@ test "resource names and qualified selectors validate Kubernetes syntax"{
     assert map_strings(parse(r#"{"example.org/component":"web_v1","tier":""}"#),true)
     assert !map_strings(parse(r#"{"app":"not allowed"}"#),true)
     assert !map_strings(parse(r#"{"app":true}"#),true)
+}
+
+test "placement admission accepts exact labels and defined NoSchedule tolerations only"{
+    assert pod(parse(r#"{"containers":[{"name":"p","image":"nginx"}],"nodeSelector":{"example.org/pool":"batch"},"tolerations":[{"key":"example.org/pool","operator":"Equal","value":"batch","effect":"NoSchedule"},{"operator":"Exists"}]}"#))
+    assert !pod(parse(r#"{"containers":[{"name":"p","image":"nginx"}],"nodeSelector":{"pool":true}}"#))
+    assert !pod(parse(r#"{"containers":[{"name":"p","image":"nginx"}],"tolerations":{}}"#))
+    assert !pod(parse(r#"{"containers":[{"name":"p","image":"nginx"}],"tolerations":[{"operator":"Equal"}]}"#))
+    assert !tolerations(parse(r#"[{"key":"a","operator":"Exists","value":"bad"}]"#))
+    assert !tolerations(parse(r#"[{"key":"a","operator":"Equal","effect":"NoExecute"}]"#))
+    assert !tolerations(parse(r#"[{"key":"a","tolerationSeconds":5}]"#))
+    assert !tolerations(parse(r#"[{"key":"a","operator":"Other"}]"#))
+}
+test "local Node placement policy validates shape and refuses reserved labels" {
+    assert node_placement(parse(r#"{}"#))
+    assert node_placement(parse(r#"{"labels":{"example.org/pool":"batch"},"taints":[{"key":"example.org/pool","value":"batch","effect":"NoSchedule"}],"unschedulable":true}"#))
+    assert !node_placement(parse(r#"{"labels":{"kubernetes.io/arch":"arm64"}}"#))
+    assert !node_placement(parse(r#"{"taints":[{"key":"a","effect":"NoExecute"}]}"#))
+    assert !node_placement(parse(r#"{"taints":[{"key":"a","effect":"NoSchedule"},{"key":"a","effect":"NoSchedule"}]}"#))
+    assert !node_placement(parse(r#"{"unschedulable":"false"}"#))
+    assert !node_placement(parse(r#"{"unknown":true}"#))
 }
