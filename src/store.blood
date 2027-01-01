@@ -543,6 +543,7 @@ fn put_checked(kind:str,ns:str,name:str,value:std.json.Value,expected:Option<Exp
     if kind==bloodk8s.mesh_protocol.RECORD_KIND {
         let .Some(want)=expected else{fail std.sys.IoError{kind:.Invalid,path:"Mesh ACK requires exact global CAS"}}
         if want.global_rv.is_none(){fail std.sys.IoError{kind:.Invalid,path:"Mesh ACK requires exact global CAS"}}
+        if !bloodk8s.mesh_protocol.proposed_valid(s,name,value){fail std.sys.IoError{kind:.Invalid,path:"Mesh ACK does not match observed plan and live identity"}}
         if existing is .Some(old){
             if !bloodk8s.mesh_protocol.record_transition(old.value,value){fail std.sys.IoError{kind:.Invalid,path:"Mesh ACK transition"}}
         }else if !bloodk8s.mesh_protocol.record_initial(value){fail std.sys.IoError{kind:.Invalid,path:"Mesh ACK initial state"}}

@@ -239,3 +239,24 @@ jobs:
           path: build/kubectl-matrix/
           if-no-files-found: warn
           retention-days: 14
+
+
+  worker-network-runtime:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare isolated dedicated worker runtime
+        run: |
+          sudo env BLOODK8S_WORKER_HOST=1 bash scripts/setup-worker-runtime.sh install
+          sudo env BLOODK8S_WORKER_HOST=1 bash scripts/setup-worker-runtime.sh prepare
+          sudo systemd-run --unit=bloodk8s-worker-runtime-ci --property=Type=simple /bin/bash "$(pwd)/scripts/setup-worker-runtime.sh" foreground
+          sudo bash scripts/setup-worker-runtime.sh ready
+      - name: Actual dynamic worker CRI, CNI and mesh
+        run: sudo env PATH="/usr/local/bin:$PATH" BLOODK8S_E2E_DISPOSABLE=1 python3 scripts/runtime-guard.py launch bash tests/e2e/worker-network-runtime.sh
+      - name: Stop dedicated worker
+        if: always()
+        run: |
+          sudo journalctl -u bloodk8s-worker-runtime-ci --no-pager -n 300 || true
+          sudo systemctl stop bloodk8s-worker-runtime-ci || true

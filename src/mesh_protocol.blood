@@ -127,6 +127,18 @@ pub fn record_transition(old:std.json.Value,next:std.json.Value)->bool {
     bg>ag && sequence(b)==1u64 && s(a,"nodeUID")!=s(b,"nodeUID") && s(a,"epoch")!=s(b,"epoch") &&
       (s(a,"enrollmentUid")!=s(b,"enrollmentUid") || (f(b,"enrollmentGeneration").as_u64() ?? 0u64)>(f(a,"enrollmentGeneration").as_u64() ?? 0u64))
 }
+// Independent storage-boundary proof on the exact observed pre-write snapshot.
+// Unlike current_ack(), this validates a proposed record that is not yet in
+// the snapshot. A future incorrect internal caller cannot write an apparently
+// valid lease using mere global CAS or a syntactically correct digest.
+pub fn proposed_valid(snapshot:bloodk8s.store.Snapshot,name:str,v:std.json.Value)->bool {
+    if !record_valid(RECORD_KIND,"",name,v){return false}
+    let spec=f(v,"spec")
+    let when=f(spec,"observedUnixSeconds").as_u64() ?? 0u64
+    let until=f(spec,"leaseUntilUnixSeconds").as_u64() ?? 0u64
+    let .Some(ctx)=context(snapshot,name,s(spec,"epoch"),when) else{return false}
+    plan_matches(spec,ctx) && until<=ctx.heartbeat_until
+}
 // Server-side consumers must call this against the SAME complete snapshot as
 // their decision, not trust a cached ACK or merely compare expiry. A revoked
 // or stale peer prevents renewal until controller retirement reconciles ledger.
@@ -213,6 +225,16 @@ test "mesh ACK lease is exact current durable plan, monotonic CAS and expiry" {
         let generic:Option<std.json.Value>=try bloodk8s.store.put(RECORD_KIND,"","node-a",ack)
         assert generic.is_none()
         assert bloodk8s.store.put_if_absent_at_revision(RECORD_KIND,"","node-a",snapshot.revision-1u64,ack)?.is_none()
+        assert proposed_valid(snapshot,"node-a",ack)
+        let forged=set(ack,"spec",set(spec,"receiptDigest",t(fingerprint)))
+        assert !proposed_valid(snapshot,"node-a",forged)
+        let forged_write:Option<Option<std.json.Value>>=try bloodk8s.store.put_if_absent_at_revision(RECORD_KIND,"","node-a",snapshot.revision,forged)
+        assert forged_write.is_none()
+        let beyond=set(ack,"spec",set(set(spec,"observedUnixSeconds",n(101u64)),"leaseUntilUnixSeconds",n(131u64)))
+        assert record_valid(RECORD_KIND,"","node-a",beyond) && !proposed_valid(snapshot,"node-a",beyond)
+        let beyond_write:Option<Option<std.json.Value>>=try bloodk8s.store.put_if_absent_at_revision(RECORD_KIND,"","node-a",snapshot.revision,beyond)
+        assert beyond_write.is_none()
+        assert bloodk8s.store.revision()?==snapshot.revision
         let .Some(saved)=bloodk8s.store.put_if_absent_at_revision(RECORD_KIND,"","node-a",snapshot.revision,ack)? else{assert false;return}
         let current=bloodk8s.store.read()?
         assert current_ack(current,"node-a",100u64).is_some()

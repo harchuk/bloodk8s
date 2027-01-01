@@ -394,6 +394,44 @@ class StateBackupTests(unittest.TestCase):
         self.call("restore", "--input", self.output, state=self.restored)
         self.assertEqual((self.restored / "auth.readers").read_bytes(), reader)
 
+    def mesh_ack_snapshot(self, mutate=None, action="MODIFIED"):
+        spec = dict(clusterID="a"*64, meshGeneration=2, nodeUID="node-uid", enrollmentUid="enroll-uid",
+                    enrollmentGeneration=1, epoch="b"*64, receiptDigest="c"*64, sequence=1,
+                    observedUnixSeconds=100, leaseUntilUnixSeconds=130)
+        first = dict(kind="meshacks", namespace_="", name="worker-a",
+                     value=dict(kind="BloodMeshAck", metadata=dict(name="worker-a",uid="ack-uid",resourceVersion="1"),spec=spec))
+        second = copy.deepcopy(first)
+        second["value"]["metadata"]["resourceVersion"] = "2"
+        second["value"]["spec"].update(sequence=2,observedUnixSeconds=101,leaseUntilUnixSeconds=131)
+        if mutate: mutate(first, second)
+        return json.dumps(dict(revision=2,records=[] if action=="DELETED" else [second],
+                               events=[dict(revision=1,action="ADDED",record=first,previous=None),
+                                       dict(revision=2,action=action,record=second,previous=first)])).encode()
+
+    def test_mesh_ack_history_roundtrip(self):
+        raw = self.mesh_ack_snapshot()
+        self.write(self.state / "cluster.json", raw)
+        self.export()
+        self.call("restore", "--input", self.output, state=self.restored)
+        self.assertEqual((self.restored / "cluster.json").read_bytes(), raw)
+
+    def test_mesh_ack_corrupt_history_refused(self):
+        mutations = (
+            lambda a,b: b["value"]["spec"].update(sequence=1),
+            lambda a,b: b["value"]["spec"].update(receiptDigest="d"*64),
+            lambda a,b: b["value"]["spec"].update(leaseUntilUnixSeconds=132),
+            lambda a,b: b["value"]["spec"].update(epoch="d"*64),
+            lambda a,b: b["value"]["spec"].update(sequence=True),
+            lambda a,b: (a.update(kind="namespaces"), b.update(kind="namespaces")),
+        )
+        for mutate in mutations:
+            self.write(self.state / "cluster.json", self.mesh_ack_snapshot(mutate))
+            self.call("backup", "--output", self.output, ok=False)
+            self.assertFalse(self.output.exists())
+        self.write(self.state / "cluster.json", self.mesh_ack_snapshot(action="DELETED"))
+        self.call("backup", "--output", self.output, ok=False)
+        self.assertFalse(self.output.exists())
+
     def test_optional_reader_expiry_roundtrip_and_revocation_not_rolled_back(self):
         # An expired row remains valid security state for backup/recovery;
         # native auth, not the backup parser, enforces expiry.

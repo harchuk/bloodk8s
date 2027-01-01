@@ -1,0 +1,98 @@
+namespace bloodk8s.mesh_service_protocol
+// Deliberately not registered in API/bridge until actual authenticated
+// sandbox report ingestion is available and its real worker E2E passes.
+fn f(v:std.json.Value,k:str)->std.json.Value{bloodk8s.json.field(v,k)}
+fn s(v:std.json.Value,k:str)->str{bloodk8s.json.string(v,k)}
+fn t(v:str)->std.json.Value{bloodk8s.json.text(v)}
+fn n(v:u64)->std.json.Value{std.json.Value.from_u64(v)}
+fn obj()->std.json.Value{bloodk8s.json.empty()}
+fn set(v:std.json.Value,k:str,x:std.json.Value)->std.json.Value{bloodk8s.json.set(v,k,x)}
+pub struct Route{name:str,epoch:str}
+pub fn route(path:str,method:http.Method)->Option<Route>{
+    let p=std.text.split(path,"/")
+    if method!=.Get || p.len()!=8u64 || p[0]!="" || p[1]!="internal" || p[2]!="v1" ||
+        p[3]!="nodes" || p[5]!="session" || p[7]!="service-plan" || !bloodk8s.node_agent.node_name(p[4]) ||
+        !bloodk8s.etcd_store.valid_epoch(p[6]){return .None}
+    .Some(Route{name:p[4].clone(),epoch:p[6].clone()})
+}
+fn lookup(snapshot:bloodk8s.store.Snapshot,kind:str,name:str)->Option<std.json.Value>{
+    for record in snapshot.records{if record.kind==kind && record.name==name && record.namespace_==""{return .Some(record.value.clone())}}
+    .None
+}
+fn owner()->bool needs {std.sys.Fs,std.sys.Process}{
+    let .Some(config):Option<Option<bloodk8s.etcd_store.Config>>=try bloodk8s.etcd_store.config() else{return false}
+    if config is .Some(c){
+        let ok:Option<()>=try bloodk8s.etcd_store.assert_current_owner(c)
+        return ok.is_some()
+    }
+    true
+}
+fn wall_seconds()->Option<u64> needs {std.sys.Clock}{
+    let wall=std.sys.Clock.wall().ns
+    if wall<=0i64{return .None}
+    .Some((wall/1000000000i64).to_u64())
+}
+pub fn plan(snapshot:bloodk8s.store.Snapshot,id:bloodk8s.node_agent.Identity,epoch:str,now:u64)->Option<bloodk8s.mesh_services.Prepared>{
+    let .Some(record)=lookup(snapshot,bloodk8s.mesh.RECORD_KIND,bloodk8s.mesh.RECORD_NAME) else{return .None}
+    let .Some(ledger)=bloodk8s.mesh.decode(f(record,"spec")) else{return .None}
+    let .Some(enrollment)=lookup(snapshot,"nodeenrollments",id.name) else{return .None}
+    if s(f(enrollment,"spec"),"fingerprint")!=id.fingerprint{return .None}
+    let local:Option<bloodk8s.mesh.Attachment>=.None
+    let acks:Vec<bloodk8s.mesh_services.NodeAck>=[]
+    for row in ledger.rows{
+        if row.retired{continue}
+        if !bloodk8s.mesh_state.attachment_authorized(snapshot,row){return .None}
+        if row.name==id.name && row.epoch==epoch &&
+            row.enrollment_uid==id.enrollment_uid && row.enrollment_generation==id.generation {
+            local=.Some(row.clone())
+        }
+        let .Some(value)=bloodk8s.mesh_protocol.current_ack(snapshot,row.name,now) else{continue}
+        let .Some(ack)=bloodk8s.mesh_services.ack_from_verified(value) else{return .None}
+        acks.push(ack)
+    }
+    let .Some(attachment)=local else{return .None}
+    let services:Vec<std.json.Value>=[];let pods:Vec<std.json.Value>=[];let policies:Vec<std.json.Value>=[]
+    let proofs:Vec<bloodk8s.mesh_services.SandboxProof>=[]
+    for row in snapshot.records{
+        if row.kind=="services"{services.push(row.value.clone())}
+        if row.kind=="networkpolicies"{policies.push(row.value.clone())}
+        if row.kind=="pods"{
+            let pod=row.value
+            pods.push(pod.clone())
+            if f(f(f(pod,"metadata"),"annotations"),bloodk8s.node_scope.SANDBOX_PROOF).is_null(){continue}
+            let .Some(proof)=bloodk8s.mesh_services.proof_from_pod(pod) else{return .None}
+            proofs.push(proof)
+        }
+    }
+    bloodk8s.mesh_services.prepare(ledger,attachment,snapshot.revision,now,services,pods,policies,acks,proofs)
+}
+fn failure(code:u16,reason:str,message:str)->http.Response{
+    let value=set(set(set(set(set(obj(),"kind",t("Status")),"status",t("Failure")),"reason",t(reason)),"message",t(message)),"code",n(code.to_u64()))
+    http.Response.text(code,value.encode()).with_content_type("application/json").with_added_header("Cache-Control","no-store")
+}
+pub fn handle(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Process,std.sys.Clock} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
+    let path=std.bytes.to_str(req.path()) ?? ""
+    let .Some(r)=route(path,req.method()) else{return failure(404u16,"NotFound","Unknown Service plan route")}
+    if req.body_bytes().len()!=0u64 || req.query().len()!=0u64{return failure(400u16,"BadRequest","Service plan requires empty GET")}
+    let .Some(id)=bloodk8s.node_agent.authenticate(req) else{return failure(403u16,"Forbidden","Current enrolled session required")}
+    if id.name!=r.name || !owner(){return failure(503u16,"ServiceUnavailable","Current writer unavailable")}
+    let .Some(now)=wall_seconds() else{return failure(503u16,"ServiceUnavailable","Clock unavailable")}
+    let snapshot=bloodk8s.store.read()?
+    let .Some(prepared)=plan(snapshot,id,r.epoch,now) else{return failure(503u16,"ServiceUnavailable","Current authenticated Service plan unavailable")}
+    // Catch concurrent enrollment/ACK/Pod mutation before returning a plan.
+    if bloodk8s.store.read()?.revision!=snapshot.revision || !owner(){return failure(409u16,"Conflict","Service snapshot changed")}
+    let .Some(now_after)=wall_seconds() else{return failure(503u16,"ServiceUnavailable","Clock unavailable")}
+    if now_after>=(f(prepared.transport,"expiresAt").as_u64() ?? 0u64){return failure(503u16,"ServiceUnavailable","Service plan expired")}
+    let payload=prepared.transport.encode()
+    if payload.len()>1048576u64{return failure(503u16,"ServiceUnavailable","Service plan exceeds bound")}
+    http.Response.text(200,payload).with_content_type("application/json").with_added_header("Cache-Control","no-store")
+}
+test "mesh service route precise GET and epoch only" {
+    let epoch="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let path="/internal/v1/nodes/node-a/session/$epoch/service-plan"
+    assert route(path,.Get).is_some()
+    assert route(path,.Post).is_none()
+    assert route("/internal/v1/nodes/bloodk8s/session/$epoch/service-plan",.Get).is_none()
+    assert route("/internal/v1/nodes/node-a/session/wrong/service-plan",.Get).is_none()
+    assert route("/internal/v1/nodes/node-a/session/$epoch/service-plan/other",.Get).is_none()
+}

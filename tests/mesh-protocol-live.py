@@ -73,7 +73,7 @@ def main():
         def want(code,*args,**kw):
             got,value=request(*args,**kw);assert got==code,(args[0],args[1],got,code);return value
         def start():
-            out=open(work/'server.log','ab');p=subprocess.Popen(['flock','-n','-F',str(state/'cluster.lock'),'bash',str(ROOT/'scripts/serve-api.sh'),str(server),str(proxy)],cwd=state,env=env,stdout=out,stderr=out);out.close()
+            out=open(work/'server.log','ab');p=subprocess.Popen(['flock','-w','10','-F',str(state/'cluster.lock'),'bash',str(ROOT/'scripts/serve-api.sh'),str(server),str(proxy)],cwd=state,env=env,stdout=out,stderr=out);out.close()
             for _ in range(150):
                 assert p.poll() is None,'mesh native server exited'
                 try:

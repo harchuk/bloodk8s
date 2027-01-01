@@ -1,0 +1,17 @@
+[Unit]
+Description=bloodk8s dedicated remote worker containerd
+After=network.target
+Conflicts=bloodk8s-containerd.service bloodk8s-api.service bloodk8s-dns.service
+
+[Service]
+Type=simple
+ExecStart=/bin/bash /opt/bloodk8s/current/scripts/setup-worker-runtime.sh foreground
+ExecStartPost=/bin/bash /opt/bloodk8s/current/scripts/setup-worker-runtime.sh ready
+Delegate=yes
+KillMode=process
+Restart=on-failure
+RestartSec=5s
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=multi-user.target

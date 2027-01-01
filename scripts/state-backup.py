@@ -282,6 +282,67 @@ def publish_file(fd, name, data, replace=False):
             os.fsync(fd)
 
 
+MESH_ACK_RECORD = "meshacks"
+MESH_ACK_OBJECT = "BloodMeshAck"
+MESH_ACK_FIELDS = {"clusterID", "meshGeneration", "nodeUID", "enrollmentUid",
+                   "enrollmentGeneration", "epoch", "receiptDigest", "sequence",
+                   "observedUnixSeconds", "leaseUntilUnixSeconds"}
+MESH_ACK_SEQUENCE_MAX = (1 << 53) - 1
+
+
+def validate_mesh_ack_record(record, value):
+    # Plain/legacy snapshot validation mirrors native record shape and the
+    # retained ACK transition floor. Historical leases may be expired or
+    # invalidated by newer enrollment/ledger state; do not revive them here.
+    if record["kind"] != MESH_ACK_RECORD and value.get("kind") != MESH_ACK_OBJECT:
+        return
+    name = record["name"]
+    require(record["kind"] == MESH_ACK_RECORD and value.get("kind") == MESH_ACK_OBJECT
+            and record["namespace_"] == "" and name != "bloodk8s"
+            and re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", name)
+            and set(value) == {"kind", "metadata", "spec"}
+            and set(value["metadata"]) == {"name", "uid", "resourceVersion"},
+            "Invalid mesh ACK identity")
+    spec = value.get("spec")
+    require(isinstance(spec, dict) and set(spec) == MESH_ACK_FIELDS, "Invalid mesh ACK shape")
+    for field in ("clusterID", "epoch", "receiptDigest"):
+        require(isinstance(spec[field], str) and re.fullmatch(r"[0-9a-f]{64}", spec[field]),
+                "Invalid mesh ACK digest or epoch")
+    for field in ("nodeUID", "enrollmentUid"):
+        require(isinstance(spec[field], str) and re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,61}[A-Za-z0-9])?", spec[field]),
+                "Invalid mesh ACK node identity")
+    for field, maximum in (("meshGeneration", 508), ("enrollmentGeneration", MESH_ACK_SEQUENCE_MAX),
+                           ("sequence", MESH_ACK_SEQUENCE_MAX), ("observedUnixSeconds", MAX_REV),
+                           ("leaseUntilUnixSeconds", MAX_REV)):
+        require(type(spec[field]) is int and 0 < spec[field] <= maximum, "Invalid mesh ACK counter")
+    require(0 < spec["leaseUntilUnixSeconds"] - spec["observedUnixSeconds"] <= 30,
+            "Invalid mesh ACK bounded lease")
+
+
+def validate_mesh_ack_transition(event, record, previous):
+    if record["kind"] != MESH_ACK_RECORD:
+        return
+    b = record["value"]["spec"]
+    if event["action"] == "ADDED":
+        require(b["sequence"] == 1, "Invalid initial mesh ACK sequence")
+        return
+    require(event["action"] == "MODIFIED" and previous is not None,
+            "Mesh ACK sequence floor cannot be deleted")
+    a = previous["value"]["spec"]
+    require(a["clusterID"] == b["clusterID"] and b["meshGeneration"] >= a["meshGeneration"]
+            and b["observedUnixSeconds"] >= a["observedUnixSeconds"], "Mesh ACK regressed")
+    identity = ("nodeUID", "enrollmentUid", "enrollmentGeneration", "epoch")
+    if all(a[k] == b[k] for k in identity):
+        require(b["sequence"] == a["sequence"] + 1 and
+                (a["meshGeneration"] != b["meshGeneration"] or a["receiptDigest"] == b["receiptDigest"]),
+                "Mesh ACK sequence or digest regressed")
+    else:
+        require(b["meshGeneration"] > a["meshGeneration"] and b["sequence"] == 1
+                and a["nodeUID"] != b["nodeUID"] and a["epoch"] != b["epoch"]
+                and (a["enrollmentUid"] != b["enrollmentUid"] or b["enrollmentGeneration"] > a["enrollmentGeneration"]),
+                "Mesh ACK replacement did not fence prior identity")
+
+
 def record_revision(record):
     require(isinstance(record, dict) and all(isinstance(record.get(k), str)
                                              for k in ("kind", "namespace_", "name")) and
@@ -294,6 +355,7 @@ def record_revision(record):
     # policy even for retained deleted/previous history or disguised kinds.
     require(record["kind"] != "secrets" and value.get("kind") != "Secret",
             "Secret history requires authenticated encrypted storage")
+    validate_mesh_ack_record(record, value)
     meta = value["metadata"]
     rev = meta.get("resourceVersion")
     require(not record["namespace_"] or meta.get("namespace") == record["namespace_"],
@@ -342,6 +404,7 @@ def validate_snapshot(raw, marker):
             require(previous is not None and 0 < record_revision(previous) < i and
                     key(previous) == key(record) and uid(previous) == uid(record),
                     "Invalid previous event identity or revision")
+        validate_mesh_ack_transition(event, record, previous)
         latest[key(record)] = event
     seen = {}
     uids = set()

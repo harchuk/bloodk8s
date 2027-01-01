@@ -75,6 +75,7 @@ nav:
     - API authentication and TLS: local-auth.md
     - Node identity: node-identity.md
     - Worker heartbeat: worker-heartbeat.md
+    - Dedicated worker runtime and network: worker-network.md
     - Node-scoped workloads: node-workloads.md
     - Workload security: workload-security.md
     - Audit: audit.md

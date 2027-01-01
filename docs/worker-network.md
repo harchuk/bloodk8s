@@ -1,0 +1,50 @@
+# Dedicated worker runtime and dynamic networking
+
+A remote worker requires a dedicated Linux amd64 VM with root, containerd,
+netlink, bridge netfilter, WireGuard and conntrack capabilities. Do not run
+these commands on an existing Kubernetes node or control-plane host. The
+legacy single-host runtime and fixed 10.244.0.0/24 CNI must not be installed
+on a remote worker. No existing host network or runtime is adopted.
+
+```sh
+sudo env BLOODK8S_WORKER_HOST=1 bash scripts/setup-worker-runtime.sh install
+sudo env BLOODK8S_WORKER_HOST=1 bash scripts/setup-worker-runtime.sh prepare
+sudo install -m 0644 packaging/systemd/bloodk8s-worker-containerd.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now bloodk8s-worker-containerd.service
+```
+
+For a source checkout use the foreground and ready commands with a dedicated
+systemd unit instead of the release unit's fixed /opt installation path.
+The runtime starts with an empty CNI directory, so RuntimeReady must not be
+confused with network readiness and cannot authorize a workload.
+
+The worker-side application mechanism accepts only an exact mesh plan. It
+must be invoked under the real runtime-owner lock (runtime-guard.py launch)
+by an authenticated worker that holds the assigned WireGuard private key.
+The operator must provision that key as a root-only 0600 regular file.
+The key never appears in command output or API payloads.
+
+The mechanism validates the plan and existing node identity, creates the
+owned bridge using the assigned /24 gateway, configures WireGuard,
+installs the exact guarded CNI configuration, disables bridge IP masquerade
+to preserve cross-node source addresses, and confirms actual CRI,
+bridge, route, firewall, WireGuard and receipt state. It produces a bounded
+receipt proof, not an authenticated ACK. It refuses unrelated host
+interfaces/routes, mismatched identities, stale generations, or existing
+unowned runtime state. No Kubernetes scheduling, Ready or status claims are
+made by this helper.
+
+Before changing a generation or revoking a lease, the worker must quarantine
+existing Service/DNS publication and then the mesh. The helper preserves
+receipt generations and identity on quarantine; it cannot migrate a worker
+to another node/epoch. Recovery of existing sandboxes across enrollment
+changes requires explicit operator fencing and migration. The mechanism
+alone does not renew leases, authorize CRI workload execution, start
+CoreDNS, or make a remote Node schedulable.
+
+The separate worker-network-runtime CI job runs this mechanism on a fresh
+rootful disposable Linux VM, launches a real containerd sandbox with dynamic
+guarded CNI, verifies the guard receipt and actual container logs and checks
+CRI/IPAM cleanup and quarantine. This fixture validates host mechanisms, not
+the full authenticated multi-worker control-plane lifecycle.

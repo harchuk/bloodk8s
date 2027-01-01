@@ -4,7 +4,7 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 command -v systemd-analyze >/dev/null || { echo "systemd-analyze is required for unit validation" >&2; exit 1; }
-for script in scripts/setup-runtime.sh scripts/systemd-health.sh scripts/run.sh scripts/run-worker.sh scripts/serve-api.sh; do
+for script in scripts/setup-runtime.sh scripts/systemd-health.sh scripts/run.sh scripts/run-worker.sh scripts/setup-worker-runtime.sh scripts/serve-api.sh; do
     bash -n "$script"
 done
 systemd-analyze verify --man=no packaging/systemd/*.service packaging/systemd/bloodk8s.target
@@ -56,5 +56,12 @@ assert worker["Service"]["NoNewPrivileges"] == "true"
 assert worker["Service"]["CapabilityBoundingSet"] == ""
 assert worker["Service"]["StateDirectoryMode"] == "0700"
 assert Path("scripts/run-worker.sh").is_file()
+worker_runtime = read("bloodk8s-worker-containerd.service")
+assert "bloodk8s-worker-containerd.service" not in target["Unit"]["Wants"].split()
+assert "bloodk8s-containerd.service" in worker_runtime["Unit"]["Conflicts"].split()
+assert worker_runtime["Service"]["ExecStart"] == "/bin/bash /opt/bloodk8s/current/scripts/setup-worker-runtime.sh foreground"
+assert worker_runtime["Service"]["ExecStartPost"] == "/bin/bash /opt/bloodk8s/current/scripts/setup-worker-runtime.sh ready"
+assert worker_runtime["Service"]["Delegate"] == "yes"
+assert "ExecStop" not in worker_runtime["Service"]
 print("PASS: static systemd lifecycle contract and readiness helpers")
 PY

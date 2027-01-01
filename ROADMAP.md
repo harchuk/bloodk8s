@@ -197,7 +197,8 @@ and measure recovery-time and recovery-point objectives.
 - [x] Guarded ingress-only NetworkPolicy API with admission, RBAC/watch and hidden unguarded discovery; actual unguarded refusal verified.
 - [x] Actual guarded ingress NetworkPolicy API and dataplane E2E (CI 53137440772, guarded-runtime): default deny, additive/cross-namespace, direct/ClusterIP and exact watch.
 - [x] Actual dual-direction NetworkPolicy transport (CI 53138416190): ingress/egress, direct/post-DNAT, conntrack identity, external wildcard.
-- [ ] Full privileged guarded egress API/guard-loss acceptance, additional selectors, multi-node policy and scale.
+- [x] Full privileged guarded single-node egress API and guard-loss/recovery acceptance (CI 53138416243, guarded-runtime).
+- [ ] Additional selectors, multi-node policy and scale.
 - [ ] Service types, ingress/gateway integration, external load balancing,
   secure node-to-node communication and egress controls.
 - [ ] PersistentVolume, PersistentVolumeClaim, StorageClass and a narrow CSI
