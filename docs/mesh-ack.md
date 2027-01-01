@@ -1,0 +1,36 @@
+# Authenticated mesh plan delivery and bounded ACK lease
+
+The internal mesh protocol delivers a plan for an **already assigned** exact node attachment. It is separate from enrollment, actual runtime/CNI readiness and workload execution. It does not allocate a CIDR, publish a Kubernetes Node, or mark any node Ready. It uses the same dedicated node mTLS certificate, enrolled fingerprint/generation, and native request-authenticated local bridge as [node identity](node-identity.md). There is no shared worker/admin bearer token.
+
+## Exact protocol
+
+Given a current registered node, current enrolled identity and fresh heartbeat, the worker requests:
+
+```
+GET /internal/v1/nodes/{name}/session/{epoch}/mesh-plan
+```
+
+The response contains `plan` (the exact canonical mesh ledger plan accepted by `mesh-sync.py`), `receiptDigest` (SHA-256 of sorted compact ASCII JSON of that plan), `nodeUID`, `enrollmentUid`, `enrollmentGeneration`, `epoch`, `ackSequence` and `maxLeaseSeconds` (30). It does **not** grant or extend a lease. The worker must apply the exact plan using the real guarded host transport, inspect the actual root-only receipt and refuse if the digest, local identity, generation or applied status differ. Quarantine on any failed application, stale generation, lost session, failed renewal or lease expiry; never reuse a prior receipt after its generation changes.
+
+Only then send an exact JSON receipt claim:
+
+```
+POST /internal/v1/nodes/{name}/session/{epoch}/mesh-plan/ack
+Content-Type: application/json
+```
+
+```json
+{"nodeUID":"example-node-uid","enrollmentUid":"example-enrollment-uid","enrollmentGeneration":1,"epoch":"<64 lower-case hex>","clusterID":"<64 lower-case hex>","meshGeneration":2,"receiptDigest":"<64 lower-case hex>","sequence":1,"applied":true}
+```
+
+The server compares every field against the **same durable snapshot**, including current Node UID, active enrollment, session epoch, transport tuple, ledger generation and exact receipt digest. All unretired peer attachments must still match their own durable enrolled identity/session and fresh heartbeat. It refuses expired or regressed clock, stale generations, superseded registrations, revoked/replaced peers, forged fields, sequence replays or gaps. The control-plane's actual linearizable etcd writer lease is checked when remote storage is enabled, before returning plans and before ACK commit. Initial ACK and renewals use a global snapshot-revision and object UID/RV/absence CAS plus the existing writer epoch/lease fencing. A changed dependency cannot result in a stale lease commit. Duplicate POST never extends a lease; GET the current plan again to obtain `ackSequence` if a response was lost. Sequence remains monotonic across generations of the same attachment, resets only for a new Node UID/epoch and enrolled attachment generation. Durable sequence floor is not deletable.
+
+A successful ACK returns the committed identity, plan digest/generation, sequence, server-generated `observedUnixSeconds`, `leaseUntilUnixSeconds` and remaining `leaseSeconds`. No client wall-clock value is accepted. Maximum lease is 30 seconds, capped at the earliest active peer heartbeat deadline. Worker local timers should conservatively subtract measured request round-trip from the returned remaining lease before converting to a monotonic deadline. If the control plane cannot renew an ACK, the host must quarantine and refuse CRI mutations before that deadline, even when API access is lost. Revocation or a changed ledger invalidates every previous lease against the new snapshot immediately; an isolated peer still has its old bounded local deadline, so it must enforce fail-closed expiry itself.
+
+A revoked or stale active peer prevents further lease issuance until the control plane explicitly retires that ledger row through the fenced monotonic allocator. This is intentionally conservative: no silent peer removal, CIDR/key reuse or accidental data-path continuation on partial state. The new generation supplies a changed digest and requires re-application and ACK. The native `mesh_protocol.current_ack(snapshot,name,now)` verifies current lease, peer freshness, all durable identity proofs and plan digest against the exact observed snapshot; consumers must not trust cached ACKs or inspect expiry in isolation.
+
+## Scope and verification
+
+The ACK is an authenticated **worker's reported receipt**, not cryptographic attestation of arbitrary remote host state. An enrolled node might lie about its own host; this first protocol does not treat the report as Kubernetes Ready, actual CNI success, route attestation or authorization to start containers. The subsequent real worker activation must verify the actual guarded CNI/runtime, apply the kernel WireGuard plan and enforce its local lease against real operations. This protocol's tests deliberately use isolated, NotReady fixture Nodes and a durable allocation ledger, not fabricated runtime status. The real WireGuard/CNI transport has its independent privileged integration suite.
+
+`tests/mesh-protocol-live.py` drives the actual native TLS endpoint, checks Python-independent canonical digests, wrong/missing certificates, cross-node isolation, forged local bridge, exact identity and receipt fields, durable lease/sequence restart, stale heartbeat, revoked peer, ledger retirement, old plan/digest/replay refusal, and that ACKs never create a Ready Node. Unit tests cover the native CAS boundary, expiration, revocation and sequence-floor invariants. Internal ACK records are ordinary durable logical metadata, not publicly discoverable API objects or bearer material; audit captures route/actor/status only, never HMAC, secret or receipt body.

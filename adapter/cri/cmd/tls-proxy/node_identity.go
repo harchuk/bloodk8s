@@ -72,6 +72,15 @@ func podName(s string) bool {
 	}
 	return true
 }
+func nodeMeshRoute(parts []string, method string) bool {
+	if len(parts) != 4 && len(parts) != 5 {
+		return false
+	}
+	if parts[1] != "session" || !hex64(parts[2]) || parts[3] != "mesh-plan" {
+		return false
+	}
+	return (len(parts) == 4 && method == http.MethodGet) || (len(parts) == 5 && parts[4] == "ack" && method == http.MethodPost)
+}
 func nodeWorkloadRoute(parts []string, method string) bool {
 	if len(parts) != 4 && len(parts) != 6 && len(parts) != 7 {
 		return false
@@ -175,7 +184,7 @@ func (g *nodeGateway) identify(r *http.Request) (*nodeIdentity, int) {
 		return nil, http.StatusForbidden
 	}
 	legacy := len(parts) == 2 && ((r.Method == http.MethodGet && parts[1] == "session") || (r.Method == http.MethodPost && (parts[1] == "register" || parts[1] == "heartbeat")))
-	if !legacy && !nodeWorkloadRoute(parts, r.Method) {
+	if !legacy && !nodeWorkloadRoute(parts, r.Method) && !nodeMeshRoute(parts, r.Method) {
 		return nil, http.StatusForbidden
 	}
 	hash := sha256.Sum256(cert.Raw)

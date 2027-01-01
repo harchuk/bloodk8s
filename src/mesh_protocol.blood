@@ -1,0 +1,229 @@
+namespace bloodk8s.mesh_protocol
+// Authenticated internal plan delivery and a short, durable ACK lease.
+// The ACK is a peer's report of a host receipt, not CRI/CNI attestation.
+// No route here starts containers, publishes Nodes/Ready or enables scheduling.
+pub const RECORD_KIND:str="meshacks"
+const OBJECT_KIND:str="BloodMeshAck"
+const LEASE:u64=30u64
+const MAX_SEQ:u64=9007199254740991u64
+const MAX_RESPONSE:u64=1048576u64
+fn f(v:std.json.Value,k:str)->std.json.Value {bloodk8s.json.field(v,k)}
+fn s(v:std.json.Value,k:str)->str {bloodk8s.json.string(v,k)}
+fn n(v:u64)->std.json.Value {std.json.Value.from_u64(v)}
+fn t(v:str)->std.json.Value {bloodk8s.json.text(v)}
+fn obj()->std.json.Value {bloodk8s.json.empty()}
+fn set(v:std.json.Value,k:str,x:std.json.Value)->std.json.Value {bloodk8s.json.set(v,k,x)}
+fn exact(v:std.json.Value,expected:Vec<str>)->bool {
+    if v is .Object {keys,values} {
+        if keys.len()!=expected.len(){return false}
+        for key in expected {let count=0u64;for i in 0u64..keys.len(){if keys.get(i)==key{count+=1u64}};if count!=1u64{return false}}
+        return true
+    }
+    false
+}
+fn hex64(v:str)->bool{v.len()==64u64 && std.enc.is_lower_hex(v)}
+pub struct Route {name:str,epoch:str,action:str}
+pub fn route(path:str,method:http.Method)->Option<Route> {
+    let p=std.text.split(path,"/")
+    if p.len()!=8u64 && p.len()!=9u64{return .None}
+    if p[0]!="" || p[1]!="internal" || p[2]!="v1" || p[3]!="nodes" || p[5]!="session" || p[7]!="mesh-plan" || !bloodk8s.node_agent.node_name(p[4]) || !hex64(p[6]){return .None}
+    if p.len()==8u64 && method==.Get{return .Some(Route{name:p[4].clone(),epoch:p[6].clone(),action:"get"})}
+    if p.len()==9u64 && p[8]=="ack" && method==.Post{return .Some(Route{name:p[4].clone(),epoch:p[6].clone(),action:"ack"})}
+    .None
+}
+fn lookup(snapshot:bloodk8s.store.Snapshot,kind:str,name:str)->Option<std.json.Value> {
+    for row in snapshot.records{if row.kind==kind && row.namespace_=="" && row.name==name{return .Some(row.value.clone())}}
+    .None
+}
+// mesh-sync.py computes SHA-256 of sorted compact JSON. All plan keys and
+// values are validated ASCII, bounded uints and deterministic CIDRs. Explicit
+// key order here is the same canonical form, without a generic JSON sorter.
+fn ordered_wire(v:std.json.Value)->std.json.Value {
+    let result=obj()
+    for key in ["epoch","nodeName","nodeUID","podCIDR","publicKey","transportIPv4","transportPort"]{result=set(result,key,f(v,key))}
+    result
+}
+pub fn canonical_plan(plan:std.json.Value)->str {
+    let peers:Vec<std.json.Value>=[]
+    for peer in bloodk8s.json.items(f(plan,"peers")){peers.push(ordered_wire(peer))}
+    set(set(set(set(obj(),"clusterID",f(plan,"clusterID")),"generation",f(plan,"generation")),"local",ordered_wire(f(plan,"local"))),"peers",bloodk8s.json.array(peers)).encode()
+}
+fn digest(plan:std.json.Value)->str {std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(canonical_plan(plan))))}
+fn wall_seconds()->Option<u64> needs {std.sys.Clock} {
+    let wall=std.sys.Clock.wall().ns
+    if wall<=0i64{.None}else{.Some((wall/1000000000i64).to_u64())}
+}
+// Every lease or plan read requires the live, linearizable etcd owner proof
+// when remote storage is in use, not merely a stale local process role flag.
+fn owner()->bool needs {std.sys.Fs,std.sys.Process} {
+    let .Some(config):Option<Option<bloodk8s.etcd_store.Config>>=try bloodk8s.etcd_store.config() else{return false}
+    if config is .Some(c){let result:Option<()>=try bloodk8s.etcd_store.assert_current_owner(c);return result.is_some()}
+    true
+}
+struct Context {local:bloodk8s.mesh.Attachment,plan:std.json.Value,digest:str,heartbeat_until:u64}
+fn context(snapshot:bloodk8s.store.Snapshot,name:str,epoch:str,now:u64)->Option<Context> {
+    let .Some(record)=lookup(snapshot,bloodk8s.mesh.RECORD_KIND,bloodk8s.mesh.RECORD_NAME) else{return .None}
+    let .Some(ledger)=bloodk8s.mesh.decode(f(record,"spec")) else{return .None}
+    let local:Option<bloodk8s.mesh.Attachment>=.None
+    let until=std.u64.saturating_add(now,LEASE)
+    for row in ledger.rows {
+        if row.retired{continue}
+        if !bloodk8s.mesh_state.attachment_authorized(snapshot,row){return .None}
+        let .Some(session)=lookup(snapshot,"nodeagents",row.name) else{return .None}
+        let last=f(f(session,"status"),"lastHeartbeatUnixSeconds").as_u64() ?? 0u64
+        if !bloodk8s.node_workloads.fresh(session,now) || std.u64.saturating_add(last,LEASE)<=now{return .None}
+        until=std.num.min<u64>(until,std.u64.saturating_add(last,LEASE))
+        if row.name==name && row.epoch==epoch{local=.Some(row.clone())}
+    }
+    let .Some(exact_local)=local else{return .None}
+    let .Some(plan)=bloodk8s.mesh.plan(ledger,exact_local) else{return .None}
+    .Some(Context{local:exact_local,plan:plan.clone(),digest:digest(plan),heartbeat_until:until})
+}
+fn authorized_context(snapshot:bloodk8s.store.Snapshot,id:bloodk8s.node_agent.Identity,epoch:str,now:u64)->Option<Context> {
+    let .Some(ctx)=context(snapshot,id.name,epoch,now) else{return .None}
+    let .Some(enrollment)=lookup(snapshot,"nodeenrollments",id.name) else{return .None}
+    if ctx.local.enrollment_uid!=id.enrollment_uid || ctx.local.enrollment_generation!=id.generation || s(f(enrollment,"spec"),"fingerprint")!=id.fingerprint{return .None}
+    .Some(ctx)
+}
+fn identity_matches(spec:std.json.Value,ctx:Context)->bool {
+    s(spec,"nodeUID")==ctx.local.uid && s(spec,"enrollmentUid")==ctx.local.enrollment_uid &&
+      f(spec,"enrollmentGeneration").as_u64()==.Some(ctx.local.enrollment_generation) && s(spec,"epoch")==ctx.local.epoch
+}
+fn plan_matches(spec:std.json.Value,ctx:Context)->bool {
+    identity_matches(spec,ctx) && f(spec,"clusterID")==f(ctx.plan,"clusterID") &&
+        f(spec,"meshGeneration")==f(ctx.plan,"generation") && s(spec,"receiptDigest")==ctx.digest
+}
+fn identity(spec:std.json.Value)->Vec<std.json.Value>{[f(spec,"nodeUID"),f(spec,"enrollmentUid"),f(spec,"enrollmentGeneration"),f(spec,"epoch")]}
+fn sequence(spec:std.json.Value)->u64 {f(spec,"sequence").as_u64() ?? 0u64}
+fn prior_sequence(old:std.json.Value,ctx:Context)->u64 {
+    let spec=f(old,"spec")
+    if identity_matches(spec,ctx){sequence(spec)}else{0u64}
+}
+fn valid_spec(spec:std.json.Value)->bool {
+    if !exact(spec,["clusterID","meshGeneration","nodeUID","enrollmentUid","enrollmentGeneration","epoch","receiptDigest","sequence","observedUnixSeconds","leaseUntilUnixSeconds"]){return false}
+    let .Some(gen)=f(spec,"meshGeneration").as_u64() else{return false}
+    let .Some(egen)=f(spec,"enrollmentGeneration").as_u64() else{return false}
+    let .Some(seq)=f(spec,"sequence").as_u64() else{return false}
+    let .Some(observed)=f(spec,"observedUnixSeconds").as_u64() else{return false}
+    let .Some(until)=f(spec,"leaseUntilUnixSeconds").as_u64() else{return false}
+    hex64(s(spec,"clusterID")) && gen>0u64 && gen<=508u64 && egen>0u64 && egen<=MAX_SEQ && seq>0u64 && seq<=MAX_SEQ &&
+      bloodk8s.admission.qualified_part(s(spec,"nodeUID")) && bloodk8s.admission.qualified_part(s(spec,"enrollmentUid")) && hex64(s(spec,"epoch")) && hex64(s(spec,"receiptDigest")) &&
+      observed>0u64 && until>observed && until-observed<=LEASE
+}
+pub fn record_valid(kind:str,ns:str,name:str,v:std.json.Value)->bool {
+    if kind!=RECORD_KIND && s(v,"kind")!=OBJECT_KIND{return true}
+    kind==RECORD_KIND && s(v,"kind")==OBJECT_KIND && ns=="" && bloodk8s.node_agent.node_name(name) && exact(v,["kind","metadata","spec"]) &&
+      bloodk8s.admission.only(f(v,"metadata"),["name","uid","resourceVersion"]) && s(f(v,"metadata"),"name")==name && valid_spec(f(v,"spec"))
+}
+pub fn record_initial(v:std.json.Value)->bool {valid_spec(f(v,"spec")) && sequence(f(v,"spec"))==1u64}
+pub fn record_transition(old:std.json.Value,next:std.json.Value)->bool {
+    let a=f(old,"spec");let b=f(next,"spec")
+    if !valid_spec(a) || !valid_spec(b) || s(a,"clusterID")!=s(b,"clusterID"){return false}
+    let ag=f(a,"meshGeneration").as_u64() ?? 0u64;let bg=f(b,"meshGeneration").as_u64() ?? 0u64
+    if bg<ag || (f(b,"observedUnixSeconds").as_u64() ?? 0u64)<(f(a,"observedUnixSeconds").as_u64() ?? 0u64){return false}
+    if identity(a)==identity(b){return sequence(a)<MAX_SEQ && sequence(b)==sequence(a)+1u64 && (ag!=bg || s(a,"receiptDigest")==s(b,"receiptDigest"))}
+    // A replaced mesh attachment must advance durable ledger generation and
+    // attach a fresh Node UID/epoch; enrollment UID reuse requires generation.
+    bg>ag && sequence(b)==1u64 && s(a,"nodeUID")!=s(b,"nodeUID") && s(a,"epoch")!=s(b,"epoch") &&
+      (s(a,"enrollmentUid")!=s(b,"enrollmentUid") || (f(b,"enrollmentGeneration").as_u64() ?? 0u64)>(f(a,"enrollmentGeneration").as_u64() ?? 0u64))
+}
+// Server-side consumers must call this against the SAME complete snapshot as
+// their decision, not trust a cached ACK or merely compare expiry. A revoked
+// or stale peer prevents renewal until controller retirement reconciles ledger.
+pub fn current_ack(snapshot:bloodk8s.store.Snapshot,name:str,now:u64)->Option<std.json.Value> {
+    let .Some(v)=lookup(snapshot,RECORD_KIND,name) else{return .None}
+    let spec=f(v,"spec")
+    if !record_valid(RECORD_KIND,"",name,v){return .None}
+    let .Some(ctx)=context(snapshot,name,s(spec,"epoch"),now) else{return .None}
+    let when=f(spec,"observedUnixSeconds").as_u64() ?? 0u64
+    let until=f(spec,"leaseUntilUnixSeconds").as_u64() ?? 0u64
+    if when>now || until<=now || until>ctx.heartbeat_until || !plan_matches(spec,ctx){return .None}
+    .Some(spec.clone())
+}
+fn reply(code:u16,v:std.json.Value)->http.Response {http.Response.text(code,v.encode()).with_content_type("application/json").with_added_header("Cache-Control","no-store")}
+fn failure(code:u16,reason:str,message:str)->http.Response {reply(code,set(set(set(set(set(obj(),"kind",t("Status")),"status",t("Failure")),"reason",t(reason)),"message",t(message)),"code",n(code.to_u64())))}
+fn denied()->http.Response {failure(403u16,"Forbidden","Mesh attachment or fresh enrolled session unavailable")}
+fn stale()->http.Response {failure(409u16,"Conflict","Mesh plan or ACK sequence changed; fetch current plan")}
+fn unavailable()->http.Response {failure(503u16,"ServiceUnavailable","Mesh writer or clock unavailable")}
+fn identity_fields(ctx:Context)->std.json.Value {
+    set(set(set(set(obj(),"nodeUID",t(ctx.local.uid)),"enrollmentUid",t(ctx.local.enrollment_uid)),"enrollmentGeneration",n(ctx.local.enrollment_generation)),"epoch",t(ctx.local.epoch))
+}
+pub fn handle(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let path=std.bytes.to_str(req.path()) ?? ""
+    let .Some(route_)=route(path,req.method()) else{return denied()}
+    if !owner(){return unavailable()}
+    let .Some(id)=bloodk8s.node_agent.authenticate(req) else{return denied()}
+    if id.name!=route_.name{return denied()}
+    let .Some(now)=wall_seconds() else{return unavailable()}
+    let snapshot=bloodk8s.store.read()?
+    let .Some(ctx)=authorized_context(snapshot,id,route_.epoch,now) else{return denied()}
+    let prior=(lookup(snapshot,RECORD_KIND,id.name)) ?? .Null
+    let prev_seq=prior_sequence(prior,ctx)
+    if route_.action=="get" {
+        // GET is only data; no lease is extended. Check ownership again after
+        // deriving the plan; any stale writer must not offer a fresh plan.
+        if !owner(){return unavailable()}
+        let result=set(set(set(set(identity_fields(ctx),"plan",ctx.plan),"receiptDigest",t(ctx.digest)),"ackSequence",n(prev_seq)),"maxLeaseSeconds",n(LEASE))
+        if result.encode().len()>MAX_RESPONSE{return unavailable()}
+        return reply(200u16,result)
+    }
+    if req.header("Content-Type")!=.Some("application/json"){return failure(415u16,"UnsupportedMediaType","JSON mesh ACK required")}
+    let .Some(body):Option<std.json.Value>=try std.json.Value.parse(std.bytes.to_str(req.body_bytes()) ?? "") else{return failure(400u16,"BadRequest","Invalid mesh ACK")}
+    if !exact(body,["nodeUID","enrollmentUid","enrollmentGeneration","epoch","clusterID","meshGeneration","receiptDigest","sequence","applied"]) || f(body,"applied").as_bool()!=.Some(true){return failure(422u16,"Invalid","Expected exact applied mesh receipt claim")}
+    let .Some(seq)=f(body,"sequence").as_u64() else{return failure(422u16,"Invalid","Invalid mesh ACK sequence")}
+    if !plan_matches(body,ctx) || prev_seq>=MAX_SEQ || seq!=prev_seq+1u64{return stale()}
+    // Read server clock again because observation/ownership checks can block.
+    // Lease never extends beyond any heartbeat timeout from the exact snapshot.
+    let .Some(observed)=wall_seconds() else{return unavailable()}
+    if observed<now || observed>=ctx.heartbeat_until || !owner(){return unavailable()}
+    let spec=set(set(set(set(set(set(identity_fields(ctx),"clusterID",f(ctx.plan,"clusterID")),"meshGeneration",f(ctx.plan,"generation")),"receiptDigest",t(ctx.digest)),"sequence",n(seq)),"observedUnixSeconds",n(observed)),"leaseUntilUnixSeconds",n(ctx.heartbeat_until))
+    let record=set(set(set(obj(),"kind",t(OBJECT_KIND)),"metadata",set(obj(),"name",t(id.name))),"spec",spec)
+    let .Some(updated)=if prior.is_null(){bloodk8s.store.put_if_absent_at_revision(RECORD_KIND,"",id.name,snapshot.revision,record)?}else{bloodk8s.store.put_if_version_at_revision(RECORD_KIND,"",id.name,s(f(prior,"metadata"),"uid"),s(f(prior,"metadata"),"resourceVersion"),snapshot.revision,record)?} else{return stale()}
+    let .Some(after)=wall_seconds() else{return unavailable()}
+    if after<observed || after>=ctx.heartbeat_until{return unavailable()}
+    reply(200u16,set(f(updated,"spec"),"leaseSeconds",n(ctx.heartbeat_until-after)))
+}
+
+test "mesh route is exact and does not grant foreign session or data methods" {
+    let base="/internal/v1/nodes/node-a/session/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/mesh-plan"
+    assert route(base,.Get).is_some() && route(base,.Post).is_none()
+    assert route("$base/ack",.Post).is_some() && route("$base/ack",.Get).is_none()
+    assert route("$base/../ack",.Post).is_none()
+}
+test "mesh ACK lease is exact current durable plan, monotonic CAS and expiry" {
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed} {
+        let cluster="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        let epoch="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        let fingerprint="cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        let key="AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="
+        let .Some(_)=bloodk8s.mesh_state.initialize(cluster)? else{assert false;return}
+        let node=bloodk8s.store.put("nodes","","node-a",std.json.Value.parse(r#"{"kind":"Node","metadata":{"name":"node-a"},"status":{"conditions":[{"type":"Ready","status":"False"}]}}"#)?)?
+        let enrollment=bloodk8s.store.put("nodeenrollments","","node-a",std.json.Value.parse(r#"{"kind":"BloodNodeEnrollment","metadata":{"name":"node-a"},"spec":{"fingerprint":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","generation":1,"active":true,"transportIPv4":"192.168.1.2","transportPort":51820,"transportPublicKey":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="}}"#)?)?
+        let eid=s(f(enrollment,"metadata"),"uid");let nid=s(f(node,"metadata"),"uid")
+        let ss=set(set(set(set(set(obj(),"epoch",t(epoch)),"enrollmentGeneration",n(1u64)),"enrollmentUid",t(eid)),"registrationNonce",t(fingerprint)),"previousEpoch",t(""))
+        let agent=set(set(set(set(obj(),"kind",t("BloodNodeSession")),"metadata",set(obj(),"name",t("node-a"))),"spec",ss),"status",std.json.Value.parse(r#"{"sequence":1,"lastHeartbeatUnixSeconds":100,"observed":{"runtimeReady":true,"networkReady":true,"cpuMilli":1000,"memoryBytes":1048576,"pods":10}}"#)?)
+        let _=bloodk8s.store.put("nodeagents","","node-a",agent)?
+        let candidate=bloodk8s.mesh.Attachment{name:"node-a",uid:nid,enrollment_uid:eid,enrollment_generation:1u64,epoch:epoch.clone(),ip:"192.168.1.2",port:51820u64,key,slot:0u64}
+        let .Some(_)=bloodk8s.mesh_state.allocate(0u64,candidate)? else{assert false;return}
+        let snapshot=bloodk8s.store.read()?
+        let .Some(ctx)=context(snapshot,"node-a",epoch,100u64) else{assert false;return}
+        assert ctx.heartbeat_until==130u64
+        let spec=set(set(set(set(set(set(identity_fields(ctx),"clusterID",t(cluster)),"meshGeneration",n(1u64)),"receiptDigest",t(ctx.digest)),"sequence",n(1u64)),"observedUnixSeconds",n(100u64)),"leaseUntilUnixSeconds",n(130u64))
+        let ack=set(set(set(obj(),"kind",t(OBJECT_KIND)),"metadata",set(obj(),"name",t("node-a"))),"spec",spec)
+        let generic:Option<std.json.Value>=try bloodk8s.store.put(RECORD_KIND,"","node-a",ack)
+        assert generic.is_none()
+        assert bloodk8s.store.put_if_absent_at_revision(RECORD_KIND,"","node-a",snapshot.revision-1u64,ack)?.is_none()
+        let .Some(saved)=bloodk8s.store.put_if_absent_at_revision(RECORD_KIND,"","node-a",snapshot.revision,ack)? else{assert false;return}
+        let current=bloodk8s.store.read()?
+        assert current_ack(current,"node-a",100u64).is_some()
+        assert current_ack(current,"node-a",129u64).is_some()
+        assert current_ack(current,"node-a",130u64).is_none()
+        assert current_ack(current,"node-a",99u64).is_none()
+        assert !record_transition(saved,saved)
+        let deletion:Option<bool>=try bloodk8s.store.remove(RECORD_KIND,"","node-a")
+        assert deletion.is_none()
+        let changed=set(enrollment,"spec",set(set(f(enrollment,"spec"),"active",.Bool{value:false}),"generation",n(2u64)))
+        let _=bloodk8s.store.put("nodeenrollments","","node-a",changed)?
+        assert current_ack(bloodk8s.store.read()?,"node-a",100u64).is_none()
+    }
+}

@@ -50,6 +50,7 @@ fn snapshot_shape(raw: std.json.Value) -> bool {
 }
 fn record_revision(r: Record) -> u64 {
     if !bloodk8s.mesh.record_valid(r.kind,r.namespace_,r.name,r.value){return 0u64}
+    if !bloodk8s.mesh_protocol.record_valid(r.kind,r.namespace_,r.name,r.value){return 0u64}
     let meta = bloodk8s.json.field(r.value,"metadata")
     if r.kind=="" || r.name=="" || bloodk8s.json.string(meta,"name") != r.name ||
         bloodk8s.json.string(meta,"uid") == "" ||
@@ -72,12 +73,14 @@ fn valid_snapshot(s: Snapshot) -> bool {
         if e.action=="ADDED" {
             if e.previous.is_some() {return false}
             if e.record.kind==bloodk8s.mesh.RECORD_KIND && !bloodk8s.mesh.record_initial(e.record.value){return false}
+            if e.record.kind==bloodk8s.mesh_protocol.RECORD_KIND && !bloodk8s.mesh_protocol.record_initial(e.record.value){return false}
         } else {
             if e.action!="MODIFIED" && e.action!="DELETED" {return false}
             let .Some(old)=e.previous else {return false}
             let prior=record_revision(old)
             if prior==0u64 || prior>=e.revision || identity(old)!=identity(e.record) || uid(old)!=uid(e.record) {return false}
             if e.record.kind==bloodk8s.mesh.RECORD_KIND && (e.action=="DELETED" || !bloodk8s.mesh.record_transition(old.value,e.record.value)){return false}
+            if e.record.kind==bloodk8s.mesh_protocol.RECORD_KIND && (e.action=="DELETED" || !bloodk8s.mesh_protocol.record_transition(old.value,e.record.value)){return false}
         }
         last.insert(identity(e.record),e.clone())
         previous = e.revision
@@ -505,8 +508,12 @@ pub fn put_if_version_at_revision(kind:str,ns:str,name:str,expected_uid:str,expe
     if expected_uid=="" || revision==0u64 || expected_rv!="$revision"{return .None}
     put_checked(kind,ns,name,value,.Some(ExpectedRecord{uid:expected_uid.clone(),rv:expected_rv.clone(),global_rv:.Some(global_rv)}))?
 }
+pub fn put_if_absent_at_revision(kind:str,ns:str,name:str,global_rv:u64,value:std.json.Value)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    put_checked(kind,ns,name,value,.Some(ExpectedRecord{uid:"",rv:"",absent:true,global_rv:.Some(global_rv)}))?
+}
 fn put_checked(kind:str,ns:str,name:str,value:std.json.Value,expected:Option<ExpectedRecord>)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     if !bloodk8s.mesh.record_valid(kind,ns,name,value){fail std.sys.IoError{kind:.Invalid,path:"Mesh ledger storage policy"}}
+    if !bloodk8s.mesh_protocol.record_valid(kind,ns,name,value){fail std.sys.IoError{kind:.Invalid,path:"Mesh ACK storage policy"}}
     if kind=="secrets" || bloodk8s.json.string(value,"kind")=="Secret" {
         if kind!="secrets" || !secrets_enabled() || ns=="" || !bloodk8s.admission.resource_name("namespaces",ns) || !bloodk8s.admission.resource_name("secrets",name) || !bloodk8s.secret.valid_stored(value) {
             fail std.sys.IoError{kind:.Invalid,path:"Secret storage policy"}
@@ -532,6 +539,13 @@ fn put_checked(kind:str,ns:str,name:str,value:std.json.Value,expected:Option<Exp
             let previous=bloodk8s.json.field(old.value,"metadata")
             if bloodk8s.json.string(previous,"uid")!=want.uid || bloodk8s.json.string(previous,"resourceVersion")!=want.rv {return .None}
         } else {return .None}
+    }
+    if kind==bloodk8s.mesh_protocol.RECORD_KIND {
+        let .Some(want)=expected else{fail std.sys.IoError{kind:.Invalid,path:"Mesh ACK requires exact global CAS"}}
+        if want.global_rv.is_none(){fail std.sys.IoError{kind:.Invalid,path:"Mesh ACK requires exact global CAS"}}
+        if existing is .Some(old){
+            if !bloodk8s.mesh_protocol.record_transition(old.value,value){fail std.sys.IoError{kind:.Invalid,path:"Mesh ACK transition"}}
+        }else if !bloodk8s.mesh_protocol.record_initial(value){fail std.sys.IoError{kind:.Invalid,path:"Mesh ACK initial state"}}
     }
     if kind==bloodk8s.mesh.RECORD_KIND {
         // Exact compare-and-set is mandatory; append-only allocation history
@@ -569,6 +583,7 @@ fn put_checked(kind:str,ns:str,name:str,value:std.json.Value,expected:Option<Exp
 }
 pub fn remove(kind: str, ns: str, name: str) -> bool needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     if kind==bloodk8s.mesh.RECORD_KIND{fail std.sys.IoError{kind:.Invalid,path:"Mesh ledger cannot be removed"}}
+    if kind==bloodk8s.mesh_protocol.RECORD_KIND{fail std.sys.IoError{kind:.Invalid,path:"Mesh ACK sequence floor cannot be removed"}}
     let observed=observe()?
     let remote=observed.remote
     let mod=observed.mod
