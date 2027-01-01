@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""Independent monotonic lifetime mechanism for the native mesh worker.
+
+No API or Kubernetes policy here. The native worker validates the server ACK;
+this helper bounds the time before mandatory host quarantine, including when
+the native process hangs or dies. It must run under the real runtime owner lock.
+"""
+import json
+import os
+from pathlib import Path
+import secrets
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT=Path(__file__).resolve().parents[1]
+STATE=Path("mesh-lease-clock.json")
+TOKEN="BLOODK8S_WORKER_SUPERVISOR_TOKEN"
+SECOND=1_000_000_000
+def require(ok):
+    if not ok:raise ValueError("worker lease precondition failed")
+def now():return time.monotonic_ns()
+def valid_token(token):return isinstance(token,str) and len(token)==64 and all(c in "0123456789abcdef" for c in token)
+def read(token):
+    st=STATE.lstat()
+    require(stat.S_ISREG(st.st_mode) and st.st_uid==os.geteuid() and stat.S_IMODE(st.st_mode)==0o600 and st.st_nlink==1 and st.st_size<=1024)
+    v=json.loads(STATE.read_bytes())
+    require(set(v)=={"token","deadline","start","phase","digest","sequence"} and v["token"]==token)
+    require(type(v["deadline"]) is int and type(v["start"]) is int and 0<=v["start"]<=v["deadline"])
+    require(v["phase"] in ("startup","pending","ack","active") and type(v["sequence"]) is int and v["sequence"]>=0)
+    require((v["phase"]=="startup" and v["digest"]=="") or valid_token(v["digest"]))
+    return v
+def write(v):
+    fd,tmp=tempfile.mkstemp(prefix=".mesh-clock-",dir=".")
+    try:
+        os.fchmod(fd,0o600)
+        with os.fdopen(fd,"wb") as out:
+            out.write(json.dumps(v,separators=(",",":")).encode());out.flush();os.fsync(out.fileno())
+        os.replace(tmp,STATE)
+        d=os.open(".",os.O_RDONLY|os.O_DIRECTORY);os.fsync(d);os.close(d)
+    finally:
+        if os.path.exists(tmp):os.unlink(tmp)
+def deadline(start,seconds):
+    require(type(start) is int and start>=0 and type(seconds) is int and 3<=seconds<=30)
+    return start+(seconds-2)*SECOND
+def command(op,v,raw,at):
+    require(at<v["deadline"])
+    if op=="begin":
+        require(set(raw)=={"digest","sequence"} and valid_token(raw["digest"]) and type(raw["sequence"]) is int and 1<=raw["sequence"]<=9007199254740991)
+        require(v["phase"] in ("startup","active"))
+        # No existing authorization is extended before an authenticated ACK.
+        # A changed generation must be quarantined by the host apply helper.
+        return {**v,"phase":"pending","start":at,"digest":raw["digest"],"sequence":raw["sequence"]}
+    require(raw.get("digest")==v["digest"] and raw.get("sequence")==v["sequence"])
+    if op=="ack-start":
+        require(set(raw)=={"digest","sequence"} and v["phase"]=="pending")
+        return {**v,"phase":"ack","start":at}
+    require(op=="confirm" and set(raw)=={"digest","sequence","leaseSeconds"} and v["phase"]=="ack")
+    finish=deadline(v["start"],raw["leaseSeconds"])
+    require(at<finish)
+    return {**v,"phase":"active","deadline":finish}
+def guard():
+    st=Path(".").stat()
+    require(os.geteuid()==0 and stat.S_IMODE(st.st_mode)==0o700 and st.st_uid==0)
+    subprocess.run(["python3",ROOT/"scripts/runtime-guard.py","verify"],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=3)
+def quarantine():
+    receipt=Path("/var/lib/bloodk8s/network/mesh/receipt.json")
+    if receipt.exists():
+        subprocess.run(["python3",ROOT/"scripts/worker-network.py","quarantine"],check=True,timeout=45)
+def supervise(argv):
+    guard();require(len(argv)>=2)
+    token=secrets.token_hex(32)
+    # No persisted lease is usable after restart. Actual host quarantine first.
+    quarantine()
+    at=now()
+    write({"token":token,"deadline":at+30*SECOND,"start":at,"phase":"startup","digest":"","sequence":0})
+    env={**os.environ,TOKEN:token}
+    child=subprocess.Popen(argv,env=env,start_new_session=True)
+    status=1
+    try:
+        while child.poll() is None:
+            try:v=read(token)
+            except (OSError,ValueError,KeyError,TypeError):break
+            if now()>=v["deadline"]:break
+            time.sleep(.1)
+        if child.poll() is not None:status=child.returncode
+    finally:
+        # Stop all descendants before network withdrawal, so an expired ACK
+        # or late mutation cannot open a path after quarantine.
+        try:os.killpg(child.pid,signal.SIGKILL)
+        except ProcessLookupError:pass
+        child.wait(timeout=5)
+        quarantine()
+        STATE.unlink(missing_ok=True)
+    return status
+def terminate(_signal,_frame):raise SystemExit(1)
+if __name__=="__main__":
+    try:
+        if len(sys.argv)>=3 and sys.argv[1]=="supervise":
+            signal.signal(signal.SIGTERM,terminate);signal.signal(signal.SIGINT,terminate)
+            sys.exit(supervise(sys.argv[2:]))
+        require(len(sys.argv)==2);guard()
+        token=os.environ.get(TOKEN,"");require(valid_token(token))
+        data=sys.stdin.buffer.read(1025);require(0<len(data)<=1024)
+        raw=json.loads(data);require(isinstance(raw,dict))
+        value=command(sys.argv[1],read(token),raw,now());write(value)
+        print('{"accepted":true}')
+    except (OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError):
+        print("worker lease mechanism refused operation",file=sys.stderr);sys.exit(1)

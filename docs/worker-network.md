@@ -48,3 +48,23 @@ rootful disposable Linux VM, launches a real containerd sandbox with dynamic
 guarded CNI, verifies the guard receipt and actual container logs and checks
 CRI/IPAM cleanup and quarantine. This fixture validates host mechanisms, not
 the full authenticated multi-worker control-plane lifecycle.
+
+## Authenticated leased mesh mode
+
+The native worker's explicit `--mesh` option requires the dedicated worker
+runtime and private WireGuard key (`BLOODK8S_WORKER_WIREGUARD_KEY`, absolute
+canonical path). It reads the exact authenticated mesh plan, checks the
+session and canonical plan digest, invokes the real host apply/verify
+mechanism and sends a short-lived exact ACK only after that mechanism has
+verified the actual host receipt. The root-only launcher supervises the
+native worker under the same exclusive runtime-owner lock.
+
+The independent monotonic watchdog withdraws the network if the native
+process exits/hangs or the acknowledged lease expires. A lease renewal is
+bounded from the local ACK request start, minus two seconds, and never
+extends an old authorization before the new ACK is validated. On restart the
+previous host configuration is quarantined; no persisted lease is reused.
+The watchdog kills the worker process group before withdrawing publication
+and the mesh. An operator/service manager must restart or quarantine if the
+whole watchdog service itself is killed. This mode does not launch or start
+Pods, make remote Nodes Ready or enable their scheduling.

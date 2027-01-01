@@ -66,4 +66,20 @@ cri ps -a -o json | jq -e '(.containers // [])|length==0'
 [[ -z "$(find "$state/ipam/bloodk8s" -maxdepth 1 -type f -name '10.244.47.*' -print)" ]]
 python3 scripts/worker-network.py quarantine
 if python3 scripts/worker-network.py verify <"$work/plan"; then echo 'Quarantined mesh verified unexpectedly' >&2;exit 1;fi
-echo 'PASS: actual dedicated dynamic worker containerd, assigned bridge/WireGuard, CNI guard receipt, Running container/logs, CRI/IPAM cleanup and quarantine'
+# Actual independently supervised watchdog: deliberately never acknowledge
+# an applied real mesh. The child must be killed and the receipt withdrawn by
+# the monotonic deadline, despite a stuck worker. No fake ACK is sent.
+repo="$PWD"
+if (cd "$work"; python3 "$repo/scripts/worker-lease.py" supervise bash -c '
+  set -e
+  python3 "$1/scripts/worker-network.py" apply "$2/key" <"$2/plan" >"$2/watchdog-proof"
+  touch "$2/watchdog-applied"
+  exec sleep 120
+' _ "$repo" "$work"); then
+  echo 'Unacknowledged mesh unexpectedly retained lease' >&2;exit 1
+fi
+[[ -f "$work/watchdog-applied" ]]
+jq -e '.applied==true' "$work/watchdog-proof"
+jq -e '.applied==false' "$state/mesh/receipt.json"
+ip -j link show dev bloodwg0 | jq -e '.[0].flags|index("UP")|not'
+echo 'PASS: actual dedicated dynamic worker containerd, assigned bridge/WireGuard, CNI guard receipt, Running container/logs, CRI/IPAM cleanup and independent unacknowledged lease quarantine'

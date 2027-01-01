@@ -85,7 +85,7 @@ pub fn request(config:str,op:str,body:std.json.Value)->Option<std.json.Value> ne
     let raw=if op=="session"{""}else{body.encode()}
     if raw.len()>4096u64{return .None}
     let .Some(out):Option<std.sys.Output>=try invoke(cmd,raw) else{return .None}
-    if out.status!=(.Code{code:0u8}) || out.stdout.len()>135168u64{return .None}
+    if out.status!=(.Code{code:0u8}) || out.stdout.len()>270336u64{return .None}
     let .Some(envelope):Option<std.json.Value>=try std.json.Value.parse(out.stdout) else{return .None}
     if !bloodk8s.admission.only(envelope,["status","body"]){return .None}
     .Some(envelope)
@@ -166,6 +166,81 @@ fn heartbeat(config:str,state:Session,obs:std.json.Value)->Heartbeat needs {std.
     let .Some(now)=current(config,state.node) else{return .Retry}
     recover_ack(state,now)
 }
+// The native worker validates the exact authenticated plan and ACK. Host
+// effects are limited to the dedicated guarded helper and independent watchdog.
+fn mesh_exact(v:std.json.Value,keys:Vec<str>)->bool{
+    if v is .Object{keys:actual,values:_}{if actual.len()!=keys.len(){return false};for key in keys{let count=0u64;for i in 0u64..actual.len(){if actual.get(i)==key{count+=1u64}};if count!=1u64{return false}};return true}
+    false
+}
+fn mesh_body(response:Option<std.json.Value>)->Option<std.json.Value>{
+    let .Some(reply)=response else{return .None}
+    if f(reply,"status").as_u64()!=.Some(200u64){return .None}
+    .Some(f(reply,"body"))
+}
+fn mesh_reply_valid(state:Session,reply:std.json.Value)->bool{
+    if !mesh_exact(reply,["plan","receiptDigest","nodeUID","enrollmentUid","enrollmentGeneration","epoch","ackSequence","maxLeaseSeconds"]){return false}
+    let plan=f(reply,"plan");let local=f(plan,"local")
+    let digest=s(reply,"receiptDigest")
+    let generation=f(plan,"generation").as_u64() ?? 0u64
+    mesh_exact(plan,["clusterID","generation","local","peers"]) &&
+      s(reply,"enrollmentUid")==state.uid && f(reply,"enrollmentGeneration").as_u64()==.Some(state.generation) && s(reply,"epoch")==state.epoch &&
+      s(local,"nodeName")==state.node && uid_valid(s(reply,"nodeUID")) && s(local,"nodeUID")==s(reply,"nodeUID") &&
+      s(local,"epoch")==state.epoch && generation>0u64 && generation<=508u64 &&
+      bloodk8s.etcd_store.valid_epoch(s(plan,"clusterID")) && bloodk8s.etcd_store.valid_epoch(digest) &&
+      digest==std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(bloodk8s.mesh_protocol.canonical_plan(plan)))) &&
+      f(reply,"ackSequence").as_u64().is_some() && (f(reply,"ackSequence").as_u64() ?? MAX_SEQ)<MAX_SEQ &&
+      f(reply,"maxLeaseSeconds").as_u64()==.Some(30u64)
+}
+fn mesh_payload(reply:std.json.Value)->std.json.Value{
+    let plan=f(reply,"plan")
+    let p=obj()
+    for key in ["nodeUID","enrollmentUid","enrollmentGeneration","epoch","receiptDigest"]{p=set(p,key,f(reply,key))}
+    set(set(set(set(p,"clusterID",f(plan,"clusterID")),"meshGeneration",f(plan,"generation")),"sequence",n((f(reply,"ackSequence").as_u64() ?? 0u64)+1u64)),"applied",.Bool{value:true})
+}
+fn mesh_ack_valid(payload:std.json.Value,reply:std.json.Value)->Option<u64>{
+    if !mesh_exact(reply,["nodeUID","enrollmentUid","enrollmentGeneration","epoch","clusterID","meshGeneration","receiptDigest","sequence","observedUnixSeconds","leaseUntilUnixSeconds","leaseSeconds"]){return .None}
+    for key in ["nodeUID","enrollmentUid","enrollmentGeneration","epoch","clusterID","meshGeneration","receiptDigest","sequence"]{if f(reply,key)!=f(payload,key){return .None}}
+    let observed=f(reply,"observedUnixSeconds").as_u64() ?? 0u64
+    let until=f(reply,"leaseUntilUnixSeconds").as_u64() ?? 0u64
+    let ttl=f(reply,"leaseSeconds").as_u64() ?? 0u64
+    if observed==0u64 || until<=observed || until-observed>30u64 || ttl<3u64 || ttl>until-observed{return .None}
+    .Some(ttl)
+}
+fn mesh_helper(var:str,op:str,arg:str,body:std.json.Value,timeout:u64)->Option<std.json.Value> needs {std.sys.Process}{
+    let helper=env(var)
+    if helper==""{return .None}
+    let cmd=std.sys.command("python3");std.sys.arg(mut cmd,helper);std.sys.arg(mut cmd,op)
+    if arg!=""{std.sys.arg(mut cmd,arg)}
+    std.sys.timeout(mut cmd,timeout)
+    let .Some(out):Option<std.sys.Output>=try invoke(cmd,body.encode()) else{return .None}
+    if out.status!=(.Code{code:0u8}) || out.stdout.len()>4096u64{return .None}
+    try std.json.Value.parse(out.stdout)
+}
+fn mesh_clock(op:str,body:std.json.Value)->bool needs {std.sys.Process}{
+    let .Some(result)=mesh_helper("BLOODK8S_WORKER_LEASE_HELPER",op,"",body,5000000000u64) else{return false}
+    mesh_exact(result,["accepted"]) && f(result,"accepted").as_bool()==.Some(true)
+}
+fn mesh_cycle(config:str,state:Session,prior:str)->Option<str> needs {std.sys.Process}{
+    let .Some(reply)=mesh_body(request(config,"mesh-plan",set(obj(),"epoch",t(state.epoch)))) else{return .None}
+    if !mesh_reply_valid(state,reply){return .None}
+    let digest=s(reply,"receiptDigest");let plan=f(reply,"plan")
+    let payload=mesh_payload(reply)
+    let clock=set(set(obj(),"digest",t(digest)), "sequence", f(payload,"sequence"))
+    if !mesh_clock("begin",clock){return .None}
+    let key=env("BLOODK8S_WORKER_WIREGUARD_KEY")
+    if key==""{return .None}
+    let op=if prior==digest{"verify"}else{"apply"}
+    let .Some(proof)=mesh_helper("BLOODK8S_WORKER_MESH_HELPER",op,if op=="apply"{key}else{""},plan,30000000000u64) else{return .None}
+    if !mesh_exact(proof,["applied","receiptDigest","meshGeneration","clusterID","nodeUID","epoch","podCIDR","networkReady"]) ||
+       f(proof,"applied").as_bool()!=.Some(true) || f(proof,"networkReady").as_bool()!=.Some(true) ||
+       f(proof,"meshGeneration")!=f(plan,"generation") || s(proof,"podCIDR")!=s(f(plan,"local"),"podCIDR"){return .None}
+    for key_ in ["receiptDigest","clusterID","nodeUID","epoch"]{if f(proof,key_)!=f(payload,key_){return .None}}
+    if !mesh_clock("ack-start",clock){return .None}
+    let .Some(ack)=mesh_body(request(config,"mesh-ack",payload)) else{return .None}
+    let .Some(ttl)=mesh_ack_valid(payload,ack) else{return .None}
+    if !mesh_clock("confirm",set(clock,"leaseSeconds",n(ttl))){return .None}
+    .Some(digest)
+}
 pub fn main() fails {std.sys.IoError,std.Malformed,std.json.Bad}{
     provide {std.sys.Host}{
         let args=std.os.args()
@@ -178,14 +253,20 @@ pub fn main() fails {std.sys.IoError,std.Malformed,std.json.Bad}{
         let name=s(cfg,"nodeName")
         let count=f(cfg,"maxPods").as_u64() ?? 0u64
         if !bloodk8s.admission.resource_name("namespaces",name) || name=="bloodk8s" || count==0u64 || count>250u64{fail bad("invalid worker identity or pod capacity")}
-        let once=false;let replace=false;let inspect=false
-        for i in 1u64..args.len(){match args[i]{"--once"=>once=true,"--replace-session"=>replace=true,"--inspect-assignments"=>inspect=true,_=>fail bad("unknown worker option")}}
+        let once=false;let replace=false;let inspect=false;let mesh_mode=false
+        for i in 1u64..args.len(){match args[i]{"--once"=>once=true,"--replace-session"=>replace=true,"--inspect-assignments"=>inspect=true,"--mesh"=>mesh_mode=true,_=>fail bad("unknown worker option")}}
+        if mesh_mode && (once || inspect || env("BLOODK8S_WORKER_SUPERVISOR_TOKEN")==""){fail bad("mesh mode requires independent supervised lease watchdog")}
         if inspect && !once{fail bad("assignment inspection must use --once")}
         let state=initialize(config,name,replace)?
+        let active_mesh=""
         while true{
             let result=heartbeat(config,state,actual(count))
             match result{
-                .Ack(ack)=>{save(ack)?;state=ack.clone();std.sys.Stdio.eprintln("Worker heartbeat acknowledged");if once{
+                .Ack(ack)=>{save(ack)?;state=ack.clone();std.sys.Stdio.eprintln("Worker heartbeat acknowledged");if mesh_mode{
+                    let .Some(next)=mesh_cycle(config,state,active_mesh) else{fail bad("mesh acknowledgement or actual host receipt unavailable")}
+                    active_mesh=next
+                    std.sys.Stdio.eprintln("Worker verified actual mesh receipt and renewed bounded ACK; no workload mutations")
+                };if once{
                     if inspect {
                         let .Some(view)=bloodk8s.worker_runtime.inspect(config,state) else{fail bad("assigned runtime specification inspection refused or unavailable")}
                         let count=view.specs.len()
@@ -193,7 +274,7 @@ pub fn main() fails {std.sys.IoError,std.Malformed,std.json.Bad}{
                     }
                     return
                 }},
-                .Retry=>{std.sys.Stdio.eprintln("Worker heartbeat unavailable; retry after checking current session");if once{fail bad("heartbeat not confirmed")}},
+                .Retry=>{if mesh_mode{fail bad("mesh heartbeat unavailable; quarantine required")};std.sys.Stdio.eprintln("Worker heartbeat unavailable; retry after checking current session");if once{fail bad("heartbeat not confirmed")}},
                 .Fenced=>fail bad("worker session fenced"),
             }
             std.sys.Clock.sleep(std.time.seconds(5))
@@ -218,4 +299,14 @@ test "worker accepts only own epoch and exact previous/next sequence after uncer
     assert recover_ack(a,b) is .Fenced
     b.seq=4u64;b.generation=2u64
     assert recover_ack(a,b) is .Fenced
+}
+
+test "worker mesh acknowledgement cannot extend or change exact server identity"{
+    let payload=std.json.Value.parse(r#"{"nodeUID":"bloodk8s-4","enrollmentUid":"bloodk8s-3","enrollmentGeneration":1,"epoch":"a","clusterID":"c","meshGeneration":2,"receiptDigest":"d","sequence":3,"applied":true}"#)?
+    let reply=std.json.Value.parse(r#"{"nodeUID":"bloodk8s-4","enrollmentUid":"bloodk8s-3","enrollmentGeneration":1,"epoch":"a","clusterID":"c","meshGeneration":2,"receiptDigest":"d","sequence":3,"observedUnixSeconds":100,"leaseUntilUnixSeconds":130,"leaseSeconds":28}"#)?
+    assert mesh_ack_valid(payload,reply)==.Some(28u64)
+    assert mesh_ack_valid(payload,set(reply,"sequence",n(4u64))).is_none()
+    assert mesh_ack_valid(payload,set(reply,"leaseSeconds",n(31u64))).is_none()
+    assert mesh_ack_valid(payload,set(reply,"leaseUntilUnixSeconds",n(99u64))).is_none()
+    assert mesh_ack_valid(payload,set(reply,"epoch",t("different"))).is_none()
 }

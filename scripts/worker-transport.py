@@ -14,7 +14,7 @@ MAX_CONFIG = 16384
 MAX_BODY = 4096
 MAX_REPLY = 131072
 NODE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
-OPERATIONS = {"session": "GET", "register": "POST", "heartbeat": "POST", "workloads": "GET", "runtime-spec": "GET"}
+OPERATIONS = {"session": "GET", "register": "POST", "heartbeat": "POST", "workloads": "GET", "runtime-spec": "GET", "mesh-plan":"GET", "mesh-ack":"POST"}
 EPOCH = re.compile(r"[0-9a-f]{64}")
 SUBDOMAIN = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*")
 UID = re.compile(r"bloodk8s-[1-9][0-9]{0,19}")
@@ -25,6 +25,9 @@ def path_for(name,op,body):
     if op in ("session","register","heartbeat"):
         return f"{base}/{op}"
     require(isinstance(body,dict) and isinstance(body.get("epoch"),str) and EPOCH.fullmatch(body["epoch"]))
+    if op in ("mesh-plan","mesh-ack"):
+        require(set(body)=={"epoch"} if op=="mesh-plan" else set(body)=={"epoch","nodeUID","enrollmentUid","enrollmentGeneration","clusterID","meshGeneration","receiptDigest","sequence","applied"})
+        return f"{base}/session/{body['epoch']}/mesh-plan"+("/ack" if op=="mesh-ack" else "")
     suffix=f"/session/{body['epoch']}/workloads"
     if op=="workloads":
         require(set(body)=={"epoch"})
@@ -100,7 +103,7 @@ def request(config,op,raw):
     else:
         require(0<len(raw)<=MAX_BODY)
         require(isinstance(json.loads(raw,object_pairs_hook=unique),dict))
-        params={}
+        params=json.loads(raw,object_pairs_hook=unique) if op=="mesh-ack" else {}
         body=raw
         headers={"Content-Type":"application/json"}
     path=path_for(cfg["nodeName"],op,params)
@@ -109,7 +112,7 @@ def request(config,op,raw):
     try:
         conn.request(method,path,body=body,headers=headers)
         reply=conn.getresponse()
-        limit=MAX_REPLY if op=="workloads" else (65536 if op=="runtime-spec" else 4096)
+        limit=262144 if op=="mesh-plan" else (MAX_REPLY if op=="workloads" else (65536 if op=="runtime-spec" else 4096))
         data=reply.read(limit+1)
         require(len(data)<=limit)
         # Raw error bodies/credentials never cross into worker logs/state.
@@ -124,7 +127,7 @@ if __name__=="__main__":
         require(len(sys.argv)==3)
         body=sys.stdin.buffer.read(MAX_BODY+1)
         envelope=json.dumps(request(sys.argv[1],sys.argv[2],body),separators=(",",":"),ensure_ascii=False)
-        require(len(envelope.encode("utf-8"))<=135168)
+        require(len(envelope.encode("utf-8"))<=270336)
         print(envelope)
     except (OSError,ssl.SSLError,http.client.HTTPException,ValueError,TypeError,RecursionError,OverflowError):
         print('{"status":0,"body":null}')
