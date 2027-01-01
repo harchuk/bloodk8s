@@ -68,6 +68,11 @@ def dns_guard(gateway,cidr,expires=None):
     mesh.run("iptables-restore","-w","5","--noflush",data=rules)
     for proto in ("udp","tcp"):
         service.hook("filter","INPUT",["-d",gateway+"/32","-p",proto,"-m",proto,"--dport","53"],DNS_CHAIN)
+    verify_dns_hooks(gateway)
+
+def verify_dns_hooks(gateway):
+    for proto in ("udp","tcp"):
+        mesh.require_hook_prefix("filter","INPUT",["-d",gateway+"/32","-p",proto,"-m",proto,"--dport","53"],DNS_CHAIN)
 
 def address(local):
     return str(ipaddress.IPv4Network(local["podCIDR"],strict=True).network_address+1)
@@ -218,6 +223,7 @@ class Supervisor:
                 require(self.dns_record.exists() and signal_owned(read_json(self.dns_record,4096),self.dns_argv(),0),"owned DNS process unavailable")
                 require(mesh.secure_file(self.state/"db.cluster.local")==service.svc.render_zone(services_,serial,headless,self.gateway) and soa(self.gateway)==serial,"unchanged authoritative zone unavailable")
                 check_rules("filter",DNS_CHAIN,[["-i","lo","-s",self.gateway+"/32","-j","ACCEPT"],["-i","blood0","-s",self.cidr,"-m","time","--datestop",service.cutoff(self.current["expires"]),"-j","ACCEPT"],["-j","DROP"]])
+                verify_dns_hooks(self.gateway)
                 keep_dns=True
             except (OSError,ValueError,RuntimeError,subprocess.SubprocessError,KeyError,TypeError,struct.error):pass
         self.deadline=time.monotonic()+max(0,expires-time.time())
@@ -386,14 +392,8 @@ def verify(mesh_state,state,plan,binary,owner_check,argv):
     limit=service.cutoff(expires)
     check_rules("filter",service.FENCE,[["-m","time","--datestop",limit,"-j","RETURN"],["-j","DROP"]])
     check_rules("filter",DNS_CHAIN,[["-i","lo","-s",gateway+"/32","-j","ACCEPT"],["-i","blood0","-s",cidr,"-m","time","--datestop",limit,"-j","ACCEPT"],["-j","DROP"]])
-    for proto in ("udp","tcp"):
-        mesh.run("iptables","-w","5","-t","filter","-C","INPUT","-d",gateway+"/32","-p",proto,"-m",proto,"--dport","53","-j",DNS_CHAIN)
-    for direction in ("-i","-o"):
-        mesh.run("iptables","-w","5","-t","filter","-C","FORWARD",direction,"blood0","-m","conntrack","--ctstate","DNAT","--ctorigdst",service.VIP,"-j",service.FENCE)
-    mesh.run("iptables","-w","5","-t","nat","-C","PREROUTING","-i","blood0","-d",service.VIP,"-j",service.SVC)
-    mesh.run("iptables","-w","5","-t","nat","-C","POSTROUTING","-o","blood0","-j",service.SNAT)
-    for parent in ("FORWARD","INPUT"):
-        mesh.run("iptables","-w","5","-t","filter","-C",parent,"-i","blood0","-d",service.VIP,"-j",service.BLOCK)
+    verify_dns_hooks(gateway)
+    service.verify_hooks()
     check_rules("filter",service.BLOCK,[["-j","REJECT"]])
     # Revalidate all exact native DNAT rows and scoped same-bridge SNAT.
     for chain in (service.SVC,service.SNAT):
@@ -467,6 +467,8 @@ def withdraw(mesh_state,state,plan,binary,owner_check,watcher_argv):
                     check_rules("filter",service.FENCE,[["-j","DROP"]])
                     gateway=address(prior["local"])
                     check_rules("filter",DNS_CHAIN,[["-i","lo","-s",gateway+"/32","-j","ACCEPT"],["-j","DROP"]])
+                    verify_dns_hooks(gateway)
+                    service.verify_hooks()
                 require(set(result)=={"applied","dnsReady","stateRevision"} and type(result["stateRevision"]) is int and result["stateRevision"]>=0,"invalid withdrawal result")
                 return result
             time.sleep(.1)

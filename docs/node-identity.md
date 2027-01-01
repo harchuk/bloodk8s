@@ -35,3 +35,24 @@ Requests use real TLS client certificates, JSON (maximum 4096 bytes), no bearer,
 The standard audit stream records bounded node identity, route group and result for mutations; raw credentials, certificate fingerprint, session epoch, request body and HMAC tags are never included. TLS authentication failures may be rejected at the adapter before native audit admission. The private bridge is not protection against a compromised control-plane host; TLS, private state ownership and current enrollment are essential.
 
 `tests/node-identity-live.py` generates disposable CAs/client certificates and drives the real native TLS endpoint. It checks no cert/unknown cert/incorrect EKU, certificate fingerprint rotation, own node only, forged bridge headers and direct backend denial, no ordinary admin access from node cert, stale registration and heartbeat replay rejection, durable recovery, revocation, and that reports do not synthesize Kubernetes Nodes. It must pass before enabling this protocol in a larger HA deployment.
+
+## Credential-file and live TLS validity boundary
+
+The TLS gateway reads its node CA and per-replica HMAC bridge key from a
+single opened, bounded regular file descriptor with owner-only 0600 mode,
+single link, no symlink following, and unchanged inode/size/timestamps across
+the read. FIFO/device/malformed/oversized credentials fail closed rather than
+stalling or reading unbounded state. The native side independently validates
+the bridge key and the durable enrollment fingerprint/UID/generation/session.
+
+A node TLS handshake is necessary, not sufficient indefinitely: each request
+also requires an unexpired full verified certificate chain, including its CA.
+An existing TLS connection does not extend the certificate's validity. The
+gateway serializes actual wall-clock observations; a backwards clock movement
+refuses node requests until the observed process-local wall floor is reached.
+The operator must keep trusted time synchronized across restart/replicas;
+this is not a persistent external time authority. Certificate enrollment
+revocation and session fencing remain authoritative independently of TLS
+expiration. Tests use a real TLS1.3 handshake and one full-duplex connection,
+accept a valid node request, then refuse the same connection after actual leaf
+expiry.

@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import stat
 import subprocess
 import tempfile
@@ -184,14 +185,68 @@ def ensure_chain(chain):
         # Existing explicit owned chain must actually exist.
         run("iptables","-w","5","-t","filter","-S",chain)
 
+def rule_pairs(words):
+    if len(words)%2 or len(set(words[::2]))!=len(words)//2:return None
+    if any(not key.startswith("-") for key in words[::2]):return None
+    return dict(zip(words[::2],words[1::2]))
+
+def narrow_owned_hook(table,parent,rule):
+    """Recognize only exact owned hook shapes; names alone are insufficient."""
+    if rule is None:return False
+    vip=str(SERVICES)
+    if table=="filter":
+        if parent=="FORWARD":
+            if rule in [{"-i":WG,"-j":FWD},{"-o":WG,"-j":FWD}]:return True
+            if rule=={"-i":BRIDGE,"-d":vip,"-j":"BLOODK8S-MESH-BLOCK"}:return True
+            for direction in ("-i","-o"):
+                if rule=={direction:BRIDGE,"-m":"conntrack","--ctstate":"DNAT","--ctorigdst":vip,"-j":"BLOODK8S-MESH-FENCE"}:return True
+        if parent=="INPUT":
+            if rule=={"-i":WG,"-j":HOST} or rule=={"-i":BRIDGE,"-d":vip,"-j":"BLOODK8S-MESH-BLOCK"}:return True
+            addr=rule.get("-d","")
+            if re.fullmatch(r"10\.244\.[0-9]{1,3}\.1/32",addr):
+                slot=int(addr.split(".")[2])
+                if 0<slot<255 and addr==f"10.244.{slot}.1/32":
+                    for proto in ("udp","tcp"):
+                        if rule=={"-d":addr,"-p":proto,"-m":proto,"--dport":"53","-j":"BLOODK8S-MESH-DNS"}:return True
+        if parent=="OUTPUT" and rule=={"-o":WG,"-j":HOST}:return True
+    if table=="nat":
+        if parent=="PREROUTING" and rule=={"-i":BRIDGE,"-d":vip,"-j":"BLOODK8S-MESH-SVC"}:return True
+        if parent=="POSTROUTING" and rule=={"-o":BRIDGE,"-j":"BLOODK8S-MESH-SNAT"}:return True
+    return False
+
+def hook_rows(table,parent):
+    rows=[]
+    for line in run("iptables","-w","5","-t",table,"-S",parent).splitlines():
+        words=shlex.split(line)
+        if words[:2]==["-A",parent]:rows.append(rule_pairs(words[2:]))
+    return rows
+
+def leading_hook(table,parent,match,chain,rows=None):
+    wanted=rule_pairs([*match,"-j",chain])
+    if not narrow_owned_hook(table,parent,wanted):raise ValueError("invalid owned hook shape")
+    if rows is None:rows=hook_rows(table,parent)
+    for row in rows:
+        # Foreign rules form an ordering barrier; a prior ACCEPT/RETURN
+        # or jump may bypass the owned fence.
+        if not narrow_owned_hook(table,parent,row):return False
+        if row==wanted:return True
+    return False
+
+def require_hook_prefix(table,parent,match,chain):
+    if not leading_hook(table,parent,match,chain):raise ValueError("owned firewall hook is behind foreign rules or missing")
+
+def ensure_hook(table,parent,match,chain):
+    rows=hook_rows(table,parent)
+    if leading_hook(table,parent,match,chain,rows):return
+    # Preserve every unrelated rule and relative ordering. Insert only our
+    # exact narrow hook. Refuse unbounded external shadowing/duplicates.
+    wanted=rule_pairs([*match,"-j",chain])
+    if rows.count(wanted)>=8:raise ValueError("owned hook repeatedly shadowed; operator repair required")
+    run("iptables","-w","5","-t",table,"-I",parent,"1",*match,"-j",chain)
+    require_hook_prefix(table,parent,match,chain)
+
 def hook(parent,match,chain):
-    rule=["-A",parent,*match,"-j",chain]
-    rules=run("iptables","-w","5","-t","filter","-S",parent).splitlines()
-    # Multiple directional hooks are independent; require all matching mesh
-    # hook(s) ahead of other rules. Duplicated old hooks are harmless.
-    actual=[r for r in rules if r.startswith("-A ")]
-    if " ".join(rule) not in actual[:2]:
-        run("iptables","-w","5","-t","filter","-I",parent,"1",*match,"-j",chain)
+    ensure_hook("filter",parent,match,chain)
 
 def firewall(local,peers):
     lines=["*filter",f":{FWD} - [0:0]",f":{HOST} - [0:0]",f"-F {FWD}",f"-F {HOST}"]
@@ -201,10 +256,16 @@ def firewall(local,peers):
     lines += [f"-A {FWD} -j DROP",f"-A {HOST} -j DROP","COMMIT",""]
     run("iptables-restore","-w","5","--noflush",data="\n".join(lines))
 
+def mesh_hook_specs():
+    return (("FORWARD",["-i",WG],FWD),("FORWARD",["-o",WG],FWD),
+            ("INPUT",["-i",WG],HOST),("OUTPUT",["-o",WG],HOST))
+
 def install_hooks():
-    for parent,match,chain in (("FORWARD",["-i",WG],FWD),("FORWARD",["-o",WG],FWD),
-                                ("INPUT",["-i",WG],HOST),("OUTPUT",["-o",WG],HOST)):
-        hook(parent,match,chain)
+    for parent,match,chain in mesh_hook_specs():hook(parent,match,chain)
+    verify_hooks()
+
+def verify_hooks():
+    for parent,match,chain in mesh_hook_specs():require_hook_prefix("filter",parent,match,chain)
 
 def apply(data,state,keyfile):
     local,peers=validate(data)
@@ -307,6 +368,7 @@ def quarantine(state):
             raise ValueError("refusing to alter non-owned interface")
         run("ip","link","set",WG,"down")
         firewall(old["local"],[])
+        install_hooks()
         old["applied"]=False
         durable(receipt,old)
     finally:os.close(fd)

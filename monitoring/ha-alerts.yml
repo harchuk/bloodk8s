@@ -1,0 +1,174 @@
+# Optional API-only HA operator profile. No standalone/runtime-ready alerts.
+groups:
+  - name: bloodk8s-ha
+    interval: 15s
+    rules:
+      - alert: Bloodk8sHARequiredScrapeJobMissing
+        expr: |
+          absent(up{job="bloodk8s-ha-local"})
+          or absent(up{job="bloodk8s-ha-authority"})
+          or absent(up{job="bloodk8s-ha-client"})
+          or absent(up{job="bloodk8s-ha-etcd"})
+        for: 2m
+        labels: {severity: warning, component: monitoring}
+        annotations:
+          summary: Required HA scrape job is absent
+          description: Check Prometheus target configuration and monitoring availability; absence is not proof of no writer.
+
+      - alert: Bloodk8sHAReplicaTelemetryDown
+        expr: up{job="bloodk8s-ha-local"} == 0
+        for: 5m
+        labels: {severity: warning, component: monitoring}
+        annotations:
+          summary: HA replica telemetry is unreachable
+          description: A configured replica has not been scraped for five minutes. Check replica process, monitoring token, TLS and network.
+
+      - alert: Bloodk8sHAReplicaInventoryInsufficient
+        expr: |
+          count by (cluster) (up{job=~"bloodk8s-ha-(local|authority|client|etcd)"})
+          unless on (cluster) (count by (cluster) (up{job="bloodk8s-ha-local"}) >= 2)
+        for: 5m
+        labels: {severity: warning, component: monitoring}
+        annotations:
+          summary: Fewer than two direct API replica targets are configured
+          description: Check expected monitoring inventory; this does not establish actual writer or runtime availability.
+
+      - alert: Bloodk8sHALocalMetricsInvalid
+        expr: |
+          (up{job="bloodk8s-ha-local"} == 1)
+          unless on (cluster, instance) (
+            (count by (cluster, instance) (bloodk8s_ha_local_role{job="bloodk8s-ha-local",role=~"standalone|standby|active|fenced"}) == 4)
+            and on (cluster, instance) (count by (cluster, instance) (bloodk8s_ha_local_role{job="bloodk8s-ha-local"}) == 4)
+            and on (cluster, instance) (sum by (cluster, instance) (bloodk8s_ha_local_role{job="bloodk8s-ha-local"}) == 1)
+            and on (cluster, instance) (max by (cluster, instance) (bloodk8s_ha_local_role{job="bloodk8s-ha-local"}) == 1)
+            and on (cluster, instance) (min by (cluster, instance) (bloodk8s_ha_local_role{job="bloodk8s-ha-local"}) >= 0)
+            and on (cluster, instance) (count by (cluster, instance) (bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",outcome=~"success|failure"}) == 2)
+            and on (cluster, instance) (count by (cluster, instance) (bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local"}) == 2)
+            and on (cluster, instance) (count by (cluster, instance) (bloodk8s_ha_promotions_total{job="bloodk8s-ha-local"}) == 1)
+            and on (cluster, instance) (count by (cluster, instance) (bloodk8s_ha_fences_total{job="bloodk8s-ha-local"}) == 1)
+          )
+        for: 2m
+        labels: {severity: warning, component: monitoring}
+        annotations:
+          summary: HA local role or counter metrics are missing or invalid
+          description: Verify the direct /metrics/ha path, binary version and scrape configuration. Never infer writer authority from a local role marker.
+
+      - alert: Bloodk8sHAProbeEvidenceMissing
+        expr: |
+          (up{job=~"bloodk8s-ha-(authority|client)"} == 0)
+          or ((up{job=~"bloodk8s-ha-(authority|client)"} == 1)
+              unless on (job, cluster, instance) probe_success{job=~"bloodk8s-ha-(authority|client)"})
+        for: 2m
+        labels: {severity: warning, component: monitoring}
+        annotations:
+          summary: Authenticated leader probe evidence is missing
+          description: Check the private probe exporter, configuration, bearer and target TLS. A real standby response is not a missing scrape.
+
+      - alert: Bloodk8sHANoConfirmedWriter
+        expr: |
+          count by (cluster) (up{job=~"bloodk8s-ha-(local|authority|client|etcd)"})
+          unless on (cluster) (
+            max by (cluster) (
+              probe_success{job="bloodk8s-ha-authority"}
+              and on (cluster, instance) (up{job="bloodk8s-ha-authority"} == 1)
+            ) == 1
+          )
+        for: 2m
+        labels: {severity: critical, component: control-plane}
+        annotations:
+          summary: No API writer has been confirmed for two minutes
+          description: Check authenticated direct /leaderz probes and etcd quorum; missing probe evidence is not proof of lost ownership. Never force promotion.
+
+      - alert: Bloodk8sHAOverlappingWriterEvidence
+        expr: |
+          sum by (cluster) (
+            (probe_success{job="bloodk8s-ha-authority"} == 1)
+            and on (cluster, instance) (up{job="bloodk8s-ha-authority"} == 1)
+          ) > 1
+        for: 2m
+        labels: {severity: critical, component: control-plane}
+        annotations:
+          summary: More than one direct writer probe remains successful
+          description: Check target identity, duplicate routes, observation skew and actual etcd lease fencing. Probe observations alone are not proof of concurrent mutation.
+
+      - alert: Bloodk8sHAClientEndpointUnconfirmed
+        expr: |
+          count by (cluster) (up{job=~"bloodk8s-ha-(local|authority|client|etcd)"})
+          unless on (cluster) (
+            max by (cluster) (
+              probe_success{job="bloodk8s-ha-client"}
+              and on (cluster, instance) (up{job="bloodk8s-ha-client"} == 1)
+            ) == 1
+          )
+        for: 2m
+        labels: {severity: critical, component: client-path}
+        annotations:
+          summary: Stable HA API endpoint has not confirmed an active writer
+          description: Check the authenticated client-path probe and active-only load balancer; direct writer evidence distinguishes routing from writer failure.
+
+      - alert: Bloodk8sHARepeatedLeaderProofFailures
+        expr: |
+          (increase(bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",outcome="failure"}[5m]) > 2.5)
+          and on (cluster, instance) (bloodk8s_ha_local_role{job="bloodk8s-ha-local",role="active"} == 1)
+          and on (cluster, instance) (up{job="bloodk8s-ha-local"} == 1)
+        for: 2m
+        labels: {severity: warning, component: control-plane}
+        annotations:
+          summary: Locally active replica repeatedly failed real authority proofs
+          description: Inspect actual etcd transactions, latency, auth and lease transport. Standby, fenced and single transient failures are not this alert.
+
+      - alert: Bloodk8sHAEtcdScrapeDown
+        expr: up{job="bloodk8s-ha-etcd"} == 0
+        for: 5m
+        labels: {severity: warning, component: datastore}
+        annotations:
+          summary: One configured etcd member is not being scraped
+          description: Check the private member metrics transport; a missing scrape alone does not prove member or quorum failure.
+
+      - alert: Bloodk8sHAEtcdLeaderMetricMissing
+        expr: |
+          (up{job="bloodk8s-ha-etcd"} == 1)
+          unless on (cluster, instance) etcd_server_has_leader{job="bloodk8s-ha-etcd"}
+        for: 2m
+        labels: {severity: warning, component: monitoring}
+        annotations:
+          summary: etcd member leader metric is missing
+          description: Verify the real etcd member metric endpoint and version; do not replace missing leader evidence with a fabricated zero.
+
+      - alert: Bloodk8sHAEtcdObservationInsufficient
+        expr: |
+          count by (cluster) (up{job=~"bloodk8s-ha-(local|authority|client|etcd)"})
+          unless on (cluster) (
+            (count by (cluster) (up{job="bloodk8s-ha-etcd"}) >= 3)
+            and on (cluster) (
+              count by (cluster) (
+                etcd_server_has_leader{job="bloodk8s-ha-etcd"}
+                and on (cluster, instance) (up{job="bloodk8s-ha-etcd"} == 1)
+              ) >= 2
+            )
+          )
+        for: 2m
+        labels: {severity: warning, component: datastore}
+        annotations:
+          summary: A three-member etcd majority cannot be observed
+          description: Fewer than three targets are configured or fewer than two live leader metrics are visible. This is degraded observability, not proof of lost quorum.
+
+      - alert: Bloodk8sHAEtcdNoObservedLeader
+        expr: |
+          (
+            max by (cluster) (
+              etcd_server_has_leader{job="bloodk8s-ha-etcd"}
+              and on (cluster, instance) (up{job="bloodk8s-ha-etcd"} == 1)
+            ) == 0
+          )
+          and on (cluster) (
+            count by (cluster) (
+              etcd_server_has_leader{job="bloodk8s-ha-etcd"}
+              and on (cluster, instance) (up{job="bloodk8s-ha-etcd"} == 1)
+            ) >= 2
+          )
+        for: 2m
+        labels: {severity: critical, component: datastore}
+        annotations:
+          summary: At least two observed etcd members report no leader
+          description: Investigate actual etcd leader election, peer connectivity, disk and quorum. Do not force a new cluster or remove members without the recovery runbook.

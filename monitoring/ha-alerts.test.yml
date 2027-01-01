@@ -1,0 +1,804 @@
+# Controlled PromQL rule fixtures, not measured HA workload telemetry.
+rule_files: [ha-alerts.yml]
+evaluation_interval: 15s
+tests:
+- name: healthy active and legitimate standby 503
+  interval: 15s
+  input_series:
+  - {series: 'up{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="standalone"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="standby"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="active"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="fenced"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",outcome="failure"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",outcome="success"}', values: 1+1x40}
+  - {series: 'bloodk8s_ha_promotions_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_fences_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a"}', values: 0+0x40}
+  - {series: 'up{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="standalone"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="standby"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="active"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="fenced"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",outcome="failure"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",outcome="success"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_promotions_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_fences_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b"}', values: 0+0x40}
+  - {series: 'up{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-a"}', values: 1+0x40}
+  - {series: 'probe_success{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-a"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-b"}', values: 1+0x40}
+  - {series: 'probe_success{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-b"}', values: 0+0x40}
+  - {series: 'up{job="bloodk8s-ha-client",cluster="demo-ha",instance="api-lb"}', values: 1+0x40}
+  - {series: 'probe_success{job="bloodk8s-ha-client",cluster="demo-ha",instance="api-lb"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-a"}', values: 1+0x40}
+  - {series: 'etcd_server_has_leader{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-a"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-b"}', values: 1+0x40}
+  - {series: 'etcd_server_has_leader{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-b"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-c"}', values: 1+0x40}
+  - {series: 'etcd_server_has_leader{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-c"}', values: 1+0x40}
+  alert_rule_test:
+  - {eval_time: 6m, alertname: Bloodk8sHARequiredScrapeJobMissing, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAReplicaTelemetryDown, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAReplicaInventoryInsufficient, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHALocalMetricsInvalid, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAProbeEvidenceMissing, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHANoConfirmedWriter, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAOverlappingWriterEvidence, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAClientEndpointUnconfirmed, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHARepeatedLeaderProofFailures, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdScrapeDown, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdLeaderMetricMissing, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdObservationInsufficient, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdNoObservedLeader, exp_alerts: []}
+- name: expected lease takeover and single old proof failure
+  interval: 15s
+  input_series:
+  - {series: 'up{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="standalone"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="standby"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="active"}', values: 1 1 1 0+0x37}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="fenced"}', values: 0 0 0 1+0x37}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",outcome="failure"}', values: 0 0 1+0x38}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",outcome="success"}', values: 1 2 3+0x38}
+  - {series: 'bloodk8s_ha_promotions_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_fences_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a"}', values: 0 0 0 1+0x37}
+  - {series: 'up{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="standalone"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="standby"}', values: 1 1 1 1 0+0x36}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="active"}', values: 0 0 0 0 1+0x36}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="fenced"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",outcome="failure"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",outcome="success"}', values: 0 0 0 0 1+1x36}
+  - {series: 'bloodk8s_ha_promotions_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b"}', values: 0 0 0 0 1+0x36}
+  - {series: 'bloodk8s_ha_fences_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b"}', values: 0+0x40}
+  - {series: 'up{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-a"}', values: 1+0x40}
+  - {series: 'probe_success{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-a"}', values: 1 1 1 0+0x37}
+  - {series: 'up{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-b"}', values: 1+0x40}
+  - {series: 'probe_success{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-b"}', values: 0 0 0 0 1+0x36}
+  - {series: 'up{job="bloodk8s-ha-client",cluster="demo-ha",instance="api-lb"}', values: 1+0x40}
+  - {series: 'probe_success{job="bloodk8s-ha-client",cluster="demo-ha",instance="api-lb"}', values: 1 1 1 0 1+0x36}
+  - {series: 'up{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-a"}', values: 1+0x40}
+  - {series: 'etcd_server_has_leader{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-a"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-b"}', values: 1+0x40}
+  - {series: 'etcd_server_has_leader{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-b"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-c"}', values: 1+0x40}
+  - {series: 'etcd_server_has_leader{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-c"}', values: 1+0x40}
+  alert_rule_test:
+  - {eval_time: 6m, alertname: Bloodk8sHARequiredScrapeJobMissing, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAReplicaTelemetryDown, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAReplicaInventoryInsufficient, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHALocalMetricsInvalid, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAProbeEvidenceMissing, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHANoConfirmedWriter, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAOverlappingWriterEvidence, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAClientEndpointUnconfirmed, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHARepeatedLeaderProofFailures, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdScrapeDown, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdLeaderMetricMissing, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdObservationInsufficient, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdNoObservedLeader, exp_alerts: []}
+- name: observed direct and client writer unavailable sustained
+  interval: 15s
+  input_series:
+  - {series: 'up{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="standalone"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="standby"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="active"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="fenced"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",outcome="failure"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",outcome="success"}', values: 1+1x40}
+  - {series: 'bloodk8s_ha_promotions_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_fences_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a"}', values: 0+0x40}
+  - {series: 'up{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="standalone"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="standby"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="active"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="fenced"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",outcome="failure"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",outcome="success"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_promotions_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_fences_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b"}', values: 0+0x40}
+  - {series: 'up{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-a"}', values: 1+0x40}
+  - {series: 'probe_success{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-a"}', values: 0+0x40}
+  - {series: 'up{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-b"}', values: 1+0x40}
+  - {series: 'probe_success{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-b"}', values: 0+0x40}
+  - {series: 'up{job="bloodk8s-ha-client",cluster="demo-ha",instance="api-lb"}', values: 1+0x40}
+  - {series: 'probe_success{job="bloodk8s-ha-client",cluster="demo-ha",instance="api-lb"}', values: 0+0x40}
+  - {series: 'up{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-a"}', values: 1+0x40}
+  - {series: 'etcd_server_has_leader{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-a"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-b"}', values: 1+0x40}
+  - {series: 'etcd_server_has_leader{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-b"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-c"}', values: 1+0x40}
+  - {series: 'etcd_server_has_leader{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-c"}', values: 1+0x40}
+  alert_rule_test:
+  - {eval_time: 6m, alertname: Bloodk8sHARequiredScrapeJobMissing, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAReplicaTelemetryDown, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAReplicaInventoryInsufficient, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHALocalMetricsInvalid, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAProbeEvidenceMissing, exp_alerts: []}
+  - eval_time: 6m
+    alertname: Bloodk8sHANoConfirmedWriter
+    exp_alerts:
+    - exp_labels: {cluster: demo-ha, severity: critical, component: control-plane}
+      exp_annotations: {summary: No API writer has been confirmed for two minutes, description: Check authenticated direct /leaderz probes and etcd quorum; missing probe evidence is not proof of lost ownership. Never force promotion.}
+  - {eval_time: 6m, alertname: Bloodk8sHAOverlappingWriterEvidence, exp_alerts: []}
+  - eval_time: 6m
+    alertname: Bloodk8sHAClientEndpointUnconfirmed
+    exp_alerts:
+    - exp_labels: {cluster: demo-ha, severity: critical, component: client-path}
+      exp_annotations: {summary: Stable HA API endpoint has not confirmed an active writer, description: Check the authenticated client-path probe and active-only load balancer; direct writer evidence distinguishes routing from writer failure.}
+  - {eval_time: 6m, alertname: Bloodk8sHARepeatedLeaderProofFailures, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdScrapeDown, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdLeaderMetricMissing, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdObservationInsufficient, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdNoObservedLeader, exp_alerts: []}
+- name: no writer only short gap remains nonpaging
+  interval: 15s
+  input_series:
+  - {series: 'up{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="standalone"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="standby"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="active"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="fenced"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",outcome="failure"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",outcome="success"}', values: 1+1x40}
+  - {series: 'bloodk8s_ha_promotions_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_fences_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a"}', values: 0+0x40}
+  - {series: 'up{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="standalone"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="standby"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="active"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="fenced"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",outcome="failure"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",outcome="success"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_promotions_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_fences_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b"}', values: 0+0x40}
+  - {series: 'up{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-a"}', values: 1+0x40}
+  - {series: 'probe_success{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-a"}', values: 0+0x40}
+  - {series: 'up{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-b"}', values: 1+0x40}
+  - {series: 'probe_success{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-b"}', values: 0+0x40}
+  - {series: 'up{job="bloodk8s-ha-client",cluster="demo-ha",instance="api-lb"}', values: 1+0x40}
+  - {series: 'probe_success{job="bloodk8s-ha-client",cluster="demo-ha",instance="api-lb"}', values: 0+0x40}
+  - {series: 'up{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-a"}', values: 1+0x40}
+  - {series: 'etcd_server_has_leader{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-a"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-b"}', values: 1+0x40}
+  - {series: 'etcd_server_has_leader{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-b"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-c"}', values: 1+0x40}
+  - {series: 'etcd_server_has_leader{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-c"}', values: 1+0x40}
+  alert_rule_test:
+  - {eval_time: 1m45s, alertname: Bloodk8sHARequiredScrapeJobMissing, exp_alerts: []}
+  - {eval_time: 1m45s, alertname: Bloodk8sHAReplicaTelemetryDown, exp_alerts: []}
+  - {eval_time: 1m45s, alertname: Bloodk8sHAReplicaInventoryInsufficient, exp_alerts: []}
+  - {eval_time: 1m45s, alertname: Bloodk8sHALocalMetricsInvalid, exp_alerts: []}
+  - {eval_time: 1m45s, alertname: Bloodk8sHAProbeEvidenceMissing, exp_alerts: []}
+  - {eval_time: 1m45s, alertname: Bloodk8sHANoConfirmedWriter, exp_alerts: []}
+  - {eval_time: 1m45s, alertname: Bloodk8sHAOverlappingWriterEvidence, exp_alerts: []}
+  - {eval_time: 1m45s, alertname: Bloodk8sHAClientEndpointUnconfirmed, exp_alerts: []}
+  - {eval_time: 1m45s, alertname: Bloodk8sHARepeatedLeaderProofFailures, exp_alerts: []}
+  - {eval_time: 1m45s, alertname: Bloodk8sHAEtcdScrapeDown, exp_alerts: []}
+  - {eval_time: 1m45s, alertname: Bloodk8sHAEtcdLeaderMetricMissing, exp_alerts: []}
+  - {eval_time: 1m45s, alertname: Bloodk8sHAEtcdObservationInsufficient, exp_alerts: []}
+  - {eval_time: 1m45s, alertname: Bloodk8sHAEtcdNoObservedLeader, exp_alerts: []}
+- name: observed authority success with client path failure only
+  interval: 15s
+  input_series:
+  - {series: 'up{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="standalone"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="standby"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="active"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="fenced"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",outcome="failure"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",outcome="success"}', values: 1+1x40}
+  - {series: 'bloodk8s_ha_promotions_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_fences_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a"}', values: 0+0x40}
+  - {series: 'up{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="standalone"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="standby"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="active"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="fenced"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",outcome="failure"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",outcome="success"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_promotions_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_fences_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b"}', values: 0+0x40}
+  - {series: 'up{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-a"}', values: 1+0x40}
+  - {series: 'probe_success{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-a"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-b"}', values: 1+0x40}
+  - {series: 'probe_success{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-b"}', values: 0+0x40}
+  - {series: 'up{job="bloodk8s-ha-client",cluster="demo-ha",instance="api-lb"}', values: 1+0x40}
+  - {series: 'probe_success{job="bloodk8s-ha-client",cluster="demo-ha",instance="api-lb"}', values: 0+0x40}
+  - {series: 'up{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-a"}', values: 1+0x40}
+  - {series: 'etcd_server_has_leader{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-a"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-b"}', values: 1+0x40}
+  - {series: 'etcd_server_has_leader{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-b"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-c"}', values: 1+0x40}
+  - {series: 'etcd_server_has_leader{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-c"}', values: 1+0x40}
+  alert_rule_test:
+  - {eval_time: 6m, alertname: Bloodk8sHARequiredScrapeJobMissing, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAReplicaTelemetryDown, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAReplicaInventoryInsufficient, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHALocalMetricsInvalid, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAProbeEvidenceMissing, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHANoConfirmedWriter, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAOverlappingWriterEvidence, exp_alerts: []}
+  - eval_time: 6m
+    alertname: Bloodk8sHAClientEndpointUnconfirmed
+    exp_alerts:
+    - exp_labels: {cluster: demo-ha, severity: critical, component: client-path}
+      exp_annotations: {summary: Stable HA API endpoint has not confirmed an active writer, description: Check the authenticated client-path probe and active-only load balancer; direct writer evidence distinguishes routing from writer failure.}
+  - {eval_time: 6m, alertname: Bloodk8sHARepeatedLeaderProofFailures, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdScrapeDown, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdLeaderMetricMissing, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdObservationInsufficient, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdNoObservedLeader, exp_alerts: []}
+- name: overlapping direct successful proof observations sustained
+  interval: 15s
+  input_series:
+  - {series: 'up{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="standalone"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="standby"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="active"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="fenced"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",outcome="failure"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",outcome="success"}', values: 1+1x40}
+  - {series: 'bloodk8s_ha_promotions_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_fences_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a"}', values: 0+0x40}
+  - {series: 'up{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="standalone"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="standby"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="active"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="fenced"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",outcome="failure"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",outcome="success"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_promotions_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_fences_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b"}', values: 0+0x40}
+  - {series: 'up{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-a"}', values: 1+0x40}
+  - {series: 'probe_success{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-a"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-b"}', values: 1+0x40}
+  - {series: 'probe_success{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-b"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-client",cluster="demo-ha",instance="api-lb"}', values: 1+0x40}
+  - {series: 'probe_success{job="bloodk8s-ha-client",cluster="demo-ha",instance="api-lb"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-a"}', values: 1+0x40}
+  - {series: 'etcd_server_has_leader{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-a"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-b"}', values: 1+0x40}
+  - {series: 'etcd_server_has_leader{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-b"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-c"}', values: 1+0x40}
+  - {series: 'etcd_server_has_leader{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-c"}', values: 1+0x40}
+  alert_rule_test:
+  - {eval_time: 6m, alertname: Bloodk8sHARequiredScrapeJobMissing, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAReplicaTelemetryDown, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAReplicaInventoryInsufficient, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHALocalMetricsInvalid, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAProbeEvidenceMissing, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHANoConfirmedWriter, exp_alerts: []}
+  - eval_time: 6m
+    alertname: Bloodk8sHAOverlappingWriterEvidence
+    exp_alerts:
+    - exp_labels: {cluster: demo-ha, severity: critical, component: control-plane}
+      exp_annotations: {summary: More than one direct writer probe remains successful, description: 'Check target identity, duplicate routes, observation skew and actual etcd lease fencing. Probe observations alone are not proof of concurrent mutation.'}
+  - {eval_time: 6m, alertname: Bloodk8sHAClientEndpointUnconfirmed, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHARepeatedLeaderProofFailures, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdScrapeDown, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdLeaderMetricMissing, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdObservationInsufficient, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdNoObservedLeader, exp_alerts: []}
+- name: all API telemetry down and stale successful probe samples cannot mask blind monitoring
+  interval: 15s
+  input_series:
+  - {series: 'up{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="standalone"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="standby"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="active"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="fenced"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",outcome="failure"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",outcome="success"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_promotions_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_fences_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a"}', values: 0+0x40}
+  - {series: 'up{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="standalone"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="standby"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="active"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="fenced"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",outcome="failure"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",outcome="success"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_promotions_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_fences_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b"}', values: 0+0x40}
+  - {series: 'up{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-a"}', values: 0+0x40}
+  - {series: 'probe_success{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-a"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-b"}', values: 0+0x40}
+  - {series: 'probe_success{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-b"}', values: 0+0x40}
+  - {series: 'up{job="bloodk8s-ha-client",cluster="demo-ha",instance="api-lb"}', values: 0+0x40}
+  - {series: 'probe_success{job="bloodk8s-ha-client",cluster="demo-ha",instance="api-lb"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-a"}', values: 1+0x40}
+  - {series: 'etcd_server_has_leader{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-a"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-b"}', values: 1+0x40}
+  - {series: 'etcd_server_has_leader{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-b"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-c"}', values: 1+0x40}
+  - {series: 'etcd_server_has_leader{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-c"}', values: 1+0x40}
+  alert_rule_test:
+  - {eval_time: 6m, alertname: Bloodk8sHARequiredScrapeJobMissing, exp_alerts: []}
+  - eval_time: 6m
+    alertname: Bloodk8sHAReplicaTelemetryDown
+    exp_alerts:
+    - exp_labels: {job: bloodk8s-ha-local, cluster: demo-ha, instance: api-a, severity: warning, component: monitoring}
+      exp_annotations: {summary: HA replica telemetry is unreachable, description: 'A configured replica has not been scraped for five minutes. Check replica process, monitoring token, TLS and network.'}
+    - exp_labels: {job: bloodk8s-ha-local, cluster: demo-ha, instance: api-b, severity: warning, component: monitoring}
+      exp_annotations: {summary: HA replica telemetry is unreachable, description: 'A configured replica has not been scraped for five minutes. Check replica process, monitoring token, TLS and network.'}
+  - {eval_time: 6m, alertname: Bloodk8sHAReplicaInventoryInsufficient, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHALocalMetricsInvalid, exp_alerts: []}
+  - eval_time: 6m
+    alertname: Bloodk8sHAProbeEvidenceMissing
+    exp_alerts:
+    - exp_labels: {job: bloodk8s-ha-authority, cluster: demo-ha, instance: api-a, severity: warning, component: monitoring}
+      exp_annotations: {summary: Authenticated leader probe evidence is missing, description: 'Check the private probe exporter, configuration, bearer and target TLS. A real standby response is not a missing scrape.'}
+    - exp_labels: {job: bloodk8s-ha-authority, cluster: demo-ha, instance: api-b, severity: warning, component: monitoring}
+      exp_annotations: {summary: Authenticated leader probe evidence is missing, description: 'Check the private probe exporter, configuration, bearer and target TLS. A real standby response is not a missing scrape.'}
+    - exp_labels: {job: bloodk8s-ha-client, cluster: demo-ha, instance: api-lb, severity: warning, component: monitoring}
+      exp_annotations: {summary: Authenticated leader probe evidence is missing, description: 'Check the private probe exporter, configuration, bearer and target TLS. A real standby response is not a missing scrape.'}
+  - eval_time: 6m
+    alertname: Bloodk8sHANoConfirmedWriter
+    exp_alerts:
+    - exp_labels: {cluster: demo-ha, severity: critical, component: control-plane}
+      exp_annotations: {summary: No API writer has been confirmed for two minutes, description: Check authenticated direct /leaderz probes and etcd quorum; missing probe evidence is not proof of lost ownership. Never force promotion.}
+  - {eval_time: 6m, alertname: Bloodk8sHAOverlappingWriterEvidence, exp_alerts: []}
+  - eval_time: 6m
+    alertname: Bloodk8sHAClientEndpointUnconfirmed
+    exp_alerts:
+    - exp_labels: {cluster: demo-ha, severity: critical, component: client-path}
+      exp_annotations: {summary: Stable HA API endpoint has not confirmed an active writer, description: Check the authenticated client-path probe and active-only load balancer; direct writer evidence distinguishes routing from writer failure.}
+  - {eval_time: 6m, alertname: Bloodk8sHARepeatedLeaderProofFailures, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdScrapeDown, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdLeaderMetricMissing, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdObservationInsufficient, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdNoObservedLeader, exp_alerts: []}
+- name: scrape returns incomplete local counter and missing direct probe evidence
+  interval: 15s
+  input_series:
+  - {series: 'up{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="standalone"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="standby"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="active"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="fenced"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",outcome="success"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_promotions_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_fences_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a"}', values: 0+0x40}
+  - {series: 'up{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="standalone"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="standby"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="active"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="fenced"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",outcome="failure"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",outcome="success"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_promotions_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_fences_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b"}', values: 0+0x40}
+  - {series: 'up{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-a"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-b"}', values: 1+0x40}
+  - {series: 'probe_success{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-b"}', values: 0+0x40}
+  - {series: 'up{job="bloodk8s-ha-client",cluster="demo-ha",instance="api-lb"}', values: 1+0x40}
+  - {series: 'probe_success{job="bloodk8s-ha-client",cluster="demo-ha",instance="api-lb"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-a"}', values: 1+0x40}
+  - {series: 'etcd_server_has_leader{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-a"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-b"}', values: 1+0x40}
+  - {series: 'etcd_server_has_leader{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-b"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-c"}', values: 1+0x40}
+  - {series: 'etcd_server_has_leader{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-c"}', values: 1+0x40}
+  alert_rule_test:
+  - {eval_time: 6m, alertname: Bloodk8sHARequiredScrapeJobMissing, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAReplicaTelemetryDown, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAReplicaInventoryInsufficient, exp_alerts: []}
+  - eval_time: 6m
+    alertname: Bloodk8sHALocalMetricsInvalid
+    exp_alerts:
+    - exp_labels: {job: bloodk8s-ha-local, cluster: demo-ha, instance: api-a, severity: warning, component: monitoring}
+      exp_annotations: {summary: HA local role or counter metrics are missing or invalid, description: 'Verify the direct /metrics/ha path, binary version and scrape configuration. Never infer writer authority from a local role marker.'}
+  - eval_time: 6m
+    alertname: Bloodk8sHAProbeEvidenceMissing
+    exp_alerts:
+    - exp_labels: {job: bloodk8s-ha-authority, cluster: demo-ha, instance: api-a, severity: warning, component: monitoring}
+      exp_annotations: {summary: Authenticated leader probe evidence is missing, description: 'Check the private probe exporter, configuration, bearer and target TLS. A real standby response is not a missing scrape.'}
+  - eval_time: 6m
+    alertname: Bloodk8sHANoConfirmedWriter
+    exp_alerts:
+    - exp_labels: {cluster: demo-ha, severity: critical, component: control-plane}
+      exp_annotations: {summary: No API writer has been confirmed for two minutes, description: Check authenticated direct /leaderz probes and etcd quorum; missing probe evidence is not proof of lost ownership. Never force promotion.}
+  - {eval_time: 6m, alertname: Bloodk8sHAOverlappingWriterEvidence, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAClientEndpointUnconfirmed, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHARepeatedLeaderProofFailures, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdScrapeDown, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdLeaderMetricMissing, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdObservationInsufficient, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdNoObservedLeader, exp_alerts: []}
+- name: invalid role markers are not authority, direct proof still healthy
+  interval: 15s
+  input_series:
+  - {series: 'up{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="standalone"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="standby"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="active"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="fenced"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",outcome="failure"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",outcome="success"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_promotions_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_fences_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a"}', values: 0+0x40}
+  - {series: 'up{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="standalone"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="standby"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="active"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="fenced"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",outcome="failure"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",outcome="success"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_promotions_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_fences_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b"}', values: 0+0x40}
+  - {series: 'up{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-a"}', values: 1+0x40}
+  - {series: 'probe_success{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-a"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-b"}', values: 1+0x40}
+  - {series: 'probe_success{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-b"}', values: 0+0x40}
+  - {series: 'up{job="bloodk8s-ha-client",cluster="demo-ha",instance="api-lb"}', values: 1+0x40}
+  - {series: 'probe_success{job="bloodk8s-ha-client",cluster="demo-ha",instance="api-lb"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-a"}', values: 1+0x40}
+  - {series: 'etcd_server_has_leader{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-a"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-b"}', values: 1+0x40}
+  - {series: 'etcd_server_has_leader{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-b"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-c"}', values: 1+0x40}
+  - {series: 'etcd_server_has_leader{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-c"}', values: 1+0x40}
+  alert_rule_test:
+  - {eval_time: 6m, alertname: Bloodk8sHARequiredScrapeJobMissing, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAReplicaTelemetryDown, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAReplicaInventoryInsufficient, exp_alerts: []}
+  - eval_time: 6m
+    alertname: Bloodk8sHALocalMetricsInvalid
+    exp_alerts:
+    - exp_labels: {job: bloodk8s-ha-local, cluster: demo-ha, instance: api-a, severity: warning, component: monitoring}
+      exp_annotations: {summary: HA local role or counter metrics are missing or invalid, description: 'Verify the direct /metrics/ha path, binary version and scrape configuration. Never infer writer authority from a local role marker.'}
+  - {eval_time: 6m, alertname: Bloodk8sHAProbeEvidenceMissing, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHANoConfirmedWriter, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAOverlappingWriterEvidence, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAClientEndpointUnconfirmed, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHARepeatedLeaderProofFailures, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdScrapeDown, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdLeaderMetricMissing, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdObservationInsufficient, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdNoObservedLeader, exp_alerts: []}
+- name: configured replica inventory reduced to one target
+  interval: 15s
+  input_series:
+  - {series: 'up{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="standalone"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="standby"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="active"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="fenced"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",outcome="failure"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",outcome="success"}', values: 1+1x40}
+  - {series: 'bloodk8s_ha_promotions_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_fences_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a"}', values: 0+0x40}
+  - {series: 'up{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-a"}', values: 1+0x40}
+  - {series: 'probe_success{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-a"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-b"}', values: 1+0x40}
+  - {series: 'probe_success{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-b"}', values: 0+0x40}
+  - {series: 'up{job="bloodk8s-ha-client",cluster="demo-ha",instance="api-lb"}', values: 1+0x40}
+  - {series: 'probe_success{job="bloodk8s-ha-client",cluster="demo-ha",instance="api-lb"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-a"}', values: 1+0x40}
+  - {series: 'etcd_server_has_leader{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-a"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-b"}', values: 1+0x40}
+  - {series: 'etcd_server_has_leader{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-b"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-c"}', values: 1+0x40}
+  - {series: 'etcd_server_has_leader{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-c"}', values: 1+0x40}
+  alert_rule_test:
+  - {eval_time: 6m, alertname: Bloodk8sHARequiredScrapeJobMissing, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAReplicaTelemetryDown, exp_alerts: []}
+  - eval_time: 6m
+    alertname: Bloodk8sHAReplicaInventoryInsufficient
+    exp_alerts:
+    - exp_labels: {cluster: demo-ha, severity: warning, component: monitoring}
+      exp_annotations: {summary: Fewer than two direct API replica targets are configured, description: Check expected monitoring inventory; this does not establish actual writer or runtime availability.}
+  - {eval_time: 6m, alertname: Bloodk8sHALocalMetricsInvalid, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAProbeEvidenceMissing, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHANoConfirmedWriter, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAOverlappingWriterEvidence, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAClientEndpointUnconfirmed, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHARepeatedLeaderProofFailures, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdScrapeDown, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdLeaderMetricMissing, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdObservationInsufficient, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdNoObservedLeader, exp_alerts: []}
+- name: actual etcd two or more members report no leader
+  interval: 15s
+  input_series:
+  - {series: 'up{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="standalone"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="standby"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="active"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="fenced"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",outcome="failure"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",outcome="success"}', values: 1+1x40}
+  - {series: 'bloodk8s_ha_promotions_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_fences_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a"}', values: 0+0x40}
+  - {series: 'up{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="standalone"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="standby"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="active"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="fenced"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",outcome="failure"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",outcome="success"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_promotions_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_fences_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b"}', values: 0+0x40}
+  - {series: 'up{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-a"}', values: 1+0x40}
+  - {series: 'probe_success{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-a"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-b"}', values: 1+0x40}
+  - {series: 'probe_success{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-b"}', values: 0+0x40}
+  - {series: 'up{job="bloodk8s-ha-client",cluster="demo-ha",instance="api-lb"}', values: 1+0x40}
+  - {series: 'probe_success{job="bloodk8s-ha-client",cluster="demo-ha",instance="api-lb"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-a"}', values: 1+0x40}
+  - {series: 'etcd_server_has_leader{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-a"}', values: 0+0x40}
+  - {series: 'up{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-b"}', values: 1+0x40}
+  - {series: 'etcd_server_has_leader{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-b"}', values: 0+0x40}
+  - {series: 'up{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-c"}', values: 1+0x40}
+  - {series: 'etcd_server_has_leader{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-c"}', values: 0+0x40}
+  alert_rule_test:
+  - {eval_time: 6m, alertname: Bloodk8sHARequiredScrapeJobMissing, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAReplicaTelemetryDown, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAReplicaInventoryInsufficient, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHALocalMetricsInvalid, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAProbeEvidenceMissing, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHANoConfirmedWriter, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAOverlappingWriterEvidence, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAClientEndpointUnconfirmed, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHARepeatedLeaderProofFailures, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdScrapeDown, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdLeaderMetricMissing, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdObservationInsufficient, exp_alerts: []}
+  - eval_time: 6m
+    alertname: Bloodk8sHAEtcdNoObservedLeader
+    exp_alerts:
+    - exp_labels: {cluster: demo-ha, severity: critical, component: datastore}
+      exp_annotations: {summary: At least two observed etcd members report no leader, description: 'Investigate actual etcd leader election, peer connectivity, disk and quorum. Do not force a new cluster or remove members without the recovery runbook.'}
+- name: etcd majority scrape blind but stale values not interpreted as real loss of leader
+  interval: 15s
+  input_series:
+  - {series: 'up{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="standalone"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="standby"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="active"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="fenced"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",outcome="failure"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",outcome="success"}', values: 1+1x40}
+  - {series: 'bloodk8s_ha_promotions_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_fences_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a"}', values: 0+0x40}
+  - {series: 'up{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="standalone"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="standby"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="active"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="fenced"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",outcome="failure"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",outcome="success"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_promotions_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_fences_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b"}', values: 0+0x40}
+  - {series: 'up{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-a"}', values: 1+0x40}
+  - {series: 'probe_success{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-a"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-b"}', values: 1+0x40}
+  - {series: 'probe_success{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-b"}', values: 0+0x40}
+  - {series: 'up{job="bloodk8s-ha-client",cluster="demo-ha",instance="api-lb"}', values: 1+0x40}
+  - {series: 'probe_success{job="bloodk8s-ha-client",cluster="demo-ha",instance="api-lb"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-a"}', values: 1+0x40}
+  - {series: 'etcd_server_has_leader{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-a"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-b"}', values: 0+0x40}
+  - {series: 'etcd_server_has_leader{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-b"}', values: 0+0x40}
+  - {series: 'up{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-c"}', values: 0+0x40}
+  - {series: 'etcd_server_has_leader{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-c"}', values: 0+0x40}
+  alert_rule_test:
+  - {eval_time: 6m, alertname: Bloodk8sHARequiredScrapeJobMissing, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAReplicaTelemetryDown, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAReplicaInventoryInsufficient, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHALocalMetricsInvalid, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAProbeEvidenceMissing, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHANoConfirmedWriter, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAOverlappingWriterEvidence, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAClientEndpointUnconfirmed, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHARepeatedLeaderProofFailures, exp_alerts: []}
+  - eval_time: 6m
+    alertname: Bloodk8sHAEtcdScrapeDown
+    exp_alerts:
+    - exp_labels: {job: bloodk8s-ha-etcd, cluster: demo-ha, instance: etcd-b, severity: warning, component: datastore}
+      exp_annotations: {summary: One configured etcd member is not being scraped, description: Check the private member metrics transport; a missing scrape alone does not prove member or quorum failure.}
+    - exp_labels: {job: bloodk8s-ha-etcd, cluster: demo-ha, instance: etcd-c, severity: warning, component: datastore}
+      exp_annotations: {summary: One configured etcd member is not being scraped, description: Check the private member metrics transport; a missing scrape alone does not prove member or quorum failure.}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdLeaderMetricMissing, exp_alerts: []}
+  - eval_time: 6m
+    alertname: Bloodk8sHAEtcdObservationInsufficient
+    exp_alerts:
+    - exp_labels: {cluster: demo-ha, severity: warning, component: datastore}
+      exp_annotations: {summary: A three-member etcd majority cannot be observed, description: 'Fewer than three targets are configured or fewer than two live leader metrics are visible. This is degraded observability, not proof of lost quorum.'}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdNoObservedLeader, exp_alerts: []}
+- name: etcd one live member missing leader metric but observed majority remains
+  interval: 15s
+  input_series:
+  - {series: 'up{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="standalone"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="standby"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="active"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="fenced"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",outcome="failure"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",outcome="success"}', values: 1+1x40}
+  - {series: 'bloodk8s_ha_promotions_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_fences_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a"}', values: 0+0x40}
+  - {series: 'up{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="standalone"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="standby"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="active"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="fenced"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",outcome="failure"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",outcome="success"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_promotions_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_fences_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b"}', values: 0+0x40}
+  - {series: 'up{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-a"}', values: 1+0x40}
+  - {series: 'probe_success{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-a"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-b"}', values: 1+0x40}
+  - {series: 'probe_success{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-b"}', values: 0+0x40}
+  - {series: 'up{job="bloodk8s-ha-client",cluster="demo-ha",instance="api-lb"}', values: 1+0x40}
+  - {series: 'probe_success{job="bloodk8s-ha-client",cluster="demo-ha",instance="api-lb"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-a"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-b"}', values: 1+0x40}
+  - {series: 'etcd_server_has_leader{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-b"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-c"}', values: 1+0x40}
+  - {series: 'etcd_server_has_leader{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-c"}', values: 1+0x40}
+  alert_rule_test:
+  - {eval_time: 6m, alertname: Bloodk8sHARequiredScrapeJobMissing, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAReplicaTelemetryDown, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAReplicaInventoryInsufficient, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHALocalMetricsInvalid, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAProbeEvidenceMissing, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHANoConfirmedWriter, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAOverlappingWriterEvidence, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAClientEndpointUnconfirmed, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHARepeatedLeaderProofFailures, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdScrapeDown, exp_alerts: []}
+  - eval_time: 6m
+    alertname: Bloodk8sHAEtcdLeaderMetricMissing
+    exp_alerts:
+    - exp_labels: {job: bloodk8s-ha-etcd, cluster: demo-ha, instance: etcd-a, severity: warning, component: monitoring}
+      exp_annotations: {summary: etcd member leader metric is missing, description: Verify the real etcd member metric endpoint and version; do not replace missing leader evidence with a fabricated zero.}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdObservationInsufficient, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdNoObservedLeader, exp_alerts: []}
+- name: repeated actual proof failures while role still locally active
+  interval: 15s
+  input_series:
+  - {series: 'up{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="standalone"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="standby"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="active"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="fenced"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",outcome="failure"}', values: 0+1x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",outcome="success"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_promotions_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_fences_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a"}', values: 0+0x40}
+  - {series: 'up{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="standalone"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="standby"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="active"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="fenced"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",outcome="failure"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",outcome="success"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_promotions_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_fences_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b"}', values: 0+0x40}
+  - {series: 'up{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-a"}', values: 1+0x40}
+  - {series: 'probe_success{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-a"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-b"}', values: 1+0x40}
+  - {series: 'probe_success{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-b"}', values: 0+0x40}
+  - {series: 'up{job="bloodk8s-ha-client",cluster="demo-ha",instance="api-lb"}', values: 1+0x40}
+  - {series: 'probe_success{job="bloodk8s-ha-client",cluster="demo-ha",instance="api-lb"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-a"}', values: 1+0x40}
+  - {series: 'etcd_server_has_leader{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-a"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-b"}', values: 1+0x40}
+  - {series: 'etcd_server_has_leader{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-b"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-c"}', values: 1+0x40}
+  - {series: 'etcd_server_has_leader{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-c"}', values: 1+0x40}
+  alert_rule_test:
+  - {eval_time: 6m, alertname: Bloodk8sHARequiredScrapeJobMissing, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAReplicaTelemetryDown, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAReplicaInventoryInsufficient, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHALocalMetricsInvalid, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAProbeEvidenceMissing, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHANoConfirmedWriter, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAOverlappingWriterEvidence, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAClientEndpointUnconfirmed, exp_alerts: []}
+  - eval_time: 6m
+    alertname: Bloodk8sHARepeatedLeaderProofFailures
+    exp_alerts:
+    - exp_labels: {job: bloodk8s-ha-local, cluster: demo-ha, instance: api-a, outcome: failure, severity: warning, component: control-plane}
+      exp_annotations: {summary: Locally active replica repeatedly failed real authority proofs, description: 'Inspect actual etcd transactions, latency, auth and lease transport. Standby, fenced and single transient failures are not this alert.'}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdScrapeDown, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdLeaderMetricMissing, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdObservationInsufficient, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdNoObservedLeader, exp_alerts: []}
+- name: proof counter reset and repeated standby or fenced counters do not alert
+  interval: 15s
+  input_series:
+  - {series: 'up{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="standalone"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="standby"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="active"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",role="fenced"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",outcome="failure"}', values: 100 100 100 0+0x37}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a",outcome="success"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_promotions_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_fences_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-a"}', values: 0+0x40}
+  - {series: 'up{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="standalone"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="standby"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="active"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_local_role{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",role="fenced"}', values: 1+0x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",outcome="failure"}', values: 0+1x40}
+  - {series: 'bloodk8s_ha_leader_proofs_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b",outcome="success"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_promotions_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b"}', values: 0+0x40}
+  - {series: 'bloodk8s_ha_fences_total{job="bloodk8s-ha-local",cluster="demo-ha",instance="api-b"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-a"}', values: 1+0x40}
+  - {series: 'probe_success{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-a"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-b"}', values: 1+0x40}
+  - {series: 'probe_success{job="bloodk8s-ha-authority",cluster="demo-ha",instance="api-b"}', values: 0+0x40}
+  - {series: 'up{job="bloodk8s-ha-client",cluster="demo-ha",instance="api-lb"}', values: 1+0x40}
+  - {series: 'probe_success{job="bloodk8s-ha-client",cluster="demo-ha",instance="api-lb"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-a"}', values: 1+0x40}
+  - {series: 'etcd_server_has_leader{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-a"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-b"}', values: 1+0x40}
+  - {series: 'etcd_server_has_leader{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-b"}', values: 1+0x40}
+  - {series: 'up{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-c"}', values: 1+0x40}
+  - {series: 'etcd_server_has_leader{job="bloodk8s-ha-etcd",cluster="demo-ha",instance="etcd-c"}', values: 1+0x40}
+  alert_rule_test:
+  - {eval_time: 6m, alertname: Bloodk8sHARequiredScrapeJobMissing, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAReplicaTelemetryDown, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAReplicaInventoryInsufficient, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHALocalMetricsInvalid, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAProbeEvidenceMissing, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHANoConfirmedWriter, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAOverlappingWriterEvidence, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAClientEndpointUnconfirmed, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHARepeatedLeaderProofFailures, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdScrapeDown, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdLeaderMetricMissing, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdObservationInsufficient, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdNoObservedLeader, exp_alerts: []}
+- name: all required scrape jobs absent no invented cluster label
+  interval: 15s
+  input_series: []
+  alert_rule_test:
+  - eval_time: 6m
+    alertname: Bloodk8sHARequiredScrapeJobMissing
+    exp_alerts:
+    - exp_labels: {job: bloodk8s-ha-local, severity: warning, component: monitoring}
+      exp_annotations: {summary: Required HA scrape job is absent, description: Check Prometheus target configuration and monitoring availability; absence is not proof of no writer.}
+    - exp_labels: {job: bloodk8s-ha-authority, severity: warning, component: monitoring}
+      exp_annotations: {summary: Required HA scrape job is absent, description: Check Prometheus target configuration and monitoring availability; absence is not proof of no writer.}
+    - exp_labels: {job: bloodk8s-ha-client, severity: warning, component: monitoring}
+      exp_annotations: {summary: Required HA scrape job is absent, description: Check Prometheus target configuration and monitoring availability; absence is not proof of no writer.}
+    - exp_labels: {job: bloodk8s-ha-etcd, severity: warning, component: monitoring}
+      exp_annotations: {summary: Required HA scrape job is absent, description: Check Prometheus target configuration and monitoring availability; absence is not proof of no writer.}
+  - {eval_time: 6m, alertname: Bloodk8sHAReplicaTelemetryDown, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAReplicaInventoryInsufficient, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHALocalMetricsInvalid, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAProbeEvidenceMissing, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHANoConfirmedWriter, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAOverlappingWriterEvidence, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAClientEndpointUnconfirmed, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHARepeatedLeaderProofFailures, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdScrapeDown, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdLeaderMetricMissing, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdObservationInsufficient, exp_alerts: []}
+  - {eval_time: 6m, alertname: Bloodk8sHAEtcdNoObservedLeader, exp_alerts: []}

@@ -83,6 +83,10 @@ test "local PVC pin cannot select remote node via matching labels"{
 pub const HEALTH_PROBE:str="bloodk8s.io/worker-health-probe"
 pub fn health_marked(p:std.json.Value)->bool{(try annotations(p).get(HEALTH_PROBE)) is .Ok(_)}
 pub fn health_reserved_name(ns:str,name:str)->bool{ns=="kube-system" && name.starts_with("bloodk8s-health-")}
+pub fn health_owner_name_reserved(kind:str,ns:str,name:str)->bool{
+    health_reserved_name(ns,name) && (kind=="pods" || kind=="deployments" || kind=="replicasets" || kind=="daemonsets" ||
+      kind=="statefulsets" || kind=="jobs" || kind=="cronjobs")
+}
 pub fn health_name(uid:str)->str{"bloodk8s-health-$uid"}
 fn health_base_spec()->std.json.Value{
     std.json.Value.parse(r#"{"hostname":"bloodk8s-health","restartPolicy":"Always","containers":[{"name":"main","image":"docker.io/library/busybox@sha256:b7f3d86d6e84fc17718c48bcde1450807faa2d56704205c697b4bd5df7b9e29f","imagePullPolicy":"IfNotPresent","command":["sleep","2147483647"],"resources":{"requests":{"cpu":"10m","memory":"8Mi"},"limits":{"cpu":"50m","memory":"32Mi"}}}]}"#) ?? .Null

@@ -72,10 +72,17 @@ def nat(local,services):
     return "\n".join(lines+["COMMIT",""])
 
 def hook(table,parent,match,chain):
-    rule=" ".join(["-A",parent,*match,"-j",chain])
-    actual=[r for r in mesh.run("iptables","-w","5","-t",table,"-S",parent).splitlines() if r.startswith("-A ")]
-    if rule not in actual[:4]:
-        mesh.run("iptables","-w","5","-t",table,"-I",parent,"1",*match,"-j",chain)
+    mesh.ensure_hook(table,parent,match,chain)
+
+def hook_specs():
+    return [("filter","FORWARD",["-i","blood0","-d",VIP],BLOCK),
+            ("filter","INPUT",["-i","blood0","-d",VIP],BLOCK),
+            *[("filter","FORWARD",[direction,"blood0","-m","conntrack","--ctstate","DNAT","--ctorigdst",VIP],FENCE) for direction in ("-i","-o")],
+            ("nat","PREROUTING",["-i","blood0","-d",VIP],SVC),
+            ("nat","POSTROUTING",["-o","blood0"],SNAT)]
+
+def verify_hooks():
+    for table,parent,match,chain in hook_specs():mesh.require_hook_prefix(table,parent,match,chain)
 
 def ensure(table,chain):
     try:mesh.run("iptables","-w","5","-t",table,"-N",chain)
@@ -107,6 +114,7 @@ def install(local,services,closed=False,expires_at=None):
     mesh.run("iptables-restore","-w","5","--noflush",data=nat(local,services))
     hook("nat","PREROUTING",["-i","blood0","-d",VIP],SVC)
     hook("nat","POSTROUTING",["-o","blood0"],SNAT)
+    verify_hooks()
 
 def purge_address(ip):
     # Only exact dynamic Pod allocations or Service VIPs may be purged.
@@ -160,6 +168,7 @@ def real_mesh(receipt):
     peers=dict(line.split("\t") for line in mesh.run("wg","show",mesh.WG,"allowed-ips").splitlines())
     if peers!={p["publicKey"]:p["podCIDR"] for p in receipt["peers"]}:
         raise ValueError("actual encrypted peer scope differs")
+    mesh.verify_hooks()
 
 def semantic_digest(data):
     # Only storage revision and absolute bounded lease expiry are volatile.
@@ -188,12 +197,7 @@ def current_scope(local,services,old_expiry):
                 words=shlex.split(line)
                 if words[:2]==["-A",chain]:expected.append(words[2:])
             exact_chain("nat",chain,expected)
-        for parent in ("FORWARD","INPUT"):
-            mesh.run("iptables","-w","5","-t","filter","-C",parent,"-i","blood0","-d",VIP,"-j",BLOCK)
-        for direction in ("-i","-o"):
-            mesh.run("iptables","-w","5","-t","filter","-C","FORWARD",direction,"blood0","-m","conntrack","--ctstate","DNAT","--ctorigdst",VIP,"-j",FENCE)
-        mesh.run("iptables","-w","5","-t","nat","-C","PREROUTING","-i","blood0","-d",VIP,"-j",SVC)
-        mesh.run("iptables","-w","5","-t","nat","-C","POSTROUTING","-o","blood0","-j",SNAT)
+        verify_hooks()
         return time.time()<old_expiry
     except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):return False
 

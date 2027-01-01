@@ -368,7 +368,8 @@ fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->h
     if creating && kind=="networkpolicies" && bloodk8s.store.list("networkpolicies","")?.len()>=256u64{return failure(429,"TooManyRequests","NetworkPolicy capacity exceeded")}
     if !creating && old.is_none(){return missing(kind,actual)}
     let previous=old ?? obj()
-    if kind=="pods" && (bloodk8s.node_scope.health_marked(previous) || (creating && bloodk8s.node_scope.health_reserved_name(ns,actual))){return failure(403,"Forbidden","Worker health probe is server-owned")}
+    if (kind=="pods" && bloodk8s.node_scope.health_marked(previous)) ||
+        (creating && bloodk8s.node_scope.health_owner_name_reserved(kind,ns,actual)){return failure(403,"Forbidden","Worker health probe namespace/name is server-owned")}
     let supplied_rv:Option<std.json.Value>=try f(body,"metadata").get("resourceVersion")
     let rv=s(f(body,"metadata"),"resourceVersion")
     if supplied_rv.is_some() && !(creating && supplied_rv==.Some(.Null)) && (rv=="" || bloodk8s.pagination.decimal(rv).is_none()){return invalid("Invalid resourceVersion precondition")}

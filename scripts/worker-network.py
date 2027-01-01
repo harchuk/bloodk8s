@@ -193,8 +193,7 @@ def firewall_proof(plan):
             require(len(words)%2==0 and len(set(words[::2]))==len(words)//2)
             got.append(dict(zip(words[::2],words[1::2])))
         require(got==wanted)
-    for parent,direction,chain in (("FORWARD","-i",mesh.FWD),("FORWARD","-o",mesh.FWD),("INPUT","-i",mesh.HOST),("OUTPUT","-o",mesh.HOST)):
-        run("iptables","-w","5","-C",parent,direction,"bloodwg0","-j",chain)
+    mesh.verify_hooks()
 
 def receipt_proof(plan,attempts=1):
     local,_=mesh.validate(plan)

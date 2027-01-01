@@ -24,6 +24,11 @@ class WorkerTransportTest(unittest.TestCase):
         epoch="a"*64
         fields={"epoch":epoch,"namespace":"default","pod":"app","uid":"bloodk8s-3","rv":"4"}
         self.assertEqual(m.path_for("worker-a","workloads",{"epoch":epoch}),f"/internal/v1/nodes/worker-a/session/{epoch}/workloads")
+        scoped={"epoch":epoch,"namespace":"default","pod":"app"}
+        self.assertEqual(m.path_for("worker-a","workload",scoped),f"/internal/v1/nodes/worker-a/session/{epoch}/workloads/default/app")
+        for k,v in [("epoch","old"),("namespace","../secret"),("pod","app/secret"),("pod","a%2fb")]:
+            with self.assertRaises(ValueError):m.path_for("worker-a","workload",{**scoped,k:v})
+        with self.assertRaises(ValueError):m.path_for("worker-a","workload",{**scoped,"rawPath":"/api/v1/secrets"})
         self.assertEqual(m.path_for("worker-a","runtime-spec",fields),f"/internal/v1/nodes/worker-a/session/{epoch}/workloads/default/app/runtime-spec/bloodk8s-3/4")
         for k,v in [("epoch","old"),("namespace","../../"),("pod","app/secret"),("uid","bloodk8s-0"),("rv","0"),("pod","a%2fb")]:
             with self.assertRaises(ValueError):m.path_for("worker-a","runtime-spec",{**fields,k:v})

@@ -7,12 +7,15 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
+	"time"
 )
 
 const nodePathPrefix = "/internal/v1/nodes/"
@@ -21,23 +24,53 @@ const nodeFingerprint = "X-Blood-Node-Fingerprint"
 const nodeProof = "X-Blood-Node-Proof"
 
 type nodeGateway struct {
-	keyPath string
-	roots   *x509.CertPool
+	keyPath  string
+	roots    *x509.CertPool
+	clockMu  sync.Mutex
+	lastWall time.Time
 }
 type nodeIdentity struct{ name, fingerprint string }
 
 // Server-side only. The node trust root and bridge secret are separate from
 // kubeconfig/admin credentials, and are never supplied as process arguments.
 func privateFile(path string, max int64) ([]byte, error) {
-	info, err := os.Lstat(path)
+	// Open the actual inode once. NOFOLLOW blocks symlinks, NONBLOCK
+	// prevents a malicious FIFO from stalling every TLS request, and the
+	// single-link bound keeps credential files private to this state.
+	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return nil, err
+		return nil, errors.New("invalid node identity file")
+	}
+	file := os.NewFile(uintptr(fd), path)
+	if file == nil {
+		syscall.Close(fd)
+		return nil, errors.New("invalid node identity descriptor")
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, errors.New("invalid node identity file")
 	}
 	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || int(st.Uid) != os.Geteuid() || info.Size() < 1 || info.Size() > max {
+	if !ok || !info.Mode().IsRegular() || st.Mode&07777 != 0600 || st.Nlink != 1 ||
+		int(st.Uid) != os.Geteuid() || info.Size() < 1 || info.Size() > max {
 		return nil, errors.New("invalid node identity file ownership or size")
 	}
-	return os.ReadFile(path)
+	raw, err := io.ReadAll(io.LimitReader(file, max+1))
+	if err != nil || int64(len(raw)) != info.Size() || int64(len(raw)) > max {
+		return nil, errors.New("node identity file changed while reading")
+	}
+	after, err := file.Stat()
+	if err != nil {
+		return nil, errors.New("invalid node identity file")
+	}
+	end, ok := after.Sys().(*syscall.Stat_t)
+	if !ok || end.Dev != st.Dev || end.Ino != st.Ino || end.Uid != st.Uid ||
+		end.Mode != st.Mode || end.Nlink != st.Nlink || end.Size != st.Size ||
+		end.Mtim != st.Mtim || end.Ctim != st.Ctim {
+		return nil, errors.New("node identity file changed while reading")
+	}
+	return raw, nil
 }
 func hex64(s string) bool {
 	if len(s) != 64 {
@@ -172,6 +205,36 @@ func stripNodeHeaders(h http.Header) {
 		}
 	}
 }
+
+// TLS validates certificate validity at handshake, not on every HTTP
+// request on that connection. Node credentials must also remain currently
+// valid for subsequent operations. Observe actual wall time under one lock;
+// a clock regression refuses operations until the observed floor is reached.
+func (g *nodeGateway) verifiedChainsNow(chains [][]*x509.Certificate) bool {
+	g.clockMu.Lock()
+	defer g.clockMu.Unlock()
+	return g.verifiedChainsAtLocked(chains, time.Now().UTC())
+}
+func (g *nodeGateway) verifiedChainsAtLocked(chains [][]*x509.Certificate, now time.Time) bool {
+	now = now.UTC() // compare actual wall time, not Go's monotonic comparison component
+	if now.Unix() <= 0 || (!g.lastWall.IsZero() && now.Before(g.lastWall)) {
+		return false
+	}
+	g.lastWall = now
+	for _, chain := range chains {
+		valid := len(chain) > 0
+		for _, certificate := range chain {
+			if certificate == nil || now.Before(certificate.NotBefore) || !now.Before(certificate.NotAfter) {
+				valid = false
+				break
+			}
+		}
+		if valid {
+			return true
+		}
+	}
+	return false
+}
 func (g *nodeGateway) identify(r *http.Request) (*nodeIdentity, int) {
 	stripNodeHeaders(r.Header)
 	isNodeRoute := strings.HasPrefix(r.URL.Path, nodePathPrefix)
@@ -186,6 +249,9 @@ func (g *nodeGateway) identify(r *http.Request) (*nodeIdentity, int) {
 	}
 	if g == nil || !hasCert || len(r.TLS.VerifiedChains) == 0 {
 		return nil, http.StatusUnauthorized
+	}
+	if !g.verifiedChainsNow(r.TLS.VerifiedChains) {
+		return nil, http.StatusForbidden
 	}
 	if r.Header.Get("Authorization") != "" || r.URL.RawPath != "" || r.URL.RawQuery != "" || r.URL.ForceQuery || strings.Contains(r.RequestURI, "%") {
 		return nil, http.StatusForbidden

@@ -1,0 +1,21 @@
+{
+  "artifact_source": "796de67 (root combined CAS, worker-history restore guard, metrics and worker post-ACK build)",
+  "bloodk8s_sha256": "089aeb0b3d67060d392256727c613451fe6bb2cf4a22c33e95bce354a305cbf8",
+  "blood_tls_sha256": "12bc92fb78fe891c8e83cf99a6a7658f0327bc2ef9d9894fd859ecd98985a9ed",
+  "blood_cri_sha256": "cf4600ac814a95bb2ea88c9c254e9ce16b69281d76c80c49cc5b1d20e24e14ab",
+  "command": "bash tests/encrypted-backup-live.sh",
+  "result": {
+    "status": "passed",
+    "legacy_nonworker_cms_restore_verified": true,
+    "restored_native_api_uid_rv_watch_and_mutation_verified": true,
+    "corrupt_wrong_key_partial_and_rotated_identity_refused": true,
+    "worker_mtls_enrollment_registration_heartbeat_executed": true,
+    "worker_history_encrypted_export_revision": 12,
+    "worker_history_fresh_restore_refused": true,
+    "worker_free_checkpoint_over_worker_destination_refused": true,
+    "worker_destination_ciphertext_unchanged": true,
+    "staging_directories_cleaned": true,
+    "worker_runtime_ready_claimed": false
+  },
+  "scope": "Copied exact root current native artifacts and scripts into isolated same-host loopback fixture. Actual OpenSSL CMS, native authenticated encrypted snapshot, actual mTLS worker identity and durable session; worker reports runtimeReady=false/networkReady=false and zero capacity. Valid worker history remains exportable, but restore is not authorized pending coordinated worker recovery fencing."
+}

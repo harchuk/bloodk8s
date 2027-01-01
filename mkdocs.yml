@@ -104,6 +104,7 @@ nav:
     - Mesh plan and ACK lease: mesh-ack.md
     - Mesh Service and DNS plans: mesh-services.md
     - Metrics: metrics.md
+    - HA monitoring: ha-monitoring.md
     - Health and readiness: readiness.md
     - Release packaging: release-packaging.md
     - Supply chain: supply-chain.md

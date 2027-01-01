@@ -70,6 +70,22 @@ request(){ ip netns exec "$1" curl --noproxy '*' -fsS --connect-timeout 2 --max-
 for _ in {1..20};do if request "$pa" 10.244.2.2 | grep -Fxq 'node-b real HTTP';then break;fi;sleep 1;done
 request "$pa" 10.244.2.2 | grep -Fxq 'node-b real HTTP'
 request "$pb" 10.244.1.2 | grep -Fxq 'node-b real HTTP'
+# A foreign earlier ACCEPT must invalidate actual peer proof. Reapply the
+# exact current generation to restore owned leading hooks, preserving
+# unrelated rules and their ordering.
+ip netns exec "$a" iptables -w 5 -I FORWARD 1 -j ACCEPT
+mesh_hooks(){ ip netns exec "$a" python3 - "$REPO/network/mesh-sync.py" <<'PY'
+import importlib.util,sys
+spec=importlib.util.spec_from_file_location("mesh",sys.argv[1])
+mesh=importlib.util.module_from_spec(spec);spec.loader.exec_module(mesh)
+mesh.verify_hooks()
+PY
+}
+if mesh_hooks;then echo 'shadowed peer hook accepted';exit 1;fi
+apply "$a" a "$tmp/a-v2"
+mesh_hooks
+ip netns exec "$a" iptables -w 5 -C FORWARD -j ACCEPT
+request "$pa" 10.244.2.2 | grep -Fxq 'node-b real HTTP'
 # Prove actual encrypted peer handshake and transferred bytes.
 ip netns exec "$a" wg show bloodwg0 latest-handshakes | awk '$2>0 {ok=1} END {exit !ok}'
 ip netns exec "$b" wg show bloodwg0 transfer | awk '$2>0 && $3>0 {ok=1} END {exit !ok}'
@@ -277,6 +293,16 @@ if vip >/dev/null 2>&1;then echo 'reserved-only Service unexpectedly forwards';e
 local_plan 11 true
 fixture apply < "$tmp/worker-a/next" | jq -e '.applied and .dnsReady and .stateRevision==11 and .meshGeneration==3'
 wait_worker 11
+vip | grep -Fxq 'node-a local HTTP'
+dns web.default.svc.cluster.local A | grep -Fxq 10.96.0.2
+# A foreign earlier NAT RETURN cannot count as exact proof. A fresh plan
+# repairs only its own hook, while the foreign rule remains present.
+ip netns exec "$a" iptables -w 5 -t nat -I PREROUTING 1 -i blood0 -j RETURN
+if fixture verify;then echo 'shadowed Service hook accepted';exit 1;fi
+local_plan 12 true
+fixture apply < "$tmp/worker-a/next" | jq -e '.applied and .dnsReady and .stateRevision==12'
+wait_worker 12
+ip netns exec "$a" iptables -w 5 -t nat -C PREROUTING -i blood0 -j RETURN
 vip | grep -Fxq 'node-a local HTTP'
 dns web.default.svc.cluster.local A | grep -Fxq 10.96.0.2
 fixture quarantine

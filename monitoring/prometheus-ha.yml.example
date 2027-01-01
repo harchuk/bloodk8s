@@ -1,0 +1,71 @@
+# Example: a private operator Prometheus with two API replicas, the stable
+# API address, three etcd members and a loopback-only blackbox exporter.
+# Replace every .example.invalid host and provision private credential files.
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files:
+  - ha-alerts.yml
+
+scrape_configs:
+  - job_name: bloodk8s-ha-local
+    scheme: https
+    metrics_path: /metrics/ha
+    scrape_timeout: 10s
+    authorization:
+      type: Bearer
+      credentials_file: /etc/bloodk8s-monitoring/ha-metrics.token
+    tls_config:
+      ca_file: /etc/bloodk8s-monitoring/api-trust.pem
+      min_version: TLS13
+    follow_redirects: false
+    static_configs:
+      - targets: ['api-a.example.invalid:6443', 'api-b.example.invalid:6443']
+        labels: {cluster: example-ha}
+
+  - job_name: bloodk8s-ha-authority
+    metrics_path: /probe
+    scrape_timeout: 10s
+    params:
+      module: [bloodk8s_leader]
+    static_configs:
+      - targets: ['https://api-a.example.invalid:6443/leaderz', 'https://api-b.example.invalid:6443/leaderz']
+        labels: {cluster: example-ha}
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: '127.0.0.1:9115'
+
+  - job_name: bloodk8s-ha-client
+    metrics_path: /probe
+    scrape_timeout: 10s
+    params:
+      module: [bloodk8s_leader]
+    static_configs:
+      - targets: ['https://api.example.invalid:6443/leaderz']
+        labels: {cluster: example-ha}
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: '127.0.0.1:9115'
+
+  - job_name: bloodk8s-ha-etcd
+    scheme: https
+    metrics_path: /metrics
+    scrape_timeout: 10s
+    tls_config:
+      ca_file: /etc/bloodk8s-monitoring/etcd-ca.pem
+      cert_file: /etc/bloodk8s-monitoring/etcd-monitor.crt
+      key_file: /etc/bloodk8s-monitoring/etcd-monitor.key
+      min_version: TLS12
+    follow_redirects: false
+    static_configs:
+      - targets: ['etcd-a.example.invalid:2379', 'etcd-b.example.invalid:2379', 'etcd-c.example.invalid:2379']
+        labels: {cluster: example-ha}

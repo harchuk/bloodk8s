@@ -376,6 +376,10 @@ fn retire_allowed(snapshot:bloodk8s.store.Snapshot,row:bloodk8s.mesh.Attachment,
     }
     true
 }
+fn health_name_occupied(snapshot:bloodk8s.store.Snapshot,name:str)->bool{
+    for r in snapshot.records{if r.kind=="pods" && r.namespace_=="kube-system" && r.name==name{return true}}
+    false
+}
 enum RemoteReconcile { Idle, Changed, Retry }
 fn remote_put(snapshot:bloodk8s.store.Snapshot,kind:str,name:str,old:std.json.Value,value:std.json.Value)->RemoteReconcile needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
     let meta=f(old,"metadata")
@@ -444,10 +448,8 @@ fn remote_pass(snapshot:bloodk8s.store.Snapshot,now:u64,bootstrap:bool)->RemoteR
             // capability unavailable; do not adopt the user object.
             if bootstrap && remote_host_prerequisites(snapshot,node,now){
                 let name=bloodk8s.node_scope.health_name(s(f(node,"metadata"),"uid"))
-                let exists=false
                 let ns_exists=remote_lookup(snapshot,"namespaces","kube-system").is_some()
-                for r in snapshot.records{if r.kind=="pods" && r.namespace_=="kube-system" && r.name==name{exists=true}}
-                if !exists && ns_exists{
+                if !health_name_occupied(snapshot,name) && ns_exists{
                     let .Some(probe)=bloodk8s.node_scope.new_health_probe(node,id.epoch) else{return .Retry}
                     if bloodk8s.store.put_if_absent_at_revision("pods","kube-system",name,snapshot.revision,probe)?.is_some(){return .Changed}
                     return .Retry
@@ -831,10 +833,14 @@ test "execution capability uses exact current assignment and Service projection 
         assert bloodk8s.store.get("pods","kube-system",hname)?.is_none()
         // Existing unmarked collision must not be adopted or overwritten.
         let collision=set(std.json.Value.parse(r#"{"kind":"Pod","metadata":{"namespace":"kube-system"},"spec":{"containers":[{"name":"user","image":"busybox"}]}}"#)?,"metadata",set(set(obj(),"namespace",t("kube-system")),"name",t(hname)))
-        let original=bloodk8s.store.put("pods","kube-system",hname,collision)?
-        test_remote_drain_mode(100u64,true)?
-        assert bloodk8s.store.get("pods","kube-system",hname)?==.Some(original)
-        assert bloodk8s.store.remove("pods","kube-system",hname)?
+        let before_collision=bloodk8s.store.read()?
+        let refused_collision:Option<std.json.Value>=try bloodk8s.store.put("pods","kube-system",hname,collision)
+        assert refused_collision.is_none() && bloodk8s.store.revision()?==before_collision.revision
+        // Pure model of an old-version collision already in durable state:
+        // materializer's occupancy check sees it and does not adopt it.
+        let legacy=before_collision.clone()
+        legacy.records.push(bloodk8s.store.Record{kind:"pods",namespace_:"kube-system",name:hname.clone(),value:collision.clone()})
+        assert health_name_occupied(legacy,hname) && !bloodk8s.node_scope.health_marked(collision)
         test_remote_drain_mode(100u64,true)?
         let .Some(saved)=bloodk8s.store.get("pods","kube-system",hname)? else{assert false;return}
         assert bloodk8s.node_scope.health_probe(saved,"worker-a",uid,epoch)

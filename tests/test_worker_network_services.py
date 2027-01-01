@@ -24,6 +24,17 @@ class WorkerServicesTest(unittest.TestCase):
                 self.assertEqual((record["stage"],record["category"],record["stateRevision"]),("dns-authority","CalledProcessError",7))
                 self.assertNotIn("secret",str(out.call_args))
                 self.assertNotIn("secret",str(record))
+    def test_owned_hook_precedence_requires_exact_narrow_shapes(self):
+        mesh=worker.mesh
+        mesh_in={"-i":"bloodwg0","-j":mesh.FWD}
+        fence={"-o":"blood0","-m":"conntrack","--ctstate":"DNAT","--ctorigdst":"10.96.0.0/24","-j":worker.service.FENCE}
+        foreign={"-j":"ACCEPT"}
+        self.assertTrue(mesh.leading_hook("filter","FORWARD",["-i","bloodwg0"],mesh.FWD,[fence,mesh_in,foreign]))
+        self.assertFalse(mesh.leading_hook("filter","FORWARD",["-i","bloodwg0"],mesh.FWD,[foreign,mesh_in]))
+        self.assertFalse(mesh.leading_hook("filter","FORWARD",["-i","bloodwg0"],mesh.FWD,[{"-j":mesh.FWD},mesh_in]))
+        self.assertFalse(mesh.narrow_owned_hook("filter","FORWARD",{"-j":worker.DNS_CHAIN}))
+        self.assertFalse(mesh.narrow_owned_hook("filter","INPUT",{"-d":"10.244.0.1/32","-p":"udp","-m":"udp","--dport":"53","-j":worker.DNS_CHAIN}))
+        self.assertTrue(mesh.narrow_owned_hook("filter","INPUT",{"-d":"10.244.7.1/32","-p":"udp","-m":"udp","--dport":"53","-j":worker.DNS_CHAIN}))
     def test_kernel_cutoff_does_not_extend_lease(self):
         self.assertEqual(worker.service.cutoff(1798800000),"2027-01-01T10:39:59")
         for invalid in (0,True,2**31):

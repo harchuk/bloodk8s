@@ -26,6 +26,8 @@ REQUIRED = {
     "network/Corefile", "network/README.md", "monitoring/README.md",
     "monitoring/prometheus.yml.example", "monitoring/alerts.yml", "monitoring/alerts.test.yml",
     "monitoring/grafana-dashboard.json",
+    "monitoring/prometheus-ha.yml.example", "monitoring/blackbox-ha.yml.example",
+    "monitoring/ha-alerts.yml", "monitoring/ha-alerts.test.yml", "monitoring/test-ha-blackbox.py",
     "packaging/systemd/bloodk8s.target", "packaging/systemd/bloodk8s-api.service",
     "packaging/systemd/bloodk8s-containerd.service", "packaging/systemd/bloodk8s-dns.service",
     "packaging/systemd/bloodk8s-network.service", "packaging/systemd/bloodk8s-worker.service", "packaging/systemd/bloodk8s-worker-containerd.service",

@@ -106,6 +106,14 @@ pub fn next_attempt(actual:std.json.Value,floor:AttemptFloor)->Option<u64>{
     if attempt>=1000000u64{return .None}
     .Some(attempt+1u64)
 }
+pub fn assignment_row_valid(row:std.json.Value,session:bloodk8s.worker.Session)->bool{
+    if !only(row,["apiVersion","kind","metadata","binding","containers","containerAttempts","reportSequence","runtimeSpecAvailable","desiredState"]) || s(row,"kind")!="AssignedWorkload" || s(row,"apiVersion")!="internal.bloodk8s.io/v1" || !metadata_valid(row) || !exact_binding(row,session){return false}
+    if !f(row,"runtimeSpecAvailable").as_bool().is_some() || f(row,"reportSequence").as_u64().is_none() || !names_valid(f(row,"containers")){return false}
+    if s(row,"desiredState")!="Assigned" && s(row,"desiredState")!="Deleting"{return false}
+    for c in items(f(row,"containers")){if !only(c,["name"]){return false}}
+    if !attempts_valid(row){return false}
+    true
+}
 pub fn assignment_list(v:std.json.Value,session:bloodk8s.worker.Session)->bool{
     if !only(v,["apiVersion","kind","metadata","items"]) || s(v,"apiVersion")!="internal.bloodk8s.io/v1" || s(v,"kind")!="AssignedWorkloadList"{return false}
     if !only(meta(v),["resourceVersion"]) || !rv_valid(rv(v)){return false}
@@ -115,11 +123,7 @@ pub fn assignment_list(v:std.json.Value,session:bloodk8s.worker.Session)->bool{
     let identities:Vec<str>=[]
     let expected_node=""
     for row in items(rows){
-        if !only(row,["apiVersion","kind","metadata","binding","containers","containerAttempts","reportSequence","runtimeSpecAvailable","desiredState"]) || s(row,"kind")!="AssignedWorkload" || s(row,"apiVersion")!="internal.bloodk8s.io/v1" || !metadata_valid(row) || !exact_binding(row,session){return false}
-        if !f(row,"runtimeSpecAvailable").as_bool().is_some() || f(row,"reportSequence").as_u64().is_none() || !names_valid(f(row,"containers")){return false}
-        if s(row,"desiredState")!="Assigned" && s(row,"desiredState")!="Deleting"{return false}
-        for c in items(f(row,"containers")){if !only(c,["name"]){return false}}
-        if !attempts_valid(row){return false}
+        if !assignment_row_valid(row,session){return false}
         if expected_node==""{expected_node=nodeuid(row)}else if expected_node!=nodeuid(row){return false}
         let key="${ns(row)}/${name(row)}"
         for old in seen{if old==uid(row){return false}}
@@ -294,19 +298,36 @@ fn success(v:Option<std.json.Value>)->Option<std.json.Value>{
 }
 // Authenticated read-only diagnostic useful before runtime activation.
 // Invalid/missing/stale results never become an empty desired set.
-pub fn inspect(config:str,session:bloodk8s.worker.Session)->Option<ReadSet> needs {std.sys.Process}{
+fn read_assignments(config:str,session:bloodk8s.worker.Session)->Option<std.json.Value> needs {std.sys.Process}{
     let .Some(list)=success(bloodk8s.worker.request(config,"workloads",set(obj(),"epoch",t(session.epoch)))) else{return .None}
     if !assignment_list(list,session){return .None}
-    let specs:Vec<std.json.Value>=[]
+    .Some(list)
+}
+fn runtime_rows(list:std.json.Value)->Vec<std.json.Value>{
+    let rows:Vec<std.json.Value>=[]
     for row in items(f(list,"items")){
-        if s(row,"desiredState")!="Assigned" || f(row,"runtimeSpecAvailable").as_bool()!=.Some(true){continue}
-        let path=set(set(set(set(set(obj(),"epoch",t(session.epoch)),"namespace",t(ns(row))),"pod",t(name(row))),"uid",t(uid(row))),"rv",t(rv(row)))
-        let .Some(runtime)=success(bloodk8s.worker.request(config,"runtime-spec",path)) else{return .None}
-        if !valid(runtime,row,session){return .None}
+        if s(row,"desiredState")=="Assigned" && f(row,"runtimeSpecAvailable").as_bool()==.Some(true){rows.push(row.clone())}
+    }
+    rows
+}
+fn fetch_runtime(config:str,session:bloodk8s.worker.Session,row:std.json.Value)->Option<std.json.Value> needs {std.sys.Process}{
+    if !assignment_row_valid(row,session) || s(row,"desiredState")!="Assigned" || f(row,"runtimeSpecAvailable").as_bool()!=.Some(true){return .None}
+    let path=set(set(set(set(set(obj(),"epoch",t(session.epoch)),"namespace",t(ns(row))),"pod",t(name(row))),"uid",t(uid(row))),"rv",t(rv(row)))
+    let .Some(runtime)=success(bloodk8s.worker.request(config,"runtime-spec",path)) else{return .None}
+    if !valid(runtime,row,session){return .None}
+    .Some(runtime)
+}
+pub fn inspect(config:str,session:bloodk8s.worker.Session)->Option<ReadSet> needs {std.sys.Process}{
+    // Complete snapshot still required for capability, never substitute partial reads.
+    let .Some(list)=read_assignments(config,session) else{return .None}
+    let specs:Vec<std.json.Value>=[]
+    for row in runtime_rows(list){
+        let .Some(runtime)=fetch_runtime(config,session,row) else{return .None}
         specs.push(runtime)
     }
     .Some(ReadSet{revision:rv(list),assignments:list,specs})
 }
+
 test "GC requires complete identity-scoped list, never removes an old epoch or foreign node"{
     let hex="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     let session=bloodk8s.worker.Session{node:"worker-a",uid:"bloodk8s-1",generation:1u64,epoch:hex.clone(),seq:1u64}
@@ -352,17 +373,19 @@ fn current_gate(session:bloodk8s.worker.Session,prior:Gate)->Option<Gate> needs 
     .Some(g)
 }
 struct CurrentWork {work:std.json.Value,row:std.json.Value}
+fn same_work_identity(a:std.json.Value,b:std.json.Value)->bool{
+    uid(a)==uid(b) && name(a)==name(b) && ns(a)==ns(b) && binding(a)==binding(b)
+}
 fn current_pair(config:str,session:bloodk8s.worker.Session,prior:std.json.Value)->Option<CurrentWork> needs {std.sys.Process}{
-    let .Some(view)=inspect(config,session) else{return .None}
-    for work in view.specs {
-        if uid(work)==uid(prior) && name(work)==name(prior) && ns(work)==ns(prior) && binding(work)==binding(prior) &&
-          f(work,"spec")==f(prior,"spec"){
-            for row in items(f(view.assignments,"items")){if uid(row)==uid(work) && rv(row)==rv(work) && binding(row)==binding(work){
-                return .Some(CurrentWork{work:work.clone(),row:row.clone()})
-            }}
-        }
-    }
-    .None
+    // Read the one current scoped assignment, then exact UID/RV payload.
+    // This avoids re-reading every unrelated executable spec before each
+    // mutation/report; complete LIST remains mandatory for GC/capability.
+    let path=set(set(reqid("epoch",session.epoch),"namespace",t(ns(prior))),"pod",t(name(prior)))
+    let .Some(row)=success(bloodk8s.worker.request(config,"workload",path)) else{return .None}
+    if !assignment_row_valid(row,session) || !same_work_identity(row,prior){return .None}
+    let .Some(work)=fetch_runtime(config,session,row) else{return .None}
+    if !same_work_identity(work,prior) || f(work,"spec")!=f(prior,"spec"){return .None}
+    .Some(CurrentWork{work:work,row:row})
 }
 fn current_work(config:str,session:bloodk8s.worker.Session,prior:std.json.Value)->Option<std.json.Value> needs {std.sys.Process}{
     let .Some(pair)=current_pair(config,session,prior) else{return .None}
@@ -574,13 +597,8 @@ pub fn actual_report(config:str,session:bloodk8s.worker.Session,prior:Gate,work:
     let .Some(g)=current_gate(session,prior) else{return false}
     let .Some(observed)=sandbox_status(g,work,s(sandbox,"id")) else{return false}
     let .Some(statuses)=actual_containers(work,s(observed,"id")) else{trace("report actual container inventory unavailable");return false}
-    let .Some(view)=inspect(config,session) else{trace("report current assignment inspection unavailable");return false}
-    let row:std.json.Value=.Null
-    for candidate in items(f(view.assignments,"items")){if uid(candidate)==uid(work) && binding(candidate)==binding(work) && name(candidate)==name(work) && ns(candidate)==ns(work){row=candidate.clone()}}
-    if row.is_null() || s(row,"desiredState")!="Assigned"{trace("report current assigned row mismatch");return false}
-    let matched=false
-    for candidate in view.specs{if uid(candidate)==uid(work) && f(candidate,"spec")==f(work,"spec"){matched=true}}
-    if !matched{trace("report exact runtime spec changed");return false}
+    let .Some(pair)=current_pair(config,session,work) else{trace("report current exact assignment unavailable or changed");return false}
+    let row=pair.row
     let seq=f(row,"reportSequence").as_u64() ?? 9007199254740991u64
     if seq>=9007199254740991u64{return false}
     let containers:Vec<std.json.Value>=[]
@@ -634,9 +652,9 @@ fn runtime_list()->Option<Vec<std.json.Value>> needs {std.sys.Fs,std.sys.Process
 }
 fn gc_still_current(config:str,session:bloodk8s.worker.Session,prior:Gate,id:str)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
     let .Some(g)=current_gate(session,prior) else{return .None}
-    let .Some(view)=inspect(config,session) else{return .None}
+    let .Some(list)=read_assignments(config,session) else{return .None}
     let .Some(rows)=runtime_list() else{return .None}
-    let .Some(candidates)=gc_candidates(view.assignments,session,gate_node(g),rows.clone()) else{return .None}
+    let .Some(candidates)=gc_candidates(list,session,gate_node(g),rows.clone()) else{return .None}
     let found=false
     for c in candidates{if c==id{found=true}}
     if !found{return .None}
@@ -678,15 +696,23 @@ pub fn gc_actual(config:str,session:bloodk8s.worker.Session,prior:Gate,id:str)->
     if gc_still_current(config,session,prior,id).is_none(){return false}
     guarded_call(session,prior,"remove-sandbox",reqid("podSandboxId",id)).is_some()
 }
+pub const OBSERVE_BATCH:u64=4u64
+pub fn batch_indices(length:u64,offset:u64,limit:u64)->Vec<u64>{
+    let result:Vec<u64>=[]
+    if length==0u64 || length>256u64 || limit==0u64{return result}
+    for i in 0u64..std.num.min<u64>(limit,length){result.push((offset%length+i)%length)}
+    result
+}
 pub fn runtime_tick(config:str,session:bloodk8s.worker.Session,observe:bool,offset:u64,capacity:u64) needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
     let .Some(g)=active_gate(session) else{return}
-    let .Some(view)=inspect(config,session) else{return}
+    let .Some(list)=read_assignments(config,session) else{return}
+    let rows=runtime_rows(list)
     if observe{
-        // Reporting is independent of the potentially minutes-long pull/start
-        // executor. Read-only actual observation cannot mutate the runtime.
-        for i in 0u64..view.specs.len(){
-            let work=view.specs[(offset+i)%view.specs.len()]
-            if !gate_binding(g,work) {continue}
+        // Bounded rotating batch. A stale row or failed fetch only delays its
+        // own report, not other unrelated assignments or the heartbeat.
+        for index in batch_indices(rows.len(),offset,OBSERVE_BATCH){
+            let .Some(work)=fetch_runtime(config,session,rows[index]) else{continue}
+            if !gate_binding(g,work){continue}
             if owned_sandbox(work) is .Some(id){
                 if id!=""{if sandbox_status(g,work,id) is .Some(sb){let _=actual_report(config,session,g,work,sb)}}
             }
@@ -697,19 +723,20 @@ pub fn runtime_tick(config:str,session:bloodk8s.worker.Session,observe:bool,offs
     // worker's operator-declared capacity. Observations and exact GC
     // continue; no existing workload is evicted by this admission gate.
     let count=0u64
-    for assignment in items(f(view.assignments,"items")){if s(assignment,"desiredState")=="Assigned"{count+=1u64}}
-    // One workload per pass, rotate; reserve and asynchronously observe
-    // sandbox proof before the independently published Service/DNS gate.
-    if count<=capacity && view.specs.len()>0u64{
-        let work=view.specs[offset%view.specs.len()]
-        if gate_binding(g,work){
-            if reserve_actual(config,session,g,work) is .Some(sb){
-                for c in items(f(f(work,"spec"),"containers")){let _=container_step_actual(config,session,g,work,sb,c)}
+    for assignment in items(f(list,"items")){if s(assignment,"desiredState")=="Assigned"{count+=1u64}}
+    // At most one executable per pass; every mutation rechecks exact current
+    // scoped identity and live mesh/owner. GC still uses complete LIST.
+    if count<=capacity && rows.len()>0u64{
+        if fetch_runtime(config,session,rows[offset%rows.len()]) is .Some(work){
+            if gate_binding(g,work){
+                if reserve_actual(config,session,g,work) is .Some(sb){
+                    for c in items(f(f(work,"spec"),"containers")){let _=container_step_actual(config,session,g,work,sb,c)}
+                }
             }
         }
     }
-    if runtime_list() is .Some(rows){
-        if gc_candidates(view.assignments,session,gate_node(g),rows) is .Some(ids){
+    if runtime_list() is .Some(actual){
+        if gc_candidates(list,session,gate_node(g),actual) is .Some(ids){
             if ids.len()>0u64{let _=gc_actual(config,session,g,ids[0])}
         }
     }
@@ -860,4 +887,13 @@ test "capability ACK cannot be treated as current after local wall or monotonic 
     assert !capability_deadline_valid(100u64,100000000000u64,109u64,109000000000u64,109u64,112u64)
     assert !capability_deadline_valid(100u64,100000000000u64,103u64,108000000000u64,109u64,112u64)
     assert !capability_deadline_valid(100u64,100000000000u64,103u64,103000000000u64,109u64,108u64)
+}
+
+test "bounded observed batches rotate without duplicate indexes or arithmetic overflow"{
+    assert batch_indices(10u64,0u64,OBSERVE_BATCH)==[0u64,1u64,2u64,3u64]
+    assert batch_indices(10u64,4u64,OBSERVE_BATCH)==[4u64,5u64,6u64,7u64]
+    assert batch_indices(10u64,8u64,OBSERVE_BATCH)==[8u64,9u64,0u64,1u64]
+    assert batch_indices(2u64,std.u64.MAX,OBSERVE_BATCH)==[1u64,0u64]
+    assert batch_indices(0u64,0u64,OBSERVE_BATCH).len()==0u64
+    assert batch_indices(257u64,0u64,OBSERVE_BATCH).len()==0u64
 }

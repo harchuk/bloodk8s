@@ -14,7 +14,7 @@ MAX_CONFIG = 16384
 MAX_BODY = 4096
 MAX_REPLY = 131072
 NODE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
-OPERATIONS = {"session": "GET", "register": "POST", "heartbeat": "POST", "workloads": "GET", "runtime-spec": "GET", "mesh-plan":"GET", "mesh-ack":"POST", "service-plan":"GET", "capability-get":"GET", "capability-report":"POST", "runtime-status":"POST", "waiting-status":"POST"}
+OPERATIONS = {"session": "GET", "register": "POST", "heartbeat": "POST", "workloads": "GET", "workload": "GET", "runtime-spec": "GET", "mesh-plan":"GET", "mesh-ack":"POST", "service-plan":"GET", "capability-get":"GET", "capability-report":"POST", "runtime-status":"POST", "waiting-status":"POST"}
 EPOCH = re.compile(r"[0-9a-f]{64}")
 SUBDOMAIN = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*")
 UID = re.compile(r"bloodk8s-[1-9][0-9]{0,19}")
@@ -44,6 +44,11 @@ def path_for(name,op,body):
     if op=="workloads":
         require(set(body)=={"epoch"})
         return base+suffix
+    if op=="workload":
+        require(set(body)=={"epoch","namespace","pod"})
+        ns,pod=body["namespace"],body["pod"]
+        require(isinstance(ns,str) and isinstance(pod,str) and NODE.fullmatch(ns) and len(pod)<=253 and SUBDOMAIN.fullmatch(pod))
+        return f"{base}{suffix}/{ns}/{pod}"
     require(op=="runtime-spec" and set(body)=={"epoch","namespace","pod","uid","rv"})
     ns,pod,uid,rv=[body[k] for k in ("namespace","pod","uid","rv")]
     require(all(isinstance(v,str) for v in (ns,pod,uid,rv)) and NODE.fullmatch(ns) and len(pod)<=253 and SUBDOMAIN.fullmatch(pod) and UID.fullmatch(uid) and RV.fullmatch(rv))
@@ -130,7 +135,7 @@ def request(config,op,raw):
     try:
         conn.request(method,path,body=body,headers=headers)
         reply=conn.getresponse()
-        limit=262144 if op in ("mesh-plan","service-plan") else (MAX_REPLY if op=="workloads" else (65536 if op=="runtime-spec" else 4096))
+        limit=262144 if op in ("mesh-plan","service-plan") else (MAX_REPLY if op=="workloads" else (65536 if op=="runtime-spec" else (16384 if op in ("workload","runtime-status","waiting-status") else 4096)))
         data=reply.read(limit+1)
         require(len(data)<=limit)
         # Raw error bodies/credentials never cross into worker logs/state.

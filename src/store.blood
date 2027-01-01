@@ -697,6 +697,10 @@ fn put_checked(kind:str,ns:str,name:str,value:std.json.Value,expected:Option<Exp
         }else if bloodk8s.node_workloads.has_attempt_state(value){fail std.sys.IoError{kind:.Invalid,path:"New Pod cannot inherit worker attempts"}}
         let marked=bloodk8s.node_scope.health_marked(value)
         let before=if existing is .Some(old){bloodk8s.node_scope.health_marked(old.value)}else{false}
+        // Final storage boundary catches controller-generated Pods too.
+        // A legacy unmarked collision may still be read/deleted, but a
+        // fresh unmarked reserved Pod can never occupy the system prefix.
+        if existing.is_none() && !marked && bloodk8s.node_scope.health_reserved_name(ns,name){fail std.sys.IoError{kind:.Invalid,path:"Reserved worker health probe name"}}
         if marked || before{
             let .Some(want)=expected else{fail std.sys.IoError{kind:.Invalid,path:"Worker health probe requires exact global CAS"}}
             if want.global_rv.is_none() || !marked || !bloodk8s.node_scope.health_probe(value,bloodk8s.json.string(bloodk8s.json.field(value,"spec"),"nodeName"),bloodk8s.node_scope.binding_uid(value),bloodk8s.node_scope.binding_epoch(value)) ||

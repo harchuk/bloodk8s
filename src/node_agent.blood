@@ -34,8 +34,11 @@ fn enrollment_name(path:str)->Option<str> {
     if node_name(name){.Some(name.clone())}else{.None}
 }
 fn bridge_key()->Option<str> needs {std.sys.Fs} {
-    let .Some(raw):Option<str>=try std.sys.Fs.read_text(BRIDGE) else{return .None}
-    let key=raw.strip_suffix("\n") ?? raw
+    let .Some(info):Option<std.sys.Stat>=try std.sys.Fs.lstat(BRIDGE) else{return .None}
+    if info.kind!=.File || info.nlink!=1u64 || (info.mode & 0o7777u16)!=0o600u16 || info.len>65u64{return .None}
+    let .Some(raw):Option<std.bytes.Bytes>=try std.sys.Fs.read_regular_bounded_nofollow(BRIDGE,65u64) else{return .None}
+    let .Some(text):Option<str>=try std.bytes.to_str(raw.view_of()) else{return .None}
+    let key=text.strip_suffix("\n") ?? text
     if hex64(key){.Some(key.clone())}else{.None}
 }
 fn signature(key:str,method:str,path:str,name:str,fingerprint:str,body:[u8])->str {

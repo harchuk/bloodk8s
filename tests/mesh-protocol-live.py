@@ -140,6 +140,16 @@ def main():
             want(404,'GET','/api/v1/nodecapabilities',admin_auth=True)
             fake={'apiVersion':'v1','kind':'Pod','metadata':{'name':'bloodk8s-health-user'},'spec':{'containers':[{'name':'main','image':'busybox'}]}}
             want(403,'POST','/api/v1/namespaces/kube-system/pods',fake,admin_auth=True)
+            # Workload controllers cannot create future Pods under this
+            # reserved system prefix, including via generated owner names.
+            for group,kind,plural in (('apps/v1','Deployment','deployments'),
+                                      ('apps/v1','ReplicaSet','replicasets'),
+                                      ('apps/v1','DaemonSet','daemonsets'),
+                                      ('apps/v1','StatefulSet','statefulsets'),
+                                      ('batch/v1','Job','jobs'),('batch/v1','CronJob','cronjobs')):
+                owner={'apiVersion':group,'kind':kind,'metadata':{'name':'bloodk8s-health-user'},'spec':{}}
+                want(403,'POST','/apis/'+group+'/namespaces/kube-system/'+plural,owner,admin_auth=True)
+
             fake['metadata']={'name':'forged','annotations':{'bloodk8s.io/worker-health-probe':'fake/fake'}}
             want(422,'POST','/api/v1/namespaces/kube-system/pods',fake,admin_auth=True)
 

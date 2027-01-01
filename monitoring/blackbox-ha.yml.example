@@ -1,0 +1,24 @@
+# Private loopback-only exporter; never expose /probe or arbitrary target
+# requests to untrusted users. Restrict network egress to the listed API
+# replica and stable LB addresses. The token must be leader-probe-only.
+modules:
+  bloodk8s_leader:
+    prober: http
+    timeout: 5s
+    http:
+      method: GET
+      valid_status_codes: [200]
+      follow_redirects: false
+      proxy_from_environment: false
+      fail_if_not_ssl: true
+      fail_if_body_not_matches_regexp: ['^ok$']
+      fail_if_header_not_matches:
+        - header: Cache-Control
+          regexp: '(?i)^no-store$'
+          allow_missing: false
+      authorization:
+        type: Bearer
+        credentials_file: /etc/bloodk8s-monitoring/ha-leader.token
+      tls_config:
+        ca_file: /etc/bloodk8s-monitoring/api-trust.pem
+        min_version: TLS13

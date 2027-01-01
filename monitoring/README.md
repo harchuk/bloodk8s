@@ -14,7 +14,7 @@ are documented in [control-plane metrics](../docs/metrics.md).
   into your Prometheus configuration directory. Keep `job_name: bloodk8s` or
   adjust all rule selectors consistently.
 - Provision a dedicated metrics-only credential. It permits only authenticated
-  `GET /metrics`, not discovery, readiness, API resources, watch or mutations.
+  `GET /metrics` and `GET /metrics/ha`, not discovery, readiness, API resources, watch or mutations.
   **Never export the administrator token to Prometheus.** Use the state owner
   to create the credential and install it privately as the Prometheus user.
 
@@ -116,3 +116,13 @@ Prometheus upstream references:
 and [rule unit testing](https://prometheus.io/docs/prometheus/latest/configuration/unit_testing_rules/).
 The monitoring GitHub Actions workflow uses checksum-pinned promtool v3.5.0
 to enforce the same validations.
+
+
+## API-only active/passive HA
+
+Use the separate [HA monitoring operator guide](../docs/ha-monitoring.md),
+`prometheus-ha.yml.example`, `ha-alerts.yml`, and
+`blackbox-ha.yml.example`. Do not load these HA-only alerts in an ordinary
+standalone installation, or apply standalone runtime-cycle alerts to HA
+API replicas. The HA profile observes direct authority, local telemetry,
+the stable client path and datastore evidence independently.
