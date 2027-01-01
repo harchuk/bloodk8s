@@ -126,7 +126,7 @@ fn parse_readers(raw:str)->Option<Vec<Reader>> {
             let .Some(expiry)=parse_expiry(parts[3u64]) else{return .None}
             expires=expiry
         }
-        if !label(name) || name=="local" || (ns!="-" && ns!="--" && !label(ns)) || !valid_token(token) {return .None}
+        if !label(name) || name=="local" || (ns!="-" && ns!="--" && ns!="---" && !label(ns)) || !valid_token(token) {return .None}
         for row in rows {
             if row.name==name || matches(row.token,token) {return .None}
         }
@@ -184,6 +184,10 @@ pub fn authorize(req: http.Request)->Access needs {std.sys.Fs,std.sys.Process,st
         if matches(reader.token,candidate) && active_at(reader.expires,now){ns=reader.ns.clone();user=reader.name.clone()}
     }
     if ns=="" {return anonymous()}
+    if ns=="---" {
+        let decision:Decision=if req.method()==.Get && req.route_id!=http.NO_ROUTE && path=="/leaderz" && metrics_query(req) {.Allow}else{.Forbidden}
+        return credential_access(decision,user,"leader-probe",ns,candidate)
+    }
     if ns=="--" {
         let decision:Decision=if req.method()==.Get && req.route_id!=http.NO_ROUTE && path=="/metrics" && metrics_query(req) {.Allow}else{.Forbidden}
         return credential_access(decision,user,"metrics",ns,candidate)
@@ -281,7 +285,8 @@ test "reader table validates names, token, duplicates, and reserved admin" {
     let other="1123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
     assert parse_readers("").is_some()
     assert parse_readers("monitor -- ${token}\n").is_some()
-    assert parse_readers("monitor --- ${token}\n").is_none()
+    assert parse_readers("leader --- ${token}\n").is_some()
+    assert parse_readers("invalid ---- ${token}\n").is_none()
     assert parse_readers("alice default ${token}\nbob other ${other}\n").is_some()
     assert parse_readers("alice default ${token}\nbob other ${token}\n").is_none()
     assert parse_readers("alice default ${token}\nalice other ${other}\n").is_none()

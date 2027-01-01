@@ -37,6 +37,18 @@ class GuardTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 guard.parse_previous(config(),netns,interface)
 
+    def test_dynamic_cidr_requires_complete_exact_assignment(self):
+        c=config()
+        c["podCIDR"]="10.244.7.0/24"
+        c["meshAssignment"]={"receipt":"/private/receipt.json","clusterID":"c"*64,"nodeUID":"uid-seven","epoch":"e"*64,"minimumGeneration":7}
+        c["prevResult"]["ips"][0].update(address="10.244.7.2/24",gateway="10.244.7.1")
+        self.assertEqual(guard.parse_previous(c,"/run/netns/pod1","eth0")[3],"10.244.7.2")
+        self.assertEqual(guard.scope_identity(guard.config_scope(c)),("10.244.7.0/24",("c"*64,"uid-seven","e"*64)))
+        for bad in ("10.244.0.0/24","10.244.255.0/24","10.244.8.0/24","10.244.7.0/25","10.96.0.0/24"):
+            altered=dict(c,podCIDR=bad)
+            with self.subTest(bad=bad),self.assertRaises(ValueError):guard.parse_previous(altered,"/run/netns/pod1","eth0")
+        with self.assertRaises(ValueError):guard.config_scope({"podCIDR":"10.244.7.0/24"})
+
     def test_rule_specs_drop_first_and_match_exact_mac_ip_arp(self):
         b=guard.Binding("veth1",10,"eth0",2,"/run/netns/pod1",4,"10.244.0.2","02:aa:bb:cc:dd:02")
         specs=guard.filter_specs(b)

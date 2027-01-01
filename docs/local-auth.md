@@ -316,3 +316,17 @@ credentials work with refreshed pinned trust. Interruption tests stage a real
 new OpenSSL pair, model a crash between file replacements, verify startup
 refuses the pending intent, and resume safely.
 This does not establish full Kubernetes compatibility or production readiness.
+
+## Dedicated HA leader probe credential
+
+`bash scripts/auth-readers.sh add-leader NAME [TTL_SECONDS]` provisions a
+revocable, expiring credential restricted to the exact authenticated
+`GET /leaderz` route. It grants no access to Kubernetes resource APIs,
+watch, metrics, or other health endpoints. `leader-token NAME` retrieves
+it only for the operator's protected load balancer configuration.
+
+The credential is a prerequisite for the active-only HA leader probe;
+until the HA route is implemented and registered, it does not make a
+standby routable or grant access to any other route. Do not expose the
+credential in logs and do not use a general administrator token for
+load-balancer probes.

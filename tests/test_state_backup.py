@@ -387,6 +387,13 @@ class StateBackupTests(unittest.TestCase):
         self.call("restore", "--input", self.output, state=self.restored)
         self.assertEqual((self.restored / "auth.readers").read_bytes(), reader)
 
+    def test_leader_only_reader_marker(self):
+        reader = b"leader-probe --- " + b"2" * 64 + b"\n"
+        self.write(self.state / "auth.readers", reader)
+        self.export()
+        self.call("restore", "--input", self.output, state=self.restored)
+        self.assertEqual((self.restored / "auth.readers").read_bytes(), reader)
+
     def test_optional_reader_expiry_roundtrip_and_revocation_not_rolled_back(self):
         # An expired row remains valid security state for backup/recovery;
         # native auth, not the backup parser, enforces expiry.

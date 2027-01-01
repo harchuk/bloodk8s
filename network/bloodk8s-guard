@@ -124,14 +124,75 @@ def mac_address(value):
     return value
 
 
-def pod_address(value):
+def config_scope(config):
+    """Explicit trusted dynamic assignment. Legacy mode is exact slot zero."""
+    if "podCIDR" not in config and "meshAssignment" not in config:
+        return (NETWORK, None)
+    if not isinstance(config.get("podCIDR"), str):
+        raise ValueError("missing dynamic CIDR")
+    network = ipaddress.IPv4Network(config["podCIDR"], strict=True)
+    if (str(network)!=config["podCIDR"] or network.prefixlen!=24 or
+            not network.subnet_of(ipaddress.IPv4Network("10.244.0.0/16")) or
+            network in (NETWORK,ipaddress.IPv4Network("10.244.255.0/24"))):
+        raise ValueError("invalid assigned Pod CIDR")
+    assignment=config.get("meshAssignment")
+    if not isinstance(assignment,dict) or set(assignment)!={"receipt","clusterID","nodeUID","epoch","minimumGeneration"}:
+        raise ValueError("missing exact dynamic assignment identity")
+    if (not isinstance(assignment["receipt"],str) or not os.path.isabs(assignment["receipt"]) or
+        os.path.basename(assignment["receipt"])!="receipt.json" or
+        not isinstance(assignment["clusterID"],str) or not re.fullmatch(r"[0-9a-f]{64}",assignment["clusterID"]) or
+        not isinstance(assignment["epoch"],str) or not re.fullmatch(r"[0-9a-f]{64}",assignment["epoch"]) or
+        not isinstance(assignment["nodeUID"],str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}",assignment["nodeUID"]) or
+        type(assignment["minimumGeneration"]) is not int or not 1<=assignment["minimumGeneration"]<=508):
+        raise ValueError("invalid assignment fields")
+    return (network,assignment)
+
+
+def verified_scope(config):
+    network,assignment=config_scope(config)
+    if assignment is None:return (network,None)
+    # Real mesh adapter receipt, root-owned private directory/file, opened
+    # nofollow. Receipt is a proof of application, not a new assignment.
+    parent=os.path.dirname(assignment["receipt"])
+    if os.path.realpath(parent)!=parent:raise ValueError("mesh receipt directory is symlinked")
+    directory=open_state(parent)
+    try:
+        fd=os.open("receipt.json",os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC,dir_fd=directory)
+        with os.fdopen(fd,"rb") as source:
+            info=os.fstat(source.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid!=0 or info.st_nlink!=1 or stat.S_IMODE(info.st_mode)!=0o600 or not 1<=info.st_size<=262144:
+                raise ValueError("unsafe dynamic mesh receipt")
+            raw=source.read(262145)
+            if len(raw)>262144:raise ValueError("mesh receipt too large")
+            receipt=json.loads(raw)
+    finally:os.close(directory)
+    local=receipt.get("local",{})
+    if (receipt.get("applied") is not True or receipt.get("clusterID")!=assignment["clusterID"] or
+        type(receipt.get("generation")) is not int or not assignment["minimumGeneration"]<=receipt["generation"]<=508 or
+        local.get("nodeUID")!=assignment["nodeUID"] or local.get("epoch")!=assignment["epoch"] or
+        local.get("podCIDR")!=str(network)):
+        raise ValueError("dynamic mesh assignment receipt not current")
+    # Verify actual owned interface and current public key, not just a file.
+    mesh=one_json(run("ip","-j","-d","link","show","dev","bloodwg0"))
+    if (link_kind(mesh)!="wireguard" or mesh.get("ifalias")!="bloodk8s-mesh:"+assignment["clusterID"] or
+            "UP" not in mesh.get("flags",[]) or run("wg","show","bloodwg0","public-key").strip()!=local.get("publicKey")):
+        raise ValueError("observed mesh interface not consistent with assignment receipt")
+    return (network,assignment)
+
+
+def scope_identity(scope):
+    network,assignment=scope
+    return (str(network),None if assignment is None else
+            (assignment["clusterID"],assignment["nodeUID"],assignment["epoch"]))
+
+
+def pod_address(value,network=NETWORK):
     if not isinstance(value, str):
         raise ValueError("invalid IPv4 interface address")
     ip = ipaddress.IPv4Interface(value)
-    if ip.network != NETWORK or ip.ip in (NETWORK.network_address, NETWORK.broadcast_address, GATEWAY):
+    if ip.network != network or ip.ip in (network.network_address, network.broadcast_address, network.network_address+1):
         raise ValueError("IP not allocated within dedicated Pod subnet")
     return str(ip.ip)
-
 
 def parse_previous(config, netns, container):
     if config.get("cniVersion") != VERSION or config.get("name") != "bloodk8s" or config.get("type") != "bloodk8s-guard":
@@ -146,9 +207,10 @@ def parse_previous(config, netns, container):
     endpoint = interfaces[index]
     if endpoint.get("name") != container or endpoint.get("sandbox") != netns:
         raise ValueError("previous result is not bound to requested sandbox")
-    if ips[0].get("gateway") != str(GATEWAY):
+    network,_=config_scope(config)
+    if ips[0].get("gateway") != str(network.network_address+1):
         raise ValueError("wrong Pod gateway")
-    ip = pod_address(ips[0]["address"])
+    ip = pod_address(ips[0]["address"],network)
     mac = mac_address(endpoint["mac"])
     hosts = [item for n, item in enumerate(interfaces) if n != index and not item.get("sandbox")]
     bridges = [item for item in hosts if item.get("name") == BRIDGE]
@@ -165,8 +227,13 @@ def link_kind(link):
 def checked_binding(config, netns, container):
     if not isinstance(netns, str) or not netns.startswith("/") or namespace_inode(netns) == namespace_inode("/proc/self/ns/net"):
         raise ValueError("missing or host network namespace")
+    network,assignment=verified_scope(config)
     previous, host, host_mac, ip, mac = parse_previous(config, netns, container)
-    bridge = one_json(run("ip", "-j", "-d", "link", "show", "dev", BRIDGE))
+    bridge = one_json(run("ip", "-j", "-d", "addr", "show", "dev", BRIDGE))
+    if assignment is not None:
+        actual=[a for a in bridge.get("addr_info",[]) if a.get("family")=="inet"]
+        if len(actual)!=1 or actual[0].get("local")!=str(network.network_address+1) or actual[0].get("prefixlen")!=24:
+            raise ValueError("actual dynamic bridge differs from committed gateway")
     host_link = one_json(run("ip", "-j", "-d", "link", "show", "dev", host))
     pod_link = one_json(nsrun(netns, "ip", "-j", "-d", "addr", "show", "dev", container))
     if link_kind(bridge) != "bridge" or link_kind(host_link) != "veth" or link_kind(pod_link) != "veth":
@@ -331,7 +398,7 @@ def read_receipt(path, container_id):
         os.close(directory)
 
 
-def verify_receipt(path, container_id, ip):
+def verify_receipt(path, container_id, ip, expected_scope=(str(NETWORK),None)):
     record = read_receipt(path,container_id)
     if record.get("version")!=1 or record.get("containerID")!=container_id:
         raise ValueError("guard receipt container identity mismatch")
@@ -341,6 +408,8 @@ def verify_receipt(path, container_id, ip):
     config=record["config"]
     if config.get("stateDir")!=path:
         raise ValueError("guard receipt state directory mismatch")
+    if scope_identity(config_scope(config))!=expected_scope:
+        raise ValueError("guard receipt expected node/CIDR identity mismatch")
     _, binding=checked_binding(config,expected["netns"],expected["container"])
     if asdict(binding)!=expected:
         raise ValueError("observed veth differs from guard receipt")
@@ -366,9 +435,10 @@ def delete_receipt(path, container_id):
 
 def main():
     if len(sys.argv)>1:
-        if len(sys.argv)!=5 or sys.argv[1]!="--verify-receipt" or os.geteuid()!=0:
+        if len(sys.argv) not in (5,9) or sys.argv[1]!="--verify-receipt" or os.geteuid()!=0:
             raise ValueError("invalid receipt verification command")
-        verify_receipt(sys.argv[2],sys.argv[3],sys.argv[4])
+        wanted=(str(NETWORK),None) if len(sys.argv)==5 else (sys.argv[5],tuple(sys.argv[6:9]))
+        verify_receipt(sys.argv[2],sys.argv[3],sys.argv[4],wanted)
         return
     command = os.environ.get("CNI_COMMAND")
     if command == "VERSION":
@@ -409,7 +479,7 @@ def main():
         if command=="ADD":
             write_receipt(state,container_id,config,binding)
         else:
-            verify_receipt(state,container_id,binding.ip)
+            verify_receipt(state,container_id,binding.ip,scope_identity(config_scope(config)))
     if command == "ADD":
         previous["cniVersion"] = VERSION
         print(json.dumps(previous))

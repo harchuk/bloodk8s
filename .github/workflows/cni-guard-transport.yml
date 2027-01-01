@@ -16,3 +16,7 @@ jobs:
         run: python3 -B -m unittest discover -s network -p test_cni_guard.py
       - name: Real CNI bridge and source anti-spoof transport
         run: sudo env BLOODK8S_E2E_DISPOSABLE=1 bash tests/e2e/cni-guard-transport.sh
+      - name: Install real WireGuard tools for dynamic CIDR acceptance
+        run: sudo apt-get update && sudo apt-get install -y wireguard-tools
+      - name: Actual assigned-node CNI guard and mesh receipt fencing
+        run: sudo env BLOODK8S_E2E_DISPOSABLE=1 BLOODK8S_GUARD_TEST_SLOT=7 bash tests/e2e/cni-guard-transport.sh

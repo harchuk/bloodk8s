@@ -5,7 +5,7 @@ umask 077
 root="$(cd "$(dirname "$0")/.." && pwd)"
 state="${BLOODK8S_STATE_DIR:-/var/lib/bloodk8s/control-plane}"
 die() { echo "$*" >&2; exit 1; }
-usage() { die "Usage: $0 check | add NAME NAMESPACE [TTL_SECONDS] | add-rbac NAME [TTL_SECONDS] | add-metrics NAME [TTL_SECONDS] | rotate NAME [TTL_SECONDS] | remove NAME | status NAME | read NAME | metrics-token NAME"; }
+usage() { die "Usage: $0 check | add NAME NAMESPACE [TTL_SECONDS] | add-rbac NAME [TTL_SECONDS] | add-metrics NAME [TTL_SECONDS] | add-leader NAME [TTL_SECONDS] | rotate NAME [TTL_SECONDS] | remove NAME | status NAME | read NAME | metrics-token NAME | leader-token NAME"; }
 label() { [[ "$1" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]]; }
 expiry_valid() { [[ "$1" =~ ^[1-9][0-9]{0,9}$ ]] && (( $1 <= 4102444800 )); }
 wall() {
@@ -49,7 +49,7 @@ if [[ -e "$file" || -L "$file" ]]; then
     while IFS= read -r line || [[ -n "$line" ]]; do
         [[ "$line" =~ ^([a-z0-9-]+)\ ([a-z0-9-]+)\ ([a-f0-9]{64})(\ ([1-9][0-9]{0,9}))?$ ]] || die "Malformed reader policy"
         name="${BASH_REMATCH[1]}" ns="${BASH_REMATCH[2]}" token="${BASH_REMATCH[3]}" expiry="${BASH_REMATCH[5]:-0}"
-        label "$name" && { label "$ns" || [[ "$ns" == - || "$ns" == -- ]]; } || die "Invalid reader policy names"
+        label "$name" && { label "$ns" || [[ "$ns" == - || "$ns" == -- || "$ns" == --- ]]; } || die "Invalid reader policy names"
         [[ "$expiry" == 0 ]] || expiry_valid "$expiry" || die "Invalid reader expiry"
         [[ "$name" != local && "$token" != "$admin" && ! -v grants[$name] && ! -v tokens[$token] && "${#ordered[@]}" -lt 64 ]] || die "Duplicate or reserved reader policy"
         grants[$name]="$token"; tokens[$token]=1; namespaces[$name]="$ns"; expires[$name]="$expiry"; ordered+=("$name")
@@ -100,7 +100,7 @@ PY
 known() { label "$1" && [[ -v grants[$1] ]]; }
 case "${1:-}" in
     check) [[ $# == 1 ]] || usage ;;
-    add|add-rbac|add-metrics)
+    add|add-rbac|add-metrics|add-leader)
         ttl="" expiry=0
         if [[ "$1" == add ]]; then
             [[ $# == 3 || $# == 4 ]] || usage
@@ -111,6 +111,7 @@ case "${1:-}" in
             [[ $# == 2 || $# == 3 ]] || usage
             scope=-
             if [[ "$1" == add-metrics ]]; then scope=--; fi
+            if [[ "$1" == add-leader ]]; then scope=---; fi
             ttl="${3:-}"
             [[ $# == 2 || -n "$ttl" ]] || usage
         fi
@@ -149,6 +150,12 @@ case "${1:-}" in
         known "$2" || die "Unknown reader"
         active "${expires[$2]}" || die "Principal expired"
         printf '%s %s\n' "${namespaces[$2]}" "${grants[$2]}"
+        ;;
+    leader-token)
+        [[ $# == 2 ]] || usage
+        known "$2" && [[ "${namespaces[$2]}" == --- ]] || die "Unknown leader probe identity"
+        active "${expires[$2]}" || die "Principal expired"
+        printf '%s\n' "${grants[$2]}"
         ;;
     metrics-token)
         [[ $# == 2 ]] || usage

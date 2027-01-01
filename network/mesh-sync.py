@@ -248,7 +248,11 @@ def apply(data,state,keyfile):
             # Remove only stale, exact owned routes. The encompassing blackhole
             # prevents a removed prefix falling through to the host default route.
             wanted={p["podCIDR"] for p in peers}
-            existing={r["dst"] for r in routes if owned(r) and r.get("dev")==WG}
+            # Kernel removes interface routes on link-down. Re-read the
+            # real table after quarantine; the earlier pre-down route list
+            # may contain a peer route that has already ceased to exist.
+            quarantined=load_json("ip","-j","-4","route","show","table","main")
+            existing={r["dst"] for r in quarantined if owned(r) and r.get("dev")==WG}
             for dst in sorted(existing-wanted):
                 run("ip","-4","route","del",dst,"dev",WG,"proto",str(PROTO),"metric",str(METRIC))
             config=["[Interface]",f"PrivateKey = {private}",f"ListenPort = {local['transportPort']}"]

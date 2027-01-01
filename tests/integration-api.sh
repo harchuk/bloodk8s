@@ -182,8 +182,11 @@ wait_pods 3
 # Compare their aggregate against an independent real API inventory, while
 # retaining exact nginx scale assertions and the runtime-absent Pending gate.
 cluster_pods="$(kc get pods -A -o json | python3 -c 'import json,sys; pods=json.load(sys.stdin)["items"]; assert len([x for x in pods if x["metadata"]["namespace"]=="default"])==3; assert all(x["status"]["phase"]=="Pending" for x in pods); print(len(pods))')"
+# The Deployment SSA fixture is intentionally retained at zero replicas until
+# its restart ownership verification. Demand the exact two deployment IDs.
+kc get deployments -A -o json | python3 -c 'import json,sys; d=json.load(sys.stdin)["items"]; assert {(x["metadata"]["namespace"],x["metadata"]["name"],x["spec"]["replicas"]) for x in d}=={("default","nginx",3),("deploy-ssa","demo",0)}'
 kc get --raw /metrics > "$work/metrics-before"
-python3 "$root/tests/metrics-check.py" --pods "$cluster_pods" --pending "$cluster_pods" --running 0 --replicas 3 --ready-nodes 0 --deployments 1 --services 0 --reconcile-degraded < "$work/metrics-before"
+python3 "$root/tests/metrics-check.py" --pods "$cluster_pods" --pending "$cluster_pods" --running 0 --replicas 3 --ready-nodes 0 --deployments 2 --services 0 --reconcile-degraded < "$work/metrics-before"
 # Native ticker must update the same process-local telemetry seen by API
 # scrapes, and degrade repeatedly against the genuinely absent CRI socket.
 for _ in $(seq 1 20); do
