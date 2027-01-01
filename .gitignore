@@ -63,3 +63,5 @@ etcd.config.json
 cluster.backend
 etcd.writer
 etcd.pending
+
+etcd.auth-required

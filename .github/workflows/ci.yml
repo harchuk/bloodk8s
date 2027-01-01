@@ -63,6 +63,7 @@ jobs:
           bash tests/watch-live.sh
           bash scripts/install-etcd-test.sh
           python3 tests/etcd-api-live.py
+          python3 tests/etcd-rbac-api-live.py
           bash tests/backup-live.sh
           bash tests/snapshot-live.sh
 

@@ -13,13 +13,14 @@ fn contains(values:std.json.Value,needle:str)->bool {
     false
 }
 fn supported_resource(group:str,resource:str)->bool {
-    (group=="" && (resource=="pods" || resource=="services")) ||
+    (group=="" && (resource=="pods" || resource=="services" || resource=="configmaps" || resource=="endpoints")) ||
+    (group==bloodk8s.endpoints.GROUP && resource=="endpointslices") ||
     (group=="apps" && (resource=="deployments" || resource=="replicasets")) ||
     (group==GROUP && (resource=="roles" || resource=="rolebindings"))
 }
 fn read_verb(verb:str)->bool {verb=="get" || verb=="list" || verb=="watch"}
-fn supported_verb(group:str,verb:str)->bool {
-    read_verb(verb) || (group!=GROUP && (verb=="create" || verb=="update" || verb=="patch" || verb=="delete"))
+fn supported_verb(group:str,resource:str,verb:str)->bool {
+    read_verb(verb) || (group!=GROUP && resource!="endpoints" && resource!="endpointslices" && (verb=="create" || verb=="update" || verb=="patch" || verb=="delete"))
 }
 fn rule_valid(rule:std.json.Value)->bool {
     if !bloodk8s.admission.only(rule,["apiGroups","resources","verbs"]){return false}
@@ -34,7 +35,7 @@ fn rule_valid(rule:std.json.Value)->bool {
     }
     for verb in items(verbs) {
         let .Some(name)=verb.as_str() else{return false}
-        if !supported_verb(group,name){return false}
+        for resource in items(resources){if !supported_verb(group,resource.as_str() ?? "",name){return false}}
     }
     true
 }
@@ -70,6 +71,7 @@ pub fn attributes(path:str,method:http.Method,watch:bool)->Option<Attribute> {
     if path.starts_with("/api/v1/"){base=3u64}
     else if path.starts_with("/apis/apps/v1/"){base=4u64;group="apps"}
     else if path.starts_with("/apis/rbac.authorization.k8s.io/v1/"){base=4u64;group=GROUP}
+    else if path.starts_with("/apis/discovery.k8s.io/v1/"){base=4u64;group=bloodk8s.endpoints.GROUP}
     else{return .None}
     if parts.len()!=base+3u64 && parts.len()!=base+4u64{return .None}
     if parts[base]!="namespaces"{return .None}
@@ -86,7 +88,7 @@ pub fn attributes(path:str,method:http.Method,watch:bool)->Option<Attribute> {
         .Delete=>if item{"delete"}else{return .None},
         _=>return .None,
     }
-    if !supported_verb(group,verb){return .None}
+    if !supported_verb(group,resource,verb){return .None}
     .Some(Attribute{group:group.clone(),ns:ns.clone(),resource:resource.clone(),verb:verb.clone()})
 }
 fn allowed(snapshot:bloodk8s.store.Snapshot,user:str,attr:Attribute)->bool {
@@ -154,4 +156,14 @@ test "rbac attributes distinguish list watch and named operations" {
     assert attributes("/api/v1/namespaces/default/pods/p/log",.Get,false).is_none()
     assert attributes("/api/v1/namespaces/default/../other/pods",.Get,false).is_none()
     assert attributes("/apis/rbac.authorization.k8s.io/v1/namespaces/default/roles",.Post,false).is_none()
+}
+test "endpoint discovery grants are read-only even in mixed core resources" {
+    let read=std.json.Value.parse(r#"{"rules":[{"apiGroups":[""],"resources":["endpoints","services"],"verbs":["get","list","watch"]},{"apiGroups":["discovery.k8s.io"],"resources":["endpointslices"],"verbs":["get","watch"]}]}"#)?
+    let write=std.json.Value.parse(r#"{"rules":[{"apiGroups":[""],"resources":["endpoints","services"],"verbs":["patch"]}]}"#)?
+    let slice_write=std.json.Value.parse(r#"{"rules":[{"apiGroups":["discovery.k8s.io"],"resources":["endpointslices"],"verbs":["delete"]}]}"#)?
+    assert valid("roles",read)
+    assert !valid("roles",write)
+    assert !valid("roles",slice_write)
+    assert attributes("/apis/discovery.k8s.io/v1/namespaces/default/endpointslices",.Get,true).is_some()
+    assert attributes("/apis/discovery.k8s.io/v1/namespaces/default/endpointslices/one",.Delete,false).is_none()
 }

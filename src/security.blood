@@ -1,0 +1,112 @@
+namespace bloodk8s.security
+
+// Deliberately restrictive subset of Kubernetes workload securityContext.
+// Every accepted field is enforced through the native CRI configuration.
+// Unspecified contexts preserve existing runtime defaults; this is not a
+// cluster-wide Pod Security admission policy.
+const MAX_ID:u64=4294967294u64
+fn f(v:std.json.Value,k:str)->std.json.Value {bloodk8s.json.field(v,k)}
+fn set(v:std.json.Value,k:str,x:std.json.Value)->std.json.Value {bloodk8s.json.set(v,k,x)}
+fn obj()->std.json.Value {bloodk8s.json.empty()}
+fn text(v:str)->std.json.Value {bloodk8s.json.text(v)}
+
+fn positive_id(v:std.json.Value)->bool {
+    if v.is_null(){return true}
+    let n=v.as_u64() ?? 0u64
+    n>0u64 && n<=MAX_ID
+}
+fn flag(v:std.json.Value,allowed:bool)->bool {
+    v.is_null() || v.as_bool()==.Some(allowed)
+}
+fn runtime_seccomp(v:std.json.Value)->bool {
+    v.is_null() || (bloodk8s.admission.only(v,["type"]) && f(v,"type").as_str()==.Some("RuntimeDefault"))
+}
+fn drop_all(v:std.json.Value)->bool {
+    if v.is_null(){return true}
+    let expected=std.json.Value.parse(r#"["ALL"]"#) ?? .Null
+    bloodk8s.admission.only(v,["drop"]) && f(v,"drop")==expected
+}
+fn common(v:std.json.Value)->bool {
+    positive_id(f(v,"runAsUser")) && positive_id(f(v,"runAsGroup")) &&
+        flag(f(v,"runAsNonRoot"),true) && runtime_seccomp(f(v,"seccompProfile"))
+}
+pub fn pod_context(v:std.json.Value)->bool {
+    v.is_null() || (bloodk8s.admission.only(v,["runAsUser","runAsGroup","runAsNonRoot","seccompProfile"]) && common(v))
+}
+fn valid_container(v:std.json.Value)->bool {
+    if v.is_null(){return true}
+    bloodk8s.admission.only(v,["runAsUser","runAsGroup","runAsNonRoot","seccompProfile","privileged","allowPrivilegeEscalation","readOnlyRootFilesystem","capabilities"]) &&
+        common(v) && flag(f(v,"privileged"),false) &&
+        flag(f(v,"allowPrivilegeEscalation"),false) &&
+        flag(f(v,"readOnlyRootFilesystem"),true) &&
+        drop_all(f(v,"capabilities"))
+}
+fn effective(pod:std.json.Value,c:std.json.Value,key:str)->std.json.Value {
+    let field=f(c,key)
+    if field.is_null(){f(pod,key)}else{field}
+}
+fn identity(v:std.json.Value)->std.json.Value {
+    // CRI Int64Value protobuf JSON representation; no username resolution.
+    let n=v.as_u64() ?? 0u64
+    set(obj(),"value",text("$n"))
+}
+
+// Returns None for unsupported or unsafe values (including restored state).
+// The kubelet uses exactly the same function as admission, not a permissive
+// duplicate mapper that could silently omit an accepted constraint.
+pub fn container_context(pod:std.json.Value,c:std.json.Value)->Option<std.json.Value> {
+    if !pod_context(pod) || !valid_container(c){return .None}
+    let uid=effective(pod,c,"runAsUser")
+    let gid=effective(pod,c,"runAsGroup")
+    let nonroot=effective(pod,c,"runAsNonRoot").as_bool()==.Some(true)
+    // CRI requires an explicit user when a group is specified. A non-root
+    // assertion without an explicit numeric UID cannot be verified here.
+    if (nonroot || !gid.is_null()) && uid.is_null(){return .None}
+    let out=std.json.Value.parse(r#"{"namespaceOptions":{"network":"POD","pid":"CONTAINER","ipc":"POD"}}"#) ?? obj()
+    if !uid.is_null(){out=set(out,"runAsUser",identity(uid))}
+    if !gid.is_null(){out=set(out,"runAsGroup",identity(gid))}
+    if f(c,"privileged").as_bool()==.Some(false){out=set(out,"privileged",.Bool{value:false})}
+    if f(c,"allowPrivilegeEscalation").as_bool()==.Some(false){out=set(out,"noNewPrivs",.Bool{value:true})}
+    if f(c,"readOnlyRootFilesystem").as_bool()==.Some(true){out=set(out,"readonlyRootfs",.Bool{value:true})}
+    if !f(c,"capabilities").is_null(){
+        out=set(out,"capabilities",std.json.Value.parse(r#"{"dropCapabilities":["ALL"]}"#) ?? obj())
+    }
+    if !effective(pod,c,"seccompProfile").is_null(){
+        out=set(out,"seccomp",std.json.Value.parse(r#"{"profileType":"RuntimeDefault"}"#) ?? obj())
+    }
+    .Some(out)
+}
+
+test "security context inherits pod defaults and enforces CRI fields" {
+    let p=std.json.Value.parse(r#"{"runAsUser":10001,"runAsGroup":10002,"runAsNonRoot":true,"seccompProfile":{"type":"RuntimeDefault"}}"#)?
+    let c=std.json.Value.parse(r#"{"runAsUser":20001,"allowPrivilegeEscalation":false,"readOnlyRootFilesystem":true,"privileged":false,"capabilities":{"drop":["ALL"]}}"#)?
+    let expected=std.json.Value.parse(r#"{"namespaceOptions":{"network":"POD","pid":"CONTAINER","ipc":"POD"},"runAsUser":{"value":"20001"},"runAsGroup":{"value":"10002"},"privileged":false,"noNewPrivs":true,"readonlyRootfs":true,"capabilities":{"dropCapabilities":["ALL"]},"seccomp":{"profileType":"RuntimeDefault"}}"#)?
+    assert container_context(p,c)==.Some(expected)
+    let defaults=std.json.Value.parse(r#"{"namespaceOptions":{"network":"POD","pid":"CONTAINER","ipc":"POD"}}"#)?
+    assert container_context(.Null,.Null)==.Some(defaults)
+}
+test "security context fails closed on unsupported privilege or identity" {
+    for raw in [
+        r#"{"privileged":true}"#,
+        r#"{"allowPrivilegeEscalation":true}"#,
+        r#"{"readOnlyRootFilesystem":false}"#,
+        r#"{"runAsNonRoot":false}"#,
+        r#"{"runAsNonRoot":true}"#,
+        r#"{"runAsUser":0}"#,
+        r#"{"runAsUser":-1}"#,
+        r#"{"runAsUser":"10001"}"#,
+        r#"{"runAsUser":4294967295}"#,
+        r#"{"runAsGroup":10002}"#,
+        r#"{"runAsUser":10001,"runAsGroup":0}"#,
+        r#"{"capabilities":{"add":["SYS_ADMIN"]}}"#,
+        r#"{"capabilities":{"drop":["NET_RAW"]}}"#,
+        r#"{"capabilities":{"drop":["ALL"],"add":["NET_ADMIN"]}}"#,
+        r#"{"seccompProfile":{"type":"Unconfined"}}"#,
+        r#"{"seccompProfile":{"type":"Localhost","localhostProfile":"custom"}}"#,
+        r#"{"procMount":"Unmasked"}"#,
+        r#"{"seLinuxOptions":{"type":"unconfined_t"}}"#
+    ] {assert container_context(.Null,std.json.Value.parse(raw)?).is_none()}
+    assert container_context(std.json.Value.parse(r#"{"runAsNonRoot":true}"#)?,.Null).is_none()
+    assert container_context(std.json.Value.parse(r#"{"runAsUser":10001}"#)?,std.json.Value.parse(r#"{"runAsUser":0}"#)?).is_none()
+    assert !pod_context(std.json.Value.parse(r#"{"supplementalGroups":[0]}"#)?)
+}

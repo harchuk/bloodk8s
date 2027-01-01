@@ -15,7 +15,7 @@ pub fn render(snapshot:bloodk8s.store.Snapshot)->str {
     out.push("bloodk8s_store_watch_events ${journal}\n")
 
     out.push("# HELP bloodk8s_objects Number of stored API objects by resource.\n# TYPE bloodk8s_objects gauge\n")
-    for kind in ["namespaces","nodes","pods","deployments","replicasets","services"] {
+    for kind in ["namespaces","nodes","pods","deployments","replicasets","services","configmaps"] {
         let count=0u64
         for record in snapshot.records {
             if record.kind==kind { count+=1 }

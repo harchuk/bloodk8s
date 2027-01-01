@@ -48,7 +48,7 @@ fn query(q:Vec<(str,str)>,key:str)->str {
 }
 fn parse_scope(path:str)->Option<Scope> {
     let parts=std.text.split(path,"/")
-    let base=if path.starts_with("/apis/apps/v1/") || path.starts_with("/apis/rbac.authorization.k8s.io/v1/"){4u64}else if path.starts_with("/api/v1/"){3u64}else{return .None}
+    let base=if path.starts_with("/apis/apps/v1/") || path.starts_with("/apis/rbac.authorization.k8s.io/v1/") || path.starts_with("/apis/discovery.k8s.io/v1/"){4u64}else if path.starts_with("/api/v1/"){3u64}else{return .None}
     let kind=parts.get(base) ?? ""
     let ns=""
     if parts.len()==base+3 && kind=="namespaces" {
@@ -58,10 +58,12 @@ fn parse_scope(path:str)->Option<Scope> {
     } else if parts.len()!=base+1 {return .None}
     if path.starts_with("/apis/rbac.authorization.k8s.io/v1/"){
         if kind!="roles" && kind!="rolebindings"{return .None}
+    }else if path.starts_with("/apis/discovery.k8s.io/v1/"){
+        if kind!="endpointslices"{return .None}
     }else if base==4 {
         if kind!="deployments" && kind!="replicasets" {return .None}
     } else {
-        if kind!="pods" && kind!="services" && kind!="nodes" && kind!="namespaces" {return .None}
+        if kind!="configmaps" && kind!="pods" && kind!="services" && kind!="endpoints" && kind!="nodes" && kind!="namespaces" {return .None}
         if ns!="" && (kind=="nodes" || kind=="namespaces") {return .None}
     }
     .Some(Scope{kind,ns})

@@ -44,11 +44,17 @@ labelmap = mapping(S)
 owner = define("OwnerReference", record({"apiVersion": S, "kind": S, "name": S, "uid": S, "controller": B, "blockOwnerDeletion": B}, ["apiVersion","kind","name","uid"]))
 meta = define("ObjectMeta", record({"name": S,"namespace": S,"labels": labelmap,"annotations": labelmap,"uid": S,"resourceVersion": S,"creationTimestamp":S,"generation":I,"ownerReferences":array(owner),"finalizers":array(S),"deletionTimestamp":S}, description="Object metadata. UID, owner references, timestamps and other server-owned fields may not be supplied by arbitrary clients."))
 resources = define("ResourceRequirements", record({"requests":record({"cpu":Q,"memory":Q}),"limits":record({"cpu":Q,"memory":Q})}, description="CPU and memory requests/limits; other resource types are not implemented."))
-env = define("EnvVar", record({"name":S,"value":S}, ["name"]))
+config_ref = define("ConfigMapKeySelector", record({"name":S,"key":S,"optional":B}, ["name","key"]))
+env = define("EnvVar", record({"name":S,"value":S,"valueFrom":record({"configMapKeyRef":config_ref},["configMapKeyRef"])}, ["name"]))
 container_port = define("ContainerPort", record({"name":S,"containerPort":PORT,"protocol":S}, ["containerPort"]))
-container = define("Container", record({"name":S,"image":S,"imagePullPolicy":S,"command":array(S),"args":array(S),"env":array(env),"workingDir":S,"ports":array(container_port),"resources":resources},["name","image"],"Container image, command, environment and resource settings."))
+seccomp_profile=define("SeccompProfile",record({"type":S},["type"],"Only RuntimeDefault seccomp is supported."))
+capabilities=define("Capabilities",record({"drop":array(S)},["drop"],"Only drop: [ALL] is supported; capability additions are rejected."))
+security_common={"runAsUser":I,"runAsGroup":I,"runAsNonRoot":B,"seccompProfile":seccomp_profile}
+pod_security=define("PodSecurityContext",record(security_common,description="Restrictive numeric UID/GID defaults inherited by workload containers. runAsNonRoot requires explicit effective positive UID."))
+container_security=define("SecurityContext",record({**security_common,"privileged":B,"allowPrivilegeEscalation":B,"readOnlyRootFilesystem":B,"capabilities":capabilities},description="Restrictive subset: positive UID/GID, privileged false, privilege escalation false, read-only rootfs true, all capabilities dropped and runtime-default seccomp."))
+container = define("Container", record({"name":S,"image":S,"imagePullPolicy":S,"command":array(S),"args":array(S),"env":array(env),"workingDir":S,"ports":array(container_port),"resources":resources,"securityContext":container_security},["name","image"],"Container image, command, environment and resource settings."))
 toleration = define("Toleration", record({"key":S,"operator":S,"value":S,"effect":S},description="Equal (default) or Exists for NoSchedule; omitted effect matches all supported taint effects."))
-pod_spec = define("PodSpec",record({"containers":array(container),"restartPolicy":S,"nodeName":S,"nodeSelector":labelmap,"tolerations":array(toleration)},["containers"],"Single-node Pod specification. nodeName is scheduler-owned; nodeSelector matches exact labels."))
+pod_spec = define("PodSpec",record({"containers":array(container),"restartPolicy":S,"nodeName":S,"nodeSelector":labelmap,"tolerations":array(toleration),"securityContext":pod_security},["containers"],"Single-node Pod specification. nodeName is scheduler-owned; nodeSelector matches exact labels."))
 condition = define("Condition", record({"type": S,"status": S,"reason":S,"message":S,"lastTransitionTime":S,"lastHeartbeatTime":S,"lastProbeTime":S,"lastUpdateTime":S}))
 container_state = define("ContainerState", record({"running":record({"startedAt":S}),"waiting":record({"reason":S,"message":S}),"terminated":record({"exitCode":I,"reason":S,"message":S,"startedAt":S,"finishedAt":S,"containerID":S,"signal":I})}))
 container_status = define("ContainerStatus", record({"name":S,"image":S,"imageID":S,"containerID":S,"ready":B,"restartCount":I,"state":container_state,"lastState":container_state}))
@@ -80,6 +86,10 @@ resource("","Pod",pod_spec,pod_status,"A Pod scheduled and managed by bloodk8s."
 resource("","Namespace",namespace_spec,namespace_status,"A namespace for namespaced resources.",False)
 resource("","Node",node_spec,node_status,"Read-only local node.",False)
 resource("","Service",service_spec,service_status,"ClusterIP Service with a Pod label selector.")
+config_schema=record({"apiVersion":S,"kind":S,"metadata":meta,"data":mapping(S),"immutable":B},["apiVersion","kind","metadata"],"Namespaced non-confidential textual configuration; 64 KiB key/value byte budget.")
+config_schema[GVK]=[dict(group="",version="v1",kind="ConfigMap")]
+config_ref_object=define("ConfigMap",config_schema)
+define("ConfigMapList",record({"apiVersion":S,"kind":S,"metadata":record({"resourceVersion":S,"continue":S,"remainingItemCount":I}),"items":array(config_ref_object)},["items"]))
 resource("apps","Deployment",deployment_spec,workload_status,"Deployment reconciled to an owned ReplicaSet.")
 resource("apps","ReplicaSet",workload_spec,workload_status,"ReplicaSet reconciled to owned Pods.")
 resource("autoscaling","Scale",scale_spec,scale_status,"Replica count subresource.")
@@ -94,6 +104,21 @@ def rbac_resource(kind, props):
     define(kind+"List",record({"apiVersion":S,"kind":S,"metadata":record({"resourceVersion":S,"continue":S,"remainingItemCount":I}),"items":array(base)},["items"]))
 rbac_resource("Role",{"rules":array(rule)})
 rbac_resource("RoleBinding",{"subjects":array(subject),"roleRef":role_ref})
+# Runtime-managed Service endpoint views have root-level fields, not spec/status.
+discovery_group="discovery.k8s.io"
+target_ref=define("EndpointObjectReference",record({"apiVersion":S,"kind":S,"name":S,"namespace":S,"uid":S}))
+endpoint_port=define("EndpointPort",record({"name":S,"protocol":S,"port":PORT},["port"]))
+endpoint_address=define("EndpointAddress",record({"ip":S,"nodeName":S,"targetRef":target_ref},["ip"]))
+endpoint_subset=define("EndpointSubset",record({"addresses":array(endpoint_address),"ports":array(endpoint_port)}))
+endpoint_conditions=define("EndpointConditions",record({"ready":B,"serving":B,"terminating":B}))
+slice_endpoint=define("SliceEndpoint",record({"addresses":array(S),"conditions":endpoint_conditions,"targetRef":target_ref,"nodeName":S},["addresses"]))
+def endpoint_resource(group,kind,props):
+    schema=record({"apiVersion":S,"kind":S,"metadata":meta,**props},["apiVersion","kind","metadata",*props],"Read-only controller-managed Service endpoints derived from real Ready Pods.")
+    schema[GVK]=[dict(group=group,version="v1",kind=kind)]
+    base=define(kind,schema)
+    define(kind+"List",record({"apiVersion":S,"kind":S,"metadata":record({"resourceVersion":S,"continue":S,"remainingItemCount":I}),"items":array(base)},["items"]))
+endpoint_resource("","Endpoints",{"subsets":array(endpoint_subset)})
+endpoint_resource(discovery_group,"EndpointSlice",{"addressType":S,"ports":array(endpoint_port),"endpoints":array(slice_endpoint)})
 status=define("Status",record({"apiVersion":S,"kind":S,"status":S,"reason":S,"message":S,"code":I}))
 delete_options=define("DeleteOptions",record({"apiVersion":S,"kind":S,"propagationPolicy":S,"preconditions":record({"uid":S,"resourceVersion":S}),"gracePeriodSeconds":I}))
 # Paths describe the actual HTTP operations. No fieldValidation parameter is
@@ -111,10 +136,11 @@ def operation(path, method, group, kind, result, body=None):
     paths.setdefault(path,{})[method]=op
 
 for group, kind, plural, namespaced, writable in [
-    ("","Pod","pods",True,True),("","Service","services",True,True),
+    ("","Pod","pods",True,True),("","Service","services",True,True),("","ConfigMap","configmaps",True,True),
     ("","Namespace","namespaces",False,True),("","Node","nodes",False,False),
     ("apps","Deployment","deployments",True,True),("apps","ReplicaSet","replicasets",True,True),
     (rbac_group,"Role","roles",True,True),(rbac_group,"RoleBinding","rolebindings",True,True),
+    ("","Endpoints","endpoints",True,False),(discovery_group,"EndpointSlice","endpointslices",True,False),
 ]:
     prefix=f"/apis/{group}/v1" if group else "/api/v1"
     collection=prefix+("/namespaces/{ns}/" if namespaced else "/")+plural
@@ -134,7 +160,7 @@ for group, kind, plural, namespaced, writable in [
         operation(item+"/log","get",group,kind,S)
         paths[item+"/log"]["get"]["produces"]=["text/plain"]
 
-doc={"swagger":"2.0","info":{"title":"bloodk8s Kubernetes API","version":"v1","description":"Supported core/v1, apps/v1 and scoped RBAC v1 schema and operations. Server-side admission is authoritative."},
+doc={"swagger":"2.0","info":{"title":"bloodk8s Kubernetes API","version":"v1","description":"Supported core/v1, apps/v1, discovery.k8s.io/v1 and scoped RBAC v1 schema and operations. Server-side admission is authoritative."},
      "consumes":["application/json"],"produces":["application/json"],"paths":paths,"definitions":D}
 
 # Encoding is intentionally limited to fields actually emitted above. All proto
@@ -211,7 +237,7 @@ pub fn response(req:http.Request)->http.Response fails {std.Malformed} {
 # OAS3 documents share the same authoritative field/operation definitions as
 # v2, converted to native requestBody/content/components structure. A document
 # contains only the routes in its group and their transitive schema references.
-GROUPS = ["api/v1", "apis/apps/v1", "apis/rbac.authorization.k8s.io/v1"]
+GROUPS = ["api/v1", "apis/apps/v1", "apis/rbac.authorization.k8s.io/v1", "apis/discovery.k8s.io/v1"]
 
 def convert_schema(value):
     if isinstance(value, list):

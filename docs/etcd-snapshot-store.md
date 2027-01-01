@@ -11,8 +11,10 @@ Use a fresh, owner-only (0700) control-plane state directory. Do not point
 this backend at an existing local cluster: it refuses local snapshot/marker
 files and does not automatically migrate local state. Use only a **dedicated**
 etcd cluster; the JSON gateway transport requires explicit server-verified
-mTLS and is not a substitute for multi-tenant etcd RBAC. Configure and test
-peer security, access restrictions and etcd backups separately.
+mTLS. Configure server-side authentication and a unique scoped account with
+read/write permission only on `/bloodk8s/<cluster>/`, including the trailing
+slash. Peer security, data-at-rest policy, workload fencing and etcd backups
+remain separate operational gates.
 
 Create `etcd.config.json` (owned by the control-plane user, mode 0600) in the
 control-plane state directory. Paths below are examples, must be absolute,
@@ -28,14 +30,25 @@ trusted installation. Never embed credentials in the endpoint or config.
   "gateway": "/opt/bloodk8s/adapter/etcd/gateway.py",
   "cluster": "my-dedicated-cluster",
   "etcd_cluster_id": "<actual decimal etcd header.cluster_id>",
-  "initialize": true
+  "initialize": true,
+  "auth_file": "/etc/bloodk8s/etcd/private-auth.json"
 }
 ```
 
 Obtain the actual etcd cluster ID independently with the authorized etcdctl
 endpoint status response. This pins the cluster identity on each transaction.
 The TLS private key must be 0400/0600, caller owned, separate from API TLS.
-The logical cluster name is a lowercase DNS label.
+The logical cluster name is a lowercase DNS label. The optional `auth_file`
+is a separately provisioned caller-owned 0400/0600 JSON credential file
+(`{"username":"<scoped user>","password":"<private password>"}`). For
+auth-enabled etcd v3.6.18, provision a CA-signed clientAuth certificate
+without CommonName for this JSON gateway. The transport performs real token
+authentication over the verified mTLS connection per operation; see the
+[server-side permission setup](../adapter/etcd/README.md#server-side-prefix-permissions).
+An authenticated startup publishes a sticky `etcd.auth-required` marker:
+removing the auth-file option is refused on all later access. The prior
+mTLS-only behavior remains for isolated test environments but does not
+enforce prefix roles. Do not use it for production or shared data.
 
 Use `initialize:true` only for initial creation in a completely unused etcd
 prefix and fresh state directory. Running with an already initialized prefix
@@ -93,6 +106,7 @@ epoch fences writes, but cannot fence an old process's CRI/CNI side effects.
 bash scripts/install-etcd-test.sh
 # Requires built native binaries and pinned kubectl, no real runtime socket.
 python3 tests/etcd-api-live.py
+python3 tests/etcd-rbac-api-live.py
 ```
 
 The test launches real disposable etcd members, then the actual native API and
@@ -101,5 +115,7 @@ checksummed persistence, restart UID/RV and API watch replay, stale writer
 epoch rejection, a real committed mutation with its acknowledgement
 deliberately dropped (failure injection, not a mock store), subsequent
 pending-state denial and recovery on restart, quorum loss, and refusal of
-local fallback. See [transport design](../adapter/etcd/README.md) and
+local fallback. The authenticated variant additionally checks native kubectl
+persistence with a scoped account, credential omission refusal and a
+forbidden cluster prefix denied by actual etcd ACLs. See [transport design](../adapter/etcd/README.md) and
 [per-object migration gates](storage-design.md).

@@ -170,9 +170,65 @@ pub fn node_placement(value:std.json.Value)->bool {
     }
     true
 }
+// ConfigMap keys are not qualified label keys: they allow leading dots and
+// underscores and lengths up to 253 bytes, but not path traversal prefixes.
+fn config_key(key:str)->bool {
+    let b:[u8]=key
+    if b.len()==0 || b.len()>253 || key=="." || key.starts_with(".."){return false}
+    for c in b {if !alnum(c) && c!=45 && c!=46 && c!=95{return false}}
+    true
+}
+fn env_text(value:str)->bool {
+    let b:[u8]=value
+    for c in b {if c==0{return false}}
+    true
+}
+fn env_var(value:std.json.Value)->bool {
+    if !only(value,["name","value","valueFrom"]) || !env_name(s(value,"name")) || !string_fields(value,["name","value"]) || !env_text(s(value,"value")){return false}
+    let src=f(value,"valueFrom")
+    if src.is_null(){return true}
+    if s(value,"value")!="" || !only(src,["configMapKeyRef"]){return false}
+    let ref_=f(src,"configMapKeyRef")
+    if !only(ref_,["name","key","optional"]) || !resource_name("configmaps",s(ref_,"name")) || !config_key(s(ref_,"key")){return false}
+    f(ref_,"optional").is_null() || f(ref_,"optional").as_bool().is_some()
+}
+fn configmap(v:std.json.Value)->bool {
+    if !only(v,["apiVersion","kind","metadata","data","immutable"]){return false}
+    if !f(v,"immutable").is_null() && f(v,"immutable").as_bool().is_none(){return false}
+    let data=f(v,"data")
+    if data.is_null(){return true}
+    if data is .Object {keys,values} {
+        let total=0u64
+        for i in 0..keys.len() {
+            let key=keys.get(i)
+            let .Some(value)=values.get(i).as_str() else{return false}
+            if !config_key(key) || !env_text(value){return false}
+            total=std.u64.saturating_add(total,key.len()+value.len())
+            if total>65536{return false}
+        }
+        return true
+    }
+    false
+}
+// Compare map contents rather than JSON member order. Kubernetes accepts
+// metadata-only changes on immutable ConfigMaps.
+pub fn configmap_update(old:std.json.Value,new:std.json.Value)->bool {
+    if f(old,"immutable").as_bool()!=.Some(true){return true}
+    if f(new,"immutable").as_bool()!=.Some(true){return false}
+    let previous=f(old,"data")
+    let current=f(new,"data")
+    if previous.len()!=current.len(){return false}
+    if previous is .Object {keys,values} {
+        for i in 0..keys.len(){if f(current,keys.get(i))!=values.get(i){return false}}
+    }
+    true
+}
+
 pub fn pod(spec:std.json.Value)->bool {
-    if !only(spec,["containers","restartPolicy","nodeName","nodeSelector","tolerations"]) || !string_fields(spec,["restartPolicy","nodeName"]){return false}
+    if !only(spec,["containers","restartPolicy","nodeName","nodeSelector","tolerations","securityContext"]) || !string_fields(spec,["restartPolicy","nodeName"]){return false}
     if !optional_map(f(spec,"nodeSelector"),true) || !tolerations(f(spec,"tolerations")){return false}
+    let pod_security=f(spec,"securityContext")
+    if !bloodk8s.security.pod_context(pod_security){return false}
     let policy=s(spec,"restartPolicy")
     if policy!="" && policy!="Always" && policy!="Never" && policy!="OnFailure"{return false}
     let list=f(spec,"containers")
@@ -182,8 +238,9 @@ pub fn pod(spec:std.json.Value)->bool {
     let names:Vec<str>=[]
     let port_names:Vec<str>=[]
     for c in containers {
-        if !only(c,["name","image","imagePullPolicy","command","args","env","workingDir","ports","resources"]){return false}
+        if !only(c,["name","image","imagePullPolicy","command","args","env","workingDir","ports","resources","securityContext"]){return false}
         if !string_fields(c,["name","image","imagePullPolicy","workingDir"]){return false}
+        if bloodk8s.security.container_context(pod_security,f(c,"securityContext")).is_none(){return false}
         let name=s(c,"name")
         if !dns_label(name) || s(c,"image").trim()=="" {return false}
         for prior in names {if prior==name{return false}}
@@ -196,7 +253,7 @@ pub fn pod(spec:std.json.Value)->bool {
         let env=f(c,"env")
         if !env.is_null() && !env.is_array(){return false}
         for val in items(env){
-            if !only(val,["name","value"]) || !env_name(s(val,"name")) || !string_fields(val,["name","value"]){return false}
+            if !env_var(val){return false}
         }
         let ports=f(c,"ports")
         if !ports.is_null() && !ports.is_array(){return false}
@@ -273,6 +330,7 @@ fn service(spec:std.json.Value)->bool {
     true
 }
 pub fn object(kind:str,v:std.json.Value)->bool {
+    if kind=="configmaps"{return metadata(f(v,"metadata"),false) && configmap(v)}
     if kind=="roles" || kind=="rolebindings" {
         return metadata(f(v,"metadata"),false) && bloodk8s.rbac.valid(kind,v)
     }
@@ -343,4 +401,24 @@ test "local Node placement policy validates shape and refuses reserved labels" {
     assert !node_placement(parse(r#"{"taints":[{"key":"a","effect":"NoSchedule"},{"key":"a","effect":"NoSchedule"}]}"#))
     assert !node_placement(parse(r#"{"unschedulable":"false"}"#))
     assert !node_placement(parse(r#"{"unknown":true}"#))
+}
+
+test "ConfigMap admission accepts text only, safe keys and immutable updates" {
+    let old=parse(r#"{"metadata":{"name":"app"},"data":{"_key":"value",".file":""},"immutable":true}"#)
+    assert object("configmaps",old)
+    assert !object("configmaps",parse(r#"{"metadata":{"name":"app"},"data":{"a":2}}"#))
+    assert !object("configmaps",parse(r#"{"metadata":{"name":"app"},"data":{"../path":"value"}}"#))
+    assert !object("configmaps",parse(r#"{"metadata":{"name":"app"},"binaryData":{"data":"dGVzdA=="}}"#))
+    assert !object("configmaps",parse(r#"{"metadata":{"name":"app"},"immutable":"true"}"#))
+    assert configmap_update(old,parse(r#"{"metadata":{"name":"app","labels":{"kind":"test"}},"data":{".file":"","_key":"value"},"immutable":true}"#))
+    assert !configmap_update(old,parse(r#"{"metadata":{"name":"app"},"data":{"_key":"value",".file":""},"immutable":false}"#))
+    assert !configmap_update(old,parse(r#"{"metadata":{"name":"app"},"data":{"_key":"modified",".file":""},"immutable":true}"#))
+}
+test "env ConfigMap references reject unsupported sources and malformed fields" {
+    assert env_var(parse(r#"{"name":"OPTION","valueFrom":{"configMapKeyRef":{"name":"config","key":".file","optional":true}}}"#))
+    assert !env_var(parse(r#"{"name":"OPTION","value":"literal","valueFrom":{"configMapKeyRef":{"name":"config","key":".file"}}}"#))
+    assert !env_var(parse(r#"{"name":"OPTION","valueFrom":{"secretKeyRef":{"name":"config","key":".file"}}}"#))
+    assert !env_var(parse(r#"{"name":"OPTION","valueFrom":{"configMapKeyRef":{"name":"config","key":".file","optional":"true"}}}"#))
+    assert !env_var(parse(r#"{"name":"OPTION","valueFrom":{"configMapKeyRef":{"name":"config","key":".file","namespace":"other"}}}"#))
+    assert !env_var(parse(r#"{"name":"OPTION","valueFrom":{"configMapKeyRef":{"name":"config"}}}"#))
 }

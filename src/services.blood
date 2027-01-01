@@ -150,7 +150,10 @@ pub fn make_desired(services:Vec<std.json.Value>,pods:Vec<std.json.Value>)->std.
 }
 
 fn sync(force:bool)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
-    let desired=make_desired(bloodk8s.store.list("services","")?,bloodk8s.store.list("pods","")?).encode()
+    let services=bloodk8s.store.list("services","")?
+    let pods=bloodk8s.store.list("pods","")?
+    bloodk8s.endpoints.reconcile(services,pods)?
+    let desired=make_desired(services,pods).encode()
     if !force {
         let previous:Option<str>=try std.sys.Fs.read_text("service-applied.json")
         if previous==.Some(desired.clone()) {return true}

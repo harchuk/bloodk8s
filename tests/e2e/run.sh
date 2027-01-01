@@ -214,6 +214,8 @@ kubec get namespaces -o json | jq -e 'any(.items[]; .metadata.name=="default")'
 kubec get pods -A -o json | jq -e '.items|length==0' || die 'API state is not fresh'
 source tests/e2e/placement.sh
 run_placement_e2e
+source tests/e2e/configmaps.sh
+configmaps_e2e
 
 check 'Scheduler rejects an impossible CPU/RAM request without starting a real container'
 # Standard kubectl client validates these manifests through OpenAPI v2.
@@ -227,6 +229,8 @@ wait_for 30 'oversized request remains genuinely unscheduled' unschedulable
 kubec delete pod impossible-request --wait=false
 source tests/e2e/resource-limits.sh
 resource_limits_e2e
+source tests/e2e/security-context.sh
+security_context_e2e
 
 check 'kubectl create deployment and two actual nginx containers'
 kubec create deployment nginx --image=nginx --replicas=2
@@ -373,6 +377,21 @@ check 'Service, Pod-to-Pod, ClusterIP, and DNS through real busybox container'
 kubec expose deployment nginx --port=80
 kubec get services
 cluster_ip="$(kubec get service nginx -o json | jq -er '.spec.clusterIP | select(length>0 and .!="None")')"
+
+endpoint_views() {
+  local want="$1" expected endpoints slices
+  expected="$(api_pods | jq -c '[.items[] | {ip:.status.podIP,uid:.metadata.uid}] | sort_by(.ip)')" || return 1
+  if [[ "$want" == empty ]]; then expected='[]'; fi
+  endpoints="$(kubec get endpoints nginx -o json)" || return 1
+  slices="$(kubec get endpointslices -l kubernetes.io/service-name=nginx -o json)" || return 1
+  jq -e --argjson expected "$expected" '[.subsets[]?.addresses[]? | {ip:.ip,uid:.targetRef.uid}] | sort_by(.ip)==$expected' <<<"$endpoints" &&
+    jq -e --argjson expected "$expected" '[.items[].endpoints[]? | select(.conditions.ready==true) | {ip:.addresses[0],uid:.targetRef.uid}] | sort_by(.ip)==$expected' <<<"$slices"
+}
+wait_for 30 'Endpoints and EndpointSlices reflect actual Ready Pod IP/UIDs' endpoint_views ready
+kubec patch service nginx --type=merge -p '{"spec":{"selector":{"app":"no-endpoint-test-match"}}}'
+wait_for 30 'Service selector removal clears both endpoint views' endpoint_views empty
+kubec patch service nginx --type=merge -p '{"spec":{"selector":{"app":"nginx"}}}'
+wait_for 30 'Service selector restore republishes actual Ready Pod IP/UIDs' endpoint_views ready
 kubec create -f tests/e2e/probe.yaml
 probe_running() {
   kubec get pod dns-probe -o json | jq -e '.status.phase=="Running"' &&

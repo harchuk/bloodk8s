@@ -47,10 +47,8 @@ substitute for the actual acceptance run.
 - [ ] Complete Kubernetes RBAC: cluster roles/bindings, subjects, wildcards,
   scoped logs, exec and subresources; deny by default.
 - [x] Strict server-side admission for supported fields, immutable fields, resource quantities and ports; negative API tests pass even with client validation disabled.
-- [ ] Expanded admission and workload security checks: privileged/container capability
-  requests, host namespaces/paths/devices, service account token scope,
-  image trust, non-root defaults and resource limits; constrain explicitly
-  unsupported features rather than silently accepting them.
+- [x] Native restrictive securityContext mapping: explicit nonroot UID/GID, noNewPrivs, read-only rootfs, drop ALL and RuntimeDefault seccomp; actual API/wire tests.
+- [ ] Actual kernel security enforcement, nonroot defaults, service-account tokens, image trust, expanded constrained workload policies.
 - [x] Bounded durable structured mutation and denial audit with redaction, mode validation and fail-closed mutation guard.
 - [ ] Secret encryption at rest, least-privilege node process and restricted CRI/storage sockets.
 - [x] Bounded TLS/native request size, active connections, body and watch limits; real 24-stream saturation and recovery.
@@ -73,8 +71,9 @@ this gate passes.
 - [ ] Declarative apply, patch and ownership; finalizers/deletion propagation,
   multi-container/restart policies, probes and termination grace periods.
 - [x] Explicit Deployment RollingUpdate subset (one surge, zero unavailable); native, real API and actual containerd rollout tests passed.
+- [x] Namespaced text ConfigMaps CRUD/watch, immutable and RBAC; native required/optional env key resolution.
 - [ ] Complete Deployment rollout/rollback, Job,
-  CronJob, DaemonSet and StatefulSet; ConfigMaps, Secrets, service accounts,
+  CronJob, DaemonSet and StatefulSet; Secrets, service accounts,
   volumes and supported storage lifecycle.
 - [ ] Define API compatibility matrix (kubectl, client libraries, Helm,
   GitOps clients); add compatibility suites and expand support incrementally.
@@ -89,7 +88,8 @@ operations and versions; do not claim untested Kubernetes conformance.
 ## P2 — Scheduling, reconciliation and runtime fidelity
 
 - [x] Native single-node nodeSelector and NoSchedule taint/toleration matching, fail-closed node policy and real admission tests.
-- [ ] Complete resource requests/limits and QoS, node reservations, topology, affinity and bin-packing policies.
+- [x] CPU/memory request fit and actual kernel cgroup resource-limit enforcement.
+- [ ] QoS, node reservations, topology, affinity and bin-packing policies.
 - [x] Bounded CRI request deadlines and process-local sandbox/container creation backoff.
 - [ ] Native worker queues, per-object coordination and idempotent ownership;
   cancel obsolete tasks and bound concurrent work.
@@ -112,6 +112,7 @@ scale-down, eviction or deletion.
 - [ ] Quorum storage consistency, revisions, compaction and recovery contract.
 - [x] Real three-member etcd transport feasibility: mTLS, transactional CAS, watch/compaction, leader failure and quorum recovery.
 - [x] Optional real etcd snapshot CAS backend: native logical revision/watch, writer fencing, lost-ACK fail-closed recovery, no local fallback.
+- [x] Actual etcd server-side per-prefix ACL isolation over mTLS and private credentials; denied cross-prefix operations and real native API integration.
 - [ ] Scalable per-object quorum storage, transactional multi-writer semantics and expanded watch history.
 - [ ] Separate replicated API servers, control-plane leadership and node
   agents; authenticated registration, node heartbeat and fencing.
@@ -130,8 +131,8 @@ and measure recovery-time and recovery-point objectives.
 
 - [ ] Node network allocation, interoperable CNI lifecycle and safe IPAM
   across nodes; validate address conflicts and reclaim allocations on failure.
-- [ ] EndpointSlice-compatible discovery and reliable Service forwarding,
-  DNS across nodes, readiness-based endpoint updates, network policies.
+- [x] Durable native read-only Endpoints and discovery/v1 EndpointSlice views from real ready Pod selectors; actual API/watch tests.
+- [ ] Multi-node Service forwarding, DNS, endpoint lifecycle at scale and network policies.
 - [ ] Service types, ingress/gateway integration, external load balancing,
   secure node-to-node communication and egress controls.
 - [ ] PersistentVolume, PersistentVolumeClaim, StorageClass and a narrow CSI

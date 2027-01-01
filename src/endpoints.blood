@@ -1,0 +1,201 @@
+// Read-only, durable endpoint representations derived from the same
+// ready Pods and resolved target ports as the service dataplane.
+namespace bloodk8s.endpoints
+pub const GROUP:str="discovery.k8s.io"
+pub const VERSION:str="discovery.k8s.io/v1"
+const MANAGER:str="bloodk8s"
+fn f(v:std.json.Value,k:str)->std.json.Value {bloodk8s.json.field(v,k)}
+fn s(v:std.json.Value,k:str)->str {bloodk8s.json.string(v,k)}
+fn t(v:str)->std.json.Value {bloodk8s.json.text(v)}
+fn n(v:u64)->std.json.Value {std.json.Value.from_u64(v)}
+fn obj()->std.json.Value {bloodk8s.json.empty()}
+fn set(v:std.json.Value,k:str,x:std.json.Value)->std.json.Value {bloodk8s.json.set(v,k,x)}
+fn arr(v:Vec<std.json.Value>)->std.json.Value {bloodk8s.json.array(v)}
+fn items(v:std.json.Value)->Vec<std.json.Value> {bloodk8s.json.items(v)}
+fn meta(v:std.json.Value)->std.json.Value {f(v,"metadata")}
+fn uid(v:std.json.Value)->str {s(meta(v),"uid")}
+fn name(v:std.json.Value)->str {s(meta(v),"name")}
+fn ns(v:std.json.Value)->str {s(meta(v),"namespace")}
+fn owner(service:std.json.Value)->std.json.Value {
+    set(set(set(set(set(obj(),"apiVersion",t("v1")),"kind",t("Service")),"name",t(name(service))),"uid",t(uid(service))),"controller",.Bool{value:true})
+}
+fn metadata(service:std.json.Value,object_name:str,slice:bool)->std.json.Value {
+    let annotations=set(obj(),"bloodk8s.io/managed-endpoints",t(MANAGER))
+    let result=set(set(set(set(obj(),"name",t(object_name)),"namespace",t(ns(service))),"annotations",annotations),"ownerReferences",arr([owner(service)]))
+    if slice {
+        let labels=set(set(obj(),"kubernetes.io/service-name",t(name(service))),"endpointslice.kubernetes.io/managed-by",t(MANAGER))
+        result=set(result,"labels",labels)
+    }
+    move result
+}
+fn target_ref(pod:std.json.Value)->std.json.Value {
+    set(set(set(set(set(obj(),"apiVersion",t("v1")),"kind",t("Pod")),"name",t(name(pod))),"namespace",t(ns(pod))),"uid",t(uid(pod)))
+}
+fn address(pod:std.json.Value)->std.json.Value {
+    let a=set(set(obj(),"ip",f(f(pod,"status"),"podIP")),"targetRef",target_ref(pod))
+    let node=s(f(pod,"spec"),"nodeName")
+    if node!=""{a=set(a,"nodeName",t(node))}
+    move a
+}
+fn slice_endpoint(a:std.json.Value)->std.json.Value {
+    let conditions=set(set(set(obj(),"ready",.Bool{value:true}),"serving",.Bool{value:true}),"terminating",.Bool{value:false})
+    let out=set(set(set(obj(),"addresses",arr([f(a,"ip")])),"conditions",conditions),"targetRef",f(a,"targetRef"))
+    if !f(a,"nodeName").is_null(){out=set(out,"nodeName",f(a,"nodeName"))}
+    move out
+}
+struct BackendGroup {
+    port:std.json.Value,
+    addresses:Vec<std.json.Value>,
+    key:str,
+}
+fn groups(service:std.json.Value,pods:Vec<std.json.Value>)->Vec<BackendGroup> {
+    let out:Vec<BackendGroup>=[]
+    let spec=f(service,"spec")
+    for p in items(f(spec,"ports")){
+        let protocol=f(p,"protocol").as_str() ?? "TCP"
+        let service_port=f(p,"port").as_u64() ?? 0u64
+        if service_port==0 || service_port>65535 || (protocol!="TCP" && protocol!="UDP"){continue}
+        for pod in pods {
+            if ns(pod)!=ns(service) || uid(pod)=="" || name(pod)=="" || !bloodk8s.services.pod_ready(pod) || !bloodk8s.services.matches(f(spec,"selector"),pod){continue}
+            let .Some(target)=bloodk8s.services.target_port(p,pod) else{continue}
+            let port_name=s(p,"name")
+            let backend=set(set(obj(),"port",n(target)),"protocol",t(protocol))
+            if port_name!=""{backend=set(backend,"name",t(port_name))}
+            // Group by service port + actual resolved target. Different Pods
+            // may resolve the same named targetPort to different numbers.
+            let key=arr([t(port_name),t(protocol),n(service_port),n(target)]).encode()
+            let found=false
+            for i in 0..out.len(){
+                if out[i].key==key{
+                    let group=out[i].clone()
+                    group.addresses.push(address(pod))
+                    let _=try out.replace(i,group)
+                    found=true
+                    break
+                }
+            }
+            if !found{out.push(BackendGroup{port:backend,addresses:[address(pod)],key})}
+        }
+    }
+    move out
+}
+fn slice_name(service:std.json.Value,key:str,index:u64)->str {
+    let seed=arr([t(uid(service)),t(key),n(index)]).encode()
+    let hash=std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(seed)))
+    let prefix=name(service)
+    let short=if prefix.len>20u64{prefix[0..20].clone()}else{prefix}
+    // Prefix may be truncated after a hyphen; the resulting intermediate
+    // hyphen is valid inside the DNS label.
+    "$short-${hash[0..32]}"
+}
+fn slice(service:std.json.Value,key:str,index:u64,ports:Vec<std.json.Value>,endpoints:Vec<std.json.Value>)->std.json.Value {
+    let v=set(set(set(obj(),"apiVersion",t(VERSION)),"kind",t("EndpointSlice")),"metadata",metadata(service,slice_name(service,key,index),true))
+    set(set(set(v,"addressType",t("IPv4")),"ports",arr(ports)),"endpoints",arr(endpoints))
+}
+pub struct Desired {
+    endpoints:std.json.Value,
+    slices:Vec<std.json.Value>,
+}
+pub fn desired(service:std.json.Value,pods:Vec<std.json.Value>)->Desired {
+    let subsets:Vec<std.json.Value>=[]
+    let slices:Vec<std.json.Value>=[]
+    for group in groups(service,pods) {
+        subsets.push(set(set(obj(),"addresses",arr(group.addresses)),"ports",arr([group.port.clone()])))
+        let offset=0u64
+        let chunk=0u64
+        while offset<group.addresses.len(){
+            let end=offset+std.num.min<u64>(100u64,group.addresses.len()-offset)
+            let ep:Vec<std.json.Value>=[]
+            for i in offset..end {ep.push(slice_endpoint(group.addresses[i]))}
+            slices.push(slice(service,group.key,chunk,[group.port.clone()],ep))
+            offset=end
+            chunk+=1
+        }
+    }
+    if slices.len()==0{slices.push(slice(service,"empty",0,[],[]))}
+    let v=set(set(set(obj(),"apiVersion",t("v1")),"kind",t("Endpoints")),"metadata",metadata(service,name(service),false))
+    Desired{endpoints:set(v,"subsets",arr(subsets)),slices}
+}
+fn manager(v:std.json.Value)->bool {s(f(meta(v),"annotations"),"bloodk8s.io/managed-endpoints")==MANAGER}
+fn owner_uid(v:std.json.Value)->str {
+    for entry in items(f(meta(v),"ownerReferences")){
+        if s(entry,"kind")=="Service" && s(entry,"apiVersion")=="v1" && f(entry,"controller").as_bool()==.Some(true){return s(entry,"uid")}
+    }
+    ""
+}
+fn reconcile_kind(kind:str,wanted:Vec<std.json.Value>) needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    for old in bloodk8s.store.list(kind,"")? {
+        if !manager(old){continue}
+        let keep=false
+        for v in wanted{if name(v)==name(old) && ns(v)==ns(old) && owner_uid(v)==owner_uid(old){keep=true;break}}
+        if !keep{let _=bloodk8s.store.remove(kind,ns(old),name(old))?}
+    }
+    for v in wanted {
+        if bloodk8s.store.get(kind,ns(v),name(v))? is .Some(old){
+            if !manager(old) || owner_uid(old)!=owner_uid(v) {fail std.sys.IoError{kind:.Other{code:std.os.EEXIST},path:name(v)}}
+        }
+        let _=bloodk8s.store.put(kind,ns(v),name(v),v)?
+    }
+}
+pub fn reconcile(services:Vec<std.json.Value>,pods:Vec<std.json.Value>) needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let endpoints:Vec<std.json.Value>=[]
+    let slices:Vec<std.json.Value>=[]
+    for service in services {
+        if uid(service)=="" || name(service)=="" || ns(service)==""{continue}
+        let spec=f(service,"spec")
+        if s(spec,"type")!="ClusterIP" || s(spec,"clusterIP")=="" || !f(spec,"selector").is_object() || f(spec,"selector").len()==0{continue}
+        let d=desired(service,pods)
+        endpoints.push(d.endpoints)
+        for one in d.slices {slices.push(one.clone())}
+    }
+    reconcile_kind("endpoints",endpoints)?
+    reconcile_kind("endpointslices",slices)?
+}
+
+test "same ready named target groups as dataplane, excludes unready and other namespaces" {
+    let svc=std.json.Value.parse(r#"{"metadata":{"name":"web","namespace":"default","uid":"service-1"},"spec":{"type":"ClusterIP","clusterIP":"10.96.0.1","selector":{"app":"web"},"ports":[{"name":"http","port":80,"targetPort":"web","protocol":"TCP"}]}}"#)?
+    let ready=std.json.Value.parse(r#"{"metadata":{"name":"first","namespace":"default","uid":"pod-1","labels":{"app":"web"}},"spec":{"nodeName":"bloodk8s","containers":[{"ports":[{"name":"web","containerPort":8080}]}]},"status":{"phase":"Running","podIP":"10.244.0.2","conditions":[{"type":"Ready","status":"True"}]}}"#)?
+    let second=std.json.Value.parse(r#"{"metadata":{"name":"second","namespace":"default","uid":"pod-2","labels":{"app":"web"}},"spec":{"nodeName":"bloodk8s","containers":[{"ports":[{"name":"web","containerPort":9090}]}]},"status":{"phase":"Running","podIP":"10.244.0.3","conditions":[{"type":"Ready","status":"True"}]}}"#)?
+    let unready=set(ready,"status",std.json.Value.parse(r#"{"phase":"Running","podIP":"10.244.0.4","conditions":[{"type":"Ready","status":"False"}]}"#)?)
+    let other=set(ready,"metadata",set(meta(ready),"namespace",t("other")))
+    let d=desired(svc,[ready,second,unready,other])
+    assert items(f(d.endpoints,"subsets")).len()==2
+    assert d.slices.len()==2
+    assert f(items(f(d.slices[0],"ports"))[0],"port").as_u64()==.Some(8080u64)
+    assert f(items(f(d.slices[1],"ports"))[0],"port").as_u64()==.Some(9090u64)
+    assert s(f(items(f(d.slices[0],"endpoints"))[0],"targetRef"),"uid")=="pod-1"
+    assert owner_uid(d.slices[0])=="service-1"
+}
+test "durable endpoint reconciliation is idempotent and cleans deleted service records" {
+    provide {std.sys.MemFs,std.sys.Process.Test}{
+        let svc=std.json.Value.parse(r#"{"metadata":{"name":"web","namespace":"default","uid":"service-1"},"spec":{"type":"ClusterIP","clusterIP":"10.96.0.1","selector":{"app":"web"},"ports":[{"port":80}]}}"#)?
+        let pod=std.json.Value.parse(r#"{"metadata":{"name":"first","namespace":"default","uid":"pod-1","labels":{"app":"web"}},"status":{"phase":"Running","podIP":"10.244.0.2","conditions":[{"type":"Ready","status":"True"}]}}"#)?
+        reconcile([svc.clone()],[pod.clone()])?
+        let before=bloodk8s.store.revision()?
+        reconcile([svc.clone()],[pod.clone()])?
+        assert bloodk8s.store.revision()?==before
+        assert bloodk8s.store.list("endpointslices","default")?.len()==1
+        reconcile([svc],[])?
+        let empty=bloodk8s.store.get("endpoints","default","web")? ?? .Null
+        assert f(empty,"subsets").len()==0u64
+        let slices=bloodk8s.store.list("endpointslices","default")?
+        assert slices.len()==1 && f(slices[0],"endpoints").len()==0u64
+        reconcile([],[])?
+        assert bloodk8s.store.list("endpoints","default")?.len()==0u64
+        assert bloodk8s.store.list("endpointslices","default")?.len()==0u64
+    }
+}
+test "endpoint slices are bounded to a hundred actual addresses" {
+    let svc=std.json.Value.parse(r#"{"metadata":{"name":"web","namespace":"default","uid":"service-1"},"spec":{"type":"ClusterIP","clusterIP":"10.96.0.1","selector":{"app":"web"},"ports":[{"port":80}]}}"#)?
+    let seed=std.json.Value.parse(r#"{"metadata":{"namespace":"default","labels":{"app":"web"}},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}}"#)?
+    let pods:Vec<std.json.Value>=[]
+    for i in 2u64..107u64 {
+        let m=set(set(meta(seed),"name",t("pod-$i")),"uid",t("uid-$i"))
+        pods.push(set(set(seed,"metadata",m),"status",set(f(seed,"status"),"podIP",t("10.244.0.$i"))))
+    }
+    let d=desired(svc,pods)
+    assert d.slices.len()==2
+    assert f(d.slices[0],"endpoints").len()==100
+    assert f(d.slices[1],"endpoints").len()==5
+    assert name(d.slices[0])!=name(d.slices[1])
+}

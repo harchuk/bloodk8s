@@ -7,7 +7,7 @@ All claims below distinguish native/protocol tests from real container execution
 | --- | --- |
 | Native Blood compiler, dependencies locked to release | Pass |
 | Native Blood control-plane build | Pass |
-| Blood unit tests, including scheduler resource-fit property, store/controller, node/Service and watch suites | Pass (61 local native tests including scheduler, snapshot integrity, scoped auth, RBAC, admission, selectors, metrics and runtime status) |
+| Blood unit tests, including scheduler resource-fit property, store/controller, node/Service and watch suites | Pass (74 local native tests including scheduler, snapshot integrity, scoped auth, RBAC, admission, selectors, metrics and runtime status) |
 | Go CRI transport compilation and protocol tests | 7 passed; Unix socket integration skipped in restricted executor (EPERM) |
 | Network Python unit tests | 6 passed |
 | Official checksum-verified CoreDNS 1.12.4 actual UDP DNS query and zone reload/deletion | Pass |
@@ -20,21 +20,25 @@ All claims below distinguish native/protocol tests from real container execution
 | Strict server admission, denial of unsupported fields, scoped readers and reconciliation telemetry | Pass in real HTTPS kubectl integration |
 | Dedicated containerd 2.4.2 CRI RuntimeReady/NetworkReady, Node Ready, CNI setup and CoreDNS smoke | Pass on Ubuntu runner; [CI 53123484887](https://github.com/harchuk/bloodk8s/actions/runs/53123484887) |
 | Real containerd sandbox/image/container execution, IPs and logs; replacement, restart after process kill, 3 replicas and CPU/RAM rejection | Pass in [CI 53124934901](https://github.com/harchuk/bloodk8s/actions/runs/53124934901); the later HTTP probe failed, full suite pending |
-| Single-node placement | Native label/taint property tests and actual kubectl strict admission / host policy lifecycle pass; real CRI placement check pending |
+| Native Endpoints/EndpointSlices | Actual kubectl read-only discovery/list/watch and cleanup API tests; real CRI addresses and selector updates pending |
+| Native ConfigMaps and configMapKeyRef | Real kubectl CRUD/watch/RBAC/immutable/restart passed; actual CRI env scenario pending |
+| Single-node placement | Native label/taint property tests and actual kubectl strict admission / host policy lifecycle pass; real CRI scheduling/taint/selector scenario passed in [CI 53127725476](https://github.com/harchuk/bloodk8s/actions/runs/53127725476); actual kernel cgroup enforces 500m CPU and 64Mi memory |
 | Native optimistic update conflicts and current-revision LIST pagination | Real TLS kubectl JSON and Table chunking, expired/tampered cursors, exact revision and stale Scale/PUT/PATCH tests passed |
 | Bounded structured API audit | Real mutation/denial, redaction, rollover and fail-closed permission checks passed in combined native TLS integration |
 | Native Roles/RoleBindings, grants, revocation and namespace isolation | Pass via real TLS kubectl; cluster-wide RBAC remains unsupported |
 | Native label selectors and LIST/WATCH entry/exit transitions | Pass via actual TLS kubectl integration and streaming watch |
 | Offline authenticated encryption and recovery | 22 Python tests, including independent OpenSSL decryption, tamper and wrong-key rejection, pending TLS rotation refusal |
 | Real etcd transport quorum test | Three etcd 3.6.18 members; independently rerun on local disposable loopback; mTLS, concurrent CAS, actual watch/compaction, leader kill, quorum loss and recovery passed ([CI 53127262815](https://github.com/harchuk/bloodk8s/actions/runs/53127262815)); transport verified independently |
+| Real etcd scoped authentication | Three-member ACL test, cross-prefix range/write/watch and mixed transaction refusal; native scoped kubectl persistence and auth config loss fail-closed |
 | Native optional etcd snapshot-backed API | Actual kubectl CRUD/watch/restart, stale epoch rejection, committed lost acknowledgement fail-closed/recovery, quorum and configuration loss; bounded single-writer mode, not HA |
 | Native SHA-256 snapshot migration and corruption protection | Actual SIGKILL/restart and backup/restore preserve UID and revision; reject altered payload and legacy downgrade |
+| Restrictive workload securityContext | Native admission and real kubectl negative cases, CRI v1 wire mapping; actual kernel enforcement pending |
 | TLS/native transport exhaustion limits | Real 24 TLS watch streams and 25th 429, other API available, slot released on disconnect; 413/431/414/415, stream and deadline tests pass |
 | API-only benchmark | At b01b7d5, 100 mutations and 200 ordered watch deliveries, 10s mixed-read soak 1028 requests/s p95 7.17ms on measured host; not runtime/SLA |
 | TLS rotation | 5 real OpenSSL tests plus TLS kubectl trust transition; old pin rejected, UID and tokens preserved |
 | CRI retry/deadline | Native retry/backoff, gRPC deadline cancellation, real unavailable-image Pending/backoff and sandbox cleanup passed in CI 53127022032 |
 | Dedicated monitoring credential | Real TLS kubectl and HTTP, scope denial and revocation passed |
-| Release packaging | Two isolated fresh builds on one host produced identical archives, manifest and SBOM; actual official CycloneDX schema, trusted binary smoke passed. No tagged release |
+| Release packaging | Two isolated fresh builds on one host produced identical archives, manifest and SBOM; actual official CycloneDX schema, trusted binary smoke passed. [CI 53127725409](https://github.com/harchuk/bloodk8s/actions/runs/53127725409) succeeded; no tagged release |
 | Systemd service templates | Unit syntax and real API-only readiness/liveness verified ([CI 53127021892](https://github.com/harchuk/bloodk8s/actions/runs/53127021892)); privileged installation pending |
 | Explicit RollingUpdate 1/0 | Native controller, real API stalled-rollout tests and actual bounded-surge image replacement passed in CI 53127022032 |
 | Prometheus operator alert rules | Upstream promtool 3.5.0; 8 alert rules and 10 simulated PromQL scenarios passed ([CI 53127021854](https://github.com/harchuk/bloodk8s/actions/runs/53127021854)) |

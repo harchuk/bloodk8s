@@ -250,3 +250,17 @@ func TestRequestDeadlineCancelsStalledRuntime(t *testing.T) {
 		t.Fatal("runtime context was not cancelled")
 	}
 }
+
+func TestContainerEnvironmentWireKeys(t *testing.T) {
+	req := &cri.CreateContainerRequest{}
+	if err := readRequest(strings.NewReader(`{"config":{"envs":[{"key":"FROM_CONFIG","value":"value"},{"key":"EMPTY","value":""}]}}`), req); err != nil {
+		t.Fatal(err)
+	}
+	env := req.GetConfig().GetEnvs()
+	if len(env) != 2 || env[0].GetKey() != "FROM_CONFIG" || env[0].GetValue() != "value" || env[1].GetKey() != "EMPTY" || env[1].GetValue() != "" {
+		t.Fatalf("incorrect environment wire mapping: %v", env)
+	}
+	if err := readRequest(strings.NewReader(`{"config":{"envs":[{"name":"WRONG","value":"value"}]}}`), &cri.CreateContainerRequest{}); err == nil {
+		t.Fatal("Kubernetes name accepted as CRI key")
+	}
+}

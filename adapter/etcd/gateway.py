@@ -18,6 +18,8 @@ from urllib.parse import urlsplit
 
 MAX_REQUEST = 2 * 1024 * 1024
 MAX_RESPONSE = 8 * 1024 * 1024
+MAX_AUTH_FILE = 4096
+MAX_AUTH_RESPONSE = 16384
 METHODS = {"range": "/v3/kv/range", "txn": "/v3/kv/txn", "watch": "/v3/watch"}
 
 
@@ -100,7 +102,41 @@ def request_bytes(path):
     return data
 
 
-def execute(operation, target, data, ctx, timeout):
+def auth_request(path):
+    with credential(path, True, MAX_AUTH_FILE) as fd_path:
+        with open(fd_path, "rb") as source:
+            raw = source.read(MAX_AUTH_FILE + 1)
+    require(0 < len(raw) <= MAX_AUTH_FILE, "Invalid etcd authentication file size")
+    data = parse_json(raw)
+    require(set(data) == {"username", "password"} and
+            isinstance(data["username"], str) and isinstance(data["password"], str) and
+            0 < len(data["username"].encode("utf-8")) <= 256 and
+            0 < len(data["password"].encode("utf-8")) <= 1024 and
+            "\x00" not in data["username"] and "\x00" not in data["password"],
+            "Invalid etcd authentication file")
+    return json.dumps({"name": data["username"], "password": data["password"]},
+                      separators=(",", ":")).encode("utf-8")
+
+
+def authenticate(conn, data):
+    # Real etcd v3 password authentication, over the same verified mTLS
+    # endpoint. The token is used only in the following request header; it is
+    # never returned to Blood, printed, cached to disk or passed as argv.
+    conn.request("POST", "/v3/auth/authenticate", body=data,
+                 headers={"Content-Type": "application/json", "Accept": "application/json"})
+    response = conn.getresponse()
+    require(response.status == 200, "etcd authentication rejected")
+    raw = response.read(MAX_AUTH_RESPONSE + 1)
+    require(len(raw) <= MAX_AUTH_RESPONSE, "etcd authentication response too large")
+    result = parse_json(raw)
+    token = result.get("token")
+    require("error" not in result and isinstance(token, str) and 0 < len(token) <= 8192
+            and all(33 <= ord(char) <= 126 for char in token),
+            "etcd authentication response invalid")
+    return token
+
+
+def execute(operation, target, data, ctx, timeout, auth=None):
     host, port = endpoint(target)
     if operation == "watch":
         # One finite create stream, no multi-watch or fragmented revision support.
@@ -112,8 +148,15 @@ def execute(operation, target, data, ctx, timeout):
     deadline = time.monotonic() + timeout
     try:
         # Direct connection: do not follow redirects or honor proxy environment.
-        conn.request("POST", METHODS[operation], body=data,
-                     headers={"Content-Type": "application/json", "Accept": "application/json"})
+        headers = {"Content-Type": "application/json", "Accept": "application/json"}
+        if auth is not None:
+            headers["Authorization"] = authenticate(conn, auth)
+            remaining = deadline - time.monotonic()
+            require(remaining > 0, "etcd authentication deadline exceeded")
+            conn.timeout = remaining
+            if conn.sock is not None:
+                conn.sock.settimeout(remaining)
+        conn.request("POST", METHODS[operation], body=data, headers=headers)
         response = conn.getresponse()
         require(response.status == 200, f"etcd transport HTTP status {response.status}")
         if operation != "watch":
@@ -155,6 +198,7 @@ def main():
     parser.add_argument("--ca", required=True)
     parser.add_argument("--certificate", required=True)
     parser.add_argument("--private-key", required=True)
+    parser.add_argument("--auth-file", help="Private 0400/0600 JSON file with etcd username and password")
     parser.add_argument("--timeout", type=float, default=5)
     parser.add_argument("operation", choices=METHODS)
     parser.add_argument("request", help="Private 0600 JSON request file, or - for stdin")
@@ -163,7 +207,8 @@ def main():
         require(0 < args.timeout <= 60, "Timeout must be between 0 and 60 seconds")
         data = request_bytes(args.request)
         ctx = tls_context(args.ca, args.certificate, args.private_key)
-        result = execute(args.operation, args.endpoint, data, ctx, args.timeout)
+        auth = auth_request(args.auth_file) if args.auth_file else None
+        result = execute(args.operation, args.endpoint, data, ctx, args.timeout, auth)
         print(json.dumps(result, separators=(",", ":")))
         return 0
     except TransportError as exc:

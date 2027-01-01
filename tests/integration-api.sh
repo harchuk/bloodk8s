@@ -96,10 +96,12 @@ kc get nodes
 kc get nodes -o json | python3 -c 'import sys,json; c=json.load(sys.stdin)["items"][0]["status"]["conditions"]; assert any(x["type"]=="Ready" and x["status"]=="False" for x in c)'
 kc get namespaces
 bash "$root/tests/placement-api.sh" "$work"
+bash "$root/tests/configmap-api.sh" "$work"
 # Native OpenAPI schema transport: standard kubectl client validates manifest
 # fields through the protobuf schema; the JSON endpoint is available for tooling.
 curl --cacert "$work/api.crt" --header "@$work/auth-header" -fsS https://127.0.0.1:6443/openapi/v2 | python3 -c 'import json,sys; s=json.load(sys.stdin); assert s["swagger"]=="2.0" and "io.bloodk8s.Pod" in s["definitions"] and "/api/v1/namespaces/{ns}/pods" in s["paths"]'
 kc explain pod.spec.containers --output=plaintext-openapiv2 | grep -F 'Container image, command'
+bash "$root/tests/security-context-live.sh" "$work"
 bash "$root/tests/openapi-v3-live.sh" "$work"
 kc create -f "$root/tests/e2e/oversized.yaml"
 kc create -f "$root/tests/e2e/probe.yaml"
@@ -229,6 +231,7 @@ assert token("old-reader-kubeconfig")==token("new-reader-kubeconfig")
 assert (p/"old-api.crt").read_bytes()!=(p/"api.crt").read_bytes()
 PYVERIFY
 start
+bash "$root/tests/configmap-api.sh" "$work" after-restart
 if curl --cacert "$work/old-api.crt" -fsS --max-time 2 "$base/healthz" >/dev/null 2>&1; then
     echo "Old pinned CA unexpectedly accepted rotated API" >&2; exit 1
 fi
@@ -264,5 +267,6 @@ wait_pods 0
 kc get replicasets -l app=nginx -o json | python3 -c 'import json,sys; assert not json.load(sys.stdin)["items"]'
 kc delete service nginx
 kc get --raw /metrics | python3 "$root/tests/metrics-check.py" --pods 0 --replicas 0 --ready-nodes 0 --deployments 0 --services 0
+bash "$root/tests/endpoints-live.sh" "$work"
 bash "$root/tests/pagination-live.sh" "$work"
 echo "PASS: real kubectl API/reconciliation/persistence test (no runtime; NotReady/Pending; not E2E)"

@@ -27,7 +27,9 @@ pub fn call(op: str, input: std.json.Value) -> Option<std.json.Value> needs {std
     let result: Option<std.sys.Output> = try std.sys.Process.run_status(cmd)
     if result is .Some(out) {
         if out.status == (.Code {code:0u8}) { return try std.json.Value.parse(out.stdout) }
-        std.sys.Stdio.eprintln("CRI $op failed: ${out.stderr}")
+        // Runtime errors may contain rejected environment data. Never log raw CRI errors from container creation.
+        if op=="create-container" || op=="start-container" {std.sys.Stdio.eprintln("CRI $op failed")}
+        else {std.sys.Stdio.eprintln("CRI $op failed: ${out.stderr}")}
     }
     .None
 }
@@ -97,10 +99,20 @@ pub fn linux_resources(c:std.json.Value)->std.json.Value {
     if mem_lim>0 {out=set(out,"memoryLimitInBytes",t("$mem_lim"))}
     move out
 }
-fn create_container(p:std.json.Value,c:std.json.Value,sandbox:str,attempt:u64)->Option<str> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} {
+// Kubernetes EnvVar uses name; CRI v1 Env is KeyValue with key.
+// Keep this translation explicit so the adapter never drops unknown fields.
+fn cri_env(env:std.json.Value)->std.json.Value {
+    let pairs:Vec<std.json.Value>=[]
+    for item in bloodk8s.json.items(env) {
+        pairs.push(set(set(obj(),"key",f(item,"name")),"value",f(item,"value")))
+    }
+    bloodk8s.json.array(pairs)
+}
+fn create_container(p:std.json.Value,c:std.json.Value,sandbox:str,attempt:u64,env:std.json.Value)->Option<str> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} {
     let cname=s(c,"name")
     let image=s(c,"image")
     if image=="" || cname=="" {return .None}
+    let .Some(security)=bloodk8s.security.container_context(f(f(p,"spec"),"securityContext"),f(c,"securityContext")) else{return .None}
     let image_spec=reqid("image",image)
     let policy=s(c,"imagePullPolicy")
     let present=false
@@ -116,9 +128,9 @@ fn create_container(p:std.json.Value,c:std.json.Value,sandbox:str,attempt:u64)->
     let config=set(set(set(set(obj(),"metadata",m),"image",image_spec),"labels",labels),"logPath",t("$cname-$attempt.log"))
     if !f(c,"command").is_null() {config=set(config,"command",f(c,"command"))}
     if !f(c,"args").is_null() {config=set(config,"args",f(c,"args"))}
-    if !f(c,"env").is_null() {config=set(config,"envs",f(c,"env"))}
+    if env.len()>0 {config=set(config,"envs",cri_env(env))}
     if s(c,"workingDir")!="" {config=set(config,"workingDir",f(c,"workingDir"))}
-    let linux=std.json.Value.parse(r#"{"securityContext":{"namespaceOptions":{"network":"POD","pid":"CONTAINER","ipc":"POD"}}}"#) ?? obj()
+    let linux=set(obj(),"securityContext",security)
     config=set(config,"linux",set(linux,"resources",linux_resources(c)))
     let req=set(set(reqid("podSandboxId",sandbox),"config",config),"sandboxConfig",sandbox_config(p))
     if call("create-container",req) is .Some(result) {
@@ -145,6 +157,7 @@ fn mark_unknown(p:std.json.Value) needs {std.sys.Fs,std.sys.Process} fails {std.
 }
 pub fn reconcile() -> bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock,bloodk8s.runtime_retry.Retry} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let pods=bloodk8s.store.list("pods","")?
+    let configmaps=bloodk8s.store.list("configmaps","")?
     let active:Vec<str>=[]
     for p in pods {active.push(s(f(p,"metadata"),"uid"))}
     bloodk8s.runtime_retry.Retry.retain(active)
@@ -229,10 +242,16 @@ pub fn reconcile() -> bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.s
                 } else {healthy=false}
             }
             let waiting_retry=false
+            let config_error=false
             if id=="" {
-                if !bloodk8s.runtime_retry.Retry.allowed(uid,cname,std.sys.Clock.now()) {
+                let env=bloodk8s.configmap_env.resolve(s(meta,"namespace"),f(c,"env"),configmaps)
+                if env.is_none() {
+                    config_error=true
+                    healthy=false
+                    observed=obj()
+                } else if !bloodk8s.runtime_retry.Retry.allowed(uid,cname,std.sys.Clock.now()) {
                     healthy=false;waiting_retry=true;observed=obj()
-                } else if create_container(p,c,sandbox,attempts) is .Some(new_id) {
+                } else if create_container(p,c,sandbox,attempts,env ?? .Null) is .Some(new_id) {
                     id=new_id
                     bloodk8s.runtime_retry.Retry.clear(uid,cname)
                     if call("container-status",reqid("containerId",id)) is .Some(r) {observed=f(r,"status")} else {healthy=false}
@@ -252,7 +271,7 @@ pub fn reconcile() -> bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.s
             if !running {all_running=false}
             if terminated && (f(observed,"exitCode").as_i64() ?? 0)!=0 {any_failed=true}
             if !running && !terminated {any_pending=true}
-            let detail=if running {set(obj(),"running",obj())} else if terminated {set(obj(),"terminated",set(obj(),"exitCode",f(observed,"exitCode")))} else {set(obj(),"waiting",reqid("reason",if waiting_retry {"CreateBackOff"} else {"ContainerCreating"}))}
+            let detail=if running {set(obj(),"running",obj())} else if terminated {set(obj(),"terminated",set(obj(),"exitCode",f(observed,"exitCode")))} else {set(obj(),"waiting",reqid("reason",if config_error {"CreateContainerConfigError"} else if waiting_retry {"CreateBackOff"} else {"ContainerCreating"}))}
             let st=set(set(set(set(set(set(set(obj(),"name",t(cname)),"image",f(c,"image")),"imageID",f(observed,"imageRef")),"containerID",t(if id=="" {""} else {"containerd://$id"})),"ready",.Bool {value:running}),"restartCount",std.json.Value.from_u64(attempts)),"state",detail)
             statuses.push(st)
         }
@@ -304,4 +323,10 @@ test "CRI operation deadline limits stalled observation separately from image pu
     assert operation_deadline_seconds("stop-container")==30
     assert operation_deadline_seconds("run-sandbox")==90
     assert operation_deadline_seconds("pull-image")==165
+}
+
+
+test "CRI environment encodes KeyValue keys and preserves empty values" {
+    let env=std.json.Value.parse(r#"[{"name":"A","value":"value"},{"name":"EMPTY","value":""}]"#)?
+    assert cri_env(env)==std.json.Value.parse(r#"[{"key":"A","value":"value"},{"key":"EMPTY","value":""}]"#)?
 }

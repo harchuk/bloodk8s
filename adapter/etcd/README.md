@@ -48,15 +48,56 @@ invocation; it does not implement server discovery or failover rotation.
 Existing raw etcd data remains under etcd's separate data/backup security
 policy. No RBAC credentials are passed via arguments.
 
-Important: etcd's JSON gateway does not support its gRPC TLS common-name
-authentication scheme ([official gateway guide](https://etcd.io/docs/v3.6/dev-guide/api_grpc_gateway/)).
-The test uses a dedicated server cluster with mutual TLS and does not claim
-namespace isolation under etcd auth. A production integration must configure
-and test server-side access restrictions, possibly switch to native gRPC with
-the official client, and never share an unrestricted etcd service with
-unrelated tenants. The gateway's own internal gRPC connection requires the
-test listener certificate to permit client as well as server authentication.
-Test peer traffic is loopback HTTP only; production peer mTLS remains a gate.
+## Server-side prefix permissions
+
+The optional `--auth-file` supplies a caller-owned 0400/0600 JSON file with
+exactly `username` and `password` strings. The adapter authenticates through
+the official `/v3/auth/authenticate` endpoint over the same verified mTLS
+connection, uses the returned token for exactly one range/txn/watch operation,
+then discards it. No password or token is put in argv, environment, output,
+or a temporary file; the caller receives only the operation response. Auth
+failure does not send the operation, nor is any uncertain mutation retried.
+Authenticating each invocation incurs server password-check overhead; a
+long-lived authenticated transport needs separate performance evaluation.
+
+etcd's JSON gateway deliberately does not use a TLS certificate CommonName
+as its application identity ([official gateway guide](https://etcd.io/docs/v3.6/dev-guide/api_grpc_gateway/)).
+On the tested etcd v3.6.18 it rejects requests from clients with a nonempty CN
+when auth is enabled. Provision a **CA-signed clientAuth certificate without
+CommonName** (e.g. an organization-only subject), for the gateway; the
+password token supplies independent etcd identity. Do not remove TLS client
+verification or use a root administrator cert/account as runtime credentials.
+The server/listener certificate used by the gateway's internal gRPC client
+also needs clientAuth in the tested setup.
+
+Configure etcd server authentication and a role granting read/write to the
+exact cluster prefix including its trailing slash. Use a separate scoped user
+per cluster, no root or broader grants; for example, a trusted administrator
+with an already authenticated etcdctl session can create:
+
+```sh
+etcdctl role add bloodk8s-my-cluster
+etcdctl role grant-permission bloodk8s-my-cluster readwrite /bloodk8s/my-cluster/ --prefix=true
+etcdctl user add bloodk8s-my-cluster  # supply password interactively
+etcdctl user grant-role bloodk8s-my-cluster bloodk8s-my-cluster
+```
+
+Enable server auth using etcd's documented administrator bootstrap procedure
+before using a scoped runtime account. Maintain root credentials separately,
+not in any config consumed by Blood. Store the scoped password in the
+private auth file using an approved secret-management process, not as a shell
+argument or Git-tracked file. Invoke the adapter with the existing mTLS options
+plus `--auth-file /path/to/private-etcd-auth.json`. The native config's
+`auth_file` path supplies this option.
+
+A real three-member auth-enabled cluster verifies own-prefix reads/writes,
+denied cross-prefix ranges/compare/transactions (including no partial
+writes), unauthorized watch cancellation, authorized watch replay and
+compaction, invalid/no credentials and mTLS enforcement. The separate
+mTLS-only transport test is still useful for quorum behavior but does not
+prove etcd RBAC; it is not suitable for shared or production data.
+Production peer mTLS, credential rotation, per-object storage, runtime
+fencing and performance limits remain gates.
 
 ## Real three-member regression
 
@@ -65,6 +106,7 @@ Run in a disposable Linux amd64 environment, with Python 3 and OpenSSL available
 ```sh
 bash scripts/install-etcd-test.sh
 python3 tests/etcd-live.py
+python3 tests/etcd-rbac-live.py
 ```
 
 The installer pins upstream v3.6.18 and verifies the archive plus individual
@@ -90,7 +132,9 @@ Assertions use actual etcd gateway requests, not mocks:
    quorum; restart both stopped members and read the committed value from all
    three endpoints.
 
-These tests validate a storage transport and CAS/fencing feasibility against a
+The additional `tests/etcd-rbac-live.py` enables actual etcd auth on a separate
+disposable cluster and verifies scoped permissions. These tests validate a
+storage transport and CAS/fencing feasibility against a
 real quorum. They do **not** implement distributed Blood API servers, cluster
 election, Kubernetes logical revision mapping, per-object storage, runtime
 fencing, data migration, backup of etcd, or production HA. See

@@ -16,3 +16,5 @@ jobs:
         run: bash scripts/install-etcd-test.sh
       - name: Real three-member CAS, watch, failover and quorum loss
         run: python3 tests/etcd-live.py
+      - name: Real etcd prefix RBAC over authenticated mTLS
+        run: python3 tests/etcd-rbac-live.py

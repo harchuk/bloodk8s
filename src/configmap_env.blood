@@ -1,0 +1,66 @@
+namespace bloodk8s.configmap_env
+
+fn f(v:std.json.Value,k:str)->std.json.Value {bloodk8s.json.field(v,k)}
+fn s(v:std.json.Value,k:str)->str {bloodk8s.json.string(v,k)}
+fn text(v:str)->std.json.Value {bloodk8s.json.text(v)}
+fn entry(name:str,value:str)->std.json.Value {
+    bloodk8s.json.set(bloodk8s.json.set(bloodk8s.json.empty(),"name",text(name)),"value",text(value))
+}
+// Resolve only at container creation, just as native kubelet does. A missing
+// required ConfigMap/key fails the complete resolution, not an empty string.
+// Optional misses are omitted. An explicit empty data value remains set.
+pub fn resolve(ns:str,env:std.json.Value,maps:Vec<std.json.Value>)->Option<std.json.Value> {
+    let values:Vec<std.json.Value>=[]
+    for item in bloodk8s.json.items(env) {
+        let name=s(item,"name")
+        let source=f(item,"valueFrom")
+        if source.is_null() {
+            values.push(entry(name,s(item,"value")))
+            continue
+        }
+        let ref_=f(source,"configMapKeyRef")
+        let map_name=s(ref_,"name")
+        let key=s(ref_,"key")
+        if ns=="" || map_name=="" || key=="" {return .None}
+        let value:Option<str>=.None
+        for cm in maps {
+            let meta=f(cm,"metadata")
+            if s(meta,"namespace")==ns && s(meta,"name")==map_name {
+                let data=f(cm,"data")
+                if !data.is_null() && !data.is_object(){return .None}
+                let found:Option<std.json.Value>=try data.get(key)
+                if found.is_some() {
+                    value=(found ?? .Null).as_str()
+                    if value.is_none(){return .None}
+                }
+                break
+            }
+        }
+        if value is .Some(v) {
+            let b:[u8]=v
+            for c in b {if c==0 {return .None}}
+            values.push(entry(name,v))
+        } else if f(ref_,"optional").as_bool()!=.Some(true) {return .None}
+    }
+    .Some(bloodk8s.json.array(values))
+}
+test "configmap env resolves namespace and preserves explicit empty value" {
+    let maps=bloodk8s.json.items(std.json.Value.parse(r#"[
+        {"metadata":{"namespace":"other","name":"config"},"data":{"key":"WRONG"}},
+        {"metadata":{"namespace":"default","name":"config"},"data":{"key":"right","empty":""}}
+    ]"#)?)
+    let env=std.json.Value.parse(r#"[
+        {"name":"A","value":"literal"},{"name":"B","valueFrom":{"configMapKeyRef":{"name":"config","key":"key"}}},
+        {"name":"EMPTY","valueFrom":{"configMapKeyRef":{"name":"config","key":"empty"}}},
+        {"name":"ABSENT","valueFrom":{"configMapKeyRef":{"name":"config","key":"missing","optional":true}}},
+        {"name":"NOT_THERE","valueFrom":{"configMapKeyRef":{"name":"missing","key":"key","optional":true}}}
+    ]"#)?
+    assert resolve("default",env,maps)==.Some(std.json.Value.parse(r#"[{"name":"A","value":"literal"},{"name":"B","value":"right"},{"name":"EMPTY","value":""}]"#)?)
+}
+test "configmap env required reference fails closed for missing map or key" {
+    let maps=bloodk8s.json.items(std.json.Value.parse(r#"[{"metadata":{"namespace":"other","name":"config"},"data":{"key":"wrong"}},{"metadata":{"namespace":"default","name":"config"},"data":{}}]"#)?)
+    let env=std.json.Value.parse(r#"[{"name":"A","valueFrom":{"configMapKeyRef":{"name":"config","key":"key"}}}]"#)?
+    assert resolve("default",env,maps).is_none()
+    assert resolve("missing",env,maps).is_none()
+    assert resolve("other",env,maps).is_some()
+}
