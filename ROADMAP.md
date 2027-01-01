@@ -77,8 +77,8 @@ this gate passes.
   multi-container/restart policies, probes and termination grace periods.
 - [x] Explicit Deployment RollingUpdate subset (one surge, zero unavailable); native, real API and actual containerd rollout tests passed.
 - [x] Namespaced text ConfigMaps CRUD/watch, immutable and RBAC; native required/optional env key resolution.
-- [ ] Complete Deployment rollout/rollback, Job,
-  CronJob, DaemonSet and StatefulSet; Secrets, service accounts,
+- [x] Native batch/v1 Jobs with bounded completion/parallelism, retries and durable terminal accounting; real kubectl API tests.
+- [ ] Complete Deployment rollout/rollback, CronJob, DaemonSet and StatefulSet; Secrets, service accounts,
   volumes and supported storage lifecycle.
 - [ ] Define API compatibility matrix (kubectl, client libraries, Helm,
   GitOps clients); add compatibility suites and expand support incrementally.

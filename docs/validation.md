@@ -7,7 +7,7 @@ All claims below distinguish native/protocol tests from real container execution
 | --- | --- |
 | Native Blood compiler, dependencies locked to release | Pass |
 | Native Blood control-plane build | Pass |
-| Blood unit tests, including scheduler resource-fit property, store/controller, node/Service and watch suites | Pass (90 local native tests including scheduler, snapshot integrity, scoped auth, RBAC, admission, selectors, metrics and runtime status) |
+| Blood unit tests, including scheduler resource-fit property, store/controller, node/Service and watch suites | Pass (94 local native tests including scheduler, snapshot integrity, scoped auth, RBAC, admission, selectors, metrics and runtime status) |
 | Go CRI transport compilation and protocol tests | 7 passed; Unix socket integration skipped in restricted executor (EPERM) |
 | Network Python unit tests | 6 passed |
 | Official checksum-verified CoreDNS 1.12.4 actual UDP DNS query and zone reload/deletion | Pass |
@@ -21,6 +21,7 @@ All claims below distinguish native/protocol tests from real container execution
 | Dedicated containerd 2.4.2 CRI RuntimeReady/NetworkReady, Node Ready, CNI setup and CoreDNS smoke | Pass on Ubuntu runner; [CI 53123484887](https://github.com/harchuk/bloodk8s/actions/runs/53123484887) |
 | Real containerd sandbox/image/container execution, IPs and logs; replacement, restart after process kill, 3 replicas and CPU/RAM rejection | Pass in [CI 53124934901](https://github.com/harchuk/bloodk8s/actions/runs/53124934901); the later HTTP probe failed, full suite pending |
 | Native Endpoints/EndpointSlices | Actual kubectl read-only discovery/list/watch and cleanup API tests; actual Ready Pod IP/UID parity and selector removal/restore passed in CI 53129139498 |
+| Native batch/v1 Jobs | Actual kubectl create/list/watch/scale pause-resume, UID ownership, durable state/GC and negative RBAC; actual runtime completion gate pending |
 | Native ConfigMaps and configMapKeyRef | Real kubectl CRUD/watch/RBAC/immutable/restart passed; actual required/optional/empty env, namespace isolation, replacement container and cleanup passed in CI 53129139498 |
 | Single-node placement | Native label/taint property tests and actual kubectl strict admission / host policy lifecycle pass; real CRI scheduling/taint/selector scenario passed in [CI 53127725476](https://github.com/harchuk/bloodk8s/actions/runs/53127725476); actual kernel cgroup enforces 500m CPU and 64Mi memory |
 | Native client-side apply | Actual standard kubectl create/update/repeat/delete, live-only env preservation, stable generation, stale 409 and unsupported directive rejection |

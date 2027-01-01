@@ -90,6 +90,7 @@ successful cluster operation.
 - [API contract](docs/kubectl-contract.md)
 - [OpenAPI v2/v3 compatibility](docs/openapi.md)
 - [Deployment rolling updates](docs/rolling-update.md)
+- [Batch Jobs and completion semantics](docs/jobs.md)
 - [ConfigMaps and container environment](docs/configmaps.md)
 - [Service Endpoints and EndpointSlices](docs/endpoints.md)
 - [Node labels, selectors and NoSchedule placement](docs/node-placement.md)

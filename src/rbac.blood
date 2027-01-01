@@ -15,6 +15,7 @@ fn contains(values:std.json.Value,needle:str)->bool {
 fn supported_resource(group:str,resource:str)->bool {
     (group=="" && (resource=="pods" || resource=="services" || resource=="configmaps" || resource=="endpoints")) ||
     (group==bloodk8s.endpoints.GROUP && resource=="endpointslices") ||
+    (group==bloodk8s.job.GROUP && resource=="jobs") ||
     (group=="apps" && (resource=="deployments" || resource=="replicasets")) ||
     (group==GROUP && (resource=="roles" || resource=="rolebindings"))
 }
@@ -69,6 +70,7 @@ pub fn attributes(path:str,method:http.Method,watch:bool)->Option<Attribute> {
     let base=0u64
     let group=""
     if path.starts_with("/api/v1/"){base=3u64}
+    else if path.starts_with("/apis/batch/v1/"){base=4u64;group=bloodk8s.job.GROUP}
     else if path.starts_with("/apis/apps/v1/"){base=4u64;group="apps"}
     else if path.starts_with("/apis/rbac.authorization.k8s.io/v1/"){base=4u64;group=GROUP}
     else if path.starts_with("/apis/discovery.k8s.io/v1/"){base=4u64;group=bloodk8s.endpoints.GROUP}

@@ -69,6 +69,8 @@ template = define("PodTemplateSpec", record({"metadata":meta,"spec":pod_spec}, [
 selector = define("LabelSelector", record({"matchLabels":labelmap},["matchLabels"]))
 workload_spec = define("WorkloadSpec",record({"replicas":I,"selector":selector,"template":template},["selector","template"],"Replica count and Pod template; the selector must match template labels."))
 deployment_spec = define("DeploymentSpec",record({"replicas":I,"selector":selector,"template":template,"strategy":retain_keys(record({"type":S,"rollingUpdate":record({"maxSurge":I,"maxUnavailable":I},["maxSurge","maxUnavailable"])},description="Recreate by default; explicit RollingUpdate requires maxSurge=1 and maxUnavailable=0."))},["selector","template"]))
+job_spec=define("JobSpec",record({"completions":I,"parallelism":I,"backoffLimit":I,"completionMode":S,"selector":selector,"template":template},["template"],"NonIndexed completion; 1–128 completions, 0–16 parallelism and 0–32 retry limit. Selector is controller owned."))
+job_status=define("JobStatus",record({"active":I,"ready":I,"succeeded":I,"failed":I,"conditions":array(condition)}))
 workload_status = define("WorkloadStatus",record({"observedGeneration":I,"replicas":I,"fullyLabeledReplicas":I,"updatedReplicas":I,"readyReplicas":I,"availableReplicas":I,"unavailableReplicas":I,"conditions":array(condition)}))
 service_port = define("ServicePort",record({"name":S,"port":PORT,"targetPort":INT_OR_STRING,"protocol":S},["port"]))
 service_spec = define("ServiceSpec",record({"type":S,"selector":labelmap,"ports":merge_array(service_port,"port"),"clusterIP":S,"clusterIPs":array(S),"ipFamilies":array(S),"ipFamilyPolicy":S},["selector","ports"],"ClusterIP Services; allocation is server-owned."))
@@ -98,6 +100,7 @@ config_ref_object=define("ConfigMap",config_schema)
 define("ConfigMapList",record({"apiVersion":S,"kind":S,"metadata":record({"resourceVersion":S,"continue":S,"remainingItemCount":I}),"items":array(config_ref_object)},["items"]))
 resource("apps","Deployment",deployment_spec,workload_status,"Deployment reconciled to an owned ReplicaSet.")
 resource("apps","ReplicaSet",workload_spec,workload_status,"ReplicaSet reconciled to owned Pods.")
+resource("batch","Job",job_spec,job_status,"Non-indexed Job reconciled to finite owned Pods.")
 resource("autoscaling","Scale",scale_spec,scale_status,"Replica count subresource.")
 rbac_group="rbac.authorization.k8s.io"
 rule=define("PolicyRule",record({"apiGroups":array(S),"resources":array(S),"verbs":array(S)},["apiGroups","resources","verbs"],"Explicit group, supported namespaced resources and verbs; wildcards and resourceNames are not supported."))
@@ -144,7 +147,7 @@ def operation(path, method, group, kind, result, body=None):
 for group, kind, plural, namespaced, writable in [
     ("","Pod","pods",True,True),("","Service","services",True,True),("","ConfigMap","configmaps",True,True),
     ("","Namespace","namespaces",False,True),("","Node","nodes",False,False),
-    ("apps","Deployment","deployments",True,True),("apps","ReplicaSet","replicasets",True,True),
+    ("batch","Job","jobs",True,True),("apps","Deployment","deployments",True,True),("apps","ReplicaSet","replicasets",True,True),
     (rbac_group,"Role","roles",True,True),(rbac_group,"RoleBinding","rolebindings",True,True),
     ("","Endpoints","endpoints",True,False),(discovery_group,"EndpointSlice","endpointslices",True,False),
 ]:
@@ -244,7 +247,7 @@ pub fn response(req:http.Request)->http.Response fails {std.Malformed} {
 # OAS3 documents share the same authoritative field/operation definitions as
 # v2, converted to native requestBody/content/components structure. A document
 # contains only the routes in its group and their transitive schema references.
-GROUPS = ["api/v1", "apis/apps/v1", "apis/rbac.authorization.k8s.io/v1", "apis/discovery.k8s.io/v1"]
+GROUPS = ["api/v1", "apis/apps/v1", "apis/rbac.authorization.k8s.io/v1", "apis/discovery.k8s.io/v1", "apis/batch/v1"]
 
 def convert_schema(value):
     if isinstance(value, list):

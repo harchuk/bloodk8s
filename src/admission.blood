@@ -21,7 +21,7 @@ fn dns_subdomain(value:str)->bool {
     true
 }
 pub fn resource_name(kind:str,name:str)->bool {
-    if kind=="namespaces"{return dns_label(name)}
+    if kind=="namespaces" || kind=="jobs"{return dns_label(name)}
     if kind=="services" {
         let b:[u8]=name
         return dns_label(name) && b[0]>=97 && b[0]<=122
@@ -296,6 +296,40 @@ fn workload(spec:std.json.Value,kind:str)->bool {
     let policy=s(p,"restartPolicy")
     (policy=="" || policy=="Always") && s(p,"nodeName")=="" && pod(p)
 }
+fn job_spec(value:std.json.Value)->bool {
+    if !only(value,["completions","parallelism","backoffLimit","completionMode","selector","template"]){return false}
+    let completions=f(value,"completions")
+    if !completions.is_null() && ((completions.as_u64() ?? 129)>128 || completions.as_u64()==.Some(0u64)){return false}
+    let parallelism=f(value,"parallelism")
+    if !parallelism.is_null() && (parallelism.as_u64() ?? 17)>16{return false}
+    let backoff=f(value,"backoffLimit")
+    if !backoff.is_null() && (backoff.as_u64() ?? 33)>32{return false}
+    let mode=f(value,"completionMode")
+    if !mode.is_null() && mode.as_str()!=.Some("NonIndexed"){return false}
+    let selector=f(value,"selector")
+    if !selector.is_null() && (!only(selector,["matchLabels"]) || !map_strings(f(selector,"matchLabels"),true)){return false}
+    let template_=f(value,"template")
+    if !only(template_,["metadata","spec"]){return false}
+    let m=f(template_,"metadata")
+    if !m.is_null() && !metadata(m,true){return false}
+    let p=f(template_,"spec")
+    (s(p,"restartPolicy")=="Never" || s(p,"restartPolicy")=="OnFailure") && s(p,"nodeName")=="" && pod(p)
+}
+pub fn job_create(v:std.json.Value)->bool {
+    let sp=f(v,"spec")
+    if !f(sp,"selector").is_null(){return false}
+    let labels=f(f(f(sp,"template"),"metadata"),"labels")
+    for key in ["batch.kubernetes.io/controller-uid","batch.kubernetes.io/job-name","controller-uid","job-name"] {
+        if !f(labels,key).is_null(){return false}
+    }
+    true
+}
+pub fn job_update(old:std.json.Value,new:std.json.Value)->bool {
+    // The controller template and identity are immutable; only parallelism
+    // may change. A completed/failed Job is not resurrected by edits.
+    bloodk8s.json.unset(f(old,"spec"),"parallelism")==bloodk8s.json.unset(f(new,"spec"),"parallelism")
+}
+
 fn service(spec:std.json.Value)->bool {
     if !only(spec,["type","selector","ports","clusterIP","clusterIPs","ipFamilies","ipFamilyPolicy"]) || !string_fields(spec,["clusterIP","type","ipFamilyPolicy"]){return false}
     let kind=s(spec,"type")
@@ -342,6 +376,7 @@ pub fn object(kind:str,v:std.json.Value)->bool {
         "pods"=>pod(spec),
         "deployments"|"replicasets"=>workload(spec,kind),
         "services"=>service(spec),
+        "jobs"=>job_spec(spec),
         "namespaces"=>spec.is_null() || only(spec,[]),
         _=>false,
     }
@@ -421,4 +456,16 @@ test "env ConfigMap references reject unsupported sources and malformed fields" 
     assert !env_var(parse(r#"{"name":"OPTION","valueFrom":{"configMapKeyRef":{"name":"config","key":".file","optional":"true"}}}"#))
     assert !env_var(parse(r#"{"name":"OPTION","valueFrom":{"configMapKeyRef":{"name":"config","key":".file","namespace":"other"}}}"#))
     assert !env_var(parse(r#"{"name":"OPTION","valueFrom":{"configMapKeyRef":{"name":"config"}}}"#))
+}
+
+test "Job admission bounds and explicit restart policy fail closed" {
+    let valid=parse(r#"{"metadata":{"name":"work"},"spec":{"completions":2,"parallelism":0,"backoffLimit":0,"template":{"spec":{"restartPolicy":"Never","containers":[{"name":"probe","image":"busybox"}]}}}}"#)
+    assert object("jobs",valid)
+    assert job_create(valid)
+    assert !job_spec(parse(r#"{"parallelism":17,"template":{"spec":{"restartPolicy":"Never","containers":[{"name":"probe","image":"busybox"}]}}}"#))
+    assert !job_spec(parse(r#"{"completions":0,"template":{"spec":{"restartPolicy":"Never","containers":[{"name":"probe","image":"busybox"}]}}}"#))
+    assert !job_spec(parse(r#"{"completionMode":"Indexed","template":{"spec":{"restartPolicy":"Never","containers":[{"name":"probe","image":"busybox"}]}}}"#))
+    assert !job_spec(parse(r#"{"template":{"spec":{"restartPolicy":"Always","containers":[{"name":"probe","image":"busybox"}]}}}"#))
+    assert !job_create(parse(r#"{"spec":{"selector":{"matchLabels":{"a":"b"}}}}"#))
+    assert !job_create(parse(r#"{"spec":{"template":{"metadata":{"labels":{"batch.kubernetes.io/controller-uid":"fake"}}}}}"#))
 }

@@ -1,0 +1,274 @@
+// Native single-writer batch/v1 controller. Job accounting lives in the same
+// checksummed/fenced snapshot as API objects but is not an exposed API kind.
+// Every counted UID is committed before its terminal Pod can be deleted.
+// Thus interruption at any write boundary may delay reconciliation but cannot
+// double-count a completion or run a replacement for an already counted Pod.
+namespace bloodk8s.job
+
+pub const GROUP:str="batch"
+pub const VERSION:str="batch/v1"
+const LEDGER:str="jobaccounts"
+const CONTROLLER_LABEL:str="batch.kubernetes.io/controller-uid"
+const JOB_LABEL:str="batch.kubernetes.io/job-name"
+fn f(v:std.json.Value,k:str)->std.json.Value {bloodk8s.json.field(v,k)}
+fn s(v:std.json.Value,k:str)->str {bloodk8s.json.string(v,k)}
+fn t(v:str)->std.json.Value {bloodk8s.json.text(v)}
+fn n(v:u64)->std.json.Value {std.json.Value.from_u64(v)}
+fn obj()->std.json.Value {bloodk8s.json.empty()}
+fn arr(v:Vec<std.json.Value>)->std.json.Value {bloodk8s.json.array(v)}
+fn set(v:std.json.Value,k:str,x:std.json.Value)->std.json.Value {bloodk8s.json.set(v,k,x)}
+fn meta(v:std.json.Value)->std.json.Value {f(v,"metadata")}
+fn spec(v:std.json.Value)->std.json.Value {f(v,"spec")}
+fn name(v:std.json.Value)->str {s(meta(v),"name")}
+fn ns(v:std.json.Value)->str {s(meta(v),"namespace")}
+fn uid(v:std.json.Value)->str {s(meta(v),"uid")}
+fn number(v:std.json.Value,k:str,def:u64)->u64 {f(v,k).as_u64() ?? def}
+fn items(v:std.json.Value)->Vec<std.json.Value> {bloodk8s.json.items(v)}
+pub fn defaults(j:std.json.Value)->std.json.Value {
+    let sp=spec(j)
+    if f(sp,"completions").is_null(){sp=set(sp,"completions",n(1))}
+    if f(sp,"parallelism").is_null(){sp=set(sp,"parallelism",n(1))}
+    if f(sp,"backoffLimit").is_null(){sp=set(sp,"backoffLimit",n(6))}
+    if f(sp,"completionMode").is_null(){sp=set(sp,"completionMode",t("NonIndexed"))}
+    set(j,"spec",sp)
+}
+fn reference(p:std.json.Value)->std.json.Value {
+    for r in items(f(meta(p),"ownerReferences")) {
+        if s(r,"apiVersion")==VERSION && s(r,"kind")=="Job" && f(r,"controller").as_bool()==.Some(true){return r.clone()}
+    }
+    .Null
+}
+fn owned(p:std.json.Value,j:std.json.Value)->bool {
+    let r=reference(p)
+    !r.is_null() && uid(j)!="" && s(r,"uid")==uid(j) && s(r,"name")==name(j) && ns(p)==ns(j)
+}
+fn labels(j:std.json.Value)->std.json.Value {
+    let original=f(meta(f(spec(j),"template")),"labels")
+    let v=if original.is_object(){original}else{obj()}
+    set(set(set(set(v,CONTROLLER_LABEL,t(uid(j))),JOB_LABEL,t(name(j))),"controller-uid",t(uid(j))),"job-name",t(name(j)))
+}
+fn initialized(j:std.json.Value)->std.json.Value {
+    let sp=spec(j)
+    let tpl=f(sp,"template")
+    let m=set(meta(tpl),"labels",labels(j))
+    let selector=set(obj(),"matchLabels",set(obj(),CONTROLLER_LABEL,t(uid(j))))
+    set(j,"spec",set(set(sp,"selector",selector),"template",set(tpl,"metadata",m)))
+}
+fn pod(j:std.json.Value,pname:str)->std.json.Value {
+    let tpl=f(spec(j),"template")
+    let owner=set(set(set(set(set(obj(),"apiVersion",t(VERSION)),"kind",t("Job")),"name",t(name(j))),"uid",t(uid(j))),"controller",.Bool {value:true})
+    let m=set(set(set(set(obj(),"name",t(pname)),"namespace",t(ns(j))),"labels",labels(j)),"ownerReferences",arr([owner]))
+    if !f(meta(tpl),"annotations").is_null(){m=set(m,"annotations",f(meta(tpl),"annotations"))}
+    set(set(set(set(set(obj(),"apiVersion",t("v1")),"kind",t("Pod")),"metadata",m),"spec",spec(tpl)),"status",set(obj(),"phase",t("Pending")))
+}
+fn next_name(j:std.json.Value)->str needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let revision=bloodk8s.store.revision()?
+    for i in 0u64..64u64 {
+        let suffix=std.u64.saturating_add(revision,i)
+        let prefix=name(j)
+        let candidate=if prefix.len()<=36 {"$prefix-job-$suffix"} else {"job-$suffix"}
+        if bloodk8s.store.get("pods",ns(j),candidate)?.is_none(){return candidate.clone()}
+    }
+    fail std.sys.IoError {kind:.Other {code:std.os.EEXIST},path:ns(j)}
+}
+// Require a final observed state for every expected container. Pod phase
+// itself is server-owned but not sufficient if persisted state is malformed.
+fn terminal(p:std.json.Value)->str {
+    let status=f(p,"status")
+    let phase=s(status,"phase")
+    if phase!="Succeeded" && phase!="Failed"{return ""}
+    let expected=items(f(spec(p),"containers"))
+    let actual=items(f(status,"containerStatuses"))
+    if expected.len()==0 || expected.len()!=actual.len(){return ""}
+    let failed=false
+    for c in expected {
+        let matching=0u64
+        for a in actual {
+            if s(a,"name")!=s(c,"name"){continue}
+            let id=s(a,"containerID")
+            let .Some(exit)=f(f(f(a,"state"),"terminated"),"exitCode").as_i64() else{return ""}
+            if !id.starts_with("containerd://") || id.len()<=13{return ""}
+            matching+=1
+            if exit!=0{failed=true}
+        }
+        if matching!=1{return ""}
+    }
+    if (phase=="Failed")==failed {phase} else {""}
+}
+fn ledger(j:std.json.Value)->std.json.Value needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    bloodk8s.store.get(LEDGER,ns(j),uid(j))? ?? set(obj(),"jobName",t(name(j)))
+}
+fn persist(j:std.json.Value,l:std.json.Value) needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let _=bloodk8s.store.put(LEDGER,ns(j),uid(j),l)?
+}
+fn count(l:std.json.Value,phase:str)->u64 {f(l,phase).len()}
+fn accounted(l:std.json.Value,id:str)->bool {
+    for key in ["Succeeded","Failed"]{
+        for item in items(f(l,key)){if item.as_str()==.Some(id.clone()){return true}}
+    }
+    false
+}
+fn count_pod(l:std.json.Value,p:std.json.Value)->std.json.Value {
+    let phase=terminal(p)
+    let id=uid(p)
+    if phase=="" || id=="" || accounted(l,id){return l.clone()}
+    let seen=items(f(l,phase))
+    seen.push(t(id))
+    set(l,phase,arr(seen))
+}
+// API deletion first accounts any terminal observation. If ledger commit
+// fails, return a storage error instead of losing the completion.
+pub fn remember_terminal(p:std.json.Value) needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let ref_=reference(p)
+    if ref_.is_null() || terminal(p)==""{return}
+    if bloodk8s.store.get("jobs",ns(p),s(ref_,"name"))? is .Some(j) {
+        if owned(p,j) {
+            let before=ledger(j)?
+            let after=count_pod(before,p)
+            if before!=after{persist(j,after)?}
+        }
+    }
+}
+fn status(j:std.json.Value,l:std.json.Value,active:u64,ready:u64)->std.json.Value {
+    let terminal_=s(l,"stop")
+    let data=set(set(set(set(obj(),"active",n(active)),"ready",n(ready)),"succeeded",n(count(l,"Succeeded"))),"failed",n(count(l,"Failed")))
+    if terminal_!="" {
+        let condition=set(set(set(obj(),"type",t(terminal_)),"status",t("True")),"reason",t(if terminal_=="Complete"{"CompletionsReached"}else{"BackoffLimitExceeded"}))
+        data=set(data,"conditions",arr([condition]))
+    }
+    data
+}
+fn reconcile_job(job_:std.json.Value) needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let j=job_.clone()
+    if f(spec(j),"selector").is_null(){j=bloodk8s.store.put("jobs",ns(j),name(j),initialized(j))?}
+    let cfg=spec(j)
+    let completions=number(cfg,"completions",1)
+    let parallelism=number(cfg,"parallelism",1)
+    let limit=number(cfg,"backoffLimit",6)
+    let before=ledger(j)?
+    let l=before.clone()
+    let active:Vec<std.json.Value>=[]
+    let restarts=0u64
+    for p in bloodk8s.store.list("pods",ns(j))? {
+        if !owned(p,j){continue}
+        if terminal(p)!="" {l=count_pod(l,p);continue}
+        if accounted(l,uid(p)){continue}
+        active.push(p.clone())
+        for c in items(f(f(p,"status"),"containerStatuses")) {
+            restarts=std.u64.saturating_add(restarts,number(c,"restartCount",0))
+        }
+    }
+    let succeeded=count(l,"Succeeded")
+    let failed=count(l,"Failed")
+    let on_failure=s(spec(f(cfg,"template")),"restartPolicy")=="OnFailure"
+    if s(l,"stop")=="" {
+        if succeeded>=completions {l=set(l,"stop",t("Complete"))}
+        else if failed>limit || (on_failure && restarts>0 && std.u64.saturating_add(restarts,failed)>=limit) {l=set(l,"stop",t("Failed"))}
+    }
+    if before!=l {persist(j,l)?}
+    let target=if s(l,"stop")!="" {0u64}else{std.num.min<u64>(parallelism,completions-std.num.min<u64>(completions,succeeded))}
+    let kept=0u64
+    let ready=0u64
+    for p in active {
+        if kept<target {
+            kept+=1
+            for c in items(f(f(p,"status"),"conditions")){if s(c,"type")=="Ready" && s(c,"status")=="True"{ready+=1;break}}
+        }else {let _=bloodk8s.store.remove("pods",ns(p),name(p))?}
+    }
+    for i in kept..target {
+        let pname=next_name(j)?
+        let _=bloodk8s.store.put("pods",ns(j),pname,pod(j,pname))?
+    }
+    let observed=status(j,l,target,ready)
+    if f(j,"status")!=observed {
+        let _=bloodk8s.store.put("jobs",ns(j),name(j),set(j,"status",observed))?
+    }
+}
+pub fn reconcile() needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    for p in bloodk8s.store.list("pods","")? {
+        let r=reference(p)
+        if r.is_null(){continue}
+        let parent=bloodk8s.store.get("jobs",ns(p),s(r,"name"))?
+        if parent.is_none() || !owned(p,parent ?? obj()){let _=bloodk8s.store.remove("pods",ns(p),name(p))?}
+    }
+    for l in bloodk8s.store.list(LEDGER,"")? {
+        let parent=bloodk8s.store.get("jobs",ns(l),s(l,"jobName"))?
+        if parent.is_none() || uid(parent ?? obj())!=name(l){let _=bloodk8s.store.remove(LEDGER,ns(l),name(l))?}
+    }
+    for j in bloodk8s.store.list("jobs","")?{reconcile_job(j)?}
+}
+
+fn observed(p:std.json.Value,phase:str,code:u64)->std.json.Value {
+    let c=set(set(set(obj(),"name",t("probe")),"containerID",t("containerd://unit-fixture-id")),"state",set(obj(),"terminated",set(obj(),"exitCode",n(code))))
+    set(p,"status",set(set(obj(),"phase",t(phase)),"containerStatuses",arr([c])))
+}
+test "job counts terminal observations once, even after Pod deletion and reconciliation restart" {
+    provide {std.sys.MemFs,std.sys.Process.Test} {
+        let j=std.json.Value.parse(r#"{"metadata":{"name":"work"},"spec":{"completions":2,"parallelism":1,"backoffLimit":1,"template":{"spec":{"containers":[{"name":"probe","image":"busybox"}],"restartPolicy":"Never"}}}}"#)?
+        let saved=bloodk8s.store.put("jobs","default","work",defaults(j))?
+        reconcile()?
+        let initial=bloodk8s.store.list("pods","default")?
+        assert initial.len()==1
+        let p=initial[0].clone()
+        assert owned(p,saved)
+        assert terminal(set(p,"status",set(obj(),"phase",t("Succeeded"))))==""
+        let done=bloodk8s.store.put("pods","default",name(p),observed(p,"Succeeded",0))?
+        remember_terminal(done)?
+        remember_terminal(done)?
+        let _=bloodk8s.store.remove("pods","default",name(p))?
+        reconcile()?
+        let replacement=bloodk8s.store.list("pods","default")?
+        assert replacement.len()==1 && uid(replacement[0])!=uid(p)
+        let q=replacement[0]
+        let _=bloodk8s.store.put("pods","default",name(q),observed(q,"Succeeded",0))?
+        reconcile()?
+        reconcile()?
+        let current=bloodk8s.store.get("jobs","default","work")? ?? obj()
+        assert number(f(current,"status"),"succeeded",0)==2
+        assert number(f(current,"status"),"active",1)==0
+        assert s(items(f(f(current,"status"),"conditions"))[0],"type")=="Complete"
+        let _=bloodk8s.store.remove("jobs","default","work")?
+        reconcile()?
+        assert bloodk8s.store.list("pods","default")?.len()==0
+        assert bloodk8s.store.list(LEDGER,"default")?.len()==0
+    }
+}
+test "job backoff limits failures and never counts wrong exit as success" {
+    provide {std.sys.MemFs,std.sys.Process.Test} {
+        let j=std.json.Value.parse(r#"{"metadata":{"name":"work"},"spec":{"completions":2,"parallelism":2,"backoffLimit":0,"template":{"spec":{"containers":[{"name":"probe","image":"busybox"}],"restartPolicy":"Never"}}}}"#)?
+        let _=bloodk8s.store.put("jobs","default","work",defaults(j))?
+        reconcile()?
+        let pods=bloodk8s.store.list("pods","default")?
+        assert pods.len()==2
+        let p=pods[0]
+        assert terminal(observed(p,"Succeeded",1))==""
+        let _=bloodk8s.store.put("pods","default",name(p),observed(p,"Failed",1))?
+        reconcile()?
+        let current=bloodk8s.store.get("jobs","default","work")? ?? obj()
+        assert number(f(current,"status"),"failed",0)==1
+        assert number(f(current,"status"),"succeeded",1)==0
+        assert s(items(f(f(current,"status"),"conditions"))[0],"type")=="Failed"
+        assert bloodk8s.store.list("pods","default")?.len()==1
+        reconcile()?
+        assert bloodk8s.store.list("pods","default")?.len()==1
+    }
+}
+
+test "OnFailure retry budget stops a genuinely observed restarted active Pod" {
+    provide {std.sys.MemFs,std.sys.Process.Test} {
+        let j=std.json.Value.parse(r#"{"metadata":{"name":"retry"},"spec":{"completions":1,"parallelism":1,"backoffLimit":2,"template":{"spec":{"containers":[{"name":"probe","image":"busybox"}],"restartPolicy":"OnFailure"}}}}"#)?
+        let _=bloodk8s.store.put("jobs","default","retry",defaults(j))?
+        reconcile()?
+        let p=bloodk8s.store.list("pods","default")?[0]
+        let st=std.json.Value.parse(r#"{"phase":"Running","containerStatuses":[{"name":"probe","containerID":"containerd://attempt3","restartCount":2,"state":{"running":{}}}]}"#)?
+        let _=bloodk8s.store.put("pods","default",name(p),set(p,"status",st))?
+        reconcile()?
+        let after=bloodk8s.store.get("jobs","default","retry")? ?? obj()
+        assert s(items(f(f(after,"status"),"conditions"))[0],"type")=="Failed"
+        // The Pod did not actually finish Failed, so don't invent a count.
+        assert number(f(after,"status"),"failed",1)==0
+        assert number(f(after,"status"),"active",1)==0
+        reconcile()?
+        assert bloodk8s.store.list("pods","default")?.len()==0
+    }
+}

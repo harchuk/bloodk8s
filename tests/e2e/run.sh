@@ -216,6 +216,8 @@ kubec get namespaces -o json | jq -e 'any(.items[]; .metadata.name=="default")'
 kubec get pods -A -o json | jq -e '.items|length==0' || die 'API state is not fresh'
 source tests/e2e/placement.sh
 run_placement_e2e
+source tests/e2e/jobs.sh
+jobs_e2e
 source tests/e2e/configmaps.sh
 configmaps_e2e
 
