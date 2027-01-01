@@ -36,6 +36,12 @@ finish() {
   kubec get pods,deployments,replicasets,services -A -o yaml > "$artifacts/final-api.yaml" 2>&1
   cri pods -o json > "$artifacts/final-runtime-pods.json" 2>&1
   cri ps -a -o json > "$artifacts/final-runtime-containers.json" 2>&1
+  if (( original_rc != 0 )); then
+    { ip -br address; ip route; ip -d link show blood0; bridge link; iptables-save; } > "$artifacts/network-diagnostics.txt" 2>&1
+    if [[ -n "${probe_id:-}" ]]; then
+      { cri exec --sync --timeout 10 "$probe_id" ip address; cri exec --sync --timeout 10 "$probe_id" ip route; cri exec --sync --timeout 10 "$probe_id" cat /etc/resolv.conf; } > "$artifacts/probe-network.txt" 2>&1
+    fi
+  fi
   if [[ -n "$pid" ]]; then kill -TERM "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; fi
   if (( original_rc != 0 )); then echo "E2E failed; logs in $artifacts" >&2; else echo 'PASS: all real runtime E2E checks'; fi
   # Don't upload kubeconfig; may contain credentials. Clean only this test's private state.
@@ -48,7 +54,13 @@ wait_for() {
   local seconds="$1" label="$2"; shift 2
   local end=$((SECONDS + seconds))
   until "$@" >/dev/null 2>&1; do
-    (( SECONDS < end )) || die "timeout waiting for $label"
+    if (( SECONDS >= end )); then
+      # Report the final real check, including stderr/exit status, instead of
+      # hiding the reason behind the polling timeout.
+      "$@" >"$artifacts/last-check.log" 2>&1 || true
+      cat "$artifacts/last-check.log" >&2
+      die "timeout waiting for $label"
+    fi
     sleep 2
   done
   echo "PASS: $label"
@@ -221,7 +233,15 @@ probe_running() {
 wait_for 180 'actual network-probe container running' probe_running
 probe_id="$(container_id dns-probe)"
 nginx_ip="$(api_pods | jq -er '.items[0].status.podIP')"
-probe_http() { cri exec --sync "$probe_id" wget -qO- -T 5 "$1" | grep -qi 'Welcome to nginx'; }
+probe_http() {
+  local body
+  body="$(cri exec --sync --timeout 10 "$probe_id" wget -O- -T 5 "$1")" || return 1
+  if ! grep -qi 'Welcome to nginx' <<<"$body"; then
+    printf '%s
+' "$body" >&2
+    return 1
+  fi
+}
 probe_dns() { cri exec --sync "$probe_id" nslookup nginx.default.svc.cluster.local | grep -Fq "$cluster_ip"; }
 wait_for 60 'Pod-to-Pod HTTP' probe_http "http://$nginx_ip/"
 wait_for 60 'ClusterIP HTTP from Pod' probe_http "http://$cluster_ip/"
