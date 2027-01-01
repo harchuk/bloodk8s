@@ -19,12 +19,12 @@ JSON
   }
   wait_for 180 'real Pods and headless endpoints Ready with distinct explicit hostnames' headless_ready
   local id ip0 ip1
-  id="$(container_id peer-live-0)"
+  id="$(exact_container_id peer-live-0 web)"
   ip0="$(kubec get pod peer-live-0 -o jsonpath='{.status.podIP}')"
   ip1="$(kubec get pod peer-live-1 -o jsonpath='{.status.podIP}')"
   [[ "$ip0" != "$ip1" && "$(kubec get service peers-live -o jsonpath='{.spec.clusterIP}')" == None ]]
   cri exec --sync "$id" hostname | grep -Fx peer-live-0
-  cri exec --sync "$(container_id peer-live-1)" hostname | grep -Fx peer-live-1
+  cri exec --sync "$(exact_container_id peer-live-1 web)" hostname | grep -Fx peer-live-1
   dns_query() { cri exec --sync "$id" nslookup "-type=$1" "$2" 10.244.0.1 2>&1; }
   headless_dns() {
     local a one two srv
