@@ -95,9 +95,16 @@ historical probe until actual runtime cleanup acknowledgement; no old
 ownership is silently transferred. Probe resources are explicit, and it
 is excluded from user Service endpoints.
 
-Capability is distinct from Node Ready. Node Ready, allocatable resources
-and ordinary remote scheduling stay disabled until privileged lifecycle
-and health bootstrap acceptance.
+Capability is distinct from Node Ready. By default, Nodes remain cordoned
+and zero allocatable. The controlled remote application lifecycle and
+protected health qualification have passed real CRI/CNI tests. An explicit
+qualification operator may set both BLOODK8S_REMOTE_HEALTH_BOOTSTRAP=1
+and BLOODK8S_REMOTE_SCHEDULING=1 to admit only supported Always-restart
+workloads, subject to exact current and two-second future lease proofs,
+resource limits, and global snapshot CAS. All HA replicas must share the
+same flags. The opt-in automatically cordons a Node and clears allocatable
+on expiry or loss; default behavior is unchanged. Real automatic scheduling
+and separate VM acceptance are required before broader deployment claims.
 
 Enrollment and session records retain permanent generation/sequence history.
 Every grant/rotation/revocation and registration/heartbeat mutation is

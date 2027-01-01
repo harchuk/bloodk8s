@@ -55,6 +55,7 @@ pub fn route(path:str,method:http.Method)->Option<Route>{
     if p.len()==10u64 && method==.Get{return .Some(Route{name:name.clone(),epoch:epoch.clone(),ns:ns.clone(),pod:pod.clone(),action:"get"})}
     if p.len()==11u64 && p[10u64]=="status" && method==.Post{return .Some(Route{name:name.clone(),epoch:epoch.clone(),ns:ns.clone(),pod:pod.clone(),action:"report"})}
     if p.len()==11u64 && p[10u64]=="runtime-status" && method==.Post{return .Some(Route{name:name.clone(),epoch:epoch.clone(),ns:ns.clone(),pod:pod.clone(),action:"runtime-report"})}
+    if p.len()==11u64 && (p[10u64]=="cleanup-ack" || p[10u64]=="retention-ack") && method==.Post{return .Some(Route{name:name.clone(),epoch:epoch.clone(),ns:ns.clone(),pod:pod.clone(),action:p[10u64].clone()})}
     if p.len()==13u64 && p[10u64]=="runtime-spec" && method==.Get{
         let uid=p[11u64];let rv=p[12u64]
         let .Some(n)=bloodk8s.pagination.decimal(rv) else{return .None}
@@ -106,8 +107,9 @@ fn projected(p:std.json.Value,node:std.json.Value,epoch:str)->Option<std.json.Va
     let containers:Vec<std.json.Value>=[]
     for name in names{containers.push(set(obj(),"name",t(name)))}
     let .Some(floors)=attempt_floors(p) else{return .None}
+    if !terminal_persisted_valid(p){return .None}
     let result=set(set(set(set(set(set(parse(r#"{"apiVersion":"internal.bloodk8s.io/v1","kind":"AssignedWorkload"}"#),"metadata",id),"binding",binding),"containers",arr(containers)),"reportSequence",num(seq)),"runtimeSpecAvailable",.Bool{value:runtime_payload(p,node,epoch).is_some()}),"desiredState",t(if f(meta,"deletionTimestamp").is_null(){"Assigned"}else{"Deleting"}))
-    .Some(set(result,"containerAttempts",attempt_wire(floors)))
+    .Some(set(set(result,"containerAttempts",attempt_wire(floors)),"terminalCleanup",terminal_projection(p)))
 }
 fn node_in(snapshot:bloodk8s.store.Snapshot,name:str)->Option<std.json.Value>{
     for record in snapshot.records{if record.kind=="nodes" && record.namespace_=="" && record.name==name{return .Some(record.value.clone())}}
@@ -317,11 +319,11 @@ pub fn handle(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Process
         return reply(200u16,spec)
     }
     let raw=req.body_bytes()
-    let max=if route_.action=="runtime-report"{MAX_RUNTIME_REPORT}else{MAX_REPORT}
+    let max=if (route_.action=="runtime-report" || route_.action=="cleanup-ack"){MAX_RUNTIME_REPORT}else{MAX_REPORT}
     if raw.len()==0u64 || raw.len()>max{return failure(400u16,"BadRequest","Node workload report size invalid")}
     if (req.header("Content-Type") ?? "")!="application/json"{return failure(415u16,"UnsupportedMediaType","JSON node workload report required")}
     let .Some(body):Option<std.json.Value>=try std.json.Value.parse(std.bytes.to_str(raw) ?? "") else{return failure(400u16,"BadRequest","Malformed node workload report")}
-    let prepared=if route_.action=="runtime-report"{prepare_runtime_report(snapshot,p,node,identity,route_.epoch,now,body)}else{prepare_report(p,body)}
+    let prepared=if route_.action=="runtime-report"{prepare_runtime_report(snapshot,p,node,identity,route_.epoch,now,body)}else if route_.action=="cleanup-ack"{prepare_cleanup_ack(snapshot,p,node,identity,route_.epoch,now,body)}else if route_.action=="retention-ack"{prepare_retention_ack(snapshot,p,node,identity,route_.epoch,now,body)}else{prepare_report(p,body)}
     if prepared.code==403u16{return forbidden()}
     if prepared.code==409u16{return conflict()}
     if prepared.code==422u16{return failure(422u16,"Invalid","Unsupported or invalid node workload observation")}
@@ -472,17 +474,21 @@ fn normalized_container(c:std.json.Value)->std.json.Value{
     for key in ["command","args","workingDir","ports","resources"]{if !f(c,key).is_null(){out=set(out,key,f(c,key))}}
     out
 }
+fn normalized_runtime_spec(p:std.json.Value)->std.json.Value{
+    let name=s(f(p,"metadata"),"name")
+    let spec=f(p,"spec")
+    let policy=s(spec,"restartPolicy");let hostname=s(spec,"hostname")
+    let containers:Vec<std.json.Value>=[]
+    for c in items(f(spec,"containers")){containers.push(normalized_container(c))}
+    set(set(set(set(obj(),"containers",arr(containers)),"restartPolicy",t(if policy==""{"Always"}else{policy})),"hostname",t(if hostname==""{name}else{hostname})),"nodeName",f(spec,"nodeName"))
+}
 pub fn runtime_payload(p:std.json.Value,node:std.json.Value,epoch:str)->Option<std.json.Value>{
     if !bloodk8s.node_scope.exact(p,node,epoch) || !runtime_available(p){return .None}
     let meta=f(p,"metadata");let ns=s(meta,"namespace");let name=s(meta,"name");let uid=s(meta,"uid");let rv=s(meta,"resourceVersion")
     if !bloodk8s.admission.resource_name("namespaces",ns) || !bloodk8s.admission.resource_name("pods",name) || !runtime_uid_valid(uid) || !runtime_uid_valid(bloodk8s.node_scope.node_uid(node)) || rv==""{return .None}
     let identity=set(set(set(set(obj(),"name",t(name)),"namespace",t(ns)),"uid",t(uid)),"resourceVersion",t(rv))
     let binding=set(set(set(obj(),"nodeName",t(bloodk8s.node_scope.node_name(node))),"nodeUID",t(bloodk8s.node_scope.node_uid(node))),"epoch",t(epoch))
-    let spec=f(p,"spec")
-    let policy=s(spec,"restartPolicy");let hostname=s(spec,"hostname")
-    let containers:Vec<std.json.Value>=[]
-    for c in items(f(spec,"containers")){containers.push(normalized_container(c))}
-    let run=set(set(set(set(obj(),"containers",arr(containers)),"restartPolicy",t(if policy==""{"Always"}else{policy})),"hostname",t(if hostname==""{name}else{hostname})),"nodeName",f(binding,"nodeName"))
+    let run=normalized_runtime_spec(p)
     let result=set(set(set(set(set(obj(),"apiVersion",t("internal.bloodk8s.io/v1")),"kind",t("RuntimeWorkload")),"metadata",identity),"binding",binding),"spec",run)
     if result.encode().len()>MAX_PAYLOAD{return .None}
     .Some(result)
@@ -635,6 +641,167 @@ fn runtime_report_fields(p:std.json.Value,body:std.json.Value)->Prepared{
     if uid!=s(meta,"uid") || rv!=s(meta,"resourceVersion") || seq<=previous || !runtime_available(p){return Prepared{code:409u16}}
     Prepared{value:p.clone()}
 }
+// Terminal proof is immutable apart from a single exact cleanup acknowledgement.
+// It documents actual reported CRI exits, not a controller-invented result.
+fn terminal_proof(p:std.json.Value)->std.json.Value{
+    parse(s(f(f(p,"metadata"),"annotations"),bloodk8s.node_scope.TERMINAL_PROOF))
+}
+pub fn has_terminal_state(p:std.json.Value)->bool{has(f(f(p,"metadata"),"annotations"),bloodk8s.node_scope.TERMINAL_PROOF)}
+pub fn terminal_cleanup_pending(p:std.json.Value)->bool{
+    has_terminal_state(p) && (s(f(terminal_proof(p),"cleanup"),"state")!="Complete" || f(f(terminal_proof(p),"cleanup"),"retentionConfirmed").as_bool()!=.Some(true))
+}
+// Internal retained log digests/lengths are content-derived and are not
+// exposed through ordinary Pod GET/list/watch or Table representations.
+pub fn public_pod(p:std.json.Value)->std.json.Value{
+    if !has_terminal_state(p){return p.clone()}
+    let meta=f(p,"metadata")
+    set(p,"metadata",set(meta,"annotations",bloodk8s.json.unset(f(meta,"annotations"),bloodk8s.node_scope.TERMINAL_PROOF)))
+}
+pub fn preserve_terminal(old:std.json.Value,next:std.json.Value)->std.json.Value{
+    if !has_terminal_state(old){return next.clone()}
+    let meta=f(next,"metadata")
+    set(next,"metadata",set(meta,"annotations",set(f(meta,"annotations"),bloodk8s.node_scope.TERMINAL_PROOF,f(f(f(old,"metadata"),"annotations"),bloodk8s.node_scope.TERMINAL_PROOF))))
+}
+fn spec_digest(p:std.json.Value)->str{std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(normalized_runtime_spec(p).encode())))}
+fn valid_logs(logs:std.json.Value,containers:std.json.Value)->bool{
+    if !logs.is_array() || logs.len()!=containers.len(){return false}
+    for c in items(containers){
+        let count=0u64
+        for l in items(logs){
+            if s(l,"name")!=s(c,"name"){continue}
+            count+=1u64
+            if l.len()!=6u64 || !bloodk8s.admission.only(l,["name","containerId","attempt","logDigest","logBytes","truncated"]) ||
+               f(l,"containerId")!=f(c,"containerId") || f(l,"attempt")!=f(c,"attempt") || !epoch_valid(s(l,"logDigest")){return false}
+            let .Some(n)=f(l,"logBytes").as_u64() else{return false}
+            let .Some(truncated)=f(l,"truncated").as_bool() else{return false}
+            if n>65536u64 || (n==0u64 && (truncated || s(l,"logDigest")!="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")){return false}
+        }
+        if count!=1u64{return false}
+    }
+    true
+}
+pub fn terminal_state_valid(p:std.json.Value)->bool{
+    if !has_terminal_state(p){return true}
+    let proof=terminal_proof(p);let meta=f(p,"metadata");let status=f(p,"status")
+    if s(p,"kind")!="Pod" || s(p,"apiVersion")!="v1"{return false}
+    if !bloodk8s.ssa.duplicate_free(proof) || proof.len()!=12u64 || !bloodk8s.admission.only(proof,["podUID","nodeUID","epoch","meshGeneration","sandboxId","podIP","observedUnixSeconds","sequence","assignmentRV","runtimeSpecDigest","containers","cleanup"]) ||
+       !runtime_supported(p) || s(proof,"podUID")!=s(meta,"uid") || !runtime_uid_valid(s(proof,"podUID")) ||
+       s(proof,"nodeUID")!=bloodk8s.node_scope.binding_uid(p) || !runtime_uid_valid(s(proof,"nodeUID")) ||
+       s(proof,"epoch")!=bloodk8s.node_scope.binding_epoch(p) || !epoch_valid(s(proof,"epoch")) ||
+       !epoch_valid(s(proof,"sandboxId")) || s(proof,"runtimeSpecDigest")!=spec_digest(p) || !sandbox_proof(p).is_null(){return false}
+    let .Some(rv)=bloodk8s.pagination.decimal(s(proof,"assignmentRV")) else{return false}
+    let .Some(current)=bloodk8s.pagination.decimal(s(meta,"resourceVersion")) else{return false}
+    let .Some(seq)=f(proof,"sequence").as_u64() else{return false}
+    let .Some(gen)=f(proof,"meshGeneration").as_u64() else{return false}
+    let .Some(observed)=f(proof,"observedUnixSeconds").as_u64() else{return false}
+    if rv==0u64 || rv>current || s(proof,"assignmentRV")!="$rv" || seq==0u64 || report_sequence(p)!=.Some(seq) || gen==0u64 || observed==0u64{return false}
+    let ip=s(proof,"podIP");let parts=std.text.split(ip,".")
+    if parts.len()!=4u64 || parts[0u64]!="10" || parts[1u64]!="244"{return false}
+    let .Some(slot)=bloodk8s.pagination.decimal(parts[2u64]) else{return false}
+    if !ip_in_slot(ip,slot){return false}
+    let .Some(floors)=attempt_floors(p) else{return false}
+    let cs=f(proof,"containers");let statuses=f(status,"containerStatuses")
+    if !cs.is_array() || cs.len()!=floors.len() || !statuses.is_array() || statuses.len()!=floors.len(){return false}
+    let failed=false
+    for floor in floors{
+        let count=0u64
+        for c in items(cs){
+            if s(c,"name")!=floor.name{continue}
+            count+=1u64
+            let .Some(code)=f(c,"exitCode").as_u64() else{return false}
+            if c.len()!=4u64 || !bloodk8s.admission.only(c,["name","containerId","attempt","exitCode"]) || !floor.observed ||
+              !epoch_valid(floor.last_id) || s(c,"containerId")!=floor.last_id || f(c,"attempt").as_u64()!=.Some(floor.count) || code>255u64{return false}
+            if code!=0u64{failed=true}
+            let seen=0u64
+            for actual in items(statuses){
+                if s(actual,"name")!=floor.name{continue}
+                seen+=1u64
+                if s(actual,"containerID")!="containerd://${floor.last_id}" || f(actual,"restartCount").as_u64()!=.Some(floor.count) ||
+                  f(actual,"ready").as_bool()!=.Some(false) || f(f(f(actual,"state"),"terminated"),"exitCode").as_u64()!=.Some(code){return false}
+            }
+            if seen!=1u64{return false}
+        }
+        if count!=1u64{return false}
+    }
+    let policy=s(f(p,"spec"),"restartPolicy")
+    if policy!="Never" && !(policy=="OnFailure" && !failed){return false}
+    if s(status,"phase")!=(if failed{"Failed"}else{"Succeeded"}){return false}
+    let cleanup=f(proof,"cleanup")
+    if s(cleanup,"state")=="Pending"{
+        return cleanup.len()==1u64 && s(status,"podIP")==ip && f(status,"podIPs")==arr([set(obj(),"ip",t(ip))])
+    }
+    s(cleanup,"state")=="Complete" && cleanup.len()==4u64 && bloodk8s.admission.only(cleanup,["state","observedUnixSeconds","logs","retentionConfirmed"]) && f(cleanup,"retentionConfirmed").as_bool().is_some() &&
+        (f(cleanup,"observedUnixSeconds").as_u64() ?? 0u64)>=observed && valid_logs(f(cleanup,"logs"),cs) &&
+        f(status,"podIP").is_null() && f(status,"podIPs").is_null()
+}
+pub fn terminal_persisted_valid(p:std.json.Value)->bool{
+    terminal_state_valid(p) && (!has_terminal_state(p) ||
+       (bloodk8s.pagination.decimal(s(terminal_proof(p),"assignmentRV")) ?? 0u64)<(bloodk8s.pagination.decimal(s(f(p,"metadata"),"resourceVersion")) ?? 0u64))
+}
+pub fn terminal_transition(old:std.json.Value,next:std.json.Value)->bool{
+    if !terminal_state_valid(old) || !terminal_state_valid(next){return false}
+    if !has_terminal_state(old){
+        return !has_terminal_state(next) || (s(f(terminal_proof(next),"cleanup"),"state")=="Pending" &&
+          s(terminal_proof(next),"assignmentRV")==s(f(old,"metadata"),"resourceVersion") &&
+          s(f(old,"status"),"phase")!="Succeeded" && s(f(old,"status"),"phase")!="Failed")
+    }
+    if !has_terminal_state(next){return false}
+    let a=terminal_proof(old);let b=terminal_proof(next)
+    if a==b{return true}
+    if bloodk8s.json.unset(a,"cleanup")!=bloodk8s.json.unset(b,"cleanup"){return false}
+    let ac=f(a,"cleanup");let bc=f(b,"cleanup")
+    if s(ac,"state")=="Pending" && s(bc,"state")=="Complete"{return f(bc,"retentionConfirmed").as_bool()==.Some(false)}
+    s(ac,"state")=="Complete" && s(bc,"state")=="Complete" &&
+        f(ac,"retentionConfirmed").as_bool()==.Some(false) && f(bc,"retentionConfirmed").as_bool()==.Some(true) &&
+        bloodk8s.json.unset(ac,"retentionConfirmed")==bloodk8s.json.unset(bc,"retentionConfirmed")
+}
+fn terminal_projection(p:std.json.Value)->std.json.Value{
+    if !has_terminal_state(p) || !terminal_persisted_valid(p){return .Null}
+    let proof=terminal_proof(p);let cleanup=f(proof,"cleanup")
+    let result=set(set(set(set(set(set(obj(),"state",f(cleanup,"state")),"terminalReportSequence",f(proof,"sequence")),"meshGeneration",f(proof,"meshGeneration")),"sandboxId",f(proof,"sandboxId")),"podIP",f(proof,"podIP")),"runtimeSpecDigest",f(proof,"runtimeSpecDigest"))
+    result=set(result,"containers",f(proof,"containers"))
+    if s(cleanup,"state")=="Complete"{result=set(set(set(result,"cleanupObservedUnixSeconds",f(cleanup,"observedUnixSeconds")),"logs",f(cleanup,"logs")),"retentionConfirmed",f(cleanup,"retentionConfirmed"))}
+    result
+}
+fn prepare_cleanup_ack(snapshot:bloodk8s.store.Snapshot,p:std.json.Value,node:std.json.Value,id:bloodk8s.node_agent.Identity,epoch:str,now:u64,body:std.json.Value)->Prepared{
+    if body.len()!=8u64 || !bloodk8s.ssa.duplicate_free(body) || !bloodk8s.admission.only(body,["uid","resourceVersion","terminalReportSequence","meshGeneration","receiptDigest","sandboxId","runtimeAbsent","logs"]) ||
+        f(body,"runtimeAbsent").as_bool()!=.Some(true){return Prepared{code:422u16}}
+    let proof=terminal_proof(p);let meta=f(p,"metadata")
+    if !terminal_persisted_valid(p){return Prepared{code:503u16}}
+    if !has_terminal_state(p) || s(f(proof,"cleanup"),"state")!="Pending" || s(body,"uid")!=s(meta,"uid") ||
+      s(body,"resourceVersion")!=s(meta,"resourceVersion") || f(body,"terminalReportSequence")!=f(proof,"sequence") ||
+      s(body,"sandboxId")!=s(proof,"sandboxId"){return Prepared{code:409u16}}
+    let .Some(ack)=bloodk8s.mesh_protocol.current_ack(snapshot,id.name,now) else{return Prepared{code:403u16}}
+    if !bloodk8s.node_scope.exact(p,node,epoch) || s(ack,"nodeUID")!=s(proof,"nodeUID") || s(ack,"epoch")!=epoch ||
+      s(ack,"enrollmentUid")!=id.enrollment_uid || f(ack,"enrollmentGeneration").as_u64()!=.Some(id.generation) ||
+      f(ack,"meshGeneration")!=f(body,"meshGeneration") || s(ack,"receiptDigest")!=s(body,"receiptDigest"){return Prepared{code:403u16}}
+    if now<(f(proof,"observedUnixSeconds").as_u64() ?? 0u64) || !valid_logs(f(body,"logs"),f(proof,"containers")){return Prepared{code:422u16}}
+    let cleanup=set(set(set(set(obj(),"state",t("Complete")),"observedUnixSeconds",num(now)),"logs",f(body,"logs")),"retentionConfirmed",.Bool{value:false})
+    let annotations=set(f(meta,"annotations"),bloodk8s.node_scope.TERMINAL_PROOF,t(set(proof,"cleanup",cleanup).encode()))
+    let status=bloodk8s.json.unset(bloodk8s.json.unset(f(p,"status"),"podIP"),"podIPs")
+    Prepared{value:set(set(p,"status",status),"metadata",set(meta,"annotations",annotations))}
+}
+// A second acknowledgement closes the lost-cleanup-response window.
+// The worker first makes its retained-log completion markers durable, then
+// confirms the exact descriptor digest. Until then API/GC cannot delete.
+fn prepare_retention_ack(snapshot:bloodk8s.store.Snapshot,p:std.json.Value,node:std.json.Value,id:bloodk8s.node_agent.Identity,epoch:str,now:u64,body:std.json.Value)->Prepared{
+    if body.len()!=7u64 || !bloodk8s.ssa.duplicate_free(body) || !bloodk8s.admission.only(body,["uid","resourceVersion","terminalReportSequence","meshGeneration","receiptDigest","logDescriptorDigest","retentionConfirmed"]) ||
+      f(body,"retentionConfirmed").as_bool()!=.Some(true) || !epoch_valid(s(body,"logDescriptorDigest")){return Prepared{code:422u16}}
+    if !terminal_persisted_valid(p){return Prepared{code:503u16}}
+    let proof=terminal_proof(p);let cleanup=f(proof,"cleanup");let meta=f(p,"metadata")
+    if !has_terminal_state(p) || s(cleanup,"state")!="Complete" || f(cleanup,"retentionConfirmed").as_bool()!=.Some(false) ||
+      s(body,"uid")!=s(meta,"uid") || s(body,"resourceVersion")!=s(meta,"resourceVersion") ||
+      f(body,"terminalReportSequence")!=f(proof,"sequence"){return Prepared{code:409u16}}
+    if s(body,"logDescriptorDigest")!=std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(f(cleanup,"logs").encode()))){return Prepared{code:409u16}}
+    let .Some(ack)=bloodk8s.mesh_protocol.current_ack(snapshot,id.name,now) else{return Prepared{code:403u16}}
+    if !bloodk8s.node_scope.exact(p,node,epoch) || s(ack,"nodeUID")!=s(proof,"nodeUID") || s(ack,"epoch")!=epoch ||
+      s(ack,"enrollmentUid")!=id.enrollment_uid || f(ack,"enrollmentGeneration").as_u64()!=.Some(id.generation) ||
+      f(ack,"meshGeneration")!=f(body,"meshGeneration") || s(ack,"receiptDigest")!=s(body,"receiptDigest"){return Prepared{code:403u16}}
+    if now<(f(cleanup,"observedUnixSeconds").as_u64() ?? 0u64){return Prepared{code:422u16}}
+    let confirmed=set(proof,"cleanup",set(cleanup,"retentionConfirmed",.Bool{value:true}))
+    let annotations=set(f(meta,"annotations"),bloodk8s.node_scope.TERMINAL_PROOF,t(confirmed.encode()))
+    Prepared{value:set(p,"metadata",set(meta,"annotations",annotations))}
+}
 fn prepare_runtime_report(snapshot:bloodk8s.store.Snapshot,p:std.json.Value,node:std.json.Value,id:bloodk8s.node_agent.Identity,epoch:str,now:u64,body:std.json.Value)->Prepared{
     let check=runtime_report_fields(p,body)
     if check.code!=200u16{return check}
@@ -657,7 +824,8 @@ fn prepare_runtime_report(snapshot:bloodk8s.store.Snapshot,p:std.json.Value,node
     for r in snapshot.records{
         if r.kind!="pods" || s(f(r.value,"metadata"),"uid")==s(meta,"uid") || !bloodk8s.node_scope.exact(r.value,node,epoch){continue}
         let old=sandbox_proof(r.value)
-        if s(old,"sandboxId")==sid || s(old,"podIP")==ip{return Prepared{code:409u16}}
+        let terminal=terminal_proof(r.value)
+        if s(old,"sandboxId")==sid || s(old,"podIP")==ip || s(terminal,"sandboxId")==sid || (s(f(terminal,"cleanup"),"state")=="Pending" && s(terminal,"podIP")==ip){return Prepared{code:409u16}}
         let .Some(other_floors)=attempt_floors(r.value) else{return Prepared{code:503u16}}
         for c in other_floors{
             if c.last_id!=""{for x in items(incoming){if s(x,"containerID")=="containerd://${c.last_id}"{return Prepared{code:409u16}}}}
@@ -666,9 +834,14 @@ fn prepare_runtime_report(snapshot:bloodk8s.store.Snapshot,p:std.json.Value,node
     let seq=f(body,"sequence").as_u64() ?? 0u64
     let annotations=set(set(bloodk8s.json.unset(f(meta,"annotations"),bloodk8s.node_scope.SANDBOX_PROOF),bloodk8s.node_scope.REPORT_SEQ,t("$seq")),bloodk8s.node_scope.CONTAINER_ATTEMPTS,t(attempt_wire(floors).encode()))
     let phase=s(status,"phase")
+    let proof=set(set(set(set(set(set(set(set(set(obj(),"podUID",f(meta,"uid")),"nodeUID",t(node_uid)),"epoch",t(epoch)),"meshGeneration",num(generation)),"sandboxId",t(sid)),"podIP",t(ip)),"observedUnixSeconds",num(now)),"sequence",num(seq)),"assignmentRV",f(meta,"resourceVersion"))
     if phase!="Succeeded" && phase!="Failed"{
-        let proof=set(set(set(set(set(set(set(set(set(obj(),"podUID",f(meta,"uid")),"nodeUID",t(node_uid)),"epoch",t(epoch)),"meshGeneration",num(generation)),"sandboxId",t(sid)),"podIP",t(ip)),"observedUnixSeconds",num(now)),"sequence",num(seq)),"assignmentRV",f(meta,"resourceVersion"))
         annotations=set(annotations,bloodk8s.node_scope.SANDBOX_PROOF,t(proof.encode()))
+    }else{
+        let terminal:Vec<std.json.Value>=[]
+        for c in items(f(body,"containers")){terminal.push(set(set(set(set(obj(),"name",f(c,"name")),"containerId",f(c,"id")),"attempt",f(c,"restartCount")),"exitCode",f(c,"exitCode")))}
+        let retained=set(set(set(proof,"runtimeSpecDigest",t(spec_digest(p))),"containers",arr(terminal)),"cleanup",set(obj(),"state",t("Pending")))
+        annotations=set(annotations,bloodk8s.node_scope.TERMINAL_PROOF,t(retained.encode()))
     }
     Prepared{value:set(set(p,"status",status),"metadata",set(meta,"annotations",annotations))}
 }
@@ -787,7 +960,7 @@ test "runtime report protocol requires current ledger ACK UID RV CIDR and expire
         let _=bloodk8s.node_agent.test_persist_identity("nodeagents","node-a",agent)?
         let candidate=bloodk8s.mesh.Attachment{name:"node-a",uid:nid.clone(),enrollment_uid:eid.clone(),enrollment_generation:1u64,epoch:epoch.clone(),ip:"192.168.1.2",port:51820u64,key,slot:0u64}
         let .Some(_)=bloodk8s.mesh_state.allocate(0u64,candidate)? else{assert false;return}
-        let p0=parse(r#"{"kind":"Pod","metadata":{"name":"p","namespace":"default"},"spec":{"containers":[{"name":"main","image":"busybox:1.36"}],"restartPolicy":"Never"},"status":{"phase":"Pending"}}"#)
+        let p0=parse(r#"{"apiVersion":"v1","kind":"Pod","metadata":{"name":"p","namespace":"default"},"spec":{"containers":[{"name":"main","image":"busybox:1.36"}],"restartPolicy":"Never"},"status":{"phase":"Pending"}}"#)
         let .Some(bound)=bloodk8s.node_scope.bind(p0,node,epoch) else{assert false;return}
         let p=bloodk8s.store.put("pods","default","p",bound)?
         let snapshot=bloodk8s.store.read()?
@@ -819,6 +992,58 @@ test "runtime report protocol requires current ledger ACK UID RV CIDR and expire
         assert report_sequence(saved)==.Some(1u64)
         assert prepare_runtime_report(snap,saved,node,id,epoch,101u64,body).code==409u16
         assert s(f(expire_value(saved),"status"),"phase")=="Unknown"
+        // Report protocol fixture exercises terminal retention, not actual CRI.
+        let echo=set(set(body,"resourceVersion",f(f(saved,"metadata"),"resourceVersion")),"sequence",num(2u64))
+        let exited=set(echo,"containers",parse(r#"[{"name":"main","id":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","state":"EXITED","restartCount":0,"exitCode":0}]"#))
+        let terminal=prepare_runtime_report(snap,saved,node,id,epoch,101u64,exited)
+        assert terminal.code==200u16 && terminal_state_valid(terminal.value) && has_terminal_state(terminal.value)
+        assert s(f(terminal.value,"status"),"phase")=="Succeeded" && sandbox_proof(terminal.value).is_null()
+        assert s(terminal_proof(terminal.value),"runtimeSpecDigest")==spec_digest(saved)
+        let .Some(retained)=bloodk8s.store.put_if_version_at_revision("pods","default","p",s(metadata,"uid"),s(f(saved,"metadata"),"resourceVersion"),snap.revision,terminal.value)? else{assert false;return}
+        assert terminal_persisted_valid(retained)
+        assert s(terminal_projection(retained),"state")=="Pending" && terminal_cleanup_pending(retained)
+        assert !bloodk8s.store.remove("pods","default","p")?
+        let clean_snapshot=bloodk8s.store.read()?
+        let proof=terminal_proof(retained)
+        let logs=parse(r#"[{"name":"main","containerId":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","attempt":0,"logDigest":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","logBytes":0,"truncated":false}]"#)
+        let cleanup=set(set(set(set(set(set(set(set(obj(),"uid",f(metadata,"uid")),"resourceVersion",f(f(retained,"metadata"),"resourceVersion")),"terminalReportSequence",num(2u64)),"meshGeneration",num(1u64)),"receiptDigest",t(digest)),"sandboxId",f(proof,"sandboxId")),"runtimeAbsent",.Bool{value:true}),"logs",logs)
+        assert prepare_cleanup_ack(clean_snapshot,retained,node,id,epoch,102u64,set(cleanup,"runtimeAbsent",.Bool{value:false})).code==422u16
+        assert prepare_cleanup_ack(clean_snapshot,retained,node,id,epoch,102u64,set(cleanup,"logs",arr([]))).code==422u16
+        assert prepare_cleanup_ack(clean_snapshot,retained,node,id,epoch,102u64,set(cleanup,"logs",arr([set(items(logs)[0],"truncated",.Bool{value:true})]))).code==422u16
+        assert prepare_cleanup_ack(clean_snapshot,retained,node,id,epoch,130u64,cleanup).code==403u16
+        assert prepare_cleanup_ack(clean_snapshot,retained,node,id,epoch,102u64,set(cleanup,"terminalReportSequence",num(1u64))).code==409u16
+        let complete=prepare_cleanup_ack(clean_snapshot,retained,node,id,epoch,102u64,cleanup)
+        assert complete.code==200u16 && terminal_transition(retained,complete.value)
+        assert !terminal_transition(complete.value,retained)
+        let .Some(done)=bloodk8s.store.put_if_version_at_revision("pods","default","p",s(metadata,"uid"),s(f(retained,"metadata"),"resourceVersion"),clean_snapshot.revision,complete.value)? else{assert false;return}
+        assert terminal_persisted_valid(done) && s(terminal_projection(done),"state")=="Complete" && terminal_cleanup_pending(done)
+        assert f(terminal_projection(done),"retentionConfirmed").as_bool()==.Some(false)
+        assert !bloodk8s.store.remove("pods","default","p")?
+        assert s(f(done,"status"),"phase")=="Succeeded" && f(f(done,"status"),"podIP").is_null()
+        assert f(f(done,"status"),"containerStatuses")==f(f(retained,"status"),"containerStatuses")
+        assert f(terminal_projection(done),"logs")==logs
+        let public=public_pod(done)
+        assert !has_terminal_state(public) && !public.encode().contains(s(items(logs)[0],"logDigest"))
+        assert f(public,"status")==f(done,"status")
+        assert has_terminal_state(preserve_terminal(done,public))
+        assert terminal_proof(preserve_terminal(done,public))==terminal_proof(done)
+        assert prepare_cleanup_ack(bloodk8s.store.read()?,done,node,id,epoch,103u64,cleanup).code==409u16
+        assert !bloodk8s.node_scope.protected(retained,done)
+        let desc=std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(logs.encode())))
+        let retention=set(set(set(set(set(set(set(obj(),"uid",f(metadata,"uid")),"resourceVersion",f(f(done,"metadata"),"resourceVersion")),"terminalReportSequence",num(2u64)),"meshGeneration",num(1u64)),"receiptDigest",t(digest)),"logDescriptorDigest",t(desc)),"retentionConfirmed",.Bool{value:true})
+        let after_cleanup=bloodk8s.store.read()?
+        assert prepare_retention_ack(after_cleanup,done,node,id,epoch,103u64,set(retention,"logDescriptorDigest",t(cluster))).code==409u16
+        assert prepare_retention_ack(after_cleanup,done,node,id,epoch,130u64,retention).code==403u16
+        let confirmation=prepare_retention_ack(after_cleanup,done,node,id,epoch,103u64,retention)
+        assert confirmation.code==200u16 && terminal_transition(done,confirmation.value)
+        assert !terminal_transition(confirmation.value,done)
+        let .Some(confirmed)=bloodk8s.store.put_if_version_at_revision("pods","default","p",s(metadata,"uid"),s(f(done,"metadata"),"resourceVersion"),after_cleanup.revision,confirmation.value)? else{assert false;return}
+        assert terminal_persisted_valid(confirmed) && !terminal_cleanup_pending(confirmed)
+        assert f(terminal_projection(confirmed),"retentionConfirmed").as_bool()==.Some(true)
+        assert prepare_retention_ack(bloodk8s.store.read()?,confirmed,node,id,epoch,104u64,retention).code==409u16
+        assert bloodk8s.store.remove("pods","default","p")?
+        assert bloodk8s.store.get("pods","default","p")?.is_none()
+
     }
 }
 
@@ -864,6 +1089,8 @@ pub fn capability_assignment_digest(rows:std.json.Value,specs:Vec<std.json.Value
         let containers=f(row,"containers")
         if !containers.is_array() || containers.len()==0u64 || containers.len()>32u64{return .None}
         let value=set(set(set(set(set(set(set(obj(),"uid",t(uid)),"name",t(name)),"namespace",t(ns)),"binding",b),"containers",containers),"desiredState",t(desired)),"runtimeSpecDigest",t(hash))
+        let terminal=f(row,"terminalCleanup")
+        value=set(value,"terminalCleanup",if terminal.is_null(){.Null}else{bloodk8s.json.unset(terminal,"cleanupObservedUnixSeconds")})
         entries.push(AssignmentEntry{uid:ordinal,value})
     }
     if used!=specs.len(){return .None}
@@ -891,6 +1118,7 @@ pub fn current_assignment_fingerprint(snapshot:bloodk8s.store.Snapshot,node:std.
         if rows.len()>=MAX_ASSIGNMENTS{return .None}
         let .Some(row)=projected(r.value,node,epoch) else{return .None}
         let phase=s(f(r.value,"status"),"phase")
+        if (phase=="Succeeded" || phase=="Failed") && f(row,"terminalCleanup").is_null(){return .None}
         let active=phase!="Succeeded" && phase!="Failed" && s(row,"desiredState")=="Assigned"
         if active{
             // A nonterminal unsupported assigned Pod cannot be treated as a

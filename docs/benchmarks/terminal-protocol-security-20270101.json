@@ -1,0 +1,75 @@
+{
+  "date": "2027-01-01",
+  "scope": "actual compiled Blood API and TLS/mTLS on isolated loopback; synthetic offline assignment/terminal observations are test fixtures only, not genuine runtime or workload HA evidence",
+  "artifactsSha256": {
+    "bloodk8s": "cf2f3d0d00d166cb29ddc6dfa66b76d1a7d5039f3257ce87562c1878bb6bff7f",
+    "blood-tls": "c73ac6a2c29afcc3e5ebb885c8bc052c94df46ddb79f0a95d5efe50745c48866",
+    "blood-cri": "cf4600ac814a95bb2ea88c9c254e9ce16b69281d76c80c49cc5b1d20e24e14ab"
+  },
+  "results": {
+    "tests/terminal-privacy-live.py": {
+      "sha256": "9f6e7e02012ad827e14d2a8140bf8eb1453b287b995b571a7bdb4623da8dafd9",
+      "exitCode": 0,
+      "checked": [
+        "public item/list/Table projection",
+        "pagination commitment over sanitized items",
+        "watch initial/replay/selector exit",
+        "admin and RBAC ordinary Pod access",
+        "forged or null private marker rejected",
+        "public PATCH/PUT cannot change raw terminal descriptor",
+        "pods/get cannot read logs",
+        "Pending and Complete-unconfirmed DELETE409",
+        "restart retains private proof"
+      ]
+    },
+    "tests/terminal-retention-ack-live.py": {
+      "sha256": "cefe26f6a239542ae21ab79aa46e296a0bc948903d76ddd00e3653377a574ef4",
+      "exitCode": 0,
+      "checked": [
+        "two genuine mTLS enrollments/mesh plan ACKs",
+        "synthetic terminal CRI report protocol Pending",
+        "actual authenticated cleanup ACK Complete false",
+        "restart retains exact UID/RV/proof",
+        "retention-ack exact descriptor digest and current authority",
+        "wrong certificate and cross-node path refused",
+        "stale UID/RV/sequence/generation/digest, invalid descriptors, premature/replayed ACK rejected",
+        "deletion refused until true",
+        "final confirmed deletion succeeds"
+      ]
+    },
+    "tests/terminal-backup-live.py": {
+      "sha256": "733e45970d25b9594d25f04588279c54aa550301dc7c37334c809b0cd56072c5",
+      "exitCode": 0,
+      "checked": [
+        "valid snapshot exported byte-for-byte",
+        "consistent forged normalized runtime-spec digest rejected by installed native binary",
+        "oversized retained log descriptor rejected",
+        "cleanup or retention confirmation regression rejected",
+        "Pending and unconfirmed deletion journal rejected",
+        "worker-history fresh restore and older worker-free in-place replacement refused"
+      ]
+    }
+  },
+  "pythonBackupSuite": {
+    "passed": 38,
+    "failed": 0
+  },
+  "limits": [
+    "no rootful containerd/CNI execution",
+    "no actual log bytes read from CRI",
+    "no actual remote finite workload scheduling or runtime HA claim"
+  ],
+  "finalCombinedNative": {
+    "baseCommit": "ca43507",
+    "unitTests": 216,
+    "failed": 0,
+    "refused": 0,
+    "serverBuild": "pass",
+    "workerBuild": "pass",
+    "serverSha256": "a51a90027a356c47937646fb428c8c9abb2a2bb1987aca69b6f29cd9a684c565",
+    "workerSha256": "bc271b01788f898b0718e15965dc6ce8b3feaccc601aad6d7f7172a363b69b36",
+    "note": "Latest worker confirmed-marker scanner and native restore guard; protocol/API actual TLS evidence above used the preceding exact server artifact with identical terminal API implementation.",
+    "offlineBackupExitCode": 0,
+    "offlineBackupScope": "Exact final native worker_restore marker and terminal proof validation, no listener or claimed runtime"
+  }
+}

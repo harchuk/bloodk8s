@@ -462,13 +462,215 @@ def validate_node_current(records):
                 (current["active"] or spec["enrollmentGeneration"]<current["generation"]),"Node session enrollment generation invalid")
 
 
+ATTEMPT_ANNOTATION = "bloodk8s.io/node-container-attempts"
+TERMINAL_ANNOTATION = "bloodk8s.io/node-terminal-proof"
+REPORT_ANNOTATION = "bloodk8s.io/node-report-sequence"
+BIND_UID_ANNOTATION = "bloodk8s.io/binding-node-uid"
+BIND_EPOCH_ANNOTATION = "bloodk8s.io/binding-node-epoch"
+SANDBOX_ANNOTATION = "bloodk8s.io/node-sandbox-proof"
+EMPTY_LOG_DIGEST = hashlib.sha256(b"").hexdigest()
+
+
+def canonical_counter(value, maximum=MAX_REV):
+    return isinstance(value,str) and re.fullmatch(r"[1-9][0-9]{0,19}",value) is not None and int(value)<=maximum
+
+
+def worker_annotations(pod):
+    annotations=pod["metadata"].get("annotations")
+    return annotations if isinstance(annotations,dict) else {}
+
+
+def worker_container_names(pod):
+    spec=pod.get("spec")
+    require(isinstance(spec,dict),"Invalid worker Pod spec")
+    containers=spec.get("containers")
+    require(isinstance(containers,list) and 1<=len(containers)<=32 and
+            all(isinstance(c,dict) and isinstance(c.get("name"),str) and
+                re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?",c["name"]) for c in containers),
+            "Invalid worker container identities")
+    names=[c["name"] for c in containers]
+    require(len(set(names))==len(names),"Duplicate worker container identity")
+    return names
+
+
+def worker_statuses(pod):
+    status=pod.get("status") or {}
+    require(isinstance(status,dict),"Invalid worker status")
+    statuses=status.get("containerStatuses") or []
+    require(isinstance(statuses,list) and all(isinstance(c,dict) for c in statuses),"Invalid worker container status")
+    return statuses
+
+
+def worker_report_seq(annotations):
+    if REPORT_ANNOTATION not in annotations:return 0
+    raw=annotations[REPORT_ANNOTATION]
+    require(canonical_counter(raw,NODE_MAX_SEQUENCE),"Invalid worker report sequence")
+    return int(raw)
+
+
+def worker_attempt_floors(pod):
+    names=worker_container_names(pod);a=worker_annotations(pod);statuses=worker_statuses(pod)
+    def legacy(name):
+        c=next((c for c in statuses if c.get("name")==name),{})
+        count=c.get("restartCount",0);cid=c.get("containerID","")
+        # Native legacy selection defaults malformed optional fields to zero/empty.
+        count=count if type(count) is int and count>=0 else 0
+        cid=cid if isinstance(cid,str) else ""
+        return count,cid
+    if ATTEMPT_ANNOTATION not in a:
+        seq=worker_report_seq(a)
+        result=[]
+        for name in names:
+            count,cid=legacy(name);last=cid.removeprefix("containerd://") if cid.startswith("containerd://") else ""
+            require(count<=1000000 and (not cid or node_hex(last)),"Invalid legacy worker attempt")
+            result.append((name,count,bool(cid or count or seq),last))
+        return result
+    raw=a[ATTEMPT_ANNOTATION]
+    require(isinstance(raw,str) and len(raw.encode())<=16384,"Invalid worker attempt proof")
+    rows=decode_json(raw)
+    require(isinstance(rows,list) and len(rows)==len(names),"Invalid worker attempt shape")
+    result=[]
+    for name in names:
+        matching=[r for r in rows if isinstance(r,dict) and r.get("name")==name]
+        require(len(matching)==1,"Invalid worker attempt identity")
+        row=matching[0]
+        require(set(row)=={"name","restartCount","observedContainer","lastContainerId"} and
+                type(row["restartCount"]) is int and 0<=row["restartCount"]<=1000000 and
+                type(row["observedContainer"]) is bool and
+                isinstance(row["lastContainerId"],str) and (row["lastContainerId"]=="" or node_hex(row["lastContainerId"])) and
+                (row["observedContainer"] or (row["restartCount"]==0 and row["lastContainerId"]=="")),"Invalid worker attempt fields")
+        count,actual=legacy(name)
+        require(count<=row["restartCount"] and (not actual or
+                (row["observedContainer"] and actual=="containerd://"+row["lastContainerId"] and count==row["restartCount"])),
+                "Worker attempt floor differs from observed status")
+        result.append((name,row["restartCount"],row["observedContainer"],row["lastContainerId"]))
+    return result
+
+
+def validate_terminal_proof(pod):
+    a=worker_annotations(pod)
+    if TERMINAL_ANNOTATION not in a:return None
+    raw=a[TERMINAL_ANNOTATION]
+    require(isinstance(raw,str),"Invalid terminal worker proof")
+    proof=decode_json(raw)
+    require(isinstance(proof,dict) and set(proof)=={"podUID","nodeUID","epoch","meshGeneration","sandboxId","podIP",
+            "observedUnixSeconds","sequence","assignmentRV","runtimeSpecDigest","containers","cleanup"} and
+            pod.get("kind")=="Pod" and pod.get("apiVersion")=="v1","Invalid terminal worker proof shape")
+    meta=pod["metadata"];spec=pod.get("spec") or {};status=pod.get("status") or {}
+    require(isinstance(spec,dict) and isinstance(status,dict) and
+            isinstance(spec.get("nodeName"),str) and spec["nodeName"]!="bloodk8s" and
+            re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?",spec["nodeName"]),
+            "Invalid terminal worker binding")
+    for key,expected in (("podUID",meta.get("uid")),("nodeUID",a.get(BIND_UID_ANNOTATION))):
+        val=proof[key]
+        require(isinstance(val,str) and val==expected and val.startswith("bloodk8s-") and
+                canonical_counter(val.removeprefix("bloodk8s-")),"Invalid terminal UID")
+    require(proof["epoch"]==a.get(BIND_EPOCH_ANNOTATION) and node_hex(proof["epoch"]) and
+            node_hex(proof["sandboxId"]) and node_hex(proof["runtimeSpecDigest"]),
+            "Invalid terminal identity/digest")
+    require(SANDBOX_ANNOTATION not in a or a[SANDBOX_ANNOTATION] is None,"Terminal proof cannot retain live sandbox proof")
+    require(canonical_counter(proof["assignmentRV"]) and canonical_counter(meta.get("resourceVersion")) and
+            int(proof["assignmentRV"])<int(meta["resourceVersion"]) and
+            type(proof["sequence"]) is int and 0<proof["sequence"]<=NODE_MAX_SEQUENCE and
+            proof["sequence"]==worker_report_seq(a) and type(proof["meshGeneration"]) is int and
+            0<proof["meshGeneration"]<=MAX_REV and type(proof["observedUnixSeconds"]) is int and
+            0<proof["observedUnixSeconds"]<=MAX_REV,"Invalid terminal report counters")
+    ip=proof["podIP"]
+    require(isinstance(ip,str) and re.fullmatch(r"10\.244\.[1-9][0-9]{0,2}\.[1-9][0-9]{0,2}",ip) and
+            1<=int(ip.split(".")[2])<=254 and 2<=int(ip.split(".")[3])<=254,"Invalid terminal Pod IP")
+    floors=worker_attempt_floors(pod);containers=proof["containers"];statuses=worker_statuses(pod)
+    require(isinstance(containers,list) and len(containers)==len(floors)==len(statuses),"Invalid terminal container inventory")
+    failed=False
+    by_name={}
+    for name,count,observed,last in floors:
+        matches=[c for c in containers if isinstance(c,dict) and c.get("name")==name]
+        actual=[c for c in statuses if c.get("name")==name]
+        require(len(matches)==len(actual)==1,"Invalid terminal container identity")
+        c=matches[0];s=actual[0]
+        require(set(c)=={"name","containerId","attempt","exitCode"} and observed and node_hex(last) and c["containerId"]==last and
+                type(c["attempt"]) is int and c["attempt"]==count and type(c["exitCode"]) is int and 0<=c["exitCode"]<=255 and
+                s.get("containerID")=="containerd://"+last and type(s.get("restartCount")) is int and s["restartCount"]==count and
+                s.get("ready") is False and isinstance(s.get("state"),dict) and isinstance(s["state"].get("terminated"),dict) and
+                type(s["state"]["terminated"].get("exitCode")) is int and s["state"]["terminated"]["exitCode"]==c["exitCode"],
+                "Terminal descriptor differs from actual observed identity")
+        failed=failed or c["exitCode"]!=0;by_name[name]=c
+    require((spec.get("restartPolicy")=="Never" or (spec.get("restartPolicy")=="OnFailure" and not failed)) and
+            status.get("phase")==("Failed" if failed else "Succeeded"),"Invalid terminal policy/phase")
+    cleanup=proof["cleanup"];require(isinstance(cleanup,dict),"Invalid terminal cleanup")
+    if cleanup.get("state")=="Pending":
+        require(set(cleanup)=={"state"} and status.get("podIP")==ip and status.get("podIPs")==[{"ip":ip}],
+                "Invalid pending terminal cleanup")
+        return proof
+    require(set(cleanup)=={"state","observedUnixSeconds","logs","retentionConfirmed"} and cleanup["state"]=="Complete" and
+            type(cleanup["retentionConfirmed"]) is bool and
+            type(cleanup["observedUnixSeconds"]) is int and proof["observedUnixSeconds"]<=cleanup["observedUnixSeconds"]<=MAX_REV and
+            status.get("podIP") is None and status.get("podIPs") is None,"Invalid completed terminal cleanup")
+    logs=cleanup["logs"];require(isinstance(logs,list) and len(logs)==len(containers),"Invalid terminal retained logs")
+    for name,c in by_name.items():
+        matches=[l for l in logs if isinstance(l,dict) and l.get("name")==name]
+        require(len(matches)==1,"Invalid retained log identity")
+        l=matches[0]
+        require(set(l)=={"name","containerId","attempt","logDigest","logBytes","truncated"} and
+                l["containerId"]==c["containerId"] and type(l["attempt"]) is int and l["attempt"]==c["attempt"] and
+                node_hex(l["logDigest"]) and type(l["logBytes"]) is int and 0<=l["logBytes"]<=65536 and type(l["truncated"]) is bool and
+                (l["logBytes"]>0 or (not l["truncated"] and l["logDigest"]==EMPTY_LOG_DIGEST)),"Invalid retained log descriptor")
+    return proof
+
+
+def validate_worker_pod_record(record,value):
+    if record["kind"]!="pods":return
+    a=worker_annotations(value)
+    if ATTEMPT_ANNOTATION in a:
+        spec=value.get("spec") or {};name=spec.get("nodeName")
+        require(isinstance(name,str) and name!="bloodk8s" and re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?",name) and
+                isinstance(a.get(BIND_UID_ANNOTATION),str) and bool(a[BIND_UID_ANNOTATION]) and node_hex(a.get(BIND_EPOCH_ANNOTATION)),
+                "Invalid worker attempt binding")
+        worker_attempt_floors(value)
+    validate_terminal_proof(value)
+
+
+def validate_worker_pod_transition(event,record,previous):
+    if record["kind"]!="pods":return
+    p=record["value"];b=worker_annotations(p);terminal=validate_terminal_proof(p)
+    if event["action"]=="ADDED":
+        require(terminal is None and ATTEMPT_ANNOTATION not in b,"New Pod cannot inherit worker proof")
+        return
+    old=previous["value"];a=worker_annotations(old)
+    if ATTEMPT_ANNOTATION in a or ATTEMPT_ANNOTATION in b:
+        require(ATTEMPT_ANNOTATION in b and all(a.get(k)==b.get(k) for k in (BIND_UID_ANNOTATION,BIND_EPOCH_ANNOTATION)),
+                "Worker attempt binding regressed")
+        floors1,floors2=worker_attempt_floors(old),worker_attempt_floors(p)
+        require(len(floors1)==len(floors2),"Worker container inventory changed")
+        for (an,ac,ao,aid),(bn,bc,bo,bid) in zip(floors1,floors2):
+            require(an==bn and bc>=ac and (not ao or bo) and
+                    (not aid or (bool(bid) and ((aid==bid and ac==bc) or (aid!=bid and bc>ac)))),"Worker attempt floor regressed")
+    prior=validate_terminal_proof(old)
+    if prior is None:
+        require(terminal is None or (terminal["cleanup"]["state"]=="Pending" and
+                terminal["assignmentRV"]==old["metadata"]["resourceVersion"] and
+                (old.get("status") or {}).get("phase") not in ("Succeeded","Failed")),"Invalid first terminal transition")
+    else:
+        require(terminal is not None,"Terminal proof removed")
+        if event["action"]=="DELETED":
+            require(prior["cleanup"]["state"]=="Complete" and prior["cleanup"]["retentionConfirmed"] is True and terminal==prior,
+                    "Unconfirmed terminal cleanup cannot be deleted")
+        if prior!=terminal:
+            require({k:v for k,v in prior.items() if k!="cleanup"}=={k:v for k,v in terminal.items() if k!="cleanup"} and
+                    ((prior["cleanup"]["state"]=="Pending" and terminal["cleanup"]["state"]=="Complete" and
+                      terminal["cleanup"]["retentionConfirmed"] is False) or
+                     (prior["cleanup"]["state"]==terminal["cleanup"]["state"]=="Complete" and
+                      prior["cleanup"]["retentionConfirmed"] is False and terminal["cleanup"]["retentionConfirmed"] is True and
+                      {k:v for k,v in prior["cleanup"].items() if k!="retentionConfirmed"}==
+                      {k:v for k,v in terminal["cleanup"].items() if k!="retentionConfirmed"})),"Terminal proof changed or regressed")
+
+
 WORKER_HISTORY_KINDS = {"nodeenrollments", "nodeagents", "nodecapabilities",
                         "meshledgers", "meshacks", "workerattempts"}
 WORKER_HISTORY_OBJECTS = {"BloodNodeEnrollment", "BloodNodeSession", "BloodNodeCapability",
                           "BloodMeshLedger", "BloodMeshAck", "BloodWorkerAttempt"}
 WORKER_ANNOTATIONS = {"bloodk8s.io/binding-node-epoch", "bloodk8s.io/node-report-sequence",
                       "bloodk8s.io/node-sandbox-proof", "bloodk8s.io/worker-health-probe",
-                      "bloodk8s.io/worker-attempt-floor", "bloodk8s.io/node-container-attempts"}
+                      "bloodk8s.io/worker-attempt-floor", ATTEMPT_ANNOTATION, TERMINAL_ANNOTATION}
 
 
 def worker_history(record):
@@ -518,6 +720,7 @@ def record_revision(record):
             "Secret history requires authenticated encrypted storage")
     validate_mesh_ack_record(record, value)
     validate_node_record(record,value)
+    validate_worker_pod_record(record,value)
     meta = value["metadata"]
     rev = meta.get("resourceVersion")
     require(not record["namespace_"] or meta.get("namespace") == record["namespace_"],
@@ -528,7 +731,7 @@ def record_revision(record):
     return int(rev)
 
 
-def validate_snapshot(raw, marker, restore_scope=False):
+def validate_snapshot(raw, marker, restore_scope=False, worker_native_validation=None):
     data = decode_json(raw)
     if isinstance(data, dict) and data.get("format") == SNAPSHOT_FORMAT:
         require(set(data) == {"format", "sha256", "payload"} and
@@ -568,6 +771,11 @@ def validate_snapshot(raw, marker, restore_scope=False):
                     "Invalid previous event identity or revision")
         validate_mesh_ack_transition(event, record, previous)
         validate_node_transition(event,record,previous)
+        validate_worker_pod_transition(event,record,previous)
+        if worker_native_validation is not None:
+            for r in (record,previous):
+                if r is not None and r["kind"]=="pods" and ({ATTEMPT_ANNOTATION,TERMINAL_ANNOTATION}&set(worker_annotations(r["value"]))):
+                    worker_native_validation[0]=True
         if record["kind"] in NODE_OBJECTS and key(record) in latest:
             require(previous==latest[key(record)]["record"],"Retained node identity history is discontinuous")
         if restore_scope:
@@ -581,6 +789,8 @@ def validate_snapshot(raw, marker, restore_scope=False):
         require(0 < record_revision(resource) <= rev, "Invalid snapshot resource revision")
         if restore_scope:
             require_worker_free(resource)
+        if worker_native_validation is not None and resource["kind"]=="pods" and ({ATTEMPT_ANNOTATION,TERMINAL_ANNOTATION}&set(worker_annotations(resource["value"]))):
+            worker_native_validation[0]=True
         resource_key = key(resource)
         require(resource_key not in seen and uid(resource) not in uids, "Duplicate resource identity or UID")
         seen[resource_key] = resource
@@ -658,7 +868,7 @@ def verify_native_encrypted(state, binary, restore_scope=False):
     return rev
 
 
-def validate_files(files, protected=False):
+def validate_files(files, protected=False, worker_native_validation=None):
     require(set(FILES) <= set(files), "Missing backup files")
     marker = files["cluster.initialized"]
     encrypted = marker == MARKER_V3
@@ -686,7 +896,7 @@ def validate_files(files, protected=False):
     # Expiration is an operational recovery issue, not backup damage.
     check = quiet_openssl(["x509", "-noout", "-checkip", "127.0.0.1"], cert)
     require(b"does match certificate" in check, "TLS certificate does not cover loopback")
-    return None if encrypted else validate_snapshot(files["cluster.json"], marker)
+    return None if encrypted else validate_snapshot(files["cluster.json"], marker,worker_native_validation=worker_native_validation)
 
 
 def package(files):
@@ -739,9 +949,23 @@ def backup(state, output, encrypt_to=None, binary=NATIVE_BINARY):
             require(encrypt_to is not None, "Encrypted local state requires authenticated CMS export")
             files[CONTEXT] = read_file(source, CONTEXT, 128)
             files[KEYRING] = read_file(source, KEYRING, 1024)
-        rev = validate_files(files, protected=encrypt_to is not None)
+        worker_native_validation=[False]
+        rev = validate_files(files, protected=encrypt_to is not None,worker_native_validation=worker_native_validation)
         if encrypted:
             rev = verify_native_encrypted(state, binary)
+        elif worker_native_validation[0]:
+            # Native Blood must verify the exact RuntimeSpec digest and
+            # complete admission profile against its own JSON encoding;
+            # Python never substitutes a guessed canonicalization. This
+            # existing offline native preflight is read-only and additionally
+            # applies conservative encrypted-storage capacity bounds.
+            try:
+                result=subprocess.run([str(binary),"--check-local-encryption-source"],cwd=state,
+                                      stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                                      timeout=180,check=True)
+            except (OSError,subprocess.SubprocessError) as exc:
+                raise BackupError("Native worker terminal/attempt history validation failed") from exc
+            require(result.stdout==b"","Unexpected native worker history validation response")
         data = package(files)
         require(len(data) <= MAX_BUNDLE, "Bundle exceeds backup size limit")
         if encrypt_to is not None:

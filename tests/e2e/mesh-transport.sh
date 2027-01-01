@@ -32,6 +32,8 @@ make_node(){
   ip -n "$node" link add blood0 type bridge
   ip -n "$node" addr add "10.244.$slot.1/24" dev blood0
   ip -n "$node" link set blood0 up
+  ip -n "$node" link set dev blood0 type bridge nf_call_iptables 1
+  ip netns exec "$node" unshare --mount --propagation private sh -c 'mount -t sysfs sysfs /sys; test "$(cat /sys/class/net/blood0/bridge/nf_call_iptables)" = 1'
   ip link add "vp-$slot" netns "$node" type veth peer name pod0 netns "$pod"
   ip -n "$node" link set "vp-$slot" master blood0 up
   ip -n "$pod" addr add "10.244.$slot.2/24" dev pod0
@@ -57,6 +59,10 @@ apply(){
 }
 apply "$a" a "$tmp/a-v2"
 apply "$b" b "$tmp/b-v2"
+# Real dedicated workers may have restrictive host defaults. Only the
+# exact authenticated direct-peer/Service permission may carry traffic.
+ip netns exec "$a" iptables -w 5 -P FORWARD DROP
+ip netns exec "$b" iptables -w 5 -P FORWARD DROP
 jq -e '.applied and .generation==2' "$tmp/state-a/receipt.json"
 jq -e '.applied and .generation==2' "$tmp/state-b/receipt.json"
 ip -n "$a" route show 10.244.2.0/24 | grep -q 'dev bloodwg0'
@@ -86,7 +92,12 @@ if mesh_hooks;then echo 'shadowed peer hook accepted';exit 1;fi
 apply "$a" a "$tmp/a-v2"
 mesh_hooks
 ip netns exec "$a" iptables -w 5 -C FORWARD -j ACCEPT
+# Preservation was proved. Remove only the earlier test-owned foreign
+# ACCEPT, so it cannot mask the restrictive direct and Service tests.
+ip netns exec "$a" iptables -w 5 -D FORWARD -j ACCEPT
 request "$pa" 10.244.2.2 | grep -Fxq 'node-b real HTTP'
+request "$pb" 10.244.1.2 | grep -Fxq 'node-b real HTTP'
+echo 'PASS: exact bidirectional encrypted peer traffic under both restrictive FORWARD DROP policies'
 # Prove actual encrypted peer handshake and transferred bytes.
 ip netns exec "$a" wg show bloodwg0 latest-handshakes | awk '$2>0 {ok=1} END {exit !ok}'
 ip netns exec "$b" wg show bloodwg0 transfer | awk '$2>0 && $3>0 {ok=1} END {exit !ok}'
@@ -189,7 +200,7 @@ DNS
   nx(){ ip netns exec "$pa" dig +time=1 +tries=1 @10.244.1.1 web.default.svc.cluster.local A | grep -q 'status: NXDOMAIN'; }
   for _ in {1..20};do if nx;then break;fi;sleep .3;done
   nx
-  echo 'PASS: actual cross-node ClusterIP DNAT preserves source, real CoreDNS A/SRV, exact binding validation, quarantine and deletion'
+  echo 'PASS: actual cross-node ClusterIP DNAT preserves source, real CoreDNS A/SRV, exact binding validation, quarantine and deletion under both restrictive FORWARD DROP policies'
   # Test dedicated worker Service/DNS supervisor using actual current mesh,
   # existing durable Service state and real authenticated-plan-format spool.
   # The fixture operates ONLY in the private netns, no production bypass.
@@ -326,7 +337,10 @@ echo 'PASS: real per-node routed encrypted Pod traffic, spoof denial, peer retir
 # policies, without changing any real host table.
 ip -n "$a" link set dev blood0 type bridge nf_call_iptables 1
 ip netns exec "$a" unshare --mount --propagation private sh -c 'mount -t sysfs sysfs /sys; test "$(cat /sys/class/net/blood0/bridge/nf_call_iptables)" = 1'
-ip netns exec "$a" iptables -w 5 -D FORWARD -j ACCEPT
+# The earlier foreign ACCEPT was removed after its preservation check.
+# Deliberately restore this *private fixture* baseline before rechecking
+# local br_netfilter/ACCEPT then DROP, as previously accepted.
+ip netns exec "$a" iptables -w 5 -P FORWARD ACCEPT
 hairpin_evidence(){
   ip netns exec "$a" iptables -w 5 -nvxL FORWARD
   ip netns exec "$a" iptables -w 5 -nvxL BLOODK8S-MESH-FENCE

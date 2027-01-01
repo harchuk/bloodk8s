@@ -22,7 +22,7 @@ pub fn requires_fencing(record:bloodk8s.store.Record)->bool{
         let name=s(spec,"nodeName")
         if name!="" && name!="bloodk8s"{return true}
         for key in ["bloodk8s.io/binding-node-epoch","bloodk8s.io/node-report-sequence","bloodk8s.io/node-sandbox-proof",
-                    "bloodk8s.io/worker-health-probe","bloodk8s.io/worker-attempt-floor","bloodk8s.io/node-container-attempts"]{
+                    "bloodk8s.io/worker-health-probe","bloodk8s.io/worker-attempt-floor","bloodk8s.io/node-container-attempts","bloodk8s.io/node-terminal-proof"]{
             if (try annotations.get(key)) is .Ok(_){return true}
         }
         if name!="bloodk8s" && (try annotations.get("bloodk8s.io/binding-node-uid")) is .Ok(_){return true}

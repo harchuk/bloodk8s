@@ -180,23 +180,7 @@ def ready_cri(attempts):
     raise ValueError("CRI runtime or network status not confirmed")
 
 def firewall_proof(plan):
-    local=plan["local"]["podCIDR"]
-    expected=[]
-    # iptables serializes match option order; compare parsed exact rules by
-    # pairs, while preserving rule sequence and terminal drop.
-    for p in plan["peers"]:
-        expected.append({"-i":"bloodwg0","-o":"blood0","-s":p["podCIDR"],"-d":local,"-j":"RETURN"})
-        expected.append({"-i":"blood0","-o":"bloodwg0","-s":local,"-d":p["podCIDR"],"-j":"RETURN"})
-    expected.append({"-j":"DROP"})
-    for chain,wanted in ((mesh.FWD,expected),(mesh.HOST,[{"-j":"DROP"}])):
-        got=[]
-        for line in run("iptables","-w","5","-S",chain).splitlines():
-            words=shlex.split(line)
-            if words[:2]!=["-A",chain]:continue
-            words=words[2:]
-            require(len(words)%2==0 and len(set(words[::2]))==len(words)//2)
-            got.append(dict(zip(words[::2],words[1::2])))
-        require(got==wanted)
+    mesh.verify_firewall(plan["local"],plan["peers"])
     mesh.verify_hooks()
 
 def receipt_proof(plan,attempts=1):

@@ -6,6 +6,7 @@ pub const BIND_UID:str="bloodk8s.io/binding-node-uid"
 pub const BIND_EPOCH:str="bloodk8s.io/binding-node-epoch"
 pub const REPORT_SEQ:str="bloodk8s.io/node-report-sequence"
 pub const SANDBOX_PROOF:str="bloodk8s.io/node-sandbox-proof"
+pub const TERMINAL_PROOF:str="bloodk8s.io/node-terminal-proof"
 pub const CONTAINER_ATTEMPTS:str="bloodk8s.io/node-container-attempts"
 fn f(v:std.json.Value,k:str)->std.json.Value{bloodk8s.json.field(v,k)}
 fn s(v:std.json.Value,k:str)->str{bloodk8s.json.string(v,k)}
@@ -18,10 +19,10 @@ pub fn assigned(p:std.json.Value,node:str)->bool{node!="" && s(f(p,"spec"),"node
 pub fn binding_uid(p:std.json.Value)->str{s(annotations(p),BIND_UID)}
 pub fn binding_epoch(p:std.json.Value)->str{s(annotations(p),BIND_EPOCH)}
 pub fn reserved(v:std.json.Value)->bool{
-    !f(annotations(v),BIND_UID).is_null() || !f(annotations(v),BIND_EPOCH).is_null() || !f(annotations(v),REPORT_SEQ).is_null() || !f(annotations(v),SANDBOX_PROOF).is_null() || !f(annotations(v),CONTAINER_ATTEMPTS).is_null() || health_marked(v)
+    !f(annotations(v),BIND_UID).is_null() || !f(annotations(v),BIND_EPOCH).is_null() || !f(annotations(v),REPORT_SEQ).is_null() || !f(annotations(v),SANDBOX_PROOF).is_null() || !f(annotations(v),CONTAINER_ATTEMPTS).is_null() || !f(annotations(v),TERMINAL_PROOF).is_null() || health_marked(v)
 }
 pub fn protected(old:std.json.Value,new:std.json.Value)->bool{
-    f(annotations(old),BIND_UID)==f(annotations(new),BIND_UID) && f(annotations(old),BIND_EPOCH)==f(annotations(new),BIND_EPOCH) && f(annotations(old),REPORT_SEQ)==f(annotations(new),REPORT_SEQ) && f(annotations(old),SANDBOX_PROOF)==f(annotations(new),SANDBOX_PROOF) && f(annotations(old),HEALTH_PROBE)==f(annotations(new),HEALTH_PROBE) && f(annotations(old),CONTAINER_ATTEMPTS)==f(annotations(new),CONTAINER_ATTEMPTS)
+    f(annotations(old),BIND_UID)==f(annotations(new),BIND_UID) && f(annotations(old),BIND_EPOCH)==f(annotations(new),BIND_EPOCH) && f(annotations(old),REPORT_SEQ)==f(annotations(new),REPORT_SEQ) && f(annotations(old),SANDBOX_PROOF)==f(annotations(new),SANDBOX_PROOF) && f(annotations(old),HEALTH_PROBE)==f(annotations(new),HEALTH_PROBE) && f(annotations(old),CONTAINER_ATTEMPTS)==f(annotations(new),CONTAINER_ATTEMPTS) && f(annotations(old),TERMINAL_PROOF)==f(annotations(new),TERMINAL_PROOF)
 }
 pub fn bind(p:std.json.Value,node:std.json.Value,epoch:str)->Option<std.json.Value>{
     let n=node_name(node)
@@ -29,7 +30,7 @@ pub fn bind(p:std.json.Value,node:std.json.Value,epoch:str)->Option<std.json.Val
     if n=="" || uid=="" || s(f(p,"spec"),"nodeName")!=""{return .None}
     if (n==LOCAL && epoch!="") || (n!=LOCAL && !bloodk8s.etcd_store.valid_epoch(epoch)){return .None}
     let meta=f(p,"metadata")
-    let a=set(bloodk8s.json.unset(bloodk8s.json.unset(bloodk8s.json.unset(annotations(p),REPORT_SEQ),SANDBOX_PROOF),CONTAINER_ATTEMPTS),BIND_UID,t(uid))
+    let a=set(bloodk8s.json.unset(bloodk8s.json.unset(bloodk8s.json.unset(bloodk8s.json.unset(annotations(p),REPORT_SEQ),SANDBOX_PROOF),CONTAINER_ATTEMPTS),TERMINAL_PROOF),BIND_UID,t(uid))
     if epoch!=""{a=set(a,BIND_EPOCH,t(epoch))}
     else{a=bloodk8s.json.unset(a,BIND_EPOCH)}
     .Some(set(set(p,"metadata",set(meta,"annotations",a)),"spec",set(f(p,"spec"),"nodeName",t(n))))

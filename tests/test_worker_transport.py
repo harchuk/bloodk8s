@@ -43,6 +43,9 @@ class WorkerTransportTest(unittest.TestCase):
         ack={"epoch":epoch,"nodeUID":"bloodk8s-4","enrollmentUid":"bloodk8s-2","enrollmentGeneration":1,"clusterID":"b"*64,"meshGeneration":2,"receiptDigest":"c"*64,"sequence":1,"applied":True}
         self.assertEqual(m.path_for("worker-a","mesh-ack",ack),f"/internal/v1/nodes/worker-a/session/{epoch}/mesh-plan/ack")
         self.assertEqual(m.path_for("worker-a","runtime-status",{"epoch":epoch,"namespace":"default","pod":"app","report":{}}),f"/internal/v1/nodes/worker-a/session/{epoch}/workloads/default/app/runtime-status")
+        self.assertEqual(m.path_for("worker-a","cleanup-ack",{"epoch":epoch,"namespace":"default","pod":"app","report":{}}),f"/internal/v1/nodes/worker-a/session/{epoch}/workloads/default/app/cleanup-ack")
+        self.assertEqual(m.path_for("worker-a","retention-ack",{"epoch":epoch,"namespace":"default","pod":"app","report":{}}),f"/internal/v1/nodes/worker-a/session/{epoch}/workloads/default/app/retention-ack")
+        with self.assertRaises(ValueError):m.path_for("worker-a","cleanup-ack",{"epoch":epoch,"namespace":"default","pod":"../secret","report":{}})
         with self.assertRaises(ValueError):m.path_for("worker-a","runtime-status",{"epoch":epoch,"namespace":"../secret","pod":"app","report":{}})
         with self.assertRaises(ValueError):m.path_for("worker-a","mesh-plan",{"epoch":"../other"})
         with self.assertRaises(ValueError):m.path_for("worker-a","mesh-ack",{**ack,"path":"/api/v1/secrets"})

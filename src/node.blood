@@ -292,7 +292,7 @@ fn remote_capacity(observed:std.json.Value)->std.json.Value{
 fn remote_condition(kind:str,value:str,reason:str)->std.json.Value{
     set(set(set(obj(),"type",t(kind)),"status",t(value)),"reason",t(reason))
 }
-fn reconcile_remote_value(snapshot:bloodk8s.store.Snapshot,node:std.json.Value,now:u64)->std.json.Value{
+fn reconcile_remote_value(snapshot:bloodk8s.store.Snapshot,node:std.json.Value,now:u64,activate:bool)->std.json.Value{
     let name=s(f(node,"metadata"),"name")
     let current=remote_identity(snapshot,name,now,true)
     let spec=set(f(node,"spec"),"unschedulable",.Bool{value:true})
@@ -313,12 +313,17 @@ fn reconcile_remote_value(snapshot:bloodk8s.store.Snapshot,node:std.json.Value,n
             capacity=remote_capacity(id.observed)
             let observed=remote_observed_ready(id);let ack=remote_ack(snapshot,node,id,now)
             let healthy=observed && ack
-            let reason=if healthy{"RemoteExecutionNotActivated"}else if !ack{"RemoteMeshLeasePending"}else{"RemoteRuntimeOrNetworkNotReady"}
-            conditions.push(remote_condition("Ready","False",reason))
+            let capable=healthy && remote_execution_capable(snapshot,node,now)
+            // Even after opt-in, every Ready status comes from the current
+            // exact bounded capability (actual health+Service+inventory), not
+            // heartbeat alone. Scheduler rechecks the same live predicate.
+            let ready=activate && capable && remote_execution_capable(snapshot,node,std.u64.saturating_add(now,2u64))
+            if ready{spec=set(spec,"unschedulable",.Bool{value:false});allocatable=capacity.clone()}
+            let reason=if ready{"GuardedRemoteExecutionReady"}else if healthy && activate && capable{"RemoteExecutionLeaseExpiring"}else if healthy && activate{"RemoteExecutionCapabilityUnavailable"}else if healthy{"RemoteExecutionNotActivated"}else if !ack{"RemoteMeshLeasePending"}else{"RemoteRuntimeOrNetworkNotReady"}
+            conditions.push(remote_condition("Ready",if ready{"True"}else{"False"},reason))
             conditions.push(remote_condition("Bloodk8sRemoteRuntime",if observed{"True"}else{"False"},if observed{"WorkerReportedRuntimeAndNetworkReady"}else{"WorkerReportedUnavailable"}))
             conditions.push(remote_condition("Bloodk8sMeshLease",if ack{"True"}else{"False"},if ack{"CurrentGuardedMeshAcknowledgement"}else{"MeshLeaseUnavailable"}))
             conditions.push(remote_condition("Bloodk8sRemotePrerequisites",if healthy{"True"}else{"False"},if healthy{"ObservedHostPrerequisites"}else{"RemotePrerequisitesUnavailable"}))
-            let capable=healthy && remote_execution_capable(snapshot,node,now)
             conditions.push(remote_condition("Bloodk8sExecutionCapability",if capable{"True"}else{"False"},if capable{"VerifiedWorkerCapabilityLease"}else{"WorkerCapabilityUnavailable"}))
         }else{
             conditions.push(remote_condition("Ready","Unknown","RemoteIdentityFenced"))
@@ -385,7 +390,7 @@ fn remote_put(snapshot:bloodk8s.store.Snapshot,kind:str,name:str,old:std.json.Va
     let meta=f(old,"metadata")
     if bloodk8s.store.put_if_version_at_revision(kind,"",name,s(meta,"uid"),s(meta,"resourceVersion"),snapshot.revision,value)?.is_some(){.Changed}else{.Retry}
 }
-fn remote_pass(snapshot:bloodk8s.store.Snapshot,now:u64,bootstrap:bool)->RemoteReconcile needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
+fn remote_pass(snapshot:bloodk8s.store.Snapshot,now:u64,bootstrap:bool,activate:bool)->RemoteReconcile needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
     let ledger_record=remote_lookup(snapshot,bloodk8s.mesh.RECORD_KIND,bloodk8s.mesh.RECORD_NAME)
     let ledger:Option<bloodk8s.mesh.Ledger>=.None
     if ledger_record is .Some(v){ledger=bloodk8s.mesh.decode(f(v,"spec"));if ledger.is_none(){return .Retry}}
@@ -394,7 +399,7 @@ fn remote_pass(snapshot:bloodk8s.store.Snapshot,now:u64,bootstrap:bool)->RemoteR
     for row in snapshot.records{
         if row.kind!="nodes" || row.namespace_!="" || !managed_remote(row.value){continue}
         managed+=1u64
-        let next=reconcile_remote_value(snapshot,row.value,now)
+        let next=reconcile_remote_value(snapshot,row.value,now,activate)
         if f(next,"spec")!=f(row.value,"spec") || f(next,"status")!=f(row.value,"status"){return remote_put(snapshot,"nodes",row.name,row.value,next)?}
     }
     if ledger is .Some(l){
@@ -463,18 +468,24 @@ fn remote_pass(snapshot:bloodk8s.store.Snapshot,now:u64,bootstrap:bool)->RemoteR
     }
     .Idle
 }
-fn health_bootstrap_enabled()->bool needs {std.sys.Process}{
-    let cmd=std.sys.command("printenv");std.sys.arg(mut cmd,"BLOODK8S_REMOTE_HEALTH_BOOTSTRAP")
+fn remote_flag(name:str)->bool needs {std.sys.Process}{
+    let cmd=std.sys.command("printenv");std.sys.arg(mut cmd,name)
     let .Some(out):Option<std.sys.Output>=try std.sys.Process.run_status(cmd) else{return false}
-    out.status==(.Code{code:0u8}) && out.stdout.trim()=="1"
+    out.status==(.Code{code:0u8}) && out.stdout=="1\n"
 }
+fn health_bootstrap_enabled()->bool needs {std.sys.Process}{remote_flag("BLOODK8S_REMOTE_HEALTH_BOOTSTRAP")}
+pub fn remote_scheduling_enabled()->bool needs {std.sys.Process}{remote_flag("BLOODK8S_REMOTE_SCHEDULING")}
 pub fn reconcile_remote()->bool needs {std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
     let bootstrap=health_bootstrap_enabled()
+    let activate=remote_scheduling_enabled()
     for _ in 0u64..REMOTE_BATCH{
+        // A remote etcd snapshot read can take appreciable wall time. Evaluate
+        // actual lease freshness after acquiring the exact snapshot we CAS.
+        let snapshot=bloodk8s.store.read()?
         let wall=std.sys.Clock.wall().ns
         if wall<=0i64{return false}
         let now=(wall/1000000000i64).to_u64()
-        match remote_pass(bloodk8s.store.read()?,now,bootstrap)?{
+        match remote_pass(snapshot,now,bootstrap,activate)?{
             .Idle=>return true,
             .Retry=>return false,
             .Changed=>(),
@@ -498,7 +509,7 @@ fn test_remote_enrollment(name:str,ip:str,key:str,epoch:str,heartbeat:u64)->std.
 }
 fn test_remote_drain_mode(now:u64,bootstrap:bool) needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
     for _ in 0u64..32u64{
-        match remote_pass(bloodk8s.store.read()?,now,bootstrap)?{.Idle=>return,.Retry=>{assert false;return},.Changed=>()}
+        match remote_pass(bloodk8s.store.read()?,now,bootstrap,false)?{.Idle=>return,.Retry=>{assert false;return},.Changed=>()}
     }
     assert false
 }
@@ -884,6 +895,29 @@ test "execution capability uses exact current assignment and Service projection 
         let .Some(updated_node)=bloodk8s.store.get("nodes","","worker-a")? else{assert false;return}
         assert s(bloodk8s.json.items(f(f(updated_node,"status"),"conditions"))[0],"status")=="False"
         assert s(f(f(updated_node,"status"),"allocatable"),"pods")=="0"
+        let activated=reconcile_remote_value(bloodk8s.store.read()?,updated_node,101u64,true)
+        assert s(bloodk8s.json.items(f(f(activated,"status"),"conditions"))[0],"status")=="True"
+        assert f(f(activated,"spec"),"unschedulable").as_bool()==.Some(false)
+        assert s(f(f(activated,"status"),"allocatable"),"pods")=="10"
+        // The exact observation was at wall time100. A previously Ready
+        // materialized Node must not permit placement at regressed time99
+        // just because the +2s future margin reaches a valid observation.
+        let snap=bloodk8s.store.read()?
+        let pod=std.json.Value.parse(r#"{"kind":"Pod","metadata":{"name":"new-work","namespace":"default"},"spec":{"restartPolicy":"Always","containers":[{"name":"main","image":"busybox"}]}}"#)?
+        assert remote_host_prerequisites(snap,activated,101u64) && remote_execution_capable(snap,activated,101u64)
+        assert !remote_host_prerequisites(snap,activated,99u64) && !remote_execution_capable(snap,activated,99u64)
+        assert bloodk8s.scheduler.remote_candidate(snap,pod,activated,101u64)
+        assert !bloodk8s.scheduler.remote_candidate(snap,pod,activated,99u64)
+        let not_activated=reconcile_remote_value(bloodk8s.store.read()?,updated_node,101u64,false)
+        assert s(bloodk8s.json.items(f(f(not_activated,"status"),"conditions"))[0],"status")=="False"
+        assert f(f(not_activated,"spec"),"unschedulable").as_bool()==.Some(true)
+        let expiring=reconcile_remote_value(bloodk8s.store.read()?,activated,109u64,true)
+        assert s(bloodk8s.json.items(f(f(expiring,"status"),"conditions"))[0],"status")=="False"
+        assert s(f(f(expiring,"status"),"allocatable"),"pods")=="0"
+        let expired=reconcile_remote_value(bloodk8s.store.read()?,activated,110u64,true)
+        assert s(bloodk8s.json.items(f(f(expired,"status"),"conditions"))[0],"status")=="False"
+        assert f(f(expired,"spec"),"unschedulable").as_bool()==.Some(true)
+        assert s(f(f(expired,"status"),"allocatable"),"pods")=="0"
         // Real desired Service change must invalidate previously applied plan.
         let _=bloodk8s.store.put("services","default","new",std.json.Value.parse(r#"{"kind":"Service","metadata":{"name":"new","namespace":"default"},"spec":{"type":"ClusterIP","clusterIP":"10.96.0.9","ports":[{"port":80,"protocol":"TCP"}]}}"#)?)?
         assert !remote_execution_capable(bloodk8s.store.read()?,node,102u64)

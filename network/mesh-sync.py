@@ -27,6 +27,7 @@ PROTO = 242          # dedicated protocol for mesh-owned routes
 METRIC = 42760       # exact matching owned blackhole/peer routes
 FWD = "BLOODK8S-MESH-FWD"
 HOST = "BLOODK8S-MESH-HOST"
+SERVICE_FENCE = "BLOODK8S-MESH-FENCE"
 EPOCH = re.compile(r"[a-f0-9]{64}")
 UID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}")
 
@@ -248,23 +249,71 @@ def ensure_hook(table,parent,match,chain):
 def hook(parent,match,chain):
     ensure_hook("filter",parent,match,chain)
 
+def forward_rules(local,peers):
+    rules=[]
+    for p in peers:
+        for ingress,egress,src,dst in ((WG,BRIDGE,p["podCIDR"],local["podCIDR"]),(BRIDGE,WG,local["podCIDR"],p["podCIDR"])):
+            exact=["-i",ingress,"-o",egress,"-s",src,"-d",dst]
+            # A translated Service packet never gets the direct peer ACCEPT.
+            # Valid VIP-DNAT returns to exact Service tuple fencing; other
+            # translated traffic drops even when an unrelated host accepts.
+            rules.append([*exact,"-m","conntrack","--ctstate","DNAT","--ctorigdst",str(SERVICES),"-j","RETURN"])
+            rules.append([*exact,"-m","conntrack","--ctstate","DNAT","-j","DROP"])
+            # Actual encrypted peer scope and valid connection state only;
+            # host default FORWARD policy therefore need not be weakened.
+            rules.append([*exact,"-m","conntrack","--ctstate","NEW,ESTABLISHED,RELATED","-j","ACCEPT"])
+    return [*rules,["-j","DROP"]]
+
 def firewall(local,peers):
     lines=["*filter",f":{FWD} - [0:0]",f":{HOST} - [0:0]",f"-F {FWD}",f"-F {HOST}"]
-    for p in peers:
-        lines += [f"-A {FWD} -i {WG} -o {BRIDGE} -s {p['podCIDR']} -d {local['podCIDR']} -j RETURN",
-                  f"-A {FWD} -i {BRIDGE} -o {WG} -s {local['podCIDR']} -d {p['podCIDR']} -j RETURN"]
-    lines += [f"-A {FWD} -j DROP",f"-A {HOST} -j DROP","COMMIT",""]
+    lines.extend(f"-A {FWD} "+" ".join(args) for args in forward_rules(local,peers))
+    lines += [f"-A {HOST} -j DROP","COMMIT",""]
     run("iptables-restore","-w","5","--noflush",data="\n".join(lines))
+
+def exact_filter_rows(chain):
+    rows=[]
+    for line in run("iptables","-w","5","-t","filter","-S",chain).splitlines():
+        words=shlex.split(line)
+        if words[:2]==["-A",chain]:rows.append(words[2:])
+    return rows
+
+def normalized_forward(args):
+    result=rule_pairs(args)
+    if result is None:raise ValueError("invalid owned filter rule shape")
+    # xt_conntrack may canonicalize the order of a state list; it is a set.
+    if "--ctstate" in result:result["--ctstate"]=",".join(sorted(result["--ctstate"].split(",")))
+    return result
+
+def verify_firewall(local,peers):
+    for chain,expected in ((FWD,forward_rules(local,peers)),(HOST,[["-j","DROP"]])):
+        if [normalized_forward(row) for row in exact_filter_rows(chain)]!=[normalized_forward(row) for row in expected]:
+            raise ValueError("actual peer firewall scope differs")
+
+def verify_service_boundary():
+    # Mesh must always have a fail-closed Service DNAT boundary, including
+    # before the first authenticated Service lease. Service owner replaces
+    # only the contents with its exact leased tuple rules.
+    rows=exact_filter_rows(SERVICE_FENCE)
+    if not rows or rows[-1]!=["-j","DROP"]:raise ValueError("missing terminal Service DNAT fence")
+
+def ensure_service_boundary():
+    ensure_chain(SERVICE_FENCE)
+    if not exact_filter_rows(SERVICE_FENCE):
+        run("iptables","-w","5","-t","filter","-A",SERVICE_FENCE,"-j","DROP")
+    verify_service_boundary()
 
 def mesh_hook_specs():
     return (("FORWARD",["-i",WG],FWD),("FORWARD",["-o",WG],FWD),
-            ("INPUT",["-i",WG],HOST),("OUTPUT",["-o",WG],HOST))
+            ("INPUT",["-i",WG],HOST),("OUTPUT",["-o",WG],HOST),
+            *[("FORWARD",[direction,BRIDGE,"-m","conntrack","--ctstate","DNAT","--ctorigdst",str(SERVICES)],SERVICE_FENCE) for direction in ("-i","-o")])
 
 def install_hooks():
+    ensure_service_boundary()
     for parent,match,chain in mesh_hook_specs():hook(parent,match,chain)
     verify_hooks()
 
 def verify_hooks():
+    verify_service_boundary()
     for parent,match,chain in mesh_hook_specs():require_hook_prefix("filter",parent,match,chain)
 
 def apply(data,state,keyfile):
@@ -339,6 +388,7 @@ def apply(data,state,keyfile):
             if actual!={p["publicKey"]:p["podCIDR"] for p in peers}:
                 raise ValueError("actual WireGuard peer identity differs")
             firewall(local,peers)
+            verify_firewall(local,peers);verify_hooks()
             record["applied"]=True
             durable(receipt,record)
         except BaseException:

@@ -77,8 +77,12 @@ jobs:
           bash tests/secret-env-api-live.sh
           python3 tests/node-identity-live.py
           python3 tests/node-identity-concurrency-live.py
+          python3 tests/terminal-privacy-live.py
           BLOODK8S_TEST_WORKER_BIN="$PWD/bin/bloodk8s-worker" BLOODK8S_TEST_WORKER_TRANSPORT="$PWD/scripts/worker-transport.py" python3 tests/node-workloads-live.py
           python3 tests/mesh-protocol-live.py
+          python3 tests/terminal-privacy-live.py
+          python3 tests/terminal-retention-ack-live.py
+          python3 tests/terminal-backup-live.py
           python3 tests/worker-heartbeat-live.py
           python3 tests/worker-credential-live.py
 
@@ -675,3 +679,95 @@ jobs:
           path: build/ha-dr-evidence/
           if-no-files-found: warn
           retention-days: 14
+
+  worker-scheduler-runtime:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bloodk8s-tested-binaries-${{ github.sha }}
+          path: bin/
+      - name: Verify tested binary digests and permissions
+        run: |
+          (cd bin && sha256sum -c SHA256SUMS)
+          chmod 0755 bin/bloodk8s bin/bloodk8s-worker bin/blood-cri bin/blood-tls
+      - uses: ./.github/actions/pinned-kubectl
+      - name: Prepare isolated dedicated worker runtime
+        run: |
+          sudo env BLOODK8S_WORKER_HOST=1 bash scripts/setup-worker-runtime.sh install
+          sudo env BLOODK8S_WORKER_HOST=1 bash scripts/setup-worker-runtime.sh prepare
+          sudo systemd-run --unit=bloodk8s-worker-scheduler-ci --property=Type=simple --property=Delegate=yes /bin/bash "$(pwd)/scripts/setup-worker-runtime.sh" foreground
+          sudo bash scripts/setup-worker-runtime.sh ready
+      - name: Actual opt-in native remote scheduler via standard kubectl
+        run: sudo env PATH="/usr/local/bin:$PATH" BLOODK8S_E2E_DISPOSABLE=1 BLOODK8S_WORKER_SCHEDULER=1 python3 tests/e2e/worker-mesh-live.py
+      - name: Stop dedicated runtime
+        if: always()
+        run: |
+          sudo journalctl -u bloodk8s-worker-scheduler-ci --no-pager -n 300 || true
+          sudo systemctl stop bloodk8s-worker-scheduler-ci || true
+
+  worker-recovery-runtime:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bloodk8s-tested-binaries-${{ github.sha }}
+          path: bin/
+      - name: Verify tested binary digests and permissions
+        run: |
+          (cd bin && sha256sum -c SHA256SUMS)
+          chmod 0755 bin/bloodk8s bin/bloodk8s-worker bin/blood-cri bin/blood-tls
+      - name: Prepare isolated dedicated worker runtime
+        run: |
+          sudo env BLOODK8S_WORKER_HOST=1 bash scripts/setup-worker-runtime.sh install
+          sudo env BLOODK8S_WORKER_HOST=1 bash scripts/setup-worker-runtime.sh prepare
+          sudo systemd-run --unit=bloodk8s-worker-recovery-ci --property=Type=simple --property=Delegate=yes /bin/bash "$(pwd)/scripts/setup-worker-runtime.sh" foreground
+          sudo bash scripts/setup-worker-runtime.sh ready
+      - name: Actual same-epoch app and sandbox recovery
+        run: sudo env PATH="/usr/local/bin:$PATH" BLOODK8S_E2E_DISPOSABLE=1 BLOODK8S_WORKER_EXECUTE=1 BLOODK8S_WORKER_RECOVERY=1 python3 tests/e2e/worker-mesh-live.py
+      - name: Stop dedicated runtime
+        if: always()
+        run: |
+          sudo journalctl -u bloodk8s-worker-recovery-ci --no-pager -n 300 || true
+          sudo systemctl stop bloodk8s-worker-recovery-ci || true
+
+  worker-terminal-runtime:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {case: success, exit: "0", lost_ack: "0"}
+          - {case: failure, exit: "1", lost_ack: "0"}
+          - {case: lost-acks, exit: "0", lost_ack: "1"}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bloodk8s-tested-binaries-${{ github.sha }}
+          path: bin/
+      - name: Verify tested binary digests and permissions
+        run: |
+          (cd bin && sha256sum -c SHA256SUMS)
+          chmod 0755 bin/bloodk8s bin/bloodk8s-worker bin/blood-cri bin/blood-tls
+      - name: Prepare isolated dedicated worker runtime
+        run: |
+          sudo env BLOODK8S_WORKER_HOST=1 bash scripts/setup-worker-runtime.sh install
+          sudo env BLOODK8S_WORKER_HOST=1 bash scripts/setup-worker-runtime.sh prepare
+          sudo systemd-run --unit=bloodk8s-worker-terminal-ci-${{ matrix.case }} --property=Type=simple --property=Delegate=yes /bin/bash "$(pwd)/scripts/setup-worker-runtime.sh" foreground
+          sudo bash scripts/setup-worker-runtime.sh ready
+      - name: Actual terminal exit, raw retention, cleanup and two-phase ACK
+        run: sudo env PATH="/usr/local/bin:$PATH" BLOODK8S_E2E_DISPOSABLE=1 BLOODK8S_WORKER_TERMINAL=1 BLOODK8S_WORKER_TERMINAL_EXIT=${{ matrix.exit }} BLOODK8S_WORKER_TERMINAL_LOST_ACK=${{ matrix.lost_ack }} python3 tests/e2e/worker-mesh-live.py
+      - name: Stop dedicated runtime
+        if: always()
+        run: |
+          sudo journalctl -u bloodk8s-worker-terminal-ci-${{ matrix.case }} --no-pager -n 300 || true
+          sudo systemctl stop bloodk8s-worker-terminal-ci-${{ matrix.case }} || true

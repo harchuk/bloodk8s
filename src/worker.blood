@@ -83,7 +83,7 @@ pub fn request(config:str,op:str,body:std.json.Value)->Option<std.json.Value> ne
     std.sys.arg(mut cmd,op)
     std.sys.timeout(mut cmd,9000000000u64)
     let raw=if op=="session"{""}else{body.encode()}
-    if raw.len()>(if op=="runtime-status"{17408u64}else{4096u64}){return .None}
+    if raw.len()>(if op=="runtime-status" || op=="cleanup-ack"{17408u64}else{4096u64}){return .None}
     let .Some(out):Option<std.sys.Output>=try invoke(cmd,raw) else{return .None}
     if out.status!=(.Code{code:0u8}) || out.stdout.len()>270336u64{return .None}
     let .Some(envelope):Option<std.json.Value>=try std.json.Value.parse(out.stdout) else{return .None}

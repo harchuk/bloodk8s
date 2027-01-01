@@ -133,6 +133,7 @@ fn reconcile_set(sts:std.json.Value) needs {std.sys.Fs,std.sys.Process,std.sys.R
     let removed=false
     for p in pods{
         if !owned(p,sts){continue}
+        if bloodk8s.node_workloads.terminal_cleanup_pending(p){removed=true;continue}
         let index=ordinal(p,sts)
         if index.is_none(){
             let _=bloodk8s.store.remove("pods",ns(p),name(p))?
@@ -169,6 +170,7 @@ fn reconcile_set(sts:std.json.Value) needs {std.sys.Fs,std.sys.Process,std.sys.R
                 if !parallel{return}
                 continue
             }
+            if bloodk8s.node_workloads.terminal_cleanup_pending(p){return}
             if bloodk8s.scheduler.terminal(p){
                 let _=bloodk8s.store.remove("pods",ns(p),name(p))?
                 return
@@ -193,6 +195,7 @@ fn reconcile_set(sts:std.json.Value) needs {std.sys.Fs,std.sys.Process,std.sys.R
 }
 pub fn reconcile() needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     for p in bloodk8s.store.list("pods","")?{
+        if bloodk8s.node_workloads.terminal_cleanup_pending(p){continue}
         let r=reference(p)
         if r.is_null(){continue}
         let parent=bloodk8s.store.get("statefulsets",ns(p),s(r,"name"))?

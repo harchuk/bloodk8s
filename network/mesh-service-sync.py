@@ -99,27 +99,23 @@ def fence_rules(local,services,expires_at=None,closed=False):
     cidr=local["podCIDR"];scope=ipaddress.IPv4Network(cidr,strict=True)
     expiry=["-m","time","--datestop",cutoff(expires_at)]
     rules=[]
-    # The dedicated bridge can be attached to a restrictive host FORWARD
-    # policy. Accept ONLY explicitly planned local DNAT tuples, in the
-    # original and reply directions, after CNI source identity and before
-    # the ordinary host policy. No peer, host, foreign interface, direct
-    # Pod forwarding or unplanned Service translation gains permission.
+    # Native validation bound every endpoint to its actual current local
+    # or remote mesh receipt. Permit only its exact Service DNAT tuple and
+    # direction, no broad forwarding exception. For a remote backend the
+    # independent kernel peer lease precedes this filter; authenticated
+    # WireGuard AllowedIPs and exact endpoint identity are both required.
     for _,_,vip,ports in services:
         for protocol,port,endpoints in ports:
             for endpoint,target in endpoints:
-                if ipaddress.IPv4Address(endpoint) not in scope:continue
+                other=mesh.BRIDGE if ipaddress.IPv4Address(endpoint) in scope else mesh.WG
                 proto=protocol.lower();endpoint32=endpoint+"/32"
-                common=["-i","blood0","-o","blood0","-p",proto,"-m","conntrack","--ctstate","DNAT",
-                        "--ctproto",proto,"--ctorigsrc",cidr,"--ctorigdst",vip+"/32","--ctorigdstport",str(port)]
-                rules.append([*common,"--ctdir","ORIGINAL","-s",cidr,"-d",endpoint32,"--dport",str(target),*expiry,"-j","ACCEPT"])
-                rules.append([*common,"--ctdir","REPLY","-s",endpoint32,"-d",cidr,"--sport",str(target),*expiry,"-j","ACCEPT"])
-    # An unplanned or expired local translation is never passed to an
-    # unrelated permissive host policy. Remote DNAT keeps its existing
-    # lease+mesh fence composition; this does not broaden peer forwarding.
-    rules.append(["-i","blood0","-o","blood0","-j","DROP"])
-    rules.append([*expiry,"-j","RETURN"])
-    rules.append(["-j","DROP"])
-    return rules
+                common=["-p",proto,"-m","conntrack","--ctstate","DNAT","--ctproto",proto,
+                        "--ctorigsrc",cidr,"--ctorigdst",vip+"/32","--ctorigdstport",str(port)]
+                rules.append(["-i",mesh.BRIDGE,"-o",other,*common,"--ctdir","ORIGINAL","-s",cidr,"-d",endpoint32,"--dport",str(target),*expiry,"-j","ACCEPT"])
+                rules.append(["-i",other,"-o",mesh.BRIDGE,*common,"--ctdir","REPLY","-s",endpoint32,"-d",cidr,"--sport",str(target),*expiry,"-j","ACCEPT"])
+    # All unplanned, wrong-direction and expired Service translations drop;
+    # no generic RETURN delegates this authorization to host policy.
+    return [*rules,["-j","DROP"]]
 
 def install(local,services,closed=False,expires_at=None):
     for chain in (SVC,SNAT):ensure("nat",chain)
@@ -195,6 +191,7 @@ def real_mesh(receipt):
     peers=dict(line.split("\t") for line in mesh.run("wg","show",mesh.WG,"allowed-ips").splitlines())
     if peers!={p["publicKey"]:p["podCIDR"] for p in receipt["peers"]}:
         raise ValueError("actual encrypted peer scope differs")
+    mesh.verify_firewall(local,[mesh.attachment(p) for p in receipt["peers"]])
     mesh.verify_hooks()
 
 def semantic_digest(data):

@@ -186,6 +186,7 @@ fn reconcile_job(job_:std.json.Value) needs {std.sys.Fs,std.sys.Process,std.sys.
 }
 pub fn reconcile() needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     for p in bloodk8s.store.list("pods","")? {
+        if bloodk8s.node_workloads.terminal_cleanup_pending(p){continue}
         let r=reference(p)
         if r.is_null(){continue}
         let parent=bloodk8s.store.get("jobs",ns(p),s(r,"name"))?

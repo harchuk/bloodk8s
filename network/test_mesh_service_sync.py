@@ -19,25 +19,29 @@ class MeshService(unittest.TestCase):
         zone=m.svc.render_zone(services,1,headless,"10.244.1.1")
         self.assertIn("web.default.svc.cluster.local. IN A 10.96.0.2",zone)
         self.assertIn("headless.default.svc.cluster.local. IN A 10.244.2.2",zone)
-    def test_narrow_local_service_acceptance_never_broadens_remote(self):
+    def test_exact_local_and_remote_service_tuples_no_generic_accept(self):
         plan=copy.deepcopy(P)
         plan["podBindings"].append({"nodeUID":"uid-a","epoch":"a"*64,"podUID":"pod-a","sandboxID":"a"*64,"ip":"10.244.1.2"})
         plan["services"][0]["ports"][0]["endpoints"].append({"ip":"10.244.1.2","port":8080})
         local,services,_,expires=m.validate(plan,R,100)
         rules=m.fence_rules(local,services,expires)
         allowed=[r for r in rules if r[-1]=="ACCEPT"]
-        self.assertEqual(len(allowed),2)
+        self.assertEqual(len(allowed),4)
         for r in allowed:
-            for pair in (("-i","blood0"),("-o","blood0"),("--ctorigsrc","10.244.1.0/24"),("--ctorigdst","10.96.0.2/32"),("--ctorigdstport","80"),("--ctstate","DNAT"),("--datestop",m.cutoff(expires))):
+            for pair in (("--ctorigsrc","10.244.1.0/24"),("--ctorigdst","10.96.0.2/32"),("--ctorigdstport","80"),("--ctstate","DNAT"),("--ctproto","tcp"),("--datestop",m.cutoff(expires))):
                 self.assertEqual(r[r.index(pair[0])+1],pair[1])
-            self.assertNotIn("10.244.2.2/32",r)
-        self.assertIn("ORIGINAL",allowed[0]);self.assertIn("REPLY",allowed[1])
-        self.assertIn("--dport",allowed[0]);self.assertIn("--sport",allowed[1]);self.assertIn("10.244.1.2/32",allowed[0]);self.assertIn("10.244.1.2/32",allowed[1])
-        self.assertEqual(rules[-3],["-i","blood0","-o","blood0","-j","DROP"])
-        self.assertEqual(rules[-2][-1],"RETURN");self.assertEqual(rules[-1],["-j","DROP"])
+            self.assertIn(r[r.index("--ctdir")+1],("ORIGINAL","REPLY"))
+            endpoint="10.244.1.2/32" if "10.244.1.2/32" in r else "10.244.2.2/32"
+            orig="ORIGINAL" in r;other="blood0" if endpoint=="10.244.1.2/32" else "bloodwg0"
+            self.assertEqual(r[r.index("-i")+1],"blood0" if orig else other)
+            self.assertEqual(r[r.index("-o")+1],other if orig else "blood0")
+            self.assertEqual(r[r.index("-d" if orig else "-s")+1],endpoint)
+            self.assertEqual(r[r.index("--dport" if orig else "--sport")+1],"8080")
+        self.assertEqual(rules[-1],["-j","DROP"])
+        self.assertEqual(len(rules),5)
         self.assertEqual(m.fence_rules(local,services,closed=True),[["-j","DROP"]])
         local,remote,_,expires=m.validate(P,R,100)
-        self.assertFalse(any(r[-1]=="ACCEPT" for r in m.fence_rules(local,remote,expires)))
+        self.assertEqual(len(m.fence_rules(local,remote,expires)),3)
     def test_stale_receipt_expired_lease_unbound_endpoint_wrong_scope(self):
         bad=[]
         for field,value in [("meshGeneration",1),("meshReceiptDigest","e"*64),("expiresAt",100),("expiresAt",131)]:

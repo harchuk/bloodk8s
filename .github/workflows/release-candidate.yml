@@ -29,6 +29,8 @@ jobs:
         with:
           go-version: '1.26.12'
           cache-dependency-path: adapter/cri/go.sum
+      - name: Check tracked benchmark evidence and exact archive link policy
+        run: python3 -m unittest discover -s tests -p test_release_evidence.py
       - name: Rebuild candidate from the exact committed source twice
         run: |
           python3 scripts/package-release.py --output-dir build/candidate-a

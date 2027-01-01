@@ -212,6 +212,7 @@ fn sync_deployments() needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {s
 
 fn sync_replicasets() needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError, std.Malformed, std.json.Bad} {
     for pod in bloodk8s.store.list("pods", "")? {
+        if bloodk8s.node_workloads.terminal_cleanup_pending(pod){continue}
         if !owner_exists(pod, "ReplicaSet", "replicasets")? {
             let _ = bloodk8s.store.remove("pods", ns(pod), name(pod))?
         }
@@ -223,14 +224,16 @@ fn sync_replicasets() needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {s
         // cleanup is still performed through normal owner/UID reconciliation.
         let ready:Vec<std.json.Value>=[]
         let unready:Vec<std.json.Value>=[]
+        let pending_cleanup=0u64
         for pod in bloodk8s.store.list("pods", ns(rs))? {
             if !owned(pod, rs, "ReplicaSet") { continue }
+            if bloodk8s.node_workloads.terminal_cleanup_pending(pod){pending_cleanup+=1u64;continue}
             if bloodk8s.scheduler.terminal(pod) || deleted(pod) {
                 let _=bloodk8s.store.remove("pods",ns(pod),name(pod))?
             } else if pod_ready(pod){ready.push(pod.clone())}
             else {unready.push(pod.clone())}
         }
-        let kept=0u64
+        let kept=std.num.min<u64>(target,pending_cleanup)
         for group in [ready,unready] {
             for pod in group {
                 if kept<target {kept+=1}
@@ -324,7 +327,7 @@ fn refresh_status() needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std
     }
 }
 
-pub fn reconcile() needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError, std.Malformed, std.json.Bad} {
+pub fn reconcile() needs {std.sys.Fs,std.sys.Process,std.sys.Random,std.sys.Clock} fails {std.sys.IoError, std.Malformed, std.json.Bad} {
     sync_deployments()?
     sync_replicasets()?
     bloodk8s.job.reconcile()?
@@ -338,7 +341,7 @@ pub fn reconcile() needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.
 }
 
 test "deployment reconciles two pods, deleted pod replacement, scale and cascading removal" {
-    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed} {
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed,std.sys.Clock.Live} {
         let deploy = std.json.Value.parse(r#"{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"web"},"spec":{"replicas":2,"selector":{"matchLabels":{"app":"web"}},"template":{"metadata":{"labels":{"app":"web"}},"spec":{"containers":[{"name":"nginx","image":"nginx"}]}}}}"#)?
         let _ = bloodk8s.store.put("deployments", "default", "web", deploy)?
         reconcile()?
@@ -370,7 +373,7 @@ test "deployment reconciles two pods, deleted pod replacement, scale and cascadi
 }
 
 test "controller leaves direct ReplicaSets and cannot overwrite colliding child names" {
-    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed} {
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed,std.sys.Clock.Live} {
         let deploy = std.json.Value.parse(r#"{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"web"},"spec":{"replicas":1,"selector":{"matchLabels":{"app":"web"}},"template":{"metadata":{"labels":{"app":"web"}},"spec":{"containers":[{"name":"nginx","image":"nginx"}]}}}}"#)?
         let direct = std.json.Value.parse(r#"{"apiVersion":"apps/v1","kind":"ReplicaSet","spec":{"replicas":0}}"#)?
         let _ = bloodk8s.store.put("deployments", "default", "web", deploy)?
@@ -419,7 +422,7 @@ fn unit_change_image(d:std.json.Value,image:str)->std.json.Value {
     bloodk8s.json.set(d,"spec",bloodk8s.json.set(spec(d),"template",next))
 }
 test "zero-unavailable rolling update waits for real readiness and bounds surge" {
-    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed}{
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed,std.sys.Clock.Live}{
         let deploy=bloodk8s.store.put("deployments","default","web",unit_deploy())?
         reconcile()?
         for pod in bloodk8s.store.list("pods","default")?{unit_mark_ready(pod)?}
@@ -452,7 +455,7 @@ test "zero-unavailable rolling update waits for real readiness and bounds surge"
     }
 }
 test "failed new revision leaves previous ready identity and rollback by explicit old template" {
-    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed}{
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed,std.sys.Clock.Live}{
         let deploy=bloodk8s.store.put("deployments","default","web",unit_deploy())?
         reconcile()?
         for pod in bloodk8s.store.list("pods","default")?{unit_mark_ready(pod)?}
@@ -468,7 +471,7 @@ test "failed new revision leaves previous ready identity and rollback by explici
     }
 }
 test "superseded failed surge is retired without sacrificing healthy prior revision" {
-    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed}{
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed,std.sys.Clock.Live}{
         let deploy=bloodk8s.store.put("deployments","default","web",unit_deploy())?
         reconcile()?
         for pod in bloodk8s.store.list("pods","default")?{unit_mark_ready(pod)?}

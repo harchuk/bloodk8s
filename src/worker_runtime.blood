@@ -107,11 +107,11 @@ pub fn next_attempt(actual:std.json.Value,floor:AttemptFloor)->Option<u64>{
     .Some(attempt+1u64)
 }
 pub fn assignment_row_valid(row:std.json.Value,session:bloodk8s.worker.Session)->bool{
-    if !only(row,["apiVersion","kind","metadata","binding","containers","containerAttempts","reportSequence","runtimeSpecAvailable","desiredState"]) || s(row,"kind")!="AssignedWorkload" || s(row,"apiVersion")!="internal.bloodk8s.io/v1" || !metadata_valid(row) || !exact_binding(row,session){return false}
+    if !only(row,["apiVersion","kind","metadata","binding","containers","containerAttempts","reportSequence","runtimeSpecAvailable","desiredState","terminalCleanup"]) || s(row,"kind")!="AssignedWorkload" || s(row,"apiVersion")!="internal.bloodk8s.io/v1" || !metadata_valid(row) || !exact_binding(row,session){return false}
     if !f(row,"runtimeSpecAvailable").as_bool().is_some() || f(row,"reportSequence").as_u64().is_none() || !names_valid(f(row,"containers")){return false}
     if s(row,"desiredState")!="Assigned" && s(row,"desiredState")!="Deleting"{return false}
     for c in items(f(row,"containers")){if !only(c,["name"]){return false}}
-    if !attempts_valid(row){return false}
+    if !attempts_valid(row) || !terminal_projection_valid(row){return false}
     true
 }
 pub fn assignment_list(v:std.json.Value,session:bloodk8s.worker.Session)->bool{
@@ -723,17 +723,33 @@ pub fn runtime_tick(config:str,session:bloodk8s.worker.Session,observe:bool,offs
     // worker's operator-declared capacity. Observations and exact GC
     // continue; no existing workload is evicted by this admission gate.
     let count=0u64
-    for assignment in items(f(list,"items")){if s(assignment,"desiredState")=="Assigned"{count+=1u64}}
-    // At most one executable per pass; every mutation rechecks exact current
-    // scoped identity and live mesh/owner. GC still uses complete LIST.
-    if count<=capacity && rows.len()>0u64{
-        if fetch_runtime(config,session,rows[offset%rows.len()]) is .Some(work){
+    for assignment in items(f(list,"items")){if s(assignment,"desiredState")=="Assigned" && s(terminal_(assignment),"state")!="Complete"{count+=1u64}}
+    // One active mutation or terminal cleanup per pass, rotating both
+    // sets so a blocked retention quota cannot starve other workloads.
+    let pending=terminal_rows(list,"Pending")
+    let complete=terminal_rows(list,"Complete")
+    if pending.len()>0u64 && (rows.len()==0u64 || offset%2u64==0u64){
+        let index=if rows.len()>0u64{offset/2u64}else{offset}
+        let _=cleanup_terminal(config,session,g,pending[index%pending.len()])
+    }else if count<=capacity && rows.len()>0u64{
+        let index=if pending.len()>0u64{offset/2u64}else{offset}
+        if fetch_runtime(config,session,rows[index%rows.len()]) is .Some(work){
             if gate_binding(g,work){
                 if reserve_actual(config,session,g,work) is .Some(sb){
                     for c in items(f(f(work,"spec"),"containers")){let _=container_step_actual(config,session,g,work,sb,c)}
                 }
             }
         }
+    }
+    // Lost ACK/restart: remember completed descriptors as immutable retained
+    // snapshots. Low-rate retry, no runtime mutation or blocking scheduling.
+    if offset%8u64==0u64{
+        let unconfirmed:Vec<std.json.Value>=[]
+        for row in complete{if f(terminal_(row),"retentionConfirmed").as_bool()==.Some(false){unconfirmed.push(row.clone())}}
+        if unconfirmed.len()>0u64{let _=mark_terminal_complete(config,session,g,unconfirmed[(offset/8u64)%unconfirmed.len()])}
+        // Only unresolved local marks are scanned. Already confirmed and
+        // expired snapshots need no retry and do not gate capability.
+        confirm_orphan_marks(config,session,g,list,offset/8u64*4u64)
     }
     if runtime_list() is .Some(actual){
         if gc_candidates(list,session,gate_node(g),actual) is .Some(ids){
@@ -896,4 +912,311 @@ test "bounded observed batches rotate without duplicate indexes or arithmetic ov
     assert batch_indices(2u64,std.u64.MAX,OBSERVE_BATCH)==[1u64,0u64]
     assert batch_indices(0u64,0u64,OBSERVE_BATCH).len()==0u64
     assert batch_indices(257u64,0u64,OBSERVE_BATCH).len()==0u64
+}
+
+
+// Terminal cleanup authorization is a server-owned immutable final actual
+// report, not executable desired state. No finite scheduling is enabled by
+// this worker slice.
+fn terminal_(row:std.json.Value)->std.json.Value{f(row,"terminalCleanup")}
+fn log_descriptor_valid(d:std.json.Value,c:std.json.Value)->bool{
+    if !only(d,["name","containerId","attempt","logDigest","logBytes","truncated"]) || d.len()!=6u64 ||
+      f(d,"name")!=f(c,"name") || f(d,"containerId")!=f(c,"containerId") || f(d,"attempt")!=f(c,"attempt") || !bloodk8s.etcd_store.valid_epoch(s(d,"logDigest")){return false}
+    let .Some(bytes)=f(d,"logBytes").as_u64() else{return false}
+    let .Some(truncated)=f(d,"truncated").as_bool() else{return false}
+    bytes<=65536u64 && (bytes>0u64 || (!truncated && s(d,"logDigest")=="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"))
+}
+pub fn terminal_projection_valid(row:std.json.Value)->bool{
+    let q=terminal_(row)
+    if q.is_null(){return true}
+    if f(row,"runtimeSpecAvailable").as_bool()!=.Some(false) || !only(q,["state","terminalReportSequence","meshGeneration","sandboxId","podIP","runtimeSpecDigest","containers","cleanupObservedUnixSeconds","logs","retentionConfirmed"]){return false}
+    let state=s(q,"state")
+    if (state=="Pending" && q.len()!=7u64) || (state=="Complete" && q.len()!=10u64) || (state!="Pending" && state!="Complete"){return false}
+    let seq=f(q,"terminalReportSequence").as_u64() ?? 0u64
+    let generation=f(q,"meshGeneration").as_u64() ?? 0u64
+    if seq==0u64 || f(row,"reportSequence").as_u64()!=.Some(seq) || generation==0u64 || generation>508u64 || s(q,"podIP")=="" ||
+      !bloodk8s.etcd_store.valid_epoch(s(q,"sandboxId")) || !bloodk8s.etcd_store.valid_epoch(s(q,"runtimeSpecDigest")){return false}
+    let cs=f(q,"containers")
+    if !cs.is_array() || cs.len()!=f(row,"containers").len() || cs.len()==0u64{return false}
+    let names:Vec<str>=[];let ids:Vec<str>=[]
+    for c in items(cs){
+        if !only(c,["name","containerId","attempt","exitCode"]) || c.len()!=4u64 || !bloodk8s.admission.resource_name("namespaces",s(c,"name")) ||
+          !bloodk8s.etcd_store.valid_epoch(s(c,"containerId")) || (f(c,"exitCode").as_u64() ?? 256u64)>255u64{return false}
+        let .Some(floor)=attempt_floor(row,s(c,"name")) else{return false}
+        if !floor.observed || floor.count>1000000u64 || f(c,"attempt").as_u64()!=.Some(floor.count) || floor.lastID!=s(c,"containerId"){return false}
+        for old in names{if old==s(c,"name"){return false}}
+        for old in ids{if old==s(c,"containerId"){return false}}
+        names.push(s(c,"name"));ids.push(s(c,"containerId"))
+    }
+    if state=="Pending"{return f(q,"logs").is_null() && f(q,"cleanupObservedUnixSeconds").is_null() && f(q,"retentionConfirmed").is_null()}
+    let logs=f(q,"logs")
+    if (f(q,"cleanupObservedUnixSeconds").as_u64() ?? 0u64)==0u64 || !f(q,"retentionConfirmed").as_bool().is_some() || !logs.is_array() || logs.len()!=cs.len(){return false}
+    for c in items(cs){
+        let matched=0u64
+        for d in items(logs){if s(d,"name")==s(c,"name"){if !log_descriptor_valid(d,c){return false};matched+=1u64}}
+        if matched!=1u64{return false}
+    }
+    true
+}
+fn terminal_rows(list:std.json.Value,state:str)->Vec<std.json.Value>{
+    let out:Vec<std.json.Value>=[]
+    for row in items(f(list,"items")){if s(row,"desiredState")=="Assigned" && s(terminal_(row),"state")==state{out.push(row.clone())}}
+    out
+}
+fn terminal_current(config:str,session:bloodk8s.worker.Session,gate:Gate,prior:std.json.Value,state:str)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process}{
+    let .Some(g)=current_gate(session,gate) else{return .None}
+    if !bloodk8s.runtime_guard.allowed(){return .None}
+    let request=set(set(reqid("epoch",session.epoch),"namespace",t(ns(prior))),"pod",t(name(prior)))
+    let .Some(row)=success(bloodk8s.worker.request(config,"workload",request)) else{return .None}
+    if !assignment_row_valid(row,session) || !same_work_identity(row,prior) || s(row,"desiredState")!="Assigned" ||
+      s(terminal_(row),"state")!=state || terminal_(row)!=terminal_(prior) || nodeuid(row)!=gate_node(g) || epoch(row)!=gate_epoch(g) || !in_cidr(gate_cidr(g),s(terminal_(row),"podIP")){return .None}
+    .Some(row)
+}
+fn terminal_owned(row:std.json.Value,actual:std.json.Value)->bool{
+    let l=f(actual,"labels")
+    s(l,"bloodk8s.io/managed")=="true" && s(l,"bloodk8s.io/worker-managed")=="true" && s(l,"bloodk8s.io/worker-node-uid")==nodeuid(row) &&
+      s(l,"bloodk8s.io/worker-epoch")==epoch(row) && s(l,"bloodk8s.io/worker-spec-hash")==s(terminal_(row),"runtimeSpecDigest") &&
+      s(l,"io.kubernetes.pod.uid")==uid(row) && s(l,"io.kubernetes.pod.name")==name(row) && s(l,"io.kubernetes.pod.namespace")==ns(row)
+}
+struct TerminalInventory {sandbox:std.json.Value,containers:Vec<std.json.Value>}
+fn terminal_inventory(g:Gate,row:std.json.Value)->Option<TerminalInventory> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
+    if !terminal_projection_valid(row) || !bloodk8s.runtime_guard.allowed(){return .None}
+    let q=terminal_(row);let sid=s(q,"sandboxId");let ip=s(q,"podIP")
+    let .Some(reply)=bloodk8s.kubelet.call("list-sandboxes",obj()) else{return .None}
+    let rows=f(reply,"items")
+    if !rows.is_array(){return .None}
+    let sandbox:std.json.Value=.Null
+    for sb in items(rows){
+        if s(meta(sb),"uid")!=uid(row) && s(f(sb,"labels"),"io.kubernetes.pod.uid")!=uid(row) && s(sb,"id")!=sid{continue}
+        if !sandbox.is_null() || s(sb,"id")!=sid || !terminal_owned(row,sb) || s(meta(sb),"uid")!=uid(row) || s(meta(sb),"namespace")!=ns(row) || s(meta(sb),"name")!=name(row){return .None}
+        let .Some(answer)=bloodk8s.kubelet.call("sandbox-status",reqid("podSandboxId",sid)) else{return .None}
+        let actual=f(answer,"status")
+        if s(actual,"id")!=sid || !terminal_owned(row,actual) || f(actual,"metadata")!=f(sb,"metadata") || f(actual,"labels")!=f(sb,"labels"){return .None}
+        let state=s(actual,"state");let observed=s(f(actual,"network"),"ip")
+        if state=="SANDBOX_READY"{if observed!=ip || !guard_receipt(g,actual){return .None}}
+        else if state!="SANDBOX_NOTREADY" || (observed!="" && observed!=ip){return .None}
+        sandbox=actual.clone()
+    }
+    let .Some(reply)=bloodk8s.kubelet.call("list-containers",obj()) else{return .None}
+    let rows=f(reply,"containers")
+    if !rows.is_array(){return .None}
+    let actuals:Vec<std.json.Value>=[];let ids:Vec<str>=[];let attempts:Vec<str>=[]
+    for c in items(rows){
+        if s(c,"podSandboxId")!=sid && s(f(c,"labels"),"io.kubernetes.pod.uid")!=uid(row){continue}
+        let id=s(c,"id");let cname=s(meta(c),"name")
+        if sandbox.is_null() || s(c,"podSandboxId")!=sid || !terminal_owned(row,c) || s(f(c,"labels"),"io.kubernetes.container.name")!=cname || !bloodk8s.etcd_store.valid_epoch(id){return .None}
+        let .Some(attempt)=f(meta(c),"attempt").as_u64() else{return .None}
+        let .Some(floor)=attempt_floor(row,cname) else{return .None}
+        if attempt>floor.count || !floor.observed || (attempt==floor.count && id!=floor.lastID) || (attempt<floor.count && id==floor.lastID){return .None}
+        let token="$cname/$attempt"
+        for old in ids{if old==id{return .None}}
+        for old in attempts{if old==token{return .None}}
+        ids.push(id.clone());attempts.push(token)
+        let .Some(answer)=bloodk8s.kubelet.call("container-status",reqid("containerId",id)) else{return .None}
+        let actual=f(answer,"status")
+        if s(actual,"id")!=id || !terminal_owned(row,actual) || f(actual,"metadata")!=f(c,"metadata") || f(actual,"labels")!=f(c,"labels") || s(actual,"state")!="CONTAINER_EXITED"{return .None}
+        if attempt==floor.count{
+            let final:std.json.Value=.Null
+            for final_ in items(f(q,"containers")){if s(final_,"name")==cname{final=final_.clone()}}
+            let path="/var/log/bloodk8s/worker/${uid(row)}/$cname-$attempt.log"
+            if final.is_null() || f(actual,"exitCode").as_u64()!=f(final,"exitCode").as_u64() || s(actual,"logPath")!=path{return .None}
+        }
+        actuals.push(actual.clone())
+    }
+    .Some(TerminalInventory{sandbox:sandbox,containers:actuals})
+}
+// CRI absence must also withdraw the old exact guard receipt and IPAM
+// ownership. A reused address is acceptable only if a different actual
+// same-epoch sandbox and current CNI receipt really own that address.
+fn terminal_cni_absent(g:Gate,row:std.json.Value)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
+    let q=terminal_(row);let sid=s(q,"sandboxId");let ip=s(q,"podIP")
+    if !bloodk8s.etcd_store.valid_epoch(sid) || !in_cidr(gate_cidr(g),ip){return false}
+    let .Some(receipt):Option<bool>=try std.sys.Fs.exists("/var/lib/bloodk8s/network/guard-receipts/$sid.json") else{return false}
+    if receipt{return false}
+    let path="/var/lib/bloodk8s/network/ipam/bloodk8s/$ip"
+    let .Some(present):Option<bool>=try std.sys.Fs.exists(path) else{return false}
+    if !present{return true}
+    let .Some(info):Option<std.sys.Stat>=try std.sys.Fs.stat(path) else{return false}
+    if info.kind!=.File || info.len>4096u64 || info.nlink!=1u64{return false}
+    let .Some(raw):Option<str>=try std.sys.Fs.read_text(path) else{return false}
+    let other=std.text.split(raw,"\n").get(0u64) ?? ""
+    let other=other.trim()
+    if other==sid || !bloodk8s.etcd_store.valid_epoch(other){return false}
+    let .Some(reply)=bloodk8s.kubelet.call("sandbox-status",reqid("podSandboxId",other)) else{return false}
+    let actual=f(reply,"status");let labels_=f(actual,"labels")
+    s(actual,"id")==other && s(actual,"state")=="SANDBOX_READY" && s(f(actual,"network"),"ip")==ip &&
+      s(meta(actual),"uid")!=uid(row) && uid_valid(s(meta(actual),"uid")) && s(labels_,"bloodk8s.io/worker-managed")=="true" &&
+      s(labels_,"bloodk8s.io/worker-node-uid")==nodeuid(row) && s(labels_,"bloodk8s.io/worker-epoch")==epoch(row) && guard_receipt(g,actual)
+}
+fn retained_identity(row:std.json.Value,c:std.json.Value)->std.json.Value{
+    set(set(set(set(set(set(obj(),"nodeUID",t(nodeuid(row))),"epoch",t(epoch(row))),"podUID",t(uid(row))),"name",f(c,"name")),"containerId",f(c,"containerId")),"attempt",f(c,"attempt"))
+}
+fn retained(op:str,row:std.json.Value,c:std.json.Value,expected:std.json.Value)->Option<std.json.Value> needs {std.sys.Process}{
+    let identity=retained_identity(row,c)
+    let body=if op=="complete" || op=="confirmed"{set(set(obj(),"identity",identity),"descriptor",expected)}else{identity}
+    let .Some(d)=bloodk8s.worker.mesh_helper("BLOODK8S_WORKER_RETAINED_LOG_HELPER",op,"",body,10000000000u64) else{return .None}
+    if !log_descriptor_valid(d,c) || (!expected.is_null() && d!=expected){return .None}
+    .Some(d)
+}
+fn mark_terminal_complete(config:str,session:bloodk8s.worker.Session,g:Gate,prior:std.json.Value)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
+    let .Some(row)=terminal_current(config,session,g,prior,"Complete") else{return false}
+    let q=terminal_(row);let confirmed=f(q,"retentionConfirmed").as_bool()==.Some(true)
+    for c in items(f(q,"containers")){
+        let found=false
+        for d in items(f(q,"logs")){if s(d,"name")==s(c,"name"){
+            if terminal_current(config,session,g,row,"Complete").is_none(){return false}
+            if retained(if confirmed{"confirmed"}else{"complete"},row,c,d).is_none(){return false}
+            found=true
+        }}
+        if !found{return false}
+    }
+    if confirmed{return true}
+    // All exact local completion marks are durable before the second API
+    // ACK. Lost first ACK: Pod remains Complete(false) and cannot be
+    // deleted. Lost second ACK: local marks already expire independently.
+    let .Some(now_gate)=current_gate(session,g) else{return false}
+    let .Some(latest)=terminal_current(config,session,now_gate,row,"Complete") else{return false}
+    let .Some(absent)=terminal_inventory(now_gate,latest) else{return false}
+    if f(terminal_(latest),"retentionConfirmed").as_bool()!=.Some(false) || !absent.sandbox.is_null() || absent.containers.len()!=0u64 || !terminal_cni_absent(now_gate,latest) || !bloodk8s.runtime_guard.allowed(){return false}
+    let digest=std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(f(q,"logs").encode())))
+    let report=set(set(set(set(set(set(set(obj(),"uid",t(uid(latest))),"resourceVersion",t(rv(latest))),"terminalReportSequence",f(q,"terminalReportSequence")),"meshGeneration",f(now_gate.ack,"meshGeneration")),"receiptDigest",f(now_gate.ack,"receiptDigest")),"logDescriptorDigest",t(digest)),"retentionConfirmed",.Bool{value:true})
+    let path=set(set(set(reqid("epoch",session.epoch),"namespace",t(ns(latest))),"pod",t(name(latest))),"report",report)
+    let .Some(done)=success(bloodk8s.worker.request(config,"retention-ack",path)) else{return false}
+    if !assignment_row_valid(done,session) || !same_work_identity(done,latest) || terminal_(done)!=set(q,"retentionConfirmed",.Bool{value:true}){return false}
+    // Authenticated exact successful second ACK is sufficient to mark the
+    // small local receipt confirmed even if the public Pod is now deleted.
+    if current_gate(session,now_gate).is_some() && bloodk8s.runtime_guard.allowed(){
+        for c in items(f(q,"containers")){for d in items(f(q,"logs")){if s(d,"name")==s(c,"name"){let _=retained("confirmed",done,c,d)}}}
+    }
+    true
+}
+fn inventory_uid_absent(g:Gate,id:str)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
+    if !uid_valid(id) || !bloodk8s.runtime_guard.allowed(){return false}
+    let .Some(sb)=bloodk8s.kubelet.call("list-sandboxes",obj()) else{return false}
+    let .Some(cs)=bloodk8s.kubelet.call("list-containers",obj()) else{return false}
+    if !f(sb,"items").is_array() || !f(cs,"containers").is_array(){return false}
+    // Do not infer orphan completion from an inventory containing unknown,
+    // unowned or old-epoch runtime objects.
+    for actual in items(f(sb,"items")){
+        let l=f(actual,"labels");let pod=s(meta(actual),"uid")
+        if !bloodk8s.etcd_store.valid_epoch(s(actual,"id")) || !uid_valid(pod) || pod!=s(l,"io.kubernetes.pod.uid") || pod==id ||
+          s(l,"bloodk8s.io/worker-managed")!="true" || s(l,"bloodk8s.io/worker-node-uid")!=gate_node(g) || s(l,"bloodk8s.io/worker-epoch")!=gate_epoch(g){return false}
+    }
+    for actual in items(f(cs,"containers")){
+        let l=f(actual,"labels");let pod=s(l,"io.kubernetes.pod.uid")
+        if !bloodk8s.etcd_store.valid_epoch(s(actual,"id")) || !bloodk8s.etcd_store.valid_epoch(s(actual,"podSandboxId")) || !uid_valid(pod) || pod==id ||
+          s(l,"bloodk8s.io/worker-managed")!="true" || s(l,"bloodk8s.io/worker-node-uid")!=gate_node(g) || s(l,"bloodk8s.io/worker-epoch")!=gate_epoch(g){return false}
+    }
+    true
+}
+fn list_uid_absent(list:std.json.Value,g:Gate,id:str)->bool{
+    for row in items(f(list,"items")){
+        if nodeuid(row)!=gate_node(g) || epoch(row)!=gate_epoch(g) || uid(row)==id{return false}
+    }
+    true
+}
+fn confirmed_mark_row(list:std.json.Value,g:Gate,identity:std.json.Value,d:std.json.Value)->Option<std.json.Value>{
+    let out:std.json.Value=.Null
+    for row in items(f(list,"items")){
+        if nodeuid(row)!=gate_node(g) || epoch(row)!=gate_epoch(g){return .None}
+        if uid(row)!=s(identity,"podUID"){continue}
+        let q=terminal_(row)
+        if s(row,"desiredState")!="Assigned" || s(q,"state")!="Complete" || f(q,"retentionConfirmed").as_bool()!=.Some(true){return .None}
+        let exact=false
+        for log in items(f(q,"logs")){if log==d{exact=true}}
+        if !exact || !out.is_null(){return .None}
+        out=row.clone()
+    }
+    if out.is_null(){.None}else{.Some(out)}
+}
+fn confirm_orphan_marks(config:str,session:bloodk8s.worker.Session,prior:Gate,initial:std.json.Value,offset:u64) needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
+    // Lost second ACK response plus normal API Pod deletion: the server
+    // cannot delete before retentionConfirmed=true. A durable local mark
+    // can expire only after this exact authenticated same-epoch complete
+    // assignment absence and actual CRI inventory absence. Old epoch or
+    // incomplete/failed LIST never authorizes local confirmation.
+    let .Some(g)=current_gate(session,prior) else{return}
+    if !bloodk8s.runtime_guard.allowed(){return}
+    let query=set(set(reqid("nodeUID",gate_node(g)),"epoch",t(gate_epoch(g))),"offset",n(offset))
+    let .Some(reply)=bloodk8s.worker.mesh_helper("BLOODK8S_WORKER_RETAINED_LOG_HELPER","pending-marks","",query,10000000000u64) else{return}
+    let total=f(reply,"total").as_u64() ?? 2049u64
+    let rows=f(reply,"items")
+    if !only(reply,["items","total"]) || total>2048u64 || !rows.is_array() || rows.len()>4u64 || rows.len()>total{return}
+    for item in items(rows){
+        let identity=f(item,"identity");let d=f(item,"descriptor");let id=s(identity,"podUID")
+        if !only(item,["identity","descriptor"]) || !only(identity,["nodeUID","epoch","podUID","name","containerId","attempt"]) || identity.len()!=6u64 ||
+          s(identity,"nodeUID")!=gate_node(g) || s(identity,"epoch")!=gate_epoch(g) || !uid_valid(id) || !bloodk8s.admission.resource_name("namespaces",s(identity,"name")) ||
+          !bloodk8s.etcd_store.valid_epoch(s(identity,"containerId")) || (f(identity,"attempt").as_u64() ?? 1000001u64)>1000000u64 || !log_descriptor_valid(d,identity){continue}
+        if (!list_uid_absent(initial,g,id) && confirmed_mark_row(initial,g,identity,d).is_none()) || !inventory_uid_absent(g,id){continue}
+        let .Some(fresh)=read_assignments(config,session) else{return}
+        if !list_uid_absent(fresh,g,id){
+            let .Some(confirmed)=confirmed_mark_row(fresh,g,identity,d) else{continue}
+            if terminal_current(config,session,g,confirmed,"Complete").is_none(){continue}
+        }
+        if current_gate(session,g).is_none() || !bloodk8s.runtime_guard.allowed(){continue}
+        let _=bloodk8s.worker.mesh_helper("BLOODK8S_WORKER_RETAINED_LOG_HELPER","confirmed","",item,10000000000u64)
+    }
+}
+pub fn cleanup_terminal(config:str,session:bloodk8s.worker.Session,prior_gate:Gate,prior:std.json.Value)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
+    let .Some(g)=current_gate(session,prior_gate) else{return false}
+    let .Some(row)=terminal_current(config,session,g,prior,"Pending") else{return false}
+    let .Some(initial)=terminal_inventory(g,row) else{return false}
+    let q=terminal_(row);let sid=s(q,"sandboxId")
+    // Persist and verify every final actual raw log before removing ANY
+    // container. A retry after a partial removal verifies existing retained
+    // bytes against the immutable exact terminal identity.
+    let logs:Vec<std.json.Value>=[]
+    for c in items(f(q,"containers")){
+        let present=false
+        for actual in initial.containers{if s(actual,"id")==s(c,"containerId"){present=true}}
+        if terminal_current(config,session,g,row,"Pending").is_none(){return false}
+        let .Some(d)=retained(if present{"snapshot"}else{"verify"},row,c,.Null) else{trace("terminal retained exact raw log unavailable or quota exceeded");return false}
+        logs.push(d)
+    }
+    // Reconfirm the complete exact current terminal inventory before each
+    // mutation. Only already EXITED same-epoch attempts can be removed.
+    for actual in initial.containers{
+        let .Some(current)=terminal_current(config,session,g,row,"Pending") else{return false}
+        let .Some(now)=terminal_inventory(g,current) else{return false}
+        let present=false
+        for c in now.containers{if s(c,"id")==s(actual,"id") && f(c,"metadata")==f(actual,"metadata"){present=true}}
+        if present && guarded_call(session,g,"remove-container",reqid("containerId",s(actual,"id"))).is_none(){return false}
+    }
+    let .Some(current)=terminal_current(config,session,g,row,"Pending") else{return false}
+    let .Some(now)=terminal_inventory(g,current) else{return false}
+    if now.containers.len()!=0u64{return false}
+    if !now.sandbox.is_null(){
+        if s(now.sandbox,"state")=="SANDBOX_READY" && guarded_call(session,g,"stop-sandbox",reqid("podSandboxId",sid)).is_none(){return false}
+        let .Some(current)=terminal_current(config,session,g,row,"Pending") else{return false}
+        let .Some(stopped)=terminal_inventory(g,current) else{return false}
+        if stopped.containers.len()!=0u64{return false}
+        if !stopped.sandbox.is_null(){
+            if s(stopped.sandbox,"state")!="SANDBOX_NOTREADY" || guarded_call(session,g,"remove-sandbox",reqid("podSandboxId",sid)).is_none(){return false}
+        }
+    }
+    let .Some(current)=terminal_current(config,session,g,row,"Pending") else{return false}
+    let .Some(actual)=terminal_inventory(g,current) else{return false}
+    if !actual.sandbox.is_null() || actual.containers.len()!=0u64{return false}
+    for c in items(f(q,"containers")){for d in logs{if s(d,"name")==s(c,"name") && retained("verify",row,c,d).is_none(){return false}}}
+    let .Some(now_gate)=current_gate(session,g) else{return false}
+    let .Some(latest)=terminal_current(config,session,now_gate,row,"Pending") else{return false}
+    let .Some(absent)=terminal_inventory(now_gate,latest) else{return false}
+    if !absent.sandbox.is_null() || absent.containers.len()!=0u64 || !terminal_cni_absent(now_gate,latest) || !bloodk8s.runtime_guard.allowed(){return false}
+    let report=set(set(set(set(set(set(set(set(obj(),"uid",t(uid(latest))),"resourceVersion",t(rv(latest))),"terminalReportSequence",f(q,"terminalReportSequence")),"meshGeneration",f(now_gate.ack,"meshGeneration")),"receiptDigest",f(now_gate.ack,"receiptDigest")),"sandboxId",t(sid)),"runtimeAbsent",.Bool{value:true}),"logs",arr(logs.clone()))
+    let path=set(set(set(reqid("epoch",session.epoch),"namespace",t(ns(latest))),"pod",t(name(latest))),"report",report)
+    let .Some(done)=success(bloodk8s.worker.request(config,"cleanup-ack",path)) else{return false}
+    if !assignment_row_valid(done,session) || !same_work_identity(done,latest) || s(terminal_(done),"state")!="Complete" || f(terminal_(done),"retentionConfirmed").as_bool()!=.Some(false) || f(terminal_(done),"logs")!=arr(logs){return false}
+    mark_terminal_complete(config,session,now_gate,done)
+}
+
+test "terminal cleanup projection exact final attempts and explicit truncated retention"{
+    let row=parse(r#"{"containers":[{"name":"main"}],"containerAttempts":[{"name":"main","restartCount":2,"observedContainer":true,"lastContainerId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}],"reportSequence":4,"runtimeSpecAvailable":false,"desiredState":"Assigned","terminalCleanup":{"state":"Pending","terminalReportSequence":4,"meshGeneration":1,"sandboxId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","podIP":"10.244.1.2","runtimeSpecDigest":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","containers":[{"name":"main","containerId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","attempt":2,"exitCode":0}]}}"#)
+    assert terminal_projection_valid(row)
+    assert !terminal_projection_valid(set(row,"runtimeSpecAvailable",.Bool{value:true}))
+    assert !terminal_projection_valid(set(row,"reportSequence",n(5u64)))
+    let q=terminal_(row)
+    let log=parse(r#"{"name":"main","containerId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","attempt":2,"logDigest":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","logBytes":0,"truncated":false}"#)
+    let complete=set(set(set(set(q,"state",t("Complete")),"cleanupObservedUnixSeconds",n(100u64)),"logs",arr([log.clone()])),"retentionConfirmed",.Bool{value:false})
+    assert terminal_projection_valid(set(row,"terminalCleanup",complete))
+    assert !terminal_projection_valid(set(row,"terminalCleanup",set(complete,"logs",arr([set(log,"truncated",.Bool{value:true})]))))
 }

@@ -7,7 +7,14 @@ fn set(v:std.json.Value,k:str,x:std.json.Value)->std.json.Value {bloodk8s.json.s
 fn num(n:u64)->std.json.Value {std.json.Value.from_u64(n)}
 fn arr(v:Vec<std.json.Value>)->std.json.Value {bloodk8s.json.array(v)}
 fn parse(raw:str)->std.json.Value {std.json.Value.parse(raw) ?? obj()}
-fn json(code:u16,v:std.json.Value)->http.Response {http.Response.text(code,v.encode()).with_content_type("application/json")}
+fn json(code:u16,v:std.json.Value)->http.Response {
+    let out=if bloodk8s.node_workloads.has_terminal_state(v) || s(v,"kind")=="Pod"{bloodk8s.node_workloads.public_pod(v)}else if s(v,"kind")=="PodList"{
+        let rows:Vec<std.json.Value>=[]
+        for p in bloodk8s.json.items(f(v,"items")){rows.push(bloodk8s.node_workloads.public_pod(p))}
+        set(v,"items",arr(rows))
+    }else{v.clone()}
+    http.Response.text(code,out.encode()).with_content_type("application/json")
+}
 fn failure(code:u16,reason:str,message:str)->http.Response {
     let out=parse(r#"{"apiVersion":"v1","kind":"Status","status":"Failure"}"#)
     out=set(out,"reason",t(reason))
@@ -210,7 +217,7 @@ fn table(kind:str,values:Vec<std.json.Value>,listmeta:std.json.Value)->http.Resp
             cells.push(t(if addresses==""{"<none>"}else{addresses}))
         }
         cells.push(t(age(v)))
-        rows.push(set(set(obj(),"cells",arr(cells)),"object",if kind=="secrets"{bloodk8s.secret.table_object(v)}else{v.clone()}))
+        rows.push(set(set(obj(),"cells",arr(cells)),"object",if kind=="secrets"{bloodk8s.secret.table_object(v)}else if kind=="pods"{bloodk8s.node_workloads.public_pod(v)}else{v.clone()}))
     }
     let answer=set(set(set(parse(r#"{"apiVersion":"meta.k8s.io/v1","kind":"Table"}"#),"metadata",listmeta),"columnDefinitions",arr(columns)),"rows",arr(rows))
     http.Response.text(200,answer.encode()).with_content_type("application/json;as=Table;g=meta.k8s.io;v=v1")
@@ -251,7 +258,7 @@ fn list_response(kind:str,ns:str,q:Vec<(str,str)>,as_table:bool)->http.Response 
     if rv>snap.revision{return failure(504,"Timeout","Requested resourceVersion is not yet available")}
     if continuation=="" && rv>0u64 && (version_match=="Exact" || (version_match=="" && limit>0u64)) && rv!=snap.revision{return failure(410,"Expired","Exact resourceVersion no longer available; restart LIST")}
     let values:Vec<std.json.Value>=[]
-    for r in snap.records {if r.kind==kind && (ns=="" || r.namespace_==ns) && selected(r.value,q){values.push(r.value.clone())}}
+    for r in snap.records {if r.kind==kind && (ns=="" || r.namespace_==ns) && selected(r.value,q){values.push(if kind=="pods"{bloodk8s.node_workloads.public_pod(r.value)}else{r.value.clone()})}}
     let start=0u64
     let scope=bloodk8s.pagination.hash(arr([t(kind),t(ns),t(labels),t(fields),t("$limit"),t(if as_table{"Table"}else{"List"})]).encode())
     let key=""
@@ -355,6 +362,7 @@ fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->h
     if (method==.Patch && !merge && !strategic && !applying) || (method!=.Patch && !json_body){return failure(415,"UnsupportedMediaType","JSON, JSON merge patch and supported strategic merge patch only")}
     let .Some(body)=parse_body(req) else{return failure(400,"BadRequest","Malformed JSON")}
     if !body.is_object(){return invalid("Object required")}
+    if bloodk8s.node_workloads.has_terminal_state(body){return invalid("Worker terminal proof is server-owned")}
     if kind=="networkpolicies" && !bloodk8s.networkpolicy.unique(body){return invalid("Ambiguous NetworkPolicy JSON")}
     let opts=bloodk8s.ssa.options(q,applying)
     if managed && opts.message!=""{return failure(400,"BadRequest",opts.message)}
@@ -386,6 +394,7 @@ fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->h
         let .Some(patched)=bloodk8s.strategic.merge(kind,previous,body) else{return invalid("Unsupported or invalid strategic merge patch")}
         patched
     } else if method==.Patch {bloodk8s.json.merge(previous,body)} else {body.clone()}
+    if kind=="pods" && !creating{value=bloodk8s.node_workloads.preserve_terminal(previous,value)}
     if s(value,"kind")!=singular(kind) || s(value,"apiVersion")!=version(kind){return invalid("Unexpected apiVersion or kind")}
     if kind=="secrets" {
         let .Some(normalized)=bloodk8s.secret.normalize(value) else{return invalid("Unsupported or invalid Secret fields")}
@@ -621,6 +630,7 @@ fn dispatch(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Clock,std
         if options.message!=""{return invalid(options.message)}
         let .Some(old)=bloodk8s.store.get(kind,ns,name)? else{return missing(kind,name)}
         if kind=="pods" && bloodk8s.node_scope.health_marked(old){return failure(403,"Forbidden","Worker health probe is server-owned")}
+        if kind=="pods" && bloodk8s.node_workloads.terminal_cleanup_pending(old){return failure(409,"Conflict","Worker terminal cleanup acknowledgement pending")}
         if !bloodk8s.delete_options.matches(options,old){return failure(409,"Conflict","Delete precondition failed")}
         if kind=="namespaces" {
             if name=="default" || name=="kube-system"{return failure(403,"Forbidden","Reserved namespace")}
@@ -643,7 +653,7 @@ pub layer Api: http.App needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.
         b.add(.Post,"/internal/v1/nodes/{name}/session/{epoch}/execution-capability",id)?;id+=1
         b.add(.Post,"/internal/v1/nodes/{name}/session/{epoch}/mesh-plan/ack",id)?;id+=1
         for (method,path) in [(http.Method.Get,"/internal/v1/nodes/{name}/session"),(http.Method.Post,"/internal/v1/nodes/{name}/register"),(http.Method.Post,"/internal/v1/nodes/{name}/heartbeat")]{b.add(method,path,id)?;id+=1}
-        for (method,path) in [(http.Method.Get,"/internal/v1/nodes/{name}/session/{epoch}/workloads"),(http.Method.Get,"/internal/v1/nodes/{name}/session/{epoch}/workloads/{ns}/{pod}"),(http.Method.Post,"/internal/v1/nodes/{name}/session/{epoch}/workloads/{ns}/{pod}/status"),(http.Method.Post,"/internal/v1/nodes/{name}/session/{epoch}/workloads/{ns}/{pod}/runtime-status"), (http.Method.Get,"/internal/v1/nodes/{name}/session/{epoch}/workloads/{ns}/{pod}/runtime-spec/{uid}/{rv}")]{b.add(method,path,id)?;id+=1}
+        for (method,path) in [(http.Method.Get,"/internal/v1/nodes/{name}/session/{epoch}/workloads"),(http.Method.Get,"/internal/v1/nodes/{name}/session/{epoch}/workloads/{ns}/{pod}"),(http.Method.Post,"/internal/v1/nodes/{name}/session/{epoch}/workloads/{ns}/{pod}/status"),(http.Method.Post,"/internal/v1/nodes/{name}/session/{epoch}/workloads/{ns}/{pod}/runtime-status"),(http.Method.Post,"/internal/v1/nodes/{name}/session/{epoch}/workloads/{ns}/{pod}/cleanup-ack"),(http.Method.Post,"/internal/v1/nodes/{name}/session/{epoch}/workloads/{ns}/{pod}/retention-ack"), (http.Method.Get,"/internal/v1/nodes/{name}/session/{epoch}/workloads/{ns}/{pod}/runtime-spec/{uid}/{rv}")]{b.add(method,path,id)?;id+=1}
         for method in [http.Method.Get,.Post,.Delete]{b.add(method,"/internal/v1/node-enrollments/{name}",id)?;id+=1}
         for path in ["/version","/api","/apis","/apis/apps","/apis/batch","/apis/batch/v1","/apis/storage.k8s.io","/apis/storage.k8s.io/v1","/api/v1","/apis/apps/v1","/apis/rbac.authorization.k8s.io","/apis/rbac.authorization.k8s.io/v1","/apis/discovery.k8s.io","/apis/discovery.k8s.io/v1","/apis/networking.k8s.io","/apis/networking.k8s.io/v1","/openapi/v2","/openapi/v3","/openapi/v3/api/v1","/openapi/v3/apis/apps/v1","/openapi/v3/apis/rbac.authorization.k8s.io/v1","/openapi/v3/apis/discovery.k8s.io/v1","/openapi/v3/apis/batch/v1","/openapi/v3/apis/networking.k8s.io/v1","/openapi/v3/apis/storage.k8s.io/v1","/healthz","/livez","/leaderz","/readyz","/metrics","/metrics/ha"]{b.add(.Get,path,id)?;id+=1}
         for kind in ["nodes","namespaces","persistentvolumes","storageclasses"] {

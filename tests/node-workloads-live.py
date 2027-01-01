@@ -175,6 +175,25 @@ def main():
             want(401,"POST",report_path,report,admin_auth=True)
             want(409,"POST",report_path,dict(report,resourceVersion="1"),identity="a")
             want(422,"POST",report_path,dict(report,ready=True),identity="a")
+            cleanup_path=ap+"/default/runtime-a/cleanup-ack"
+            cleanup={"uid":report["uid"],"resourceVersion":report["resourceVersion"],"terminalReportSequence":1,"meshGeneration":1,"receiptDigest":"a"*64,"sandboxId":"b"*64,"runtimeAbsent":True,"logs":[]}
+            assert eligible_a["terminalCleanup"] is None
+            want(409,"POST",cleanup_path,cleanup,identity="a")
+            want(403,"POST",cleanup_path,cleanup,identity="b")
+            want(404,"POST",bp+"/default/runtime-a/cleanup-ack",cleanup,identity="b")
+            want(401,"POST",cleanup_path,cleanup,admin_auth=True)
+            want(403,"GET",cleanup_path,identity="a")
+            want(422,"POST",cleanup_path,dict(cleanup,runtimeAbsent=False),identity="a")
+            want(413,"POST",cleanup_path,{"x":"a"*17000},identity="a")
+            retention_path=ap+"/default/runtime-a/retention-ack"
+            retention={"uid":report["uid"],"resourceVersion":report["resourceVersion"],"terminalReportSequence":1,"meshGeneration":1,"receiptDigest":"a"*64,"logDescriptorDigest":"b"*64,"retentionConfirmed":True}
+            want(409,"POST",retention_path,retention,identity="a")
+            want(403,"POST",retention_path,retention,identity="b")
+            want(422,"POST",retention_path,dict(retention,retentionConfirmed=False),identity="a")
+            want(413,"POST",retention_path,{"x":"a"*5000},identity="a")
+
+            want(422,"PATCH","/api/v1/namespaces/default/pods/runtime-a",{"metadata":{"annotations":{"bloodk8s.io/node-terminal-proof":"{}"}}},admin_auth=True,headers={"Content-Type":"application/merge-patch+json"})
+
             untouched=want(200,"GET","/api/v1/namespaces/default/pods/runtime-a",admin_auth=True)
             assert untouched["status"]["phase"]=="Pending" and "podIP" not in untouched["status"]
             assert "bloodk8s.io/node-sandbox-proof" not in untouched["metadata"].get("annotations",{})

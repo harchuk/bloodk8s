@@ -44,7 +44,7 @@ fn failure(code:u16,reason:str,message:str)->http.Outcome {
     .Reply(http.Response.text(code,status(code,reason,message).encode()).with_content_type("application/json"))
 }
 fn line(action:str,value:std.json.Value)->str {
-    let v=set(set(obj(),"type",t(action)),"object",value)
+    let v=set(set(obj(),"type",t(action)),"object",if bloodk8s.node_workloads.has_terminal_state(value) || bloodk8s.json.string(value,"kind")=="Pod"{bloodk8s.node_workloads.public_pod(value)}else{value.clone()})
     "${v.encode()}\n"
 }
 fn query(q:Vec<(str,str)>,key:str)->str {

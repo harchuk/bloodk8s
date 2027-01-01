@@ -21,6 +21,18 @@ def receipt(data,seen=None):
             "peers":data["peers"],"seen":data["peers"] if seen is None else seen,"digest":mesh.digest(data),"applied":True}
 
 class MeshTest(unittest.TestCase):
+    def test_peer_acceptance_only_exact_non_dnat_scope(self):
+        rules=mesh.forward_rules(A,[B])
+        self.assertEqual(len(rules),7)
+        for offset,ingress,egress,src,dst in ((0,mesh.WG,mesh.BRIDGE,B["podCIDR"],A["podCIDR"]),(3,mesh.BRIDGE,mesh.WG,A["podCIDR"],B["podCIDR"])):
+            scope=["-i",ingress,"-o",egress,"-s",src,"-d",dst]
+            self.assertEqual(rules[offset],[*scope,"-m","conntrack","--ctstate","DNAT","--ctorigdst",str(mesh.SERVICES),"-j","RETURN"])
+            self.assertEqual(rules[offset+1],[*scope,"-m","conntrack","--ctstate","DNAT","-j","DROP"])
+            self.assertEqual(rules[offset+2],[*scope,"-m","conntrack","--ctstate","NEW,ESTABLISHED,RELATED","-j","ACCEPT"])
+        self.assertEqual(rules[-1],["-j","DROP"])
+        self.assertEqual(mesh.forward_rules(A,[]),[["-j","DROP"]])
+        self.assertEqual(mesh.normalized_forward(rules[2]),mesh.normalized_forward([word if word!="NEW,ESTABLISHED,RELATED" else "RELATED,NEW,ESTABLISHED" for word in rules[2]]))
+        self.assertEqual({spec[1][0] for spec in mesh.mesh_hook_specs() if spec[2]==mesh.SERVICE_FENCE},{"-i","-o"})
     def test_strict_plan(self):
         self.assertEqual(mesh.validate(plan()),(A,[B]))
         for field,bad in [("transportIPv4","10.244.8.7"),("transportIPv4","127.0.0.2"),("transportPort",True),

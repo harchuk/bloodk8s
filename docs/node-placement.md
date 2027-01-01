@@ -86,3 +86,36 @@ Ready node, verifies that mismatching Pods never get a CRI sandbox, and
 checks a matching Pod against an actual Running container; the E2E runner
 also verifies NoSchedule does not evict that existing Pod. Runtime acceptance
 depends on the CI result, not merely presence of this script.
+
+## Explicit guarded remote placement
+
+Normal startup does not schedule to remote workers. To qualify the bounded
+remote Always-workload profile, explicitly configure both:
+
+```sh
+BLOODK8S_REMOTE_HEALTH_BOOTSTRAP=1
+BLOODK8S_REMOTE_SCHEDULING=1
+```
+
+Set these on the control-plane process environment, not on an ordinary Pod.
+For HA, keep both settings identical on every API/controller replica; the
+current shared credential digest does not encode these operator flags.
+Workers must complete explicit root-owned mesh and assigned-runtime setup as
+described in [worker networking](worker-network.md).
+
+A remote Node is only Ready and allocatable while its exact current
+authenticated enrollment/session, guarded mesh lease, protected real health
+sandbox, Service/DNS receipt and execution-capability inventory are valid.
+Both Node readiness and scheduling require a conservative two-second lease
+margin. A heartbeat alone is not readiness. The scheduler repeats that proof
+against the same current snapshot immediately before the global revision CAS,
+including resource reservations, Pod UID/RV and exact Node UID/session epoch.
+
+Only the documented executable remote Pod subset with `restartPolicy: Always`
+(or the default) is eligible. Local PVCs and unsupported remote spec fields
+remain ineligible for remote placement. Loss of the current proof cordons the
+Node and zeroes allocatable values for new placements; stopping opt-in does
+not silently evict, transfer or reassign an older worker's workloads. Finite
+workloads, terminal retention and fenced lost-worker recovery are separate
+gates. The manually dispatched GitHub Actions `multi-vm-ha.yml` qualification
+exercises the explicit opt-in path.

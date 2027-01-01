@@ -119,3 +119,25 @@ The package does not start daemons, download runtime images or make network
 changes as part of build/verification. See
 [Reproducible Builds: SOURCE_DATE_EPOCH](https://reproducible-builds.org/specs/source-date-epoch/)
 for the normalized source timestamp convention.
+
+
+## Benchmark evidence closure
+
+The exact tracked source archive contributes the flat, sanitized
+`docs/benchmarks/*.md` and structured `*.json` evidence alongside the top-level
+documentation. Only lowercase ASCII names (letters, digits, hyphens; bounded
+length), regular files and normalized non-executable 0644 documentation members are
+accepted. Evidence is independently bounded at 2 MiB per file and 16 MiB
+aggregate, within the existing archive limits; untracked files, other extensions
+and nested directories are not packaged. JSON is checked for duplicate keys,
+nonfinite numbers and invalid syntax.
+
+The package builder and independent verifier check relative benchmark
+documentation links against exact included archive member paths, not the
+checkout, network, or a guessed location. External URLs are not fetched.
+Missing evidence still fails verification even when the outer checksum
+and internal manifest have been recomputed. Evidence remains covered by
+the normalized archive SHA-256 and internal file manifest. The focused
+archive test uses controlled structural fixtures (never executed); the
+current tracked support-link test and real candidate rebuild/verification
+are separate release CI steps.

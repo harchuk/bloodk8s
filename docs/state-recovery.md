@@ -93,6 +93,16 @@ Do not delete node/mesh tombstones, trim the journal or remove the native
 guard to force recovery. Coordinated worker quarantine, recovery generation,
 certificate reenrollment and reapplication of independently verified
 network/runtime leases are required before remote-worker DR can be supported.
+Plaintext backup export validates terminal/attempt identity fields, monotonic
+retained transitions and bounded log descriptors in the Python package parser.
+Worker terminal/attempt-bearing plaintext exports additionally require the
+installed native Blood binary to verify the exact normalized runtime-spec
+digest and complete native admission/journal invariants under the existing
+read-only local-encryption source preflight (including its conservative
+encrypted-storage capacity bound). No plaintext data is sent to an external
+process or printed; native reads the same private offline snapshot. Ordinary
+non-worker plaintext backups remain independently supported.
+
 This guard applies to plaintext/legacy local snapshots and encrypted local
 CMS bundles; encrypted restore invokes native strict verification on staged
 ciphertext and current destination without writing plaintext to disk.

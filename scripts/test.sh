@@ -34,6 +34,7 @@ python3 -m unittest discover -s tests -p test_worker_transport.py
 
 python3 -m unittest discover -s tests -p test_worker_network.py
 python3 -m unittest discover -s tests -p test_worker_network_services.py
+python3 -m unittest discover -s tests -p test_worker_retained_logs.py
 python3 -m unittest discover -s tests -p test_worker_lease.py
 python3 -m unittest discover -s tests -p test_worker_fixture_scope.py
 

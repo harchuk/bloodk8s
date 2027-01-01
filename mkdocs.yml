@@ -131,4 +131,6 @@ nav:
     - Bounded leader probe: benchmarks/ha-leader-probe.md
     - HA controller fast path: benchmarks/ha-controller-fast.md
     - Authenticated etcd pacing: benchmarks/authenticated-etcd-pacing.md
+    - Standalone scaling evidence: benchmarks/scale-local-bafdf92.md
+    - Matched scaling comparison: benchmarks/local-scale-quiet-pair.md
     - Roadmap: roadmap.md

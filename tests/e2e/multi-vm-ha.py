@@ -193,6 +193,12 @@ def main():
             ports=HA["E"]["free_ports"](4)
             primary=Instance(control/"primary",cluster,ports[:2],initialize=True,layout="records-v1",endpoint=cluster.endpoints[0],account="ha-primary")
             standby=Instance(control/"standby",cluster,ports[2:],initialize=False,layout="records-v1",endpoint=cluster.endpoints[0],account="ha-standby",keyring=(primary.state/"storage.keys").read_bytes(),auth_source=primary.state)
+            # This manually dispatched qualification explicitly enables
+            # protected health bootstrap and verified remote scheduling on
+            # both actual HA replicas. Their normal defaults stay off.
+            for instance in (primary,standby):
+                instance.env["BLOODK8S_REMOTE_HEALTH_BOOTSTRAP"]="1"
+                instance.env["BLOODK8S_REMOTE_SCHEDULING"]="1"
             ca=control/"node-ca";make_ca(ca)
             pairs={g.name:cert(ca,control,g.name,g.name) for g in guests}
             candidates=[]

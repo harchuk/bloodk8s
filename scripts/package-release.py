@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import stat
 import subprocess
@@ -19,6 +20,7 @@ import uuid
 import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
+EVIDENCE = runpy.run_path(str(Path(__file__).with_name("release-evidence.py")))
 BLOOD_VERSION = "blood 0.0.29 (#60aab0c7, store vintage #0a10e4f8)"
 BLOOD_ARCHIVE_SHA = "9b79537d6096747979ea1d63d92a14aacd4a041ab8e1b4c6e8e74329ab421083"
 GO_VERSION = "go1.26.12"
@@ -27,7 +29,7 @@ SUPPORT = (
     "README.md", "ARCHITECTURE.md", "ROADMAP.md", "SECURITY.md",
     "CONTRIBUTING.md", "LICENSE", "package.blood", "package.lock",
     "adapter/cri/go.mod", "adapter/cri/go.sum", "adapter/etcd/gateway.py", "adapter/etcd/README.md",
-    "scripts/run.sh", "scripts/run-ha-api.sh", "scripts/ha-auth-provision.py", "scripts/ha-auth-rotate.py", "scripts/ha-lb-config.py", "scripts/run-worker.sh", "scripts/worker-transport.py", "scripts/serve-api.sh", "scripts/setup-runtime.sh", "scripts/setup-worker-runtime.sh", "scripts/worker-network.py", "scripts/worker-network-services.py", "scripts/worker-lease.py", "scripts/runtime-guard.py", "scripts/node-transport.py", "scripts/local-volume.py", "scripts/guarded-mode.sh",
+    "scripts/run.sh", "scripts/run-ha-api.sh", "scripts/ha-auth-provision.py", "scripts/ha-auth-rotate.py", "scripts/ha-lb-config.py", "scripts/run-worker.sh", "scripts/worker-transport.py", "scripts/serve-api.sh", "scripts/setup-runtime.sh", "scripts/setup-worker-runtime.sh", "scripts/worker-network.py", "scripts/worker-network-services.py", "scripts/worker-retained-logs.py", "scripts/worker-lease.py", "scripts/runtime-guard.py", "scripts/node-transport.py", "scripts/local-volume.py", "scripts/guarded-mode.sh",
     "scripts/systemd-health.sh", "scripts/api-tls.sh", "scripts/auth-token.sh",
     "scripts/auth-readers.sh", "scripts/kubeconfig.sh", "scripts/state-backup.py", "scripts/remote-backup.py",
     "scripts/api-tls-rotate.py", "scripts/auth-admin-rotate.py", "scripts/storage-keys.py",
@@ -317,10 +319,13 @@ def main():
         files = {}
         support = set(SUPPORT)
         support.update(str(path.relative_to(stage)) for path in (stage / "docs").glob("*.md"))
+        support.update(EVIDENCE["collect_evidence"](stage))
         for name in sorted(support):
             data = checked_file(stage / name)
             mode = 0o755 if name.startswith("scripts/") or name in ("network/service-sync.py", "network/mesh-sync.py", "network/mesh-lease-kernel.py", "network/mesh-service-sync.py", "network/bloodk8s-guard", "adapter/etcd/gateway.py") else 0o644
             files[name] = (data, mode)
+        evidence = EVIDENCE["verify_evidence"]({name: data for name, (data, _) in files.items()})
+        print(f"Included {evidence['evidence_members']} benchmark evidence members and {evidence['verified_links']} exact links")
         bom, provenance = sbom_and_provenance(stage, files, commit, epoch, env, blood_tool)
         files["sbom.cdx.json"] = (bom, 0o644)
         files["build-info.json"] = (provenance, 0o644)

@@ -83,8 +83,8 @@ pub fn authenticate(req:http.Request)->Option<Identity> needs {std.sys.Fs,std.sy
     let name=""
     if bloodk8s.node_workloads.route(path,req.method()) is .Some(workload){
         name=workload.name.clone()
-        if workload.action!="runtime-report"{
-            if workload.action=="report"{if req.body_bytes().len()>4096u64{return .None}}else if req.body_bytes().len()!=0u64{return .None}
+        if workload.action!="runtime-report" && workload.action!="cleanup-ack"{
+            if workload.action=="report" || workload.action=="retention-ack"{if req.body_bytes().len()>4096u64{return .None}}else if req.body_bytes().len()!=0u64{return .None}
         }
     }else if req.body_bytes().len()>4096u64{return .None}
     else if bloodk8s.mesh_protocol.route(path,req.method()) is .Some(mesh){

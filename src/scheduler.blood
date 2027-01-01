@@ -355,16 +355,45 @@ fn snapshot_pods(snapshot:bloodk8s.store.Snapshot)->Vec<std.json.Value>{
     for row in snapshot.records{if row.kind=="pods"{pods.push(row.value.clone())}}
     pods
 }
-fn snapshot_nodes(snapshot:bloodk8s.store.Snapshot)->Vec<std.json.Value>{
+// The remote worker capability is an independently verified, expiring
+// controller-side observation, never a heartbeat-only or cached Ready claim.
+// Finite-workload terminal retention and recovery are not yet supported
+// remotely. Jobs and explicit Never/OnFailure Pods remain local-only.
+pub fn remote_restart_policy_supported(pod:std.json.Value)->bool{
+    let value=bloodk8s.json.field(bloodk8s.json.field(pod,"spec"),"restartPolicy")
+    value.is_null() || value.as_str()==.Some("Always")
+}
+pub fn remote_candidate(snapshot:bloodk8s.store.Snapshot,pod:std.json.Value,node:std.json.Value,now:u64)->bool{
+    let name=bloodk8s.node_scope.node_name(node)
+    if !remote_restart_policy_supported(pod){return false}
+    if name==bloodk8s.node_scope.LOCAL || now==0u64 || !node_ready(node) ||
+      !bloodk8s.node_scope.allows_local_volume(pod,name) || !bloodk8s.node_workloads.runtime_supported(pod) ||
+      bloodk8s.node.remote_node_epoch(node).is_none(){return false}
+    // Require a small real lease margin before the exact global CAS.
+    let until=std.u64.saturating_add(now,2u64)
+    // A wall-clock regression must never make a future observation look
+    // current merely because a positive lease margin reaches its time.
+    until>now && bloodk8s.node.remote_host_prerequisites(snapshot,node,now) && bloodk8s.node.remote_execution_capable(snapshot,node,now) &&
+      bloodk8s.node.remote_host_prerequisites(snapshot,node,until) && bloodk8s.node.remote_execution_capable(snapshot,node,until)
+}
+fn wall_seconds()->u64 needs {std.sys.Clock}{
+    let wall=std.sys.Clock.wall().ns
+    if wall<=0i64{0u64}else{(wall/1000000000i64).to_u64()}
+}
+fn snapshot_nodes(snapshot:bloodk8s.store.Snapshot,pod:std.json.Value,now:u64,remote:bool)->Vec<std.json.Value>{
     let nodes:Vec<std.json.Value>=[]
-    for row in snapshot.records{if row.kind=="nodes" && bloodk8s.node_scope.node_name(row.value)==bloodk8s.node_scope.LOCAL{nodes.push(row.value.clone())}}
+    for row in snapshot.records{
+        if row.kind!="nodes"{continue}
+        if bloodk8s.node_scope.node_name(row.value)==bloodk8s.node_scope.LOCAL || (remote && remote_candidate(snapshot,pod,row.value,now)){nodes.push(row.value.clone())}
+    }
     nodes
 }
 fn pending(pod:std.json.Value)->bool{
     bloodk8s.json.string(bloodk8s.json.field(pod,"spec"),"nodeName")=="" && !terminal(pod) &&
       bloodk8s.json.field(bloodk8s.json.field(pod,"metadata"),"deletionTimestamp").is_null()
 }
-pub fn bind_pending() needs { std.sys.Fs,std.sys.Process,std.sys.Random} fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+pub fn bind_pending() needs { std.sys.Fs,std.sys.Process,std.sys.Random,std.sys.Clock} fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let enabled=bloodk8s.node.remote_scheduling_enabled()
     let initial=snapshot_pods(bloodk8s.store.read()?)
     for previous in initial{
         if !pending(previous){continue}
@@ -375,13 +404,14 @@ pub fn bind_pending() needs { std.sys.Fs,std.sys.Process,std.sys.Random} fails {
         if old_uid=="" || name=="" || namespace_==""{continue}
         let snapshot=bloodk8s.store.read()?
         let pods=snapshot_pods(snapshot)
-        let nodes=snapshot_nodes(snapshot)
         let pod:std.json.Value=.Null
         for row in pods{
             let meta=bloodk8s.json.field(row,"metadata")
             if bloodk8s.json.string(meta,"uid")==old_uid && bloodk8s.json.string(meta,"name")==name && bloodk8s.json.string(meta,"namespace")==namespace_ {pod=row.clone()}
         }
         if pod.is_null() || !pending(pod){continue}
+        let now=wall_seconds()
+        let nodes=snapshot_nodes(snapshot,pod,now,enabled)
         let rv=bloodk8s.json.string(bloodk8s.json.field(pod,"metadata"),"resourceVersion")
         if rv==""{continue}
         let choice:Option<str>=if bloodk8s.localvolume.claims_bound(pod)?{choose_node(pod,pods,nodes.clone())}else{.None}
@@ -389,7 +419,16 @@ pub fn bind_pending() needs { std.sys.Fs,std.sys.Process,std.sys.Random} fails {
         if choice is .Some(chosen){
             for node in nodes {
                 if bloodk8s.node_scope.node_name(node)==chosen{
-                    if bloodk8s.node_scope.bind(pod,node,"") is .Some(bound){next=scheduling_status(bound,true)}
+                    let epoch=""
+                    if chosen!=bloodk8s.node_scope.LOCAL{
+                        // Exact same snapshot and current wall clock again
+                        // immediately before committing; concurrent capability,
+                        // health, lease, Node or resource changes fail the CAS.
+                        if !enabled || !remote_candidate(snapshot,pod,node,wall_seconds()){continue}
+                        let .Some(current)=bloodk8s.node.remote_node_epoch(node) else{continue}
+                        epoch=current
+                    }
+                    if bloodk8s.node_scope.bind(pod,node,epoch) is .Some(bound){next=scheduling_status(bound,true)}
                 }
             }
         }else{
@@ -401,7 +440,7 @@ pub fn bind_pending() needs { std.sys.Fs,std.sys.Process,std.sys.Random} fails {
     }
 }
 test "scheduler binding consumes one current reservation snapshot and never overcommits"{
-    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed}{
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed,std.sys.Clock.Live}{
         let node=std.json.Value.parse(r#"{"kind":"Node","metadata":{"name":"bloodk8s"},"status":{"allocatable":{"cpu":"1","memory":"1Gi","pods":"10"},"conditions":[{"type":"Ready","status":"True"}]}}"#)?
         let _=bloodk8s.store.put("nodes","","bloodk8s",node)?
         let a=std.json.Value.parse(r#"{"kind":"Pod","metadata":{"name":"a","namespace":"default"},"spec":{"containers":[{"name":"app","image":"nginx","resources":{"requests":{"cpu":"700m"}}}]},"status":{"phase":"Pending"}}"#)?
@@ -538,4 +577,30 @@ test "a local claim cannot be placed on a remote node even if it has more free c
     assert choose_node(claim,[],[remote.clone(),local_.clone()])==.Some("bloodk8s")
     let busy=std.json.Value.parse(r#"{"spec":{"nodeName":"bloodk8s","restartPolicy":"Always","containers":[{"resources":{"requests":{"cpu":"1","memory":"1Gi"}}}]},"status":{"phase":"Failed"}}"#)?
     assert choose_node(claim,[busy],[remote,local_])==.None
+}
+
+test "forged Ready remote Node without actual health and capability never enters scheduler candidates"{
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed}{
+        let remote=std.json.Value.parse(r#"{"kind":"Node","metadata":{"name":"worker-a","annotations":{"bloodk8s.io/worker-session-epoch":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},"spec":{"unschedulable":false},"status":{"allocatable":{"cpu":"8","memory":"8Gi","pods":"50"},"conditions":[{"type":"Ready","status":"True"}]}}"#)?
+        let node=bloodk8s.store.put("nodes","","worker-a",remote)?
+        let pod=std.json.Value.parse(r#"{"kind":"Pod","metadata":{"name":"app","namespace":"default"},"spec":{"containers":[{"name":"app","image":"nginx"}]}}"#)?
+        let snapshot=bloodk8s.store.read()?
+        assert !remote_candidate(snapshot,pod,node,100u64)
+        assert snapshot_nodes(snapshot,pod,100u64,false).len()==0u64
+        assert snapshot_nodes(snapshot,pod,100u64,true).len()==0u64
+    }
+}
+
+
+test "remote placement initially accepts only long-lived Always restart semantics"{
+    let default_=std.json.Value.parse(r#"{"spec":{"containers":[{"name":"app","image":"busybox"}]}}"#)?
+    let always=std.json.Value.parse(r#"{"spec":{"restartPolicy":"Always"}}"#)?
+    let never=std.json.Value.parse(r#"{"spec":{"restartPolicy":"Never"}}"#)?
+    let failure=std.json.Value.parse(r#"{"spec":{"restartPolicy":"OnFailure"}}"#)?
+    let malformed=std.json.Value.parse(r#"{"spec":{"restartPolicy":42}}"#)?
+    assert remote_restart_policy_supported(default_)
+    assert remote_restart_policy_supported(always)
+    assert !remote_restart_policy_supported(never)
+    assert !remote_restart_policy_supported(failure)
+    assert !remote_restart_policy_supported(malformed)
 }

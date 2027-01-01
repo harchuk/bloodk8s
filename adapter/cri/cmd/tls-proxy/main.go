@@ -179,7 +179,7 @@ func proxyHandlerWithNodeGateway(target *url.URL, limits transportLimits, nodes 
 		if identity != nil {
 			nodeLimit := int64(4096)
 			parts := strings.Split(strings.TrimPrefix(r.URL.Path, nodePathPrefix), "/")
-			if len(parts) == 7 && parts[6] == "runtime-status" && nodeWorkloadRoute(parts, r.Method) {
+			if len(parts) == 7 && (parts[6] == "runtime-status" || parts[6] == "cleanup-ack") && nodeWorkloadRoute(parts, r.Method) {
 				nodeLimit = 16384
 			}
 			if bodyLimit > nodeLimit {

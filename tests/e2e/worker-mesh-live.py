@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Actual native worker mTLS mesh ACK and lease withdrawal on a fresh VM."""
+import base64
 import copy
 import hashlib
 import http.client
@@ -7,6 +8,7 @@ import json
 import os
 import runpy
 import secrets
+import shutil
 import socket
 import ssl
 import stat
@@ -45,7 +47,12 @@ def main():
     assert os.geteuid()==0 and os.environ.get("BLOODK8S_E2E_DISPOSABLE")=="1"
     execute=os.environ.get("BLOODK8S_WORKER_EXECUTE")=="1"
     health=os.environ.get("BLOODK8S_WORKER_HEALTH")=="1"
-    assert not (execute and health), "separate controlled assigned and health bootstrap modes"
+    scheduling=os.environ.get("BLOODK8S_WORKER_SCHEDULER")=="1"
+    recovery=os.environ.get("BLOODK8S_WORKER_RECOVERY")=="1"
+    terminal=os.environ.get("BLOODK8S_WORKER_TERMINAL")=="1"
+    terminal_exit=int(os.environ.get("BLOODK8S_WORKER_TERMINAL_EXIT","0"))
+    lost_ack=os.environ.get("BLOODK8S_WORKER_TERMINAL_LOST_ACK")=="1"
+    assert sum((execute,health,scheduling,terminal))<=1 and (not recovery or execute) and (not lost_ack or terminal) and terminal_exit in (0,1), "separate controlled assigned, health, terminal and real scheduler modes"
     runtime=Path("/var/lib/bloodk8s/network")
     assert (runtime/"worker-runtime").read_text()=="bloodk8s-dedicated-worker-v1\n"
     dns_binary=Path("/usr/local/lib/bloodk8s/bin/coredns")
@@ -63,8 +70,9 @@ def main():
         wrapper=fakebin/"blood-cri"
         wrapper.write_text(f'#!/bin/sh\nexec "{ROOT}/bin/blood-cri" --endpoint "unix://{work}/missing.sock" "$@"\n');wrapper.chmod(0o700)
         env=dict(os.environ,BLOODK8S_STATE_DIR=str(state),PATH=f'{fakebin}:{os.environ["PATH"]}')
-        for k in ("BLOODK8S_NETWORK_SYNC","BLOODK8S_CRI_ENDPOINT","BLOODK8S_REMOTE_HEALTH_BOOTSTRAP"):env.pop(k,None)
-        if health:env["BLOODK8S_REMOTE_HEALTH_BOOTSTRAP"]="1"
+        for k in ("BLOODK8S_NETWORK_SYNC","BLOODK8S_CRI_ENDPOINT","BLOODK8S_REMOTE_HEALTH_BOOTSTRAP","BLOODK8S_REMOTE_SCHEDULING"):env.pop(k,None)
+        if health or scheduling:env["BLOODK8S_REMOTE_HEALTH_BOOTSTRAP"]="1"
+        if scheduling:env["BLOODK8S_REMOTE_SCHEDULING"]="1"
         run("bash",ROOT/"scripts/api-tls.sh",env=env);ca=work/"ca";make_ca(ca)
         client=cert(ca,work,"worker-live","worker-live")
         run("python3",ROOT/"scripts/node-transport.py","--state-dir",state,"--ca",ca.with_suffix(".crt"),env=env)
@@ -99,7 +107,7 @@ def main():
             if p is not None and p.poll() is None:p.terminate();p.wait(timeout=30)
         launch_env={**os.environ,"BLOODK8S_WORKER_DIAGNOSTICS":"1","BLOODK8S_WORKER_STATE_DIR":str(workerstate),"BLOODK8S_WORKER_WIREGUARD_KEY":str(key),"BLOODK8S_CRI_ENDPOINT":"unix:///run/bloodk8s/containerd.sock"}
         cfg=work/"worker.json"
-        cfg.write_text(json.dumps({"endpoint":"https://127.0.0.1:6443","nodeName":"worker-live","caFile":str(state/"api.crt"),"certFile":str(client[0]),"keyFile":str(client[1]),"maxPods":20}));cfg.chmod(0o600)
+        cfg.write_text(json.dumps({"endpoint":"https://127.0.0.1:6443","nodeName":"worker-live","caFile":str(state/"api.crt"),"certFile":str(client[0]),"keyFile":str(client[1]),"maxPods":4 if scheduling else 20}));cfg.chmod(0o600)
         p=start();worker=None
         try:
             code,enrollment=request("POST","/internal/v1/node-enrollments/worker-live",{"fingerprint":fingerprint(client),"transportIPv4":ip,"transportPort":port,"transportPublicKey":public})
@@ -132,7 +140,7 @@ def main():
             assert request("POST",service_url,{},who="worker")[0]==403
             assert request("GET",service_url.replace("/worker-live/","/other-worker/"),who="worker")[0]==403
             assert request("GET",service_url.replace(epoch,"f"*64 if epoch!="f"*64 else "e"*64),who="worker")[0]==503
-            if execute:
+            if execute or terminal:
                 stop(p);p=None
                 def seed(snapshot):
                     # Fixture assigns only one supported Pod to the actual
@@ -143,6 +151,13 @@ def main():
                     rev=snapshot["revision"]
                     pod_uid="bloodk8s-"+str(rev)
                     pod=dict(apiVersion="v1",kind="Pod",metadata={"name":"worker-web","namespace":"default","uid":pod_uid,"resourceVersion":str(rev),"labels":{"app":"worker-web"},"annotations":{"bloodk8s.io/binding-node-uid":node_uid,"bloodk8s.io/binding-node-epoch":epoch}},spec={"nodeName":"worker-live","restartPolicy":"Always","containers":[{"name":"web","image":"docker.io/library/busybox:1.36.1","imagePullPolicy":"IfNotPresent","command":["sh","-c","mkdir -p /www; echo blood-worker-actual-http >/www/index.html; echo blood-worker-actual-log; exec httpd -f -p 8080 -h /www"],"ports":[{"name":"http","containerPort":8080}]}]},status={"phase":"Pending"})
+                    if terminal:
+                        # Fixed actual process exits with an independent random
+                        # marker generated inside the real container. Sleep
+                        # briefly so both actual running and final exit can be
+                        # observed before the guarded cleanup removes it.
+                        pod["spec"]["restartPolicy"]="Never"
+                        pod["spec"]["containers"][0]["command"]=["sh","-c",f'printf "blood-terminal-private-%s\\n" "$(cat /proc/sys/kernel/random/uuid)"; sleep 5; exit {terminal_exit}']
                     rec=dict(kind="pods",namespace_="default",name="worker-web",value=pod)
                     snapshot["records"].append(copy.deepcopy(rec));snapshot["events"].append(dict(revision=rev,action="ADDED",record=copy.deepcopy(rec),previous=None))
                 seed_stopped_snapshot(state,seed)
@@ -150,8 +165,35 @@ def main():
             if execute:
                 code,svc=request("POST","/api/v1/namespaces/default/services",{"apiVersion":"v1","kind":"Service","metadata":{"name":"worker-web"},"spec":{"selector":{"app":"worker-web"},"ports":[{"name":"http","port":80,"targetPort":8080}]}})
                 assert code==201, (code,svc)
+            worker_install=ROOT
+            fault_dir=work/"ack-fault"
+            if lost_ack:
+                # Disposable fixture-only transport interception. The real
+                # request is sent and HTTP 200 is obtained from the actual
+                # authenticated API before we deliberately drop the reply.
+                # No source checkout or production transport is modified.
+                worker_install=work/"worker-install";worker_install.mkdir(mode=0o700);fault_dir.mkdir(mode=0o700)
+                for part in ("scripts","network","bin"):shutil.copytree(ROOT/part,worker_install/part)
+                transport=worker_install/"scripts/worker-transport.py"
+                source=transport.read_text()
+                old='        envelope=json.dumps(request(sys.argv[1],sys.argv[2],body),separators=(",",":"),ensure_ascii=False)'
+                new=("        actual=request(sys.argv[1],sys.argv[2],body)\n"
+                     "        if sys.argv[2] in ('cleanup-ack','retention-ack') and actual.get('status')==200:\n"
+                     "            import time\n"
+                     f"            fault=Path({str(fault_dir)!r})\n"
+                     "            committed=fault/(sys.argv[2]+'.committed')\n"
+                     "            try: fd=os.open(committed,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_CLOEXEC,0o600)\n"
+                     "            except FileExistsError: pass\n"
+                     "            else:\n"
+                     "                os.fsync(fd);os.close(fd)\n"
+                     "                until=time.monotonic()+6\n"
+                     "                while not (fault/(sys.argv[2]+'.release')).exists() and time.monotonic()<until:time.sleep(.05)\n"
+                     "                actual={'status':0,'body':None}\n"
+                     "        envelope=json.dumps(actual,separators=(',',':'),ensure_ascii=False)")
+                assert source.count(old)==1,"actual worker transport fixture interception point changed"
+                transport.write_text(source.replace(old,new))
             with open(work/"worker.log","wb") as out:
-                worker=subprocess.Popen(["bash",str(ROOT/"scripts/run-worker.sh"),str(cfg),"--mesh"]+(["--execute-assigned"] if execute or health else []),env=launch_env,stdout=out,stderr=out)
+                worker=subprocess.Popen(["bash",str(worker_install/"scripts/run-worker.sh"),str(cfg),"--mesh"]+(["--execute-assigned"] if execute or health or terminal or scheduling else []),env=launch_env,stdout=out,stderr=out)
             url=f"/internal/v1/nodes/worker-live/session/{epoch}/mesh-plan"
             # Require two actual native ACKs, not a manually supplied ACK.
             for _ in range(80):
@@ -171,12 +213,66 @@ def main():
             receipt=json.loads((runtime/"mesh/receipt.json").read_text())
             assert receipt["applied"] is True and receipt["digest"]==plan["receiptDigest"] and receipt["clusterID"]==cluster
             node=request("GET","/api/v1/nodes/worker-live")[1]
-            assert not any(c.get("type")=="Ready" and c.get("status")=="True" for c in node["status"]["conditions"])
-            if not execute and not health:
+            if not scheduling:
+                assert not any(c.get("type")=="Ready" and c.get("status")=="True" for c in node["status"]["conditions"])
+            if not execute and not health and not scheduling and not terminal:
                 # Actual mesh ACK alone is insufficient for Service leasing.
                 assert request("GET",service_url,who="worker")[0]==503
-            if execute:
-                endpoint="/api/v1/namespaces/default/pods/worker-web"
+            if scheduling:
+                # No offline seeded workload: only the native protected
+                # health controller can prove remote schedulability. Use
+                # the standard kubectl with a private kubeconfig.
+                kube=work/"scheduler.kubeconfig"
+                kube.write_text(json.dumps({"apiVersion":"v1","kind":"Config","clusters":[{"name":"cluster","cluster":{"server":"https://127.0.0.1:6443","certificate-authority":str(state/"api.crt")}}],"users":[{"name":"admin","user":{"token":admin}}],"contexts":[{"name":"ctx","context":{"cluster":"cluster","user":"admin","namespace":"default"}}],"current-context":"ctx"}));kube.chmod(0o600)
+                def kubectl(*args,manifest=None):
+                    result=subprocess.run(["kubectl","--kubeconfig",str(kube),"--request-timeout=20s",*args],input=None if manifest is None else json.dumps(manifest),stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,timeout=30)
+                    assert result.returncode==0,"standard kubectl scheduler fixture failed: "+result.stderr[-500:]
+                    return result.stdout
+                def kubejson(*args):return json.loads(kubectl(*args,"-o","json"))
+                def node_ready():
+                    code,current=request("GET","/api/v1/nodes/worker-live")
+                    return code==200 and current["metadata"]["uid"]==node_uid and current["spec"].get("unschedulable") is False and any(c.get("type")=="Ready" and c.get("status")=="True" for c in current["status"]["conditions"])
+                probe=f"/api/v1/namespaces/kube-system/pods/bloodk8s-health-{node_uid}"
+                capability=f"/internal/v1/nodes/worker-live/session/{epoch}/execution-capability"
+                deadline=time.monotonic()+150
+                while time.monotonic()<deadline:
+                    assert worker.poll() is None,"actual scheduler worker exited"
+                    pcode,health_pod=request("GET",probe)
+                    ccode,cap=request("GET",capability,who="worker")
+                    if pcode==200 and health_pod.get("status",{}).get("phase")=="Running" and any(c.get("type")=="Ready" and c.get("status")=="True" for c in health_pod["status"].get("conditions",[])) and ccode==200 and cap.get("active") is True and node_ready():break
+                    time.sleep(.5)
+                else:raise AssertionError("actual opt-in health/capability never admitted a Ready scheduler node\n"+(work/"worker.log").read_text()[-6000:])
+                node=request("GET","/api/v1/nodes/worker-live")[1]
+                assert node["status"]["allocatable"]["pods"]=="4" and node["status"]["capacity"]["pods"]=="4"
+                assert health_pod["metadata"]["annotations"]["bloodk8s.io/worker-health-probe"]==node_uid+"/"+epoch
+                health_uid=health_pod["metadata"]["uid"]
+                health_rows=json.loads(subprocess.check_output(["crictl","--runtime-endpoint","unix:///run/bloodk8s/containerd.sock","ps","-o","json"],timeout=8))["containers"]
+                health_cid=next(c["id"] for c in health_rows if c.get("labels",{}).get("io.kubernetes.pod.uid")==health_uid and c["metadata"]["name"]=="main")
+                health_actual=json.loads(subprocess.check_output(["crictl","--runtime-endpoint","unix:///run/bloodk8s/containerd.sock","inspect",health_cid],timeout=8))["status"]
+                assert health_actual["state"]=="CONTAINER_RUNNING","scheduler readiness not backed by real health container"
+                health_sandboxes=json.loads(subprocess.check_output(["crictl","--runtime-endpoint","unix:///run/bloodk8s/containerd.sock","pods","-o","json"],timeout=8))["items"]
+                health_sid=next(c["id"] for c in health_sandboxes if c["metadata"]["uid"]==health_uid)
+                hactual=json.loads(subprocess.check_output(["crictl","--runtime-endpoint","unix:///run/bloodk8s/containerd.sock","inspectp",health_sid],timeout=8))["status"]
+                assert hactual["network"]["ip"]==health_pod["status"]["podIP"]
+                subprocess.run(["/usr/local/lib/bloodk8s/cni/bloodk8s-guard","--verify-receipt",str(runtime/"guard-receipts"),health_sid,health_pod["status"]["podIP"],node["spec"]["podCIDR"],cluster,node_uid,epoch],check=True,timeout=10)
+                print("Actual opt-in remote Node Ready and bounded allocatable backed by real protected health",flush=True)
+                manifest={"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"worker-web"},"spec":{"replicas":1,"selector":{"matchLabels":{"app":"worker-web"}},"template":{"metadata":{"labels":{"app":"worker-web"}},"spec":{"containers":[{"name":"web","image":"docker.io/library/busybox@sha256:b7f3d86d6e84fc17718c48bcde1450807faa2d56704205c697b4bd5df7b9e29f","command":["sh","-c","mkdir -p /www; echo blood-worker-actual-http >/www/index.html; echo blood-worker-actual-log; exec httpd -f -p 8080 -h /www"],"ports":[{"name":"http","containerPort":8080}],"resources":{"requests":{"cpu":"50m","memory":"8Mi"}}}]}}}}
+                kubectl("create","-f","-",manifest=manifest)
+                kubectl("expose","deployment","worker-web","--port=80","--target-port=8080")
+                deadline=time.monotonic()+100
+                while time.monotonic()<deadline:
+                    rows=kubejson("get","pods","-l","app=worker-web")["items"]
+                    if len(rows)==1 and rows[0]["spec"].get("nodeName")=="worker-live":
+                        scheduled=rows[0];break
+                    time.sleep(.5)
+                else:raise AssertionError("native scheduler never assigned real kubectl Deployment without offline seed")
+                labels=scheduled["metadata"]["annotations"]
+                assert labels["bloodk8s.io/binding-node-uid"]==node_uid and labels["bloodk8s.io/binding-node-epoch"]==epoch
+                assert any(c.get("type")=="PodScheduled" and c.get("status")=="True" for c in scheduled["status"]["conditions"])
+                endpoint=f"/api/v1/namespaces/default/pods/{scheduled['metadata']['name']}"
+                print("Actual native scheduler placed standard kubectl Deployment with exact Node UID/epoch",flush=True)
+            if execute or scheduling:
+                if execute:endpoint="/api/v1/namespaces/default/pods/worker-web"
                 cri=["crictl","--runtime-endpoint","unix:///run/bloodk8s/containerd.sock","--image-endpoint","unix:///run/bloodk8s/containerd.sock"]
                 def cri_json(*args):
                     return json.loads(subprocess.check_output([*cri,*args],timeout=8))
@@ -306,7 +402,84 @@ def main():
                 bounded_check("direct ClusterIP HTTP",lambda:pod_http("http://"+vip+"/"),lambda out:marker in out,30)
                 bounded_check("Service FQDN HTTP",lambda:pod_http("http://"+fqdn+"/"),lambda out:marker in out,30)
                 print("Actual in-Pod Service DNS and HTTP verified",flush=True)
-                code,_=request("DELETE",endpoint);assert code==200
+                if recovery:
+                    # Actual app failure, not a fabricated remote status.
+                    original_cid=cid;original_sid=sid
+                    original_count=next(c["restartCount"] for c in pod["status"]["containerStatuses"] if c["name"]=="web")
+                    cli("stop","--timeout","2",cid)
+                    def restarted(previous_id,previous_count):
+                        deadline=time.monotonic()+150
+                        while time.monotonic()<deadline:
+                            assert worker.poll() is None,(work/"worker.log").read_text()[-2000:]
+                            code,current=request("GET",endpoint)
+                            if code==200 and current["metadata"]["uid"]==uid and current.get("status",{}).get("phase")=="Running":
+                                status=next((c for c in current["status"].get("containerStatuses",[]) if c["name"]=="web"),None)
+                                if status and status.get("ready") is True and status.get("restartCount",0)>previous_count:
+                                    rows=[r for r in cri_json("ps","-o","json").get("containers",[]) if r.get("labels",{}).get("io.kubernetes.pod.uid")==uid and r["metadata"]["name"]=="web"]
+                                    if len(rows)==1 and rows[0]["id"]!=previous_id:
+                                        now_id=rows[0]["id"]
+                                        actual=cri_json("inspect",now_id)["status"]
+                                        if actual["state"]=="CONTAINER_RUNNING" and actual["metadata"]["attempt"]==status["restartCount"]:
+                                            return current,now_id,status["restartCount"]
+                            time.sleep(.5)
+                        raise AssertionError("actual restart never advanced durable attempt and real CRI ID\n"+(work/"worker.log").read_text()[-6000:])
+                    pod,cid,count=restarted(original_cid,original_count)
+                    assert next(x["id"] for x in cri_json("pods","-o","json")["items"] if x["metadata"]["uid"]==uid)==original_sid
+                    # Actual worker supervision exit and real CNI quarantine,
+                    # then stop the existing sandbox while no executor runs.
+                    worker.terminate();assert worker.wait(timeout=45)!=0
+                    assert json.loads((runtime/"mesh/receipt.json").read_text())["applied"] is False
+                    assert verify_peer_lease(False) is False
+                    cli("stopp",original_sid)
+                    assert cri_json("inspectp",original_sid)["status"]["state"]=="SANDBOX_NOTREADY"
+                    old_cid=cid
+                    with open(work/"worker.log","ab") as out:
+                        worker=subprocess.Popen(["bash",str(ROOT/"scripts/run-worker.sh"),str(cfg),"--mesh","--execute-assigned"],env=launch_env,stdout=out,stderr=out)
+                    pod,cid,next_count=restarted(old_cid,count)
+                    assert next_count>count and pod["metadata"]["uid"]==uid
+                    code,session=request("GET","/internal/v1/nodes/worker-live/session",who="worker")
+                    assert code==200 and session["epoch"]==epoch
+                    sid=next(x["id"] for x in cri_json("pods","-o","json")["items"] if x["metadata"]["uid"]==uid)
+                    ip=pod["status"]["podIP"]
+                    assert sid!=original_sid and cri_json("inspectp",sid)["status"]["network"]["ip"]==ip
+                    assert original_sid not in [x["id"] for x in cri_json("pods","-o","json").get("items",[])]
+                    assert not {original_cid,old_cid}.intersection(x["id"] for x in cri_json("ps","-a","-o","json").get("containers",[]))
+                    assert not (runtime/"guard-receipts"/(original_sid+".json")).exists()
+                    subprocess.run(["/usr/local/lib/bloodk8s/cni/bloodk8s-guard","--verify-receipt",str(runtime/"guard-receipts"),sid,ip,node["spec"]["podCIDR"],cluster,node_uid,epoch],check=True,timeout=10)
+                    assert verify_peer_lease(True) is True
+                    bounded_check("recovered Service A record",lambda:exec_sync("timeout","4","nslookup",fqdn,gateway),exact_answer,30)
+                    bounded_check("recovered direct ClusterIP HTTP",lambda:pod_http(f"http://{vip}/"),lambda v:marker in v,45)
+                    bounded_check("recovered Service FQDN HTTP",lambda:pod_http(f"http://{fqdn}/"),lambda v:marker in v,45)
+                    print("PASS: actual same-epoch app crash and stopped sandbox recovery, real replacement CRI IDs and monotonic durable restart floor, same Pod UID and restored Service DNS/HTTP")
+                if scheduling:
+                    # Wait for the current capability after the new actual
+                    # assignment, then verify placement rejection while the
+                    # only remote node is truly Ready (not merely cordoned).
+                    deadline=time.monotonic()+60
+                    while time.monotonic()<deadline:
+                        cc,cap=request("GET",capability,who="worker")
+                        if node_ready() and cc==200 and cap.get("active") is True:break
+                        time.sleep(.5)
+                    else:raise AssertionError("actual scheduler node did not regain verified readiness after ordinary workload")
+                    for rejected,policy,cpu in (("reject-never","Never","1m"),("reject-capacity","Always","1000000000m")):
+                        denied={"apiVersion":"v1","kind":"Pod","metadata":{"name":rejected},"spec":{"restartPolicy":policy,"containers":[{"name":"main","image":"docker.io/library/busybox:1.36.1","command":["sh","-c","exit 0"],"resources":{"requests":{"cpu":cpu,"memory":"1Mi"}}}]}}
+                        kubectl("create","-f","-",manifest=denied)
+                    deadline=time.monotonic()+40;stable=None
+                    while time.monotonic()<deadline:
+                        rows=[kubejson("get","pod",n) for n in ("reject-never","reject-capacity")]
+                        assert all(not p["spec"].get("nodeName") for p in rows),"unsupported restart policy or overcapacity Pod remotely bound"
+                        denied=all(p.get("status",{}).get("phase")=="Pending" and any(c.get("type")=="PodScheduled" and c.get("status")=="False" and c.get("reason")=="Unschedulable" for c in p["status"].get("conditions",[])) for p in rows)
+                        if denied and node_ready():
+                            if stable is None:stable=time.monotonic()
+                            if time.monotonic()-stable>=3:break
+                        else:stable=None
+                        time.sleep(.5)
+                    else:raise AssertionError("native scheduler negative placement not observed on actual Ready remote node")
+                    kubectl("delete","pod","reject-never","reject-capacity","--wait=false")
+                    kubectl("delete","deployment","worker-web","--wait=false")
+                    print("Actual Ready remote scheduler rejects Never and excessive CPU; standard Deployment deletion requested",flush=True)
+                else:
+                    code,_=request("DELETE",endpoint);assert code==200
                 for _ in range(120):
                     assert worker.poll() is None,(work/"worker.log").read_text()[-2000:]
                     if sid not in [row["id"] for row in cri_json("pods","-o","json").get("items",[])] and cid not in [row["id"] for row in cri_json("ps","-a","-o","json").get("containers",[])]:break
@@ -314,16 +487,125 @@ def main():
                 else:raise AssertionError("actual worker assigned workload GC unavailable\n"+(work/"worker.log").read_text()[-4000:])
                 print("Actual assigned worker CRI garbage collection verified",flush=True)
                 assert not (runtime/"ipam/bloodk8s"/ip).exists()
-                # No remaining reserved sandbox: the same mTLS identity
-                # with fresh mesh ACK must no longer receive Service lease.
-                for _ in range(40):
-                    code,_=request("GET",service_url,who="worker")
-                    if code==503:break
-                    assert code==409
+                # No stale ordinary workload binding after actual deletion.
+                # Scheduler mode retains its protected health sandbox;
+                # controlled assigned mode has no remaining reservation.
+                deadline=time.monotonic()+30
+                while time.monotonic()<deadline:
+                    code,desired=request("GET",service_url,who="worker")
+                    if scheduling:
+                        pc,_=request("GET",endpoint)
+                        if code==200 and pc==404 and any(b.get("podUID")==health_uid for b in desired.get("podBindings",[])) and all(b.get("podUID")!=uid for b in desired.get("podBindings",[])) and not any(ep.get("ip")==ip for svc_ in desired.get("services",[]) for port_ in svc_["ports"] for ep in port_["endpoints"]):break
+                    else:
+                        if code==503:break
+                        assert code==409
                     time.sleep(.2)
-                else:raise AssertionError("deleted Pod still has a Service plan")
-                code,_=request("DELETE","/api/v1/namespaces/default/services/worker-web");assert code==200
-                print("PASS: native assigned worker actual CRI Running/Ready, logs, Pod IP, Service DNS/HTTP, API deletion and exact CRI/IPAM cleanup")
+                else:raise AssertionError("deleted ordinary Pod still has stale actual Service binding")
+                if scheduling:
+                    kubectl("delete","service","worker-web","--wait=false")
+                    print("PASS: opt-in native remote scheduler actual protected health, standard kubectl Deployment placement, real containerd/CNI/Service DNS+HTTP and exact cleanup; Never/overcapacity rejected; single actual worker only",flush=True)
+                else:
+                    code,_=request("DELETE","/api/v1/namespaces/default/services/worker-web");assert code==200
+                    print("PASS: native assigned worker actual CRI Running/Ready, logs, Pod IP, Service DNS/HTTP, API deletion and exact CRI/IPAM cleanup")
+            if terminal:
+                endpoint="/api/v1/namespaces/default/pods/worker-web"
+                assignment=f"/internal/v1/nodes/worker-live/session/{epoch}/workloads/default/worker-web"
+                cri=["crictl","--runtime-endpoint","unix:///run/bloodk8s/containerd.sock"]
+                def actual_json(*args):return json.loads(subprocess.check_output([*cri,*args],timeout=8))
+                actual_sid=None;actual_cid=None;running=False;exited=False
+                dropped_cleanup=False;dropped_retention=False;deleted=False
+                want_phase="Failed" if terminal_exit else "Succeeded"
+                deadline=time.monotonic()+150
+                while time.monotonic()<deadline:
+                    assert worker.poll() is None,"actual terminal worker exited unexpectedly"
+                    code,pod=request("GET",endpoint);assert code==200
+                    uid=pod["metadata"]["uid"]
+                    sandboxes=actual_json("pods","-o","json").get("items",[])
+                    own_sb=[x for x in sandboxes if x.get("metadata",{}).get("uid")==uid]
+                    assert len(own_sb)<=1,"duplicate actual terminal sandbox"
+                    if own_sb:
+                        sid=own_sb[0]["id"]
+                        assert actual_sid is None or sid==actual_sid,"terminal Never sandbox unexpectedly replaced"
+                        actual_sid=sid
+                    containers=actual_json("ps","-a","-o","json").get("containers",[])
+                    own=[x for x in containers if x.get("labels",{}).get("io.kubernetes.pod.uid")==uid and x.get("metadata",{}).get("name")=="web"]
+                    assert len(own)<=1,"terminal Never container unexpectedly restarted"
+                    if own:
+                        cid=own[0]["id"]
+                        assert actual_cid is None or cid==actual_cid,"terminal Never actual attempt replaced"
+                        actual_cid=cid
+                        try:
+                            status=actual_json("inspect",cid)["status"]
+                            if status["state"]=="CONTAINER_RUNNING":running=True
+                            if status["state"]=="CONTAINER_EXITED":
+                                assert status["exitCode"]==terminal_exit;exited=True
+                        except subprocess.CalledProcessError:pass # actual cleanup raced this read
+                    acode,row=request("GET",assignment,who="worker")
+                    if acode==200:
+                        proof=row.get("terminalCleanup") or {}
+                        if lost_ack and not dropped_cleanup and (fault_dir/"cleanup-ack.committed").exists():
+                            # Actual server accepted cleanup but its response
+                            # is still paused in the disposable transport.
+                            assert proof.get("state")=="Complete" and proof.get("retentionConfirmed") is False
+                            assert request("DELETE",endpoint)[0]==409,"Pod deletable before durable local retention confirmation"
+                            (fault_dir/"cleanup-ack.release").touch(mode=0o600);dropped_cleanup=True
+                        if lost_ack and dropped_cleanup and not dropped_retention and (fault_dir/"retention-ack.committed").exists():
+                            assert pod.get("status",{}).get("phase")==want_phase and proof.get("state")=="Complete" and proof.get("retentionConfirmed") is True
+                            # Local mark is durable but the successful server
+                            # response is not yet delivered. Delete the real
+                            # Pod now, before the worker can mark it confirmed.
+                            candidate=proof["containers"][0]
+                            identity_={"nodeUID":node_uid,"epoch":epoch,"podUID":uid,"name":candidate["name"],"containerId":candidate["containerId"],"attempt":candidate["attempt"]}
+                            key__=hashlib.sha256(json.dumps(identity_,sort_keys=True,separators=(",",":"),ensure_ascii=True).encode()).hexdigest()
+                            local_mark=json.loads((workerstate/"retained-logs"/("complete-"+key__+".json")).read_text())
+                            assert local_mark.get("serverConfirmed") is False,"fault did not precede local confirmation"
+                            assert request("DELETE",endpoint)[0]==200 and request("GET",endpoint)[0]==404
+                            (fault_dir/"retention-ack.release").touch(mode=0o600);dropped_retention=True;deleted=True;break
+                        if not lost_ack and pod.get("status",{}).get("phase")==want_phase and proof.get("state")=="Complete" and proof.get("retentionConfirmed") is True:break
+                    time.sleep(.2)
+                else:raise AssertionError("actual terminal worker completion/retention confirmation unavailable\n"+(work/"worker.log").read_text()[-6000:])
+                assert running and exited and actual_sid==proof["sandboxId"],"did not observe genuine CRI Running and exact terminal exit"
+                assert proof["containers"]==[{"name":"web","containerId":actual_cid,"attempt":0,"exitCode":terminal_exit}]
+                status=pod["status"]
+                assert status["containerStatuses"][0]["state"]["terminated"]["exitCode"]==terminal_exit and status["containerStatuses"][0]["restartCount"]==0
+                assert "podIP" not in status and "podIPs" not in status,"terminal live IP not cleared after actual cleanup"
+                assert "bloodk8s.io/node-terminal-proof" not in pod["metadata"].get("annotations",{}),"private terminal proof exposed"
+                assert actual_sid not in [x["id"] for x in actual_json("pods","-o","json").get("items",[])]
+                assert actual_cid not in [x["id"] for x in actual_json("ps","-a","-o","json").get("containers",[])]
+                assert not (runtime/"guard-receipts"/(actual_sid+".json")).exists()
+                assert not (runtime/"ipam/bloodk8s"/proof["podIP"]).exists()
+                assert len(proof["logs"])==1 and proof["logs"][0]["truncated"] is False
+                descriptor=proof["logs"][0]
+                identity={"nodeUID":node_uid,"epoch":epoch,"podUID":uid,"name":"web","containerId":actual_cid,"attempt":0}
+                key_=hashlib.sha256(json.dumps(identity,sort_keys=True,separators=(",",":"),ensure_ascii=True).encode()).hexdigest()
+                snapshot=workerstate/"retained-logs"/("snapshot-"+key_+".json")
+                snap_info=snapshot.lstat();assert stat.S_ISREG(snap_info.st_mode) and snap_info.st_uid==0 and stat.S_IMODE(snap_info.st_mode)==0o600 and snap_info.st_nlink==1
+                retained=json.loads(snapshot.read_text());raw=base64.b64decode(retained["rawBase64"],validate=True)
+                assert retained["identity"]==identity and retained["descriptor"]==descriptor and hashlib.sha256(raw).hexdigest()==descriptor["logDigest"] and len(raw)==descriptor["logBytes"]
+                assert b" stdout F blood-terminal-private-" in raw,"no actual raw process log frame retained"
+                marker=raw.split(b"blood-terminal-private-",1)[1].splitlines()[0]
+                assert len(marker)==36 and all(c in b"0123456789abcdef-" for c in marker),"actual random terminal marker missing"
+                marker=b"blood-terminal-private-"+marker
+                # Server confirmation precedes public deletion; local mark
+                # may be updated asynchronously after the response.
+                complete=workerstate/"retained-logs"/("complete-"+key_+".json")
+                confirmation_deadline=time.monotonic()+(45 if lost_ack else 20)
+                while time.monotonic()<confirmation_deadline:
+                    value=json.loads(complete.read_text())
+                    if value.get("serverConfirmed") is True and value.get("descriptor")==descriptor:break
+                    time.sleep(.2)
+                else:raise AssertionError("actual durable local terminal confirmation unavailable")
+                forbidden=[marker]+[base64.b64encode(marker[i:len(marker)-(len(marker)-i)%3]) for i in range(3)]
+                for file in (state/"cluster.json",state/"audit.jsonl",state/"audit.previous.jsonl",work/"worker.log",work/"server.log"):
+                    if file.exists():assert not any(blob in file.read_bytes() for blob in forbidden),"raw retained terminal log disclosed in state/audit/diagnostics"
+                if not deleted:
+                    code,_=request("DELETE",endpoint);assert code==200
+                assert request("GET",endpoint)[0]==404
+                assert snapshot.exists(),"acknowledged retained log vanished immediately on Pod deletion"
+                if lost_ack:
+                    assert dropped_cleanup and dropped_retention and deleted
+                    print("PASS: both actual API acknowledgement responses dropped after durable commit; deletion refused before retention mark, then exact same-epoch orphan receipt confirmed after deletion",flush=True)
+                print("PASS: actual Never container Running/exit, final Succeeded/Failed report, root-private raw retained log SHA256, real CRI/CNI/IPAM cleanup, two-phase durable retention ACK, public Pod deletion; finite scheduler remains disabled",flush=True)
             if health:
                 # No user Pod or assignment fixture has been seeded. The
                 # controller itself creates the protected real health Pod.
@@ -391,7 +673,7 @@ def main():
             assert verify_peer_lease(False) is False
             links=json.loads(subprocess.check_output(["ip","-j","link","show","dev","bloodwg0"]))
             assert "UP" not in links[0]["flags"]
-            print("PASS: actual native worker mTLS automatic Node/mesh allocation, actual mesh apply, receipt ACK renewal, control-plane-loss quarantine; "+("controlled actual worker health/capability tested, scheduler still cordoned" if health else ("controlled assigned workload tested, scheduler still cordoned" if execute else "no remote Ready or workload start")))
+            print("PASS: actual native worker mTLS automatic Node/mesh allocation, actual mesh apply, receipt ACK renewal, control-plane-loss quarantine; "+("actual opt-in single-worker scheduler tested" if scheduling else ("controlled actual terminal lifecycle/retention tested, finite scheduler still disabled" if terminal else ("controlled actual worker health/capability tested, scheduler still cordoned" if health else ("controlled assigned workload tested, scheduler still cordoned" if execute else "no remote Ready or workload start")))))
         finally:
             if worker is not None and worker.poll() is None:worker.terminate();worker.wait(timeout=60)
             stop(p)

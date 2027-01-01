@@ -124,6 +124,7 @@ fn reconcile_daemon(d:std.json.Value,node:std.json.Value) needs {std.sys.Fs,std.
     // until the node becomes eligible again. Pending candidates do not.
     for p in bloodk8s.store.list("pods",ns(d))? {
         if !owned(p,d){continue}
+        if bloodk8s.node_workloads.terminal_cleanup_pending(p){removed=true;continue}
         let node_name=s(spec(p),"nodeName")
         let existing_node=match_node && name(p).starts_with(node_prefix(d,node)) && (node_name=="" || node_name==NODE)
         let retain=existing_node && !bloodk8s.scheduler.terminal(p) &&
@@ -147,6 +148,7 @@ fn reconcile_daemon(d:std.json.Value,node:std.json.Value) needs {std.sys.Fs,std.
 }
 pub fn reconcile() needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     for p in bloodk8s.store.list("pods","")?{
+        if bloodk8s.node_workloads.terminal_cleanup_pending(p){continue}
         let r=reference(p)
         if r.is_null(){continue}
         let parent=bloodk8s.store.get("daemonsets",ns(p),s(r,"name"))?

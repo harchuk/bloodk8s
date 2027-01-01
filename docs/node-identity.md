@@ -56,3 +56,33 @@ revocation and session fencing remain authoritative independently of TLS
 expiration. Tests use a real TLS1.3 handshake and one full-duplex connection,
 accept a valid node request, then refuse the same connection after actual leaf
 expiry.
+
+### Terminal observations and cleanup receipt contract
+
+A finite workload's complete authenticated CRI exit observation records the
+immutable Pod UID, Node UID, epoch, sandbox identity, normalized runtime-spec
+digest, final container IDs/attempts/exit codes, and a pending cleanup record.
+Ordinary Kubernetes Pod GET/LIST/Table/watch does not expose the private log
+retention descriptors. The terminal phase and actual terminated container
+statuses remain visible. Pending cleanup still reserves its exact reported IP;
+complete cleanup removes the IP from Pod status without rewriting exit facts.
+
+The scoped worker projection contains `terminalCleanup` (null when absent).
+A worker cleanup receipt must refer to the exact terminal report sequence,
+Pod resourceVersion, active mesh lease and exact sandbox identity. The
+one-way Pending → Complete transition also requires complete bounded per-attempt
+log retention descriptors (including an explicit truncation flag) and an
+authenticated observation of runtime absence. These are trusted worker
+reports, not remote hardware attestation. They never authorize another epoch's
+runtime cleanup. A subsequent exact retention ACK confirms the worker has durably marked all
+retained descriptors: its digest must equal the complete descriptor array,
+under the same live identity/lease and exact Pod revision. A lost first ACK can
+be retried from the retained Complete-but-unconfirmed projection. Pending and
+Complete-but-unconfirmed Pods are retained: public deletion returns Conflict and
+controller garbage collection waits for the exact cleanup ACK. If the worker
+identity is lost, explicit operator-fenced recovery is still required and no
+new epoch may adopt the old sandbox. Confirmed Complete Pods can be deleted normally.
+
+Ordinary remote finite scheduling remains disabled until the worker's actual
+retention, CRI cleanup, log access and end-to-end acceptance are implemented
+and verified. No new remote finite workload is scheduled by this contract alone.

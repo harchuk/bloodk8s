@@ -53,7 +53,7 @@ fn record_revision(r: Record) -> u64 {
     if !bloodk8s.mesh_protocol.record_valid(r.kind,r.namespace_,r.name,r.value){return 0u64}
     if !bloodk8s.node.capability_record_valid(r.kind,r.namespace_,r.name,r.value){return 0u64}
     if !bloodk8s.node_agent.valid_record(r.kind,r.namespace_,r.name,r.value){return 0u64}
-    if r.kind=="pods" && !bloodk8s.node_workloads.attempt_state_valid(r.value){return 0u64}
+    if r.kind=="pods" && (!bloodk8s.node_workloads.attempt_state_valid(r.value) || !bloodk8s.node_workloads.terminal_persisted_valid(r.value)){return 0u64}
     if r.kind=="pods" && bloodk8s.node_scope.health_marked(r.value) && !bloodk8s.node_scope.health_probe(r.value,bloodk8s.json.string(bloodk8s.json.field(r.value,"spec"),"nodeName"),bloodk8s.node_scope.binding_uid(r.value),bloodk8s.node_scope.binding_epoch(r.value)){return 0u64}
     let meta = bloodk8s.json.field(r.value,"metadata")
     if r.kind=="" || r.name=="" || bloodk8s.json.string(meta,"name") != r.name ||
@@ -76,6 +76,7 @@ fn valid_snapshot(s: Snapshot) -> bool {
         if e.revision != previous + 1u64 || record_revision(e.record) != e.revision { return false }
         if e.action=="ADDED" {
             if e.previous.is_some() {return false}
+            if e.record.kind=="pods" && (bloodk8s.node_workloads.has_terminal_state(e.record.value) || bloodk8s.node_workloads.has_attempt_state(e.record.value)){return false}
             if bloodk8s.node_agent.identity_kind(e.record.kind) && last.contains_str(identity(e.record)){return false}
             if e.record.kind==bloodk8s.mesh.RECORD_KIND && !bloodk8s.mesh.record_initial(e.record.value){return false}
             if e.record.kind==bloodk8s.mesh_protocol.RECORD_KIND && !bloodk8s.mesh_protocol.record_initial(e.record.value){return false}
@@ -95,7 +96,8 @@ fn valid_snapshot(s: Snapshot) -> bool {
                     if retained.action=="DELETED" || !bloodk8s.ssa.equal(retained.record.value,old.value){return false}
                 }
             }
-            if e.record.kind=="pods" && !bloodk8s.node_workloads.attempt_transition(old.value,e.record.value){return false}
+            if e.record.kind=="pods" && e.action=="DELETED" && bloodk8s.node_workloads.terminal_cleanup_pending(old.value){return false}
+            if e.record.kind=="pods" && (!bloodk8s.node_workloads.attempt_transition(old.value,e.record.value) || !bloodk8s.node_workloads.terminal_transition(old.value,e.record.value)){return false}
             if e.record.kind=="pods" && (bloodk8s.node_scope.health_marked(old.value) || bloodk8s.node_scope.health_marked(e.record.value)){
                 if e.action=="DELETED" || !bloodk8s.node_scope.health_marked(old.value) || !bloodk8s.node_scope.health_marked(e.record.value) ||
                   bloodk8s.node_scope.binding_uid(old.value)!=bloodk8s.node_scope.binding_uid(e.record.value) ||
@@ -754,6 +756,15 @@ fn put_checked(kind:str,ns:str,name:str,value:std.json.Value,expected:Option<Exp
                 if want.global_rv.is_none(){fail std.sys.IoError{kind:.Invalid,path:"Worker attempt floor requires exact global CAS"}}
             }
         }else if bloodk8s.node_workloads.has_attempt_state(value){fail std.sys.IoError{kind:.Invalid,path:"New Pod cannot inherit worker attempts"}}
+        if !bloodk8s.node_workloads.terminal_state_valid(value){fail std.sys.IoError{kind:.Invalid,path:"Worker terminal proof shape"}}
+        if existing is .Some(old){
+            if !bloodk8s.node_workloads.terminal_transition(old.value,value){fail std.sys.IoError{kind:.Invalid,path:"Worker terminal proof regression"}}
+            let a=bloodk8s.json.field(bloodk8s.json.field(bloodk8s.json.field(old.value,"metadata"),"annotations"),bloodk8s.node_scope.TERMINAL_PROOF)
+            let b=bloodk8s.json.field(bloodk8s.json.field(bloodk8s.json.field(value,"metadata"),"annotations"),bloodk8s.node_scope.TERMINAL_PROOF)
+            if a!=b{let .Some(want)=expected else{fail std.sys.IoError{kind:.Invalid,path:"Worker terminal proof requires exact global CAS"}}
+                if want.global_rv.is_none(){fail std.sys.IoError{kind:.Invalid,path:"Worker terminal proof requires exact global CAS"}}
+            }
+        }else if bloodk8s.node_workloads.has_terminal_state(value){fail std.sys.IoError{kind:.Invalid,path:"New Pod cannot inherit worker terminal proof"}}
         let marked=bloodk8s.node_scope.health_marked(value)
         let before=if existing is .Some(old){bloodk8s.node_scope.health_marked(old.value)}else{false}
         // Final storage boundary catches controller-generated Pods too.
@@ -855,6 +866,7 @@ fn remove_checked(kind:str,ns:str,name:str,expected:Option<ExpectedRecord>)->boo
                 let meta=bloodk8s.json.field(r.value,"metadata")
                 if bloodk8s.json.string(meta,"uid")!=e.uid || bloodk8s.json.string(meta,"resourceVersion")!=e.rv{return false}
             }
+            if kind=="pods" && bloodk8s.node_workloads.terminal_cleanup_pending(r.value){return false}
             if kind=="pods" && bloodk8s.node_scope.health_marked(r.value){fail std.sys.IoError{kind:.Invalid,path:"Worker health probe retained until verified cleanup"}}
             if s.revision == std.u64.MAX { fail std.sys.IoError { kind:.Other {code:75}, path:SNAPSHOT } }
             let previous = r.clone()

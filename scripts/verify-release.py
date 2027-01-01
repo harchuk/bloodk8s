@@ -6,9 +6,12 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import runpy
 import subprocess
 import tarfile
 import tempfile
+
+EVIDENCE = runpy.run_path(str(Path(__file__).with_name("release-evidence.py")))
 
 BINARIES = {"bloodk8s", "bloodk8s-worker", "blood-cri", "blood-tls"}
 SCHEMA_FILES = {
@@ -20,7 +23,7 @@ REQUIRED = {
     "LICENSE", "README.md", "ARCHITECTURE.md", "ROADMAP.md", "SECURITY.md", "CONTRIBUTING.md",
     "package.blood", "package.lock", "adapter/cri/go.mod", "adapter/cri/go.sum",
     "adapter/etcd/gateway.py", "adapter/etcd/README.md",
-    "scripts/run.sh", "scripts/run-ha-api.sh", "scripts/ha-auth-provision.py", "scripts/ha-auth-rotate.py", "scripts/ha-lb-config.py", "scripts/run-worker.sh", "scripts/worker-transport.py", "scripts/serve-api.sh", "scripts/setup-runtime.sh", "scripts/setup-worker-runtime.sh", "scripts/worker-network.py", "scripts/worker-network-services.py", "scripts/worker-lease.py", "scripts/systemd-health.sh",
+    "scripts/run.sh", "scripts/run-ha-api.sh", "scripts/ha-auth-provision.py", "scripts/ha-auth-rotate.py", "scripts/ha-lb-config.py", "scripts/run-worker.sh", "scripts/worker-transport.py", "scripts/serve-api.sh", "scripts/setup-runtime.sh", "scripts/setup-worker-runtime.sh", "scripts/worker-network.py", "scripts/worker-network-services.py", "scripts/worker-retained-logs.py", "scripts/worker-lease.py", "scripts/systemd-health.sh",
     "scripts/api-tls.sh", "scripts/auth-token.sh", "scripts/auth-readers.sh", "scripts/kubeconfig.sh",
     "scripts/state-backup.py", "scripts/remote-backup.py", "scripts/api-tls-rotate.py", "scripts/auth-admin-rotate.py", "scripts/storage-keys.py", "scripts/runtime-guard.py", "scripts/node-transport.py", "scripts/local-volume.py", "scripts/guarded-mode.sh", "network/service-sync.py", "network/mesh-sync.py", "network/mesh-lease-kernel.py", "network/mesh-service-sync.py", "network/bloodk8s-guard", "network/10-bloodk8s.conflist",
     "network/Corefile", "network/README.md", "monitoring/README.md",
@@ -49,7 +52,7 @@ def sha(data):
 
 
 def allowed(name):
-    return name in REQUIRED or bool(re.fullmatch(r"docs/[a-z0-9-]+\.md", name)) or bool(
+    return name in REQUIRED or EVIDENCE["allowed_evidence_name"](name) or bool(re.fullmatch(r"docs/[a-z0-9-]+\.md", name)) or bool(
         re.fullmatch(r"licenses/(?:go-stdlib|go-modules/[A-Za-z0-9_@.%+-]+)/[A-Za-z0-9_.-]+", name)
     )
 
@@ -93,6 +96,7 @@ def read_archive(archive):
     require(files["MANIFEST.sha256"] == "".join(
         f"{sha(data)}  {name}\n" for name, data in sorted(files.items()) if name != "MANIFEST.sha256"
     ).encode(), "internal file checksum mismatch")
+    EVIDENCE["verify_evidence"](files)
     provenance = json.loads(files["build-info.json"])
     require(re.fullmatch(r"[0-9a-f]{40}", provenance["source_commit"]) and provenance["source_commit"].startswith(revision),
             "source commit mismatches archive name")
@@ -174,6 +178,8 @@ def main():
                    help="Execute locally built/trusted binaries only; do not use on untrusted input")
     args = p.parse_args()
     files, provenance = read_archive(args.archive)
+    evidence = EVIDENCE["verify_evidence"](files)
+    print(f"Verified {evidence['evidence_members']} benchmark evidence members and {evidence['verified_links']} exact archive links")
     check_sbom(files, provenance, args.schema_dir)
     top = args.archive.name.removesuffix(".tar.gz")
     for filename, internal in ((f"{top}.sbom.cdx.json", "sbom.cdx.json"), (f"{top}.build-info.json", "build-info.json")):

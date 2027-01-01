@@ -26,6 +26,7 @@ for arg in "$@"; do
     export BLOODK8S_RUNTIME_GUARD="$root/scripts/runtime-guard.py"
     export BLOODK8S_WORKER_GUARD=/usr/local/lib/bloodk8s/cni/bloodk8s-guard
     export BLOODK8S_WORKER_SERVICE_HELPER="$root/scripts/worker-network-services.py"
+    export BLOODK8S_WORKER_RETAINED_LOG_HELPER="$root/scripts/worker-retained-logs.py"
     exec flock -n -F "$state/worker.lock" python3 "$root/scripts/runtime-guard.py" launch python3 "$root/scripts/worker-lease.py" supervise "$root/bin/bloodk8s-worker" "$config" "$@"
   fi
 done
