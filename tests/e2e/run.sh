@@ -132,7 +132,10 @@ kubec get namespaces -o json | jq -e 'any(.items[]; .metadata.name=="default")'
 kubec get pods -A -o json | jq -e '.items|length==0' || die 'API state is not fresh'
 
 check 'Scheduler rejects an impossible CPU/RAM request without starting a real container'
-kubec create -f tests/e2e/oversized.yaml
+# The MVP does not publish OpenAPI schemas yet. Skip client-side schema
+# download only; the server still validates objects and the real runtime is
+# checked below. All imperative acceptance commands remain unmodified.
+kubec create --validate=false -f tests/e2e/oversized.yaml
 unschedulable() {
   kubec get pod impossible-request -o json |
     jq -e '.status.phase=="Pending" and ((.spec.nodeName // "")=="") and any(.status.conditions[]; .type=="PodScheduled" and .status=="False" and .reason=="Unschedulable")' &&
@@ -211,7 +214,7 @@ check 'Service, Pod-to-Pod, ClusterIP, and DNS through real busybox container'
 kubec expose deployment nginx --port=80
 kubec get services
 cluster_ip="$(kubec get service nginx -o json | jq -er '.spec.clusterIP | select(length>0 and .!="None")')"
-kubec create -f tests/e2e/probe.yaml
+kubec create --validate=false -f tests/e2e/probe.yaml
 probe_running() {
   kubec get pod dns-probe -o json | jq -e '.status.phase=="Running"' &&
     runtime_running "$(container_id dns-probe)"

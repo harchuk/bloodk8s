@@ -55,7 +55,7 @@ kubectl get services
 kubectl delete deployment nginx
 ```
 
-Use kubectl v1.30.0 as the compatibility baseline. The API listens on `127.0.0.1:8080`, uses plaintext HTTP and has no authentication. Keep it isolated.
+Use kubectl v1.30.0 as the compatibility baseline. OpenAPI schema publication is not implemented yet: use `kubectl create --validate=false -f manifest.yaml` for supported manifest objects; server-side validation still runs. The API listens on `127.0.0.1:8080`, uses plaintext HTTP and has no authentication. Keep it isolated.
 
 Stop the foreground control plane with Ctrl-C, then run:
 
