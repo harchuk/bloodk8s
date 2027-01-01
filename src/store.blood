@@ -104,6 +104,7 @@ fn valid_snapshot(s: Snapshot) -> bool {
 // imported current record or retained deleted/previous journal item contains
 // a Secret. Reject record-kind aliases to prevent exposure via ConfigMap etc.
 fn allowed_secret_record(r:Record,encrypted:bool)->bool {
+    if !bloodk8s.node_agent.valid_record(r.kind,r.namespace_,r.name,r.value){return false}
     if !bloodk8s.secret_consumer.stored_ok(r.kind,r.namespace_,r.value,encrypted){return false}
     let is_secret_kind=bloodk8s.json.string(r.value,"kind")=="Secret"
     if r.kind!="secrets" && !is_secret_kind{return true}
@@ -477,7 +478,7 @@ fn append(mut s: Snapshot, action: str, r: Record, previous: Option<Record>) {
     s.events.push(Event {revision:s.revision,action:action.clone(),record:r.clone(),previous:previous.clone()})
     if s.events.len() > JOURNAL_LIMIT { s.events = s.events.slice(s.events.len()-JOURNAL_LIMIT, s.events.len()) }
 }
-struct ExpectedRecord {uid:str,rv:str}
+struct ExpectedRecord {uid:str,rv:str,absent:bool=false}
 pub fn put(kind: str, ns: str, name: str, value: std.json.Value) -> std.json.Value needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let .Some(v)=put_checked(kind,ns,name,value,.None)? else{fail std.sys.IoError{kind:.Invalid,path:"store put result"}}
     v
@@ -488,6 +489,11 @@ pub fn put_if_version(kind:str,ns:str,name:str,expected_uid:str,expected_rv:str,
     let revision=std.num.parse_u64(expected_rv) ?? 0u64
     if expected_uid=="" || revision==0u64 || expected_rv!="${revision}"{return .None}
     put_checked(kind,ns,name,value,.Some(ExpectedRecord{uid:expected_uid.clone(),rv:expected_rv.clone()}))?
+}
+// Initial creation is conditional on absence in the exact observed snapshot,
+// then committed under the same native logical/object/epoch CAS.
+pub fn put_if_absent(kind:str,ns:str,name:str,value:std.json.Value)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    put_checked(kind,ns,name,value,.Some(ExpectedRecord{uid:"",rv:"",absent:true}))?
 }
 fn put_checked(kind:str,ns:str,name:str,value:std.json.Value,expected:Option<ExpectedRecord>)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     if kind=="secrets" || bloodk8s.json.string(value,"kind")=="Secret" {
@@ -508,7 +514,9 @@ fn put_checked(kind:str,ns:str,name:str,value:std.json.Value,expected:Option<Exp
         idx += 1
     }
     if expected is .Some(want) {
-        if existing is .Some(old) {
+        if want.absent {
+            if existing.is_some(){return .None}
+        } else if existing is .Some(old) {
             let previous=bloodk8s.json.field(old.value,"metadata")
             if bloodk8s.json.string(previous,"uid")!=want.uid || bloodk8s.json.string(previous,"resourceVersion")!=want.rv {return .None}
         } else {return .None}
@@ -729,6 +737,19 @@ test "conditional update checks the actual UID and RV without mutating on mismat
         assert revision()?==2u64
         assert remove("pods","default","probe")?
         assert put_if_version("pods","default","probe",uid,"2",changed)?.is_none()
+        assert revision()?==3u64
+    }
+}
+
+test "conditional creation refuses existing resource with no revision advance" {
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed} {
+        let v=std.json.Value.parse(r#"{"kind":"Pod","metadata":{"name":"probe"}}"#)?
+        assert put_if_absent("pods","default","probe",v)?.is_some()
+        assert revision()?==1u64
+        assert put_if_absent("pods","default","probe",v)?.is_none()
+        assert revision()?==1u64
+        assert remove("pods","default","probe")?
+        assert put_if_absent("pods","default","probe",v)?.is_some()
         assert revision()?==3u64
     }
 }

@@ -1,0 +1,257 @@
+// Narrow node-authenticated work assignment protocol. The remote runtime
+// worker is not implemented yet: this API reveals only assignment identities
+// and accepts Pending/Unknown observations (never Running, Ready or PodIPs).
+namespace bloodk8s.node_workloads
+const MAX_ASSIGNMENTS:u64=256u64
+const MAX_RESPONSE:u64=131072u64
+const MAX_REPORT:u64=4096u64
+const MAX_SEQUENCE:u64=9007199254740991u64
+const HEARTBEAT_MAX_AGE:u64=30u64
+fn f(v:std.json.Value,k:str)->std.json.Value{bloodk8s.json.field(v,k)}
+fn s(v:std.json.Value,k:str)->str{bloodk8s.json.string(v,k)}
+fn t(v:str)->std.json.Value{bloodk8s.json.text(v)}
+fn obj()->std.json.Value{bloodk8s.json.empty()}
+fn set(v:std.json.Value,k:str,x:std.json.Value)->std.json.Value{bloodk8s.json.set(v,k,x)}
+fn arr(v:Vec<std.json.Value>)->std.json.Value{bloodk8s.json.array(v)}
+fn items(v:std.json.Value)->Vec<std.json.Value>{bloodk8s.json.items(v)}
+fn num(n:u64)->std.json.Value{std.json.Value.from_u64(n)}
+fn has(v:std.json.Value,k:str)->bool{(try v.get(k)) is .Ok(_)}
+fn parse(raw:str)->std.json.Value{std.json.Value.parse(raw) ?? .Null}
+fn reply(code:u16,v:std.json.Value)->http.Response{
+    http.Response.text(code,v.encode()).with_content_type("application/json").with_added_header("Cache-Control","no-store")
+}
+fn failure(code:u16,reason:str,message:str)->http.Response{
+    let base=parse(r#"{"apiVersion":"v1","kind":"Status","status":"Failure"}"#)
+    reply(code,set(set(set(base,"code",num(code.to_u64())),"reason",t(reason)),"message",t(message)))
+}
+fn not_found()->http.Response{failure(404u16,"NotFound","Assigned workload not found")}
+fn forbidden()->http.Response{failure(403u16,"Forbidden","Node session or assignment not authorized")}
+fn conflict()->http.Response{failure(409u16,"Conflict","Stale workload UID, resourceVersion or report sequence")}
+pub struct Route {name:str,epoch:str,ns:str="",pod:str="",action:str}
+fn epoch_valid(v:str)->bool{
+    if v.len()!=64u64{return false}
+    let bytes:[u8]=v
+    for b in bytes{if !(b>=48u8 && b<=57u8) && !(b>=97u8 && b<=102u8){return false}}
+    true
+}
+// This exact matcher is also consumed by the node mTLS identity verifier.
+// Do not accept alternative methods, encodings, paths, or query strings.
+pub fn route(path:str,method:http.Method)->Option<Route>{
+    let p=std.text.split(path,"/")
+    if p.len()!=8u64 && p.len()!=10u64 && p.len()!=11u64{return .None}
+    if p[0u64]!="" || p[1u64]!="internal" || p[2u64]!="v1" || p[3u64]!="nodes" ||
+       p[5u64]!="session" || p[7u64]!="workloads"{return .None}
+    let name=p[4u64];let epoch=p[6u64]
+    if name=="bloodk8s" || !bloodk8s.admission.resource_name("namespaces",name) || !epoch_valid(epoch){return .None}
+    if p.len()==8u64{
+        if method!=.Get{return .None}
+        return .Some(Route{name:name.clone(),epoch:epoch.clone(),action:"list"})
+    }
+    let ns=p[8u64];let pod=p[9u64]
+    if !bloodk8s.admission.resource_name("namespaces",ns) || !bloodk8s.admission.resource_name("pods",pod){return .None}
+    if p.len()==10u64 && method==.Get{return .Some(Route{name:name.clone(),epoch:epoch.clone(),ns:ns.clone(),pod:pod.clone(),action:"get"})}
+    if p.len()==11u64 && p[10u64]=="status" && method==.Post{return .Some(Route{name:name.clone(),epoch:epoch.clone(),ns:ns.clone(),pod:pod.clone(),action:"report"})}
+    .None
+}
+pub fn fresh(session:std.json.Value,now:u64)->bool{
+    let last=f(f(session,"status"),"lastHeartbeatUnixSeconds").as_u64() ?? 0u64
+    last>0u64 && last<=now && now-last<=HEARTBEAT_MAX_AGE
+}
+fn now_seconds()->Option<u64> needs {std.sys.Clock}{
+    let ns=std.sys.Clock.wall().ns
+    if ns<=0i64{return .None}
+    .Some((ns/1000000000i64).to_u64())
+}
+fn report_sequence(p:std.json.Value)->Option<u64>{
+    let annotations=f(f(p,"metadata"),"annotations")
+    if !has(annotations,bloodk8s.node_scope.REPORT_SEQ){return .Some(0u64)}
+    let raw=s(annotations,bloodk8s.node_scope.REPORT_SEQ)
+    let .Some(n)=bloodk8s.pagination.decimal(raw) else{return .None}
+    if n==0u64 || n>MAX_SEQUENCE || raw!="$n"{return .None}
+    .Some(n)
+}
+fn container_names(p:std.json.Value)->Option<Vec<str>>{
+    let names:Vec<str>=[]
+    let list=f(f(p,"spec"),"containers")
+    if !list.is_array() || list.len()==0u64 || list.len()>32u64{return .None}
+    for c in items(list){
+        let name=s(c,"name")
+        if !bloodk8s.admission.resource_name("namespaces",name){return .None}
+        for old in names{if old==name{return .None}}
+        names.push(name.clone())
+    }
+    .Some(names)
+}
+fn projected(p:std.json.Value,node:std.json.Value,epoch:str)->Option<std.json.Value>{
+    if !bloodk8s.node_scope.exact(p,node,epoch){return .None}
+    let meta=f(p,"metadata")
+    let node_meta=f(node,"metadata")
+    let uid=s(meta,"uid");let rv=s(meta,"resourceVersion")
+    let name=s(meta,"name");let ns=s(meta,"namespace")
+    if uid=="" || rv=="" || !bloodk8s.admission.resource_name("pods",name) || !bloodk8s.admission.resource_name("namespaces",ns){return .None}
+    let .Some(seq)=report_sequence(p) else{return .None}
+    let .Some(names)=container_names(p) else{return .None}
+    let id=set(set(set(set(obj(),"name",t(name)),"namespace",t(ns)),"uid",t(uid)),"resourceVersion",t(rv))
+    let binding=set(set(set(obj(),"nodeName",t(s(node_meta,"name"))),"nodeUID",t(s(node_meta,"uid"))),"epoch",t(epoch))
+    let containers:Vec<std.json.Value>=[]
+    for name in names{containers.push(set(obj(),"name",t(name)))}
+    .Some(set(set(set(set(set(set(parse(r#"{"apiVersion":"internal.bloodk8s.io/v1","kind":"AssignedWorkload"}"#),"metadata",id),"binding",binding),"containers",arr(containers)),"reportSequence",num(seq)),"runtimeSpecAvailable",.Bool{value:false}),"desiredState",t(if f(meta,"deletionTimestamp").is_null(){"Assigned"}else{"Deleting"})))
+}
+fn node_in(snapshot:bloodk8s.store.Snapshot,name:str)->Option<std.json.Value>{
+    for record in snapshot.records{if record.kind=="nodes" && record.namespace_=="" && record.name==name{return .Some(record.value.clone())}}
+    .None
+}
+fn pod_in(snapshot:bloodk8s.store.Snapshot,ns:str,name:str)->Option<std.json.Value>{
+    for record in snapshot.records{if record.kind=="pods" && record.namespace_==ns && record.name==name{return .Some(record.value.clone())}}
+    .None
+}
+fn list(snapshot:bloodk8s.store.Snapshot,node:std.json.Value,epoch:str)->http.Response{
+    let rows:Vec<std.json.Value>=[]
+    for record in snapshot.records{
+        if record.kind!="pods" || !bloodk8s.node_scope.exact(record.value,node,epoch){continue}
+        let .Some(row)=projected(record.value,node,epoch) else{return failure(503u16,"ServiceUnavailable","Assigned workload state invalid")}
+        if rows.len()>=MAX_ASSIGNMENTS{return failure(503u16,"ServiceUnavailable","Assigned workload limit exceeded")}
+        rows.push(row.clone())
+    }
+    let v=set(set(parse(r#"{"apiVersion":"internal.bloodk8s.io/v1","kind":"AssignedWorkloadList"}"#),"metadata",set(obj(),"resourceVersion",t("${snapshot.revision}"))),"items",arr(rows))
+    if v.encode().len()>MAX_RESPONSE{return failure(503u16,"ServiceUnavailable","Assigned workload response limit exceeded")}
+    reply(200u16,v)
+}
+fn waiting_reason(reason:str,phase:str)->bool{
+    if phase=="Unknown"{return reason=="RuntimeStatusUnavailable" || reason=="WaitingForRuntime"}
+    reason=="ContainerCreating" || reason=="WaitingForRuntime" || reason=="ErrImagePull" || reason=="ImagePullBackOff" || reason=="RuntimeStatusUnavailable"
+}
+fn previous_restarts(p:std.json.Value,name:str)->u64{
+    for cs in items(f(f(p,"status"),"containerStatuses")){if s(cs,"name")==name{return f(cs,"restartCount").as_u64() ?? 0u64}}
+    0u64
+}
+fn safe_status(p:std.json.Value,input:std.json.Value)->Option<std.json.Value>{
+    if !bloodk8s.admission.only(input,["phase","containers"]){return .None}
+    let phase=s(input,"phase")
+    if phase!="Pending" && phase!="Unknown"{return .None}
+    let reports=f(input,"containers")
+    if has(input,"containers") && (!reports.is_array() || reports.len()>32u64){return .None}
+    let .Some(names)=container_names(p) else{return .None}
+    if has(input,"containers"){if reports.len()!=names.len(){return .None}}else if f(f(p,"status"),"containerStatuses").len()>0u64{return .None}
+    let seen:Vec<str>=[]
+    let statuses:Vec<std.json.Value>=[]
+    for report in items(reports){
+        if !bloodk8s.admission.only(report,["name","waitingReason","restartCount"]){return .None}
+        let cname=s(report,"name");let reason=s(report,"waitingReason")
+        if !waiting_reason(reason,phase){return .None}
+        let known=false
+        for name in names{if name==cname{known=true}}
+        if !known{return .None}
+        for name in seen{if name==cname{return .None}}
+        seen.push(cname.clone())
+        let .Some(count)=f(report,"restartCount").as_u64() else{return .None}
+        if count>1000000u64 || count<previous_restarts(p,cname){return .None}
+        let cs=set(set(set(set(obj(),"name",t(cname)),"ready",.Bool{value:false}),"restartCount",num(count)),"state",set(obj(),"waiting",set(obj(),"reason",t(reason))))
+        statuses.push(cs)
+    }
+    let ready=if phase=="Unknown"{"Unknown"}else{"False"}
+    let reason=if phase=="Unknown"{"RemoteObservationUnavailable"}else{"RemoteRuntimeNotVerified"}
+    let conditions:Vec<std.json.Value>=[set(set(obj(),"type",t("PodScheduled")),"status",t("True"))]
+    for c in ["Ready","ContainersReady"]{conditions.push(set(set(set(obj(),"type",t(c)),"status",t(ready)),"reason",t(reason)))}
+    .Some(set(set(set(obj(),"phase",t(phase)),"conditions",arr(conditions)),"containerStatuses",arr(statuses)))
+}
+pub struct Prepared {code:u16=200u16,value:std.json.Value=.Null}
+pub fn prepare_report(p:std.json.Value,body:std.json.Value)->Prepared{
+    if !bloodk8s.admission.only(body,["uid","resourceVersion","sequence","status"]) || !bloodk8s.ssa.duplicate_free(body){return Prepared{code:422u16}}
+    let meta=f(p,"metadata")
+    let uid=s(body,"uid");let rv=s(body,"resourceVersion")
+    let .Some(seq)=f(body,"sequence").as_u64() else{return Prepared{code:422u16}}
+    if uid=="" || rv=="" || seq==0u64 || seq>MAX_SEQUENCE || bloodk8s.pagination.decimal(rv).is_none(){return Prepared{code:422u16}}
+    let .Some(previous)=report_sequence(p) else{return Prepared{code:503u16}}
+    if uid!=s(meta,"uid") || rv!=s(meta,"resourceVersion") || seq<=previous || !f(meta,"deletionTimestamp").is_null(){return Prepared{code:409u16}}
+    let phase=s(f(p,"status"),"phase")
+    if phase=="Succeeded" || phase=="Failed"{return Prepared{code:409u16}}
+    let .Some(status)=safe_status(p,f(body,"status")) else{return Prepared{code:422u16}}
+    let annotations=set(f(meta,"annotations"),bloodk8s.node_scope.REPORT_SEQ,t("$seq"))
+    Prepared{value:set(set(p,"status",status),"metadata",set(meta,"annotations",annotations))}
+}
+pub fn handle(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
+    let path=std.bytes.to_str(req.path()) ?? ""
+    let .Some(route_)=route(path,req.method()) else{return not_found()}
+    if (std.bytes.to_str(req.query()) ?? "")!=""{return failure(400u16,"BadRequest","Node workload query unsupported")}
+    let .Some(identity)=bloodk8s.node_agent.authenticate(req) else{return forbidden()}
+    if identity.name!=route_.name{return forbidden()}
+    let .Some(session)=bloodk8s.node_agent.current_session(identity,route_.epoch) else{return forbidden()}
+    let .Some(now)=now_seconds() else{return failure(503u16,"ServiceUnavailable","Node workload clock unavailable")}
+    if !fresh(session,now){return forbidden()}
+    let snapshot=bloodk8s.store.read()?
+    let .Some(node)=node_in(snapshot,route_.name) else{return forbidden()}
+    if route_.action=="list"{
+        if req.body_bytes().len()>0u64{return failure(400u16,"BadRequest","GET body unsupported")}
+        return list(snapshot,node,route_.epoch)
+    }
+    let .Some(p)=pod_in(snapshot,route_.ns,route_.pod) else{return not_found()}
+    if !bloodk8s.node_scope.exact(p,node,route_.epoch){return not_found()}
+    if route_.action=="get"{
+        if req.body_bytes().len()>0u64{return failure(400u16,"BadRequest","GET body unsupported")}
+        let .Some(row)=projected(p,node,route_.epoch) else{return failure(503u16,"ServiceUnavailable","Assigned workload state invalid")}
+        return reply(200u16,row)
+    }
+    let raw=req.body_bytes()
+    if raw.len()==0u64 || raw.len()>MAX_REPORT{return failure(400u16,"BadRequest","Node workload report size invalid")}
+    if (req.header("Content-Type") ?? "")!="application/json"{return failure(415u16,"UnsupportedMediaType","JSON node workload report required")}
+    let .Some(body):Option<std.json.Value>=try std.json.Value.parse(std.bytes.to_str(raw) ?? "") else{return failure(400u16,"BadRequest","Malformed node workload report")}
+    let prepared=prepare_report(p,body)
+    if prepared.code==409u16{return conflict()}
+    if prepared.code==422u16{return failure(422u16,"Invalid","Unsupported or invalid node workload observation")}
+    if prepared.code!=200u16{return failure(503u16,"ServiceUnavailable","Stored node report unavailable")}
+    // Conditional store write rechecks exact UID/resourceVersion within its
+    // protected transaction. Sequence and status are one Pod update.
+    let .Some(updated)=bloodk8s.store.put_if_version("pods",route_.ns,route_.pod,s(body,"uid"),s(body,"resourceVersion"),prepared.value)? else{return conflict()}
+    let .Some(row)=projected(updated,node,route_.epoch) else{return failure(503u16,"ServiceUnavailable","Assigned workload state invalid")}
+    reply(200u16,row)
+}
+
+test "node workload routes exact scope, methods and canonical epochs"{
+    let epoch="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let base="/internal/v1/nodes/node-a/session/$epoch/workloads"
+    assert route(base,.Get).is_some()
+    assert route("$base/default/pod-a",.Get).is_some()
+    assert route("$base/default/pod-a/status",.Post).is_some()
+    assert route("$base/default/pod-a/status",.Get).is_none()
+    assert route("$base/default/pod-a",.Post).is_none()
+    assert route("$base/default/../status",.Post).is_none()
+    assert route("/internal/v1/nodes/bloodk8s/session/$epoch/workloads",.Get).is_none()
+    assert route("/internal/v1/nodes/node-a/session/old/workloads",.Get).is_none()
+}
+test "node observations bounded to assigned UID RV sequence and no synthetic readiness"{
+    let p=parse(r#"{"metadata":{"name":"p","namespace":"default","uid":"uid-1","resourceVersion":"6"},"spec":{"containers":[{"name":"main","image":"x","env":[{"name":"TOKEN","value":"never-leak"}]}]},"status":{"phase":"Pending"}}"#)
+    let body=parse(r#"{"uid":"uid-1","resourceVersion":"6","sequence":1,"status":{"phase":"Pending","containers":[{"name":"main","restartCount":0,"waitingReason":"ContainerCreating"}]}}"#)
+    let first=prepare_report(p,body)
+    assert first.code==200u16
+    assert report_sequence(first.value)==.Some(1u64)
+    assert f(f(first.value,"status"),"podIP").is_null()
+    assert prepare_report(first.value,body).code==409u16
+    assert prepare_report(p,set(body,"uid",t("wrong"))).code==409u16
+    assert prepare_report(p,set(body,"resourceVersion",t("7"))).code==409u16
+    assert prepare_report(p,set(body,"status",parse(r#"{"phase":"Running"}"#))).code==422u16
+    assert prepare_report(p,set(body,"status",parse(r#"{"phase":"Pending","podIP":"10.1.1.1"}"#))).code==422u16
+    assert prepare_report(p,set(body,"status",parse(r#"{"phase":"Pending","containers":[{"name":"foreign","restartCount":0,"waitingReason":"ContainerCreating"}]}"#))).code==422u16
+}
+test "node receipt freshness fails closed at stale or regressed clock"{
+    let session=parse(r#"{"status":{"lastHeartbeatUnixSeconds":100}}"#)
+    assert fresh(session,100u64)
+    assert fresh(session,130u64)
+    assert !fresh(session,131u64)
+    assert !fresh(session,99u64)
+    assert !fresh(obj(),100u64)
+}
+
+test "projection is assignment-bound and cannot disclose PodSpec, env or annotations"{
+    let epoch="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let node=parse(r#"{"metadata":{"name":"node-a","uid":"node-a-uid"}}"#)
+    let other=parse(r#"{"metadata":{"name":"node-b","uid":"node-b-uid"}}"#)
+    let p=parse(r#"{"metadata":{"name":"p","namespace":"default","uid":"uid-1","resourceVersion":"6","annotations":{"private":"private-annotation"}},"spec":{"containers":[{"name":"main","image":"private-image","env":[{"name":"TOKEN","value":"private-secret"}]}]}}"#)
+    let .Some(bound)=bloodk8s.node_scope.bind(p,node,epoch) else{assert false;return}
+    let .Some(view)=projected(bound,node,epoch) else{assert false;return}
+    assert !view.encode().contains("private-")
+    assert f(view,"spec").is_null() && f(f(view,"metadata"),"annotations").is_null()
+    assert f(f(view,"metadata"),"uid")==t("uid-1")
+    assert projected(bound,other,epoch).is_none()
+    assert projected(bound,node,"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb").is_none()
+}

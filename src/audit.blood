@@ -27,6 +27,12 @@ fn target_kind(group:str,kind:str)->bool {
 pub fn target(path:str,details:bool)->Target {
     let group=""
     let base=0u64
+    if bloodk8s.node_agent.is_private_route(path){
+        let parts=std.text.split(path,"/")
+        let resource=if path.starts_with("/internal/v1/nodes/"){"nodeagents"}else{"nodeenrollments"}
+        let name=parts.get(4u64) ?? ""
+        return Target{group:"node-protocol",resource,name:if details && bloodk8s.node_agent.node_name(name){name.clone()}else{""}}
+    }
     if path.starts_with("/api/v1/"){group="core";base=3u64}
     else if path.starts_with("/apis/storage.k8s.io/v1/"){group="storage";base=4u64}
     else if path.starts_with("/apis/batch/v1/"){group="batch";base=4u64}

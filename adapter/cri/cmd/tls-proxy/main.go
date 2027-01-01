@@ -17,6 +17,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -98,6 +99,10 @@ func proxyHandler(target *url.URL) http.Handler {
 }
 
 func proxyHandlerWithLimits(target *url.URL, limits transportLimits) http.Handler {
+	return proxyHandlerWithNodeGateway(target, limits, nil)
+}
+
+func proxyHandlerWithNodeGateway(target *url.URL, limits transportLimits, nodes *nodeGateway) http.Handler {
 	meters := &proxyMetrics{}
 	p := &httputil.ReverseProxy{
 		ModifyResponse: meters.appendExposition,
@@ -151,6 +156,15 @@ func proxyHandlerWithLimits(target *url.URL, limits transportLimits) http.Handle
 			reject(w, r, http.StatusRequestHeaderFieldsTooLarge, "RequestHeaderFieldsTooLarge", "Request headers exceed limit")
 			return
 		}
+		identity, nodeStatus := nodes.identify(r)
+		if nodeStatus != 0 {
+			if nodeStatus == http.StatusUnauthorized {
+				reject(w, r, nodeStatus, "Unauthorized", "A verified node client certificate is required")
+			} else {
+				reject(w, r, nodeStatus, "Forbidden", "Node identity is not permitted on this route")
+			}
+			return
+		}
 		if r.Method == http.MethodConnect || r.Header.Get("Upgrade") != "" {
 			reject(w, r, http.StatusMethodNotAllowed, "MethodNotAllowed", "Connection upgrades are unsupported")
 			return
@@ -160,7 +174,11 @@ func proxyHandlerWithLimits(target *url.URL, limits transportLimits) http.Handle
 			reject(w, r, http.StatusBadRequest, "BadRequest", "Malformed query")
 			return
 		}
-		if r.ContentLength > limits.bodyBytes {
+		bodyLimit := limits.bodyBytes
+		if identity != nil && bodyLimit > 4096 {
+			bodyLimit = 4096
+		}
+		if r.ContentLength > bodyLimit {
 			reject(w, r, http.StatusRequestEntityTooLarge, "RequestEntityTooLarge", "Request body exceeds limit")
 			return
 		}
@@ -212,8 +230,9 @@ func proxyHandlerWithLimits(target *url.URL, limits transportLimits) http.Handle
 		// Fully validate the bounded decoded body before dispatching any
 		// bytes upstream. This guarantees 413 for oversized chunked input,
 		// not a partial write to the native API followed by a proxy error.
+		var nodeBody []byte
 		if r.Body != nil && r.Body != http.NoBody {
-			limited := http.MaxBytesReader(w, r.Body, limits.bodyBytes)
+			limited := http.MaxBytesReader(w, r.Body, bodyLimit)
 			body, err := io.ReadAll(limited)
 			_ = limited.Close()
 			if err != nil {
@@ -242,12 +261,19 @@ func proxyHandlerWithLimits(target *url.URL, limits transportLimits) http.Handle
 				r.Header.Set("Content-Type", "application/json")
 				r.Header.Del("Content-Length")
 			}
+			if identity != nil {
+				nodeBody = body
+			}
 			r.Body = io.NopCloser(bytes.NewReader(body))
 			r.ContentLength = int64(len(body))
 			r.TransferEncoding = nil
 			r.Trailer = nil
 			r.Header.Del("Trailer")
 			r.Header.Del("Expect")
+		}
+		if err := nodes.attach(r, identity, nodeBody); err != nil {
+			reject(w, r, http.StatusServiceUnavailable, "ServiceUnavailable", "Node identity bridge unavailable")
+			return
 		}
 		p.ServeHTTP(w, r.WithContext(ctx))
 	}))
@@ -330,7 +356,12 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	srv := server(proxyHandler(target))
+	nodes, err := loadNodeGateway(filepath.Dir(os.Args[1]))
+	if err != nil {
+		log.Fatal("Node TLS provisioning invalid")
+	}
+	srv := server(proxyHandlerWithNodeGateway(target, defaultLimits, nodes))
+	nodes.configureTLS(srv.TLSConfig)
 	if err := srv.ServeTLS(limitListener(listener, defaultLimits.connections), os.Args[1], os.Args[2]); err != nil {
 		log.Fatal(err)
 	}

@@ -241,6 +241,7 @@ kc get service nginx -o json >"$work/service-before.json"
 bash "$root/tests/statefulset-api.sh" "$work"
 bash "$root/tests/network-policy-api-off.sh" "$work"
 bash "$root/tests/localvolume-api.sh" "$work"
+bash "$root/tests/node-scope-api.sh" "$work"
 bash "$root/tests/stateful-claims-api.sh" "$work"
 # Rotate the actual API TLS identity while stopped. Old trust must fail
 # despite unchanged bearer credentials; new trust accesses persisted state.

@@ -1,0 +1,76 @@
+// Existing host-local runtime identity. Remote nodes require separate verified
+// sessions; a local CRI/list failure never changes another node's Pod status.
+namespace bloodk8s.node_scope
+pub const LOCAL:str="bloodk8s"
+pub const BIND_UID:str="bloodk8s.io/binding-node-uid"
+pub const BIND_EPOCH:str="bloodk8s.io/binding-node-epoch"
+pub const REPORT_SEQ:str="bloodk8s.io/node-report-sequence"
+fn f(v:std.json.Value,k:str)->std.json.Value{bloodk8s.json.field(v,k)}
+fn s(v:std.json.Value,k:str)->str{bloodk8s.json.string(v,k)}
+fn t(v:str)->std.json.Value{bloodk8s.json.text(v)}
+fn set(v:std.json.Value,k:str,x:std.json.Value)->std.json.Value{bloodk8s.json.set(v,k,x)}
+fn annotations(v:std.json.Value)->std.json.Value{f(f(v,"metadata"),"annotations")}
+pub fn node_name(v:std.json.Value)->str{s(f(v,"metadata"),"name")}
+pub fn node_uid(v:std.json.Value)->str{s(f(v,"metadata"),"uid")}
+pub fn assigned(p:std.json.Value,node:str)->bool{node!="" && s(f(p,"spec"),"nodeName")==node}
+pub fn binding_uid(p:std.json.Value)->str{s(annotations(p),BIND_UID)}
+pub fn binding_epoch(p:std.json.Value)->str{s(annotations(p),BIND_EPOCH)}
+pub fn reserved(v:std.json.Value)->bool{
+    !f(annotations(v),BIND_UID).is_null() || !f(annotations(v),BIND_EPOCH).is_null() || !f(annotations(v),REPORT_SEQ).is_null()
+}
+pub fn protected(old:std.json.Value,new:std.json.Value)->bool{
+    f(annotations(old),BIND_UID)==f(annotations(new),BIND_UID) && f(annotations(old),BIND_EPOCH)==f(annotations(new),BIND_EPOCH) && f(annotations(old),REPORT_SEQ)==f(annotations(new),REPORT_SEQ)
+}
+pub fn bind(p:std.json.Value,node:std.json.Value,epoch:str)->Option<std.json.Value>{
+    let n=node_name(node)
+    let uid=node_uid(node)
+    if n=="" || uid=="" || s(f(p,"spec"),"nodeName")!=""{return .None}
+    if (n==LOCAL && epoch!="") || (n!=LOCAL && !bloodk8s.etcd_store.valid_epoch(epoch)){return .None}
+    let meta=f(p,"metadata")
+    let a=set(bloodk8s.json.unset(annotations(p),REPORT_SEQ),BIND_UID,t(uid))
+    if epoch!=""{a=set(a,BIND_EPOCH,t(epoch))}
+    else{a=bloodk8s.json.unset(a,BIND_EPOCH)}
+    .Some(set(set(p,"metadata",set(meta,"annotations",a)),"spec",set(f(p,"spec"),"nodeName",t(n))))
+}
+pub fn exact(p:std.json.Value,node:std.json.Value,epoch:str)->bool{
+    node_name(node)!=LOCAL && assigned(p,node_name(node)) && node_uid(node)!="" && binding_uid(p)==node_uid(node) && bloodk8s.etcd_store.valid_epoch(epoch) && binding_epoch(p)==epoch
+}
+pub fn local(p:std.json.Value,node:std.json.Value)->bool{
+    if !assigned(p,LOCAL) || node_name(node)!=LOCAL || node_uid(node)==""{return false}
+    // Restore legacy single-node objects without private binding annotations.
+    // No remote session identity is ever accepted by the local worker.
+    binding_epoch(p)=="" && (binding_uid(p)=="" || binding_uid(p)==node_uid(node))
+}
+pub fn local_pods(pods:Vec<std.json.Value>,node:std.json.Value)->Vec<std.json.Value>{
+    let out:Vec<std.json.Value>=[]
+    for pod in pods{if local(pod,node){out.push(pod.clone())}}
+    out
+}
+pub fn allows_local_volume(p:std.json.Value,node:str)->bool{
+    // Current Retain directory volumes are provisioned on the dedicated
+    // built-in runtime host only; remote scheduling must not use a path
+    // verified on a different host, even when the remote hostname matches.
+    f(f(p,"spec"),"volumes").len()==0u64 || node==LOCAL
+}
+test "local worker never consumes remote or wrong node-UID binding"{
+    let local_=std.json.Value.parse(r#"{"metadata":{"name":"bloodk8s","uid":"local-node"}}"#)?
+    let remote=std.json.Value.parse(r#"{"metadata":{"name":"remote","uid":"remote-node"}}"#)?
+    let p=std.json.Value.parse(r#"{"metadata":{"name":"p","uid":"pod"},"spec":{}}"#)?
+    let mine=bind(p,local_,"") ?? .Null
+    let epoch="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let theirs=bind(p,remote,epoch) ?? .Null
+    assert bind(p,remote,"").is_none() && bind(p,local_,epoch).is_none()
+    assert local(mine,local_)
+    assert !local(theirs,local_)
+    assert exact(theirs,remote,epoch) && !exact(theirs,remote,"old-epoch")
+    assert !exact(theirs,set(remote,"metadata",set(f(remote,"metadata"),"uid",t("reused"))),epoch)
+    assert !local(mine,set(local_,"metadata",set(f(local_,"metadata"),"uid",t("reused"))))
+    assert local_pods([mine.clone(),theirs.clone()],local_).len()==1
+    assert reserved(theirs) && !protected(theirs,p)
+    let forged=set(theirs,"metadata",set(f(theirs,"metadata"),"annotations",set(annotations(theirs),REPORT_SEQ,t("42"))))
+    assert reserved(forged) && !protected(theirs,forged)
+}
+test "local PVC pin cannot select remote node via matching labels"{
+    let p=std.json.Value.parse(r#"{"spec":{"volumes":[{"name":"disk","persistentVolumeClaim":{"claimName":"data"}}]}}"#)?
+    assert allows_local_volume(p,LOCAL) && !allows_local_volume(p,"remote")
+}

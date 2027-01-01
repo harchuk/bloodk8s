@@ -169,6 +169,10 @@ fn metrics_query(req:http.Request)->bool {
 }
 pub fn authorize(req: http.Request)->Access needs {std.sys.Fs,std.sys.Process,std.sys.Clock} {
     let path=std.bytes.to_str(req.path()) ?? ""
+    if bloodk8s.node_agent.is_node_route(path){
+        let .Some(node)=bloodk8s.node_agent.authenticate(req) else{return anonymous()}
+        return access(.Allow,node.name,"node")
+    }
     if req.method()==.Get && (path=="/healthz" || path=="/livez") {return access(.Allow,"public","public")}
     if !single_authorization(req) {return anonymous()}
     let .Some(candidate)=req.bearer() else {return anonymous()}

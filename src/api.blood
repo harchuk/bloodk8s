@@ -445,6 +445,7 @@ fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->h
     if creating && kind=="pods" && s(f(value,"spec"),"nodeName")!=""{return invalid("Node binding is scheduler-owned")}
     if (kind=="deployments" || kind=="replicasets") && s(f(f(f(value,"spec"),"template"),"spec"),"nodeName")!=""{return invalid("Node binding is scheduler-owned")}
     if !creating && kind=="pods" && f(value,"spec")!=f(previous,"spec"){return invalid("Pod spec immutable")}
+    if kind=="pods" && ((creating && bloodk8s.node_scope.reserved(value)) || (!creating && !bloodk8s.node_scope.protected(previous,value))){return invalid("Node binding identity is scheduler-owned")}
     if !creating && kind=="pods" && !bloodk8s.statefulset.protected_labels(previous,value){return invalid("StatefulSet ordinal/revision labels are controller-owned")}
     if kind=="statefulsets"{
         if !creating && f(f(value,"spec"),"volumeClaimTemplates")!=f(f(previous,"spec"),"volumeClaimTemplates"){return invalid("StatefulSet volumeClaimTemplates are immutable")}
@@ -527,6 +528,8 @@ fn scale(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->http.Respo
 }
 fn dispatch(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio,bloodk8s.reconcile_metrics.Stats,bloodk8s.services.SyncClock,std.sys.Net,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let path=std.bytes.to_str(req.path()) ?? ""
+    if bloodk8s.node_workloads.route(path,req.method()).is_some(){return bloodk8s.node_workloads.handle(req)?}
+    if bloodk8s.node_agent.is_private_route(path){return bloodk8s.node_agent.handle(req)?}
     let network_path=path.starts_with("/apis/networking.k8s.io") || path.starts_with("/openapi/v3/apis/networking.k8s.io")
     let network_enabled=if network_path || path=="/apis" || path=="/openapi/v2" || path=="/openapi/v3" {bloodk8s.network_runtime.api_enabled()}else{false}
     if network_path && !network_enabled{return failure(404,"NotFound","NetworkPolicy requires verified guarded runtime")}
@@ -627,6 +630,9 @@ fn dispatch(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Clock,std
 pub layer Api: http.App needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio,bloodk8s.reconcile_metrics.Stats,bloodk8s.services.SyncClock,std.sys.Net,std.sys.Random} {
     fn routes(mut b:http.RouterBuilder) fails {http.RouteConflict} {
         let id=1u32
+        for (method,path) in [(http.Method.Get,"/internal/v1/nodes/{name}/session"),(http.Method.Post,"/internal/v1/nodes/{name}/register"),(http.Method.Post,"/internal/v1/nodes/{name}/heartbeat")]{b.add(method,path,id)?;id+=1}
+        for (method,path) in [(http.Method.Get,"/internal/v1/nodes/{name}/session/{epoch}/workloads"),(http.Method.Get,"/internal/v1/nodes/{name}/session/{epoch}/workloads/{ns}/{pod}"),(http.Method.Post,"/internal/v1/nodes/{name}/session/{epoch}/workloads/{ns}/{pod}/status")]{b.add(method,path,id)?;id+=1}
+        for method in [http.Method.Get,.Post,.Delete]{b.add(method,"/internal/v1/node-enrollments/{name}",id)?;id+=1}
         for path in ["/version","/api","/apis","/apis/apps","/apis/batch","/apis/batch/v1","/apis/storage.k8s.io","/apis/storage.k8s.io/v1","/api/v1","/apis/apps/v1","/apis/rbac.authorization.k8s.io","/apis/rbac.authorization.k8s.io/v1","/apis/discovery.k8s.io","/apis/discovery.k8s.io/v1","/apis/networking.k8s.io","/apis/networking.k8s.io/v1","/openapi/v2","/openapi/v3","/openapi/v3/api/v1","/openapi/v3/apis/apps/v1","/openapi/v3/apis/rbac.authorization.k8s.io/v1","/openapi/v3/apis/discovery.k8s.io/v1","/openapi/v3/apis/batch/v1","/openapi/v3/apis/networking.k8s.io/v1","/openapi/v3/apis/storage.k8s.io/v1","/healthz","/livez","/readyz","/metrics"]{b.add(.Get,path,id)?;id+=1}
         for kind in ["nodes","namespaces","persistentvolumes","storageclasses"] {
             let prefix=if version(kind)=="v1"{"/api/v1"}else{"/apis/${version(kind)}"}

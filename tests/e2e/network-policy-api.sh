@@ -130,7 +130,7 @@ done
 if kc get netpol unsupported >/dev/null 2>&1; then echo 'Unsupported policy persisted' >&2; exit 1; fi
 
 # Read real committed watch events through the correct API group.
-rv=$(kc get netpol -o jsonpath='{.metadata.resourceVersion}')
+rv=$(kc get --raw /apis/networking.k8s.io/v1/namespaces/default/networkpolicies | jq -er '.metadata.resourceVersion | select(type=="string" and test("^[1-9][0-9]*$"))')
 printf '%s\n' '{"apiVersion":"networking.k8s.io/v1","kind":"NetworkPolicy","metadata":{"name":"np-watch","labels":{"probe":"np-watch"}},"spec":{"podSelector":{"matchLabels":{"app":"unused"}}}}' >"$tmp/watch.json"
 kc create -f "$tmp/watch.json"
 kc patch netpol np-watch --type=merge -p '{"spec":{"ingress":[{}]}}'

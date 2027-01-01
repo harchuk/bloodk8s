@@ -1,0 +1,255 @@
+namespace bloodk8s.node_agent
+// This private protocol is not a Kubernetes Node or a ready runtime. A verified
+// certificate proves the enrolled principal only; a peer's observations are
+// retained as reported facts, not trusted/synthesized Node Ready or capacity.
+const PREFIX:str="/internal/v1/nodes/"
+const ENROLL:str="/internal/v1/node-enrollments/"
+const BRIDGE:str="node-bridge.token"
+const MAX_NODES:u64=128u64
+const MAX_SEQ:u64=9007199254740991u64
+fn f(v:std.json.Value,k:str)->std.json.Value {bloodk8s.json.field(v,k)}
+fn s(v:std.json.Value,k:str)->str {bloodk8s.json.string(v,k)}
+fn t(v:str)->std.json.Value {bloodk8s.json.text(v)}
+fn n(v:u64)->std.json.Value {std.json.Value.from_u64(v)}
+fn obj()->std.json.Value {bloodk8s.json.empty()}
+fn set(v:std.json.Value,k:str,x:std.json.Value)->std.json.Value {bloodk8s.json.set(v,k,x)}
+fn yes(v:bool)->std.json.Value {.Bool{value:v}}
+fn hex64(v:str)->bool {v.len()==64u64 && std.enc.is_lower_hex(v)}
+pub fn node_name(v:str)->bool {v!="bloodk8s" && bloodk8s.admission.resource_name("namespaces",v)}
+pub fn is_node_route(path:str)->bool {path.starts_with(PREFIX)}
+pub fn is_private_route(path:str)->bool {is_node_route(path) || path.starts_with(ENROLL)}
+fn method_name(m:http.Method)->str {if m==.Get{"GET"}else if m==.Post{"POST"}else{""}}
+fn route(path:str)->Option<(str,str)> {
+    if !is_node_route(path){return .None}
+    let parts=std.text.split(path,"/")
+    if parts.len()!=6u64{return .None}
+    let name=parts[4]
+    let action=parts[5]
+    if !node_name(name) || (action!="session" && action!="register" && action!="heartbeat"){return .None}
+    .Some((name.clone(),action.clone()))
+}
+fn enrollment_name(path:str)->Option<str> {
+    if !path.starts_with(ENROLL){return .None}
+    let name=path.strip_prefix(ENROLL) ?? ""
+    if node_name(name){.Some(name.clone())}else{.None}
+}
+fn bridge_key()->Option<str> needs {std.sys.Fs} {
+    let .Some(raw):Option<str>=try std.sys.Fs.read_text(BRIDGE) else{return .None}
+    let key=raw.strip_suffix("\n") ?? raw
+    if hex64(key){.Some(key.clone())}else{.None}
+}
+fn signature(key:str,method:str,path:str,name:str,fingerprint:str,body:[u8])->str {
+    let digest=std.enc.hex_32(std.crypto.sha256(body))
+    let message="bloodk8s.node.bridge.v1\n${method}\n${path}\n${name}\n${fingerprint}\n${digest}"
+    std.enc.hex_32(std.crypto.hmac_sha256(std.bytes.of_str(key),std.bytes.of_str(message)))
+}
+fn eq(a:str,b:str)->bool {let ab:[u8]=a;let bb:[u8]=b;std.crypto.ct_eq(ab,bb)}
+pub struct Identity {name:str,fingerprint:str,generation:u64,enrollment_uid:str}
+fn transport_fields(v:std.json.Value,base:u64)->bool {
+    if v.len()==base{return f(v,"transportIPv4").is_null() && f(v,"transportPublicKey").is_null() && f(v,"transportPort").is_null()}
+    if v.len()!=base+3u64{return false}
+    let .Some(port)=f(v,"transportPort").as_u64() else{return false}
+    bloodk8s.mesh.valid_transport(s(v,"transportIPv4"),s(v,"transportPublicKey"),port)
+}
+fn copy_transport(target:std.json.Value,source:std.json.Value)->std.json.Value {
+    let result=target.clone()
+    if !f(source,"transportIPv4").is_null(){
+        for field in ["transportIPv4","transportPublicKey","transportPort"]{result=set(result,field,f(source,field))}
+    }
+    result
+}
+fn enrollment_valid(v:std.json.Value)->bool {
+    let spec=f(v,"spec")
+    bloodk8s.admission.only(spec,["fingerprint","generation","active","transportIPv4","transportPublicKey","transportPort"]) &&
+        transport_fields(spec,3u64) && hex64(s(spec,"fingerprint")) &&
+        (f(spec,"generation").as_u64() ?? 0u64)>0u64 && (f(spec,"generation").as_u64() ?? 0u64)<=MAX_SEQ && f(spec,"active").as_bool().is_some()
+}
+fn identity_from_enrollment(name:str,fingerprint:str,v:std.json.Value)->Option<Identity> {
+    let spec=f(v,"spec")
+    let uid=s(f(v,"metadata"),"uid")
+    if !enrollment_valid(v) || f(spec,"active").as_bool()!=.Some(true) || !eq(s(spec,"fingerprint"),fingerprint) || uid=="" || s(f(v,"metadata"),"name")!=name{return .None}
+    .Some(Identity{name:name.clone(),fingerprint:fingerprint.clone(),generation:f(spec,"generation").as_u64() ?? 0u64,enrollment_uid:uid.clone()})
+}
+// Gateway verifies TLS CA, EKU and URI SAN. The private HMAC binds request
+// body, method, route, identity and actual certificate DER fingerprint. Native
+// verifies durable enrollment independently; no spoofed forwarded headers or
+// shared admin token is accepted for a node route, even directly on loopback.
+pub fn authenticate(req:http.Request)->Option<Identity> needs {std.sys.Fs,std.sys.Process} {
+    let path=std.bytes.to_str(req.path()) ?? ""
+    if req.query().len()!=0u64 || req.header("Authorization").is_some() || req.body_bytes().len()>4096u64{return .None}
+    let name=""
+    if bloodk8s.node_workloads.route(path,req.method()) is .Some(workload){
+        name=workload.name.clone()
+        if workload.action!="report" && req.body_bytes().len()!=0u64{return .None}
+    }else{
+        let .Some((named,action))=route(path) else{return .None}
+        name=named.clone()
+        if (action=="session" && (req.method()!=.Get || req.body_bytes().len()!=0u64)) || (action!="session" && req.method()!=.Post){return .None}
+    }
+    let name_header=req.header("X-Blood-Node-Name") ?? ""
+    let fingerprint=req.header("X-Blood-Node-Fingerprint") ?? ""
+    let proof=req.header("X-Blood-Node-Proof") ?? ""
+    if name!=name_header || !hex64(fingerprint) || !hex64(proof){return .None}
+    let .Some(key)=bridge_key() else{return .None}
+    if !eq(signature(key,method_name(req.method()),path,name,fingerprint,req.body_bytes()),proof){return .None}
+    let .Some(enrollment):Option<std.json.Value>=(try bloodk8s.store.get("nodeenrollments","",name)).ok() ?? .None else{return .None}
+    identity_from_enrollment(name,fingerprint,enrollment)
+}
+fn observed_valid(v:std.json.Value)->bool {
+    if !bloodk8s.admission.only(v,["runtimeReady","networkReady","cpuMilli","memoryBytes","pods"]) || v.len()!=5u64{return false}
+    let .Some(cpu)=f(v,"cpuMilli").as_u64() else{return false}
+    let .Some(mem)=f(v,"memoryBytes").as_u64() else{return false}
+    let .Some(pods)=f(v,"pods").as_u64() else{return false}
+    f(v,"runtimeReady").as_bool().is_some() && f(v,"networkReady").as_bool().is_some() && cpu<=1000000000u64 && mem<=1125899906842624u64 && pods<=10000u64
+}
+fn session_valid(v:std.json.Value)->bool {
+    let spec=f(v,"spec")
+    let status=f(v,"status")
+    if !bloodk8s.admission.only(spec,["epoch","enrollmentGeneration","enrollmentUid","registrationNonce","previousEpoch"]) || spec.len()!=5u64 ||
+       !hex64(s(spec,"epoch")) || !hex64(s(spec,"registrationNonce")) || (s(spec,"previousEpoch")!="" && !hex64(s(spec,"previousEpoch"))) || s(spec,"enrollmentUid")=="" ||
+       (f(spec,"enrollmentGeneration").as_u64() ?? 0u64)==0u64 || (f(spec,"enrollmentGeneration").as_u64() ?? 0u64)>MAX_SEQ{return false}
+    if !bloodk8s.admission.only(status,["sequence","lastHeartbeatUnixSeconds","observed"]) || status.len()!=3u64{return false}
+    let .Some(seq)=f(status,"sequence").as_u64() else{return false}
+    let .Some(when)=f(status,"lastHeartbeatUnixSeconds").as_u64() else{return false}
+    seq<=MAX_SEQ && ((seq==0u64 && when==0u64 && f(status,"observed").is_null()) || (seq>0u64 && when>0u64 && observed_valid(f(status,"observed"))))
+}
+pub fn valid_record(kind:str,ns:str,name:str,v:std.json.Value)->bool {
+    if kind=="nodeenrollments" {return ns=="" && node_name(name) && s(v,"kind")=="BloodNodeEnrollment" && enrollment_valid(v)}
+    if kind=="nodeagents" {return ns=="" && node_name(name) && s(v,"kind")=="BloodNodeSession" && session_valid(v)}
+    s(v,"kind")!="BloodNodeEnrollment" && s(v,"kind")!="BloodNodeSession"
+}
+fn own_session(id:Identity,v:std.json.Value)->bool {
+    let spec=f(v,"spec")
+    session_valid(v) && s(f(v,"metadata"),"name")==id.name && f(spec,"enrollmentGeneration").as_u64()==.Some(id.generation) && s(spec,"enrollmentUid")==id.enrollment_uid
+}
+pub fn current_session(id:Identity,epoch:str)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process} {
+    let .Some(v):Option<std.json.Value>=(try bloodk8s.store.get("nodeagents","",id.name)).ok() ?? .None else{return .None}
+    if own_session(id,v) && eq(s(f(v,"spec"),"epoch"),epoch){.Some(v.clone())}else{.None}
+}
+fn response(code:u16,v:std.json.Value)->http.Response {http.Response.text(code,v.encode()).with_content_type("application/json").with_added_header("Cache-Control","no-store")}
+fn failure(code:u16,reason:str,message:str)->http.Response {response(code,set(set(set(set(set(obj(),"kind",t("Status")),"status",t("Failure")),"reason",t(reason)),"message",t(message)),"code",n(code.to_u64())))}
+fn invalid()->http.Response {failure(400u16,"BadRequest","Invalid node identity protocol request")}
+fn forbidden()->http.Response {failure(403u16,"Forbidden","Node identity unavailable or not permitted")}
+fn conflict()->http.Response {failure(409u16,"Conflict","Node enrollment or session fenced; fetch current session")}
+fn read_body(req:http.Request)->Option<std.json.Value> {
+    if req.body_bytes().len()>4096u64 || req.header("Content-Type")!=.Some("application/json"){return .None}
+    let .Some(raw):Option<str>=try std.bytes.to_str(req.body_bytes()) else{return .None}
+    try std.json.Value.parse(raw)
+}
+fn record(kind:str,name:str,spec:std.json.Value)->std.json.Value {
+    set(set(set(obj(),"kind",t(kind)),"metadata",set(obj(),"name",t(name))),"spec",spec)
+}
+fn session_reply(v:std.json.Value)->std.json.Value {
+    let spec=f(v,"spec");let status=f(v,"status")
+    set(set(set(set(set(obj(),"epoch",f(spec,"epoch")),"enrollmentUid",f(spec,"enrollmentUid")),"enrollmentGeneration",f(spec,"enrollmentGeneration")),"sequence",f(status,"sequence")),"lastHeartbeatUnixSeconds",f(status,"lastHeartbeatUnixSeconds"))
+}
+fn server_seconds()->Option<u64> needs {std.sys.Clock} {
+    let wall=std.sys.Clock.wall().ns
+    if wall<=0i64{.None}else{.Some((wall/1000000000i64).to_u64())}
+}
+fn enroll(req:http.Request,name:str)->http.Response needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let access=bloodk8s.auth.authorize(req)
+    if access.decision!=.Allow || access.mode!="admin"{return forbidden()}
+    if req.query().len()!=0u64{return invalid()}
+    let old=(bloodk8s.store.get("nodeenrollments","",name)?) ?? .Null
+    if req.method()==.Get {if old.is_null(){return failure(404u16,"NotFound","Node enrollment not found")};return response(200u16,old)}
+    let previous=f(old,"spec")
+    let generation=f(previous,"generation").as_u64() ?? 0u64
+    if generation>=MAX_SEQ{return conflict()}
+    let fingerprint=s(previous,"fingerprint")
+    let transport=previous.clone()
+    if req.method()==.Post {
+        let .Some(body)=read_body(req) else{return invalid()}
+        if !bloodk8s.admission.only(body,["fingerprint","transportIPv4","transportPublicKey","transportPort"]) ||
+           !transport_fields(body,1u64) || !hex64(s(body,"fingerprint")){return invalid()}
+        fingerprint=s(body,"fingerprint")
+        transport=body.clone()
+        let rows=bloodk8s.store.list("nodeenrollments","")?
+        if old.is_null() && rows.len()>=MAX_NODES{return failure(429u16,"TooManyRequests","Node enrollment limit reached")}
+        for item in rows {
+            if s(f(item,"metadata"),"name")!=name && f(f(item,"spec"),"active").as_bool()==.Some(true){
+                let prior=f(item,"spec")
+                if s(prior,"fingerprint")==fingerprint{return conflict()}
+                if !f(transport,"transportIPv4").is_null() &&
+                   (f(prior,"transportIPv4")==f(transport,"transportIPv4") ||
+                    f(prior,"transportPublicKey")==f(transport,"transportPublicKey")){return conflict()}
+            }
+        }
+    } else if req.method()==.Delete {
+        if old.is_null(){return failure(404u16,"NotFound","Node enrollment not found")}
+        if req.body_bytes().len()!=0u64{return invalid()}
+        if f(previous,"active").as_bool()==.Some(false){return response(200u16,old)}
+    } else{return invalid()}
+    // Every explicit grant/rotation/revocation advances generation, even if
+    // same certificate fingerprint. Never delete tombstone/generation history.
+    let spec=copy_transport(set(set(set(obj(),"fingerprint",t(fingerprint)),"generation",n(generation+1u64)),"active",yes(req.method()==.Post)),transport)
+    response(if old.is_null(){201u16}else{200u16},bloodk8s.store.put("nodeenrollments","",name,record("BloodNodeEnrollment",name,spec))?)
+}
+fn node_request(req:http.Request,id:Identity,action:str)->http.Response needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let stored=(bloodk8s.store.get("nodeagents","",id.name)?) ?? .Null
+    let old:std.json.Value=if own_session(id,stored){stored.clone()}else{.Null}
+    let old_spec=f(old,"spec")
+    let old_status=f(old,"status")
+    let old_epoch=s(old_spec,"epoch")
+    if action=="session"{
+        if old.is_null(){return response(200u16,set(set(set(set(obj(),"epoch",t("")),"enrollmentGeneration",n(id.generation)),"enrollmentUid",t(id.enrollment_uid)),"sequence",n(0u64)))}
+        return response(200u16,session_reply(old))
+    }
+    let .Some(body)=read_body(req) else{return invalid()}
+    if action=="register" {
+        if !bloodk8s.admission.only(body,["previousEpoch","nonce","enrollmentGeneration"]) || body.len()!=3u64 || !hex64(s(body,"nonce")) || f(body,"previousEpoch").as_str().is_none(){return invalid()}
+        if f(body,"enrollmentGeneration").as_u64()!=.Some(id.generation){return conflict()}
+        let preceding=s(body,"previousEpoch")
+        let nonce=s(body,"nonce")
+        // Idempotent retry of last accepted registration only. An old request
+        // cannot roll a later epoch back or fence the active worker anew.
+        if !old.is_null() && s(old_spec,"registrationNonce")==nonce && s(old_spec,"previousEpoch")==preceding{return response(200u16,session_reply(old))}
+        if preceding!=old_epoch{return conflict()}
+        let epoch=bloodk8s.etcd_store.fresh_epoch()?
+        let spec=set(set(set(set(set(obj(),"epoch",t(epoch)),"enrollmentGeneration",n(id.generation)),"enrollmentUid",t(id.enrollment_uid)),"registrationNonce",t(nonce)),"previousEpoch",t(preceding))
+        let status=set(set(set(obj(),"sequence",n(0u64)),"lastHeartbeatUnixSeconds",n(0u64)),"observed",.Null)
+        let next=set(record("BloodNodeSession",id.name,spec),"status",status)
+        return response(200u16,session_reply(bloodk8s.store.put("nodeagents","",id.name,next)?))
+    }
+    if !bloodk8s.admission.only(body,["epoch","sequence","observed"]) || body.len()!=3u64 || !hex64(s(body,"epoch")) || !observed_valid(f(body,"observed")){return invalid()}
+    let .Some(seq)=f(body,"sequence").as_u64() else{return invalid()}
+    let prior=f(old_status,"sequence").as_u64() ?? 0u64
+    if old.is_null() || !eq(old_epoch,s(body,"epoch")) || seq>MAX_SEQ || prior>=MAX_SEQ || seq!=prior+1u64{return conflict()}
+    let .Some(now)=server_seconds() else{return failure(503u16,"ServiceUnavailable","Node observation clock unavailable")}
+    // Refuse receipt-time regression; never trust the client's clock.
+    if now<(f(old_status,"lastHeartbeatUnixSeconds").as_u64() ?? 0u64){return failure(503u16,"ServiceUnavailable","Node observation clock regressed")}
+    let status=set(set(set(obj(),"sequence",n(seq)),"lastHeartbeatUnixSeconds",n(now)),"observed",f(body,"observed"))
+    let updated=bloodk8s.store.put("nodeagents","",id.name,set(old,"status",status))?
+    response(200u16,session_reply(updated))
+}
+pub fn handle(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let path=std.bytes.to_str(req.path()) ?? ""
+    if enrollment_name(path) is .Some(name){return enroll(req,name)?}
+    let .Some((_,action))=route(path) else{return invalid()}
+    let .Some(id)=authenticate(req) else{return forbidden()}
+    node_request(req,id,action)?
+}
+
+test "node bridge proof binds body method path and actual certificate fingerprint" {
+    let key="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let fingerprint="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    let p=signature(key,"POST","/internal/v1/nodes/worker-a/register","worker-a",fingerprint,std.bytes.of_str("{}"))
+    assert hex64(p)
+    assert p!=signature(key,"GET","/internal/v1/nodes/worker-a/register","worker-a",fingerprint,std.bytes.of_str("{}"))
+    assert p!=signature(key,"POST","/internal/v1/nodes/worker-b/register","worker-b",fingerprint,std.bytes.of_str("{}"))
+    assert p!=signature(key,"POST","/internal/v1/nodes/worker-a/register","worker-a",fingerprint,std.bytes.of_str("[]"))
+    assert route("/internal/v1/nodes/bloodk8s/register").is_none()
+    assert route("/internal/v1/nodes/worker-a/../register").is_none()
+}
+
+test "node enrollment transport is optional or an exact validated operator tuple" {
+    let fingerprint="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let key="AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="
+    let baseline=set(obj(),"fingerprint",t(fingerprint))
+    assert transport_fields(baseline,1u64)
+    let complete=set(set(set(baseline,"transportIPv4",t("192.168.1.2")),"transportPublicKey",t(key)),"transportPort",n(51820u64))
+    assert transport_fields(complete,1u64)
+    assert !transport_fields(set(baseline,"transportIPv4",t("192.168.1.2")),1u64)
+    assert !transport_fields(set(complete,"transportIPv4",t("10.244.2.3")),1u64)
+    assert !transport_fields(set(complete,"transportPort",.Null),1u64)
+}

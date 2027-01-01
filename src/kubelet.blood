@@ -218,7 +218,7 @@ fn check_probe(uid:str,cname:str,id:str,kind:str,value:std.json.Value,mut budget
 }
 fn mark_unknown(p:std.json.Value) needs {std.sys.Fs,std.sys.Process,std.sys.Random,bloodk8s.probe.Probes} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     // Terminal observations remain final even after the CRI disappears.
-    if s(f(p,"spec"),"nodeName")=="" || terminal_phase(p) {return}
+    if !bloodk8s.node_scope.assigned(p,bloodk8s.node_scope.LOCAL) || terminal_phase(p) {return}
     let meta=f(p,"metadata")
     bloodk8s.probe.Probes.forget(s(meta,"uid"),"")
     let _=bloodk8s.store.put("pods",s(meta,"namespace"),s(meta,"name"),set(p,"status",unknown_status(f(p,"status"))))?
@@ -248,14 +248,18 @@ fn reserve_sandboxes(pods:Vec<std.json.Value>,sandboxes:Vec<std.json.Value>)->bo
     healthy
 }
 pub fn reconcile() -> bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock,bloodk8s.runtime_retry.Retry,std.sys.Random,bloodk8s.probe.Probes,bloodk8s.services.SyncClock} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
-    let pods=bloodk8s.store.list("pods","")?
+    let node=bloodk8s.store.get("nodes","",bloodk8s.node_scope.LOCAL)? ?? .Null
+    let pods=bloodk8s.node_scope.local_pods(bloodk8s.store.list("pods","")?,node)
     let guarded=bloodk8s.network_runtime.required()
     if guarded {bloodk8s.network_runtime.invalidate()}
+    if bloodk8s.node_scope.node_name(node)!=bloodk8s.node_scope.LOCAL || bloodk8s.node_scope.node_uid(node)==""{
+        if guarded{let _=bloodk8s.network_runtime.quarantine()?}
+        return false
+    }
     // Node reconciliation runs immediately before kubelet in the same serial
     // cycle. If its actual CRI Status operation failed, do not block the API
     // with another query to the same unreachable transport. Re-probe on the
     // next tick, and preserve final Pods / container identity accounting.
-    let node=bloodk8s.store.get("nodes","","bloodk8s")? ?? .Null
     if bloodk8s.node.runtime_status_unavailable(node) {
         if guarded {let _=bloodk8s.network_runtime.quarantine()?}
         for p in pods {mark_unknown(p)?}
@@ -506,6 +510,8 @@ pub fn reconcile() -> bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.s
     healthy
 }
 pub fn logs(p:std.json.Value,container:str,options:bloodk8s.log_options.Options)->Option<str> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} {
+    let .Some(node):Option<Option<std.json.Value>>=try bloodk8s.store.get("nodes","",bloodk8s.node_scope.LOCAL) else{return .None}
+    if !bloodk8s.node_scope.local(p,node ?? .Null){return .None}
     let args:Vec<str>=[]
     if options.tail is .Some(n){args.push("--log-tail");args.push("${n}")}
     if options.timestamps{args.push("--log-timestamps")}

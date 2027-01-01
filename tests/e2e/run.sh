@@ -253,6 +253,11 @@ security_context_e2e
 check 'kubectl create deployment and two actual nginx containers'
 kubec create deployment nginx --image=nginx --replicas=2
 wait_for 240 'two actual Running Pods with assigned CRI IPs' real_nginx 2
+# Verify actual scheduler binding provenance for both Running local Pods.
+local_node_uid="$(kubec get node bloodk8s -o jsonpath='{.metadata.uid}')"
+[[ -n "$local_node_uid" ]]
+api_pods | jq -e --arg uid "$local_node_uid" '.items|length==2 and all(.[];.spec.nodeName=="bloodk8s" and .metadata.annotations["bloodk8s.io/binding-node-uid"]==$uid and (.metadata.annotations["bloodk8s.io/binding-node-epoch"] // "")=="")'
+
 kubec get pods
 kubec get replicasets
 kubec logs deployment/nginx | tee "$artifacts/nginx.log"

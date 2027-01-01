@@ -131,6 +131,8 @@ successful cluster operation.
 - [Release candidate packaging, checksums and SBOM](docs/release-packaging.md)
 - [Dependency security and provenance](docs/supply-chain.md)
 - [Local TLS, credential rotation and expiry](docs/local-auth.md)
+- [Dedicated node mTLS identity](docs/node-identity.md)
+- [Node-scoped workload protocol](docs/node-workloads.md)
 - [Bounded API audit trail](docs/audit.md)
 - [Transport limits](docs/transport-limits.md)
 - [Restrictive workload security contexts](docs/workload-security.md)

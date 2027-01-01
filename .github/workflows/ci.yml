@@ -74,6 +74,8 @@ jobs:
           bash tests/encrypted-backup-live.sh
           bash tests/secret-api-live.sh
           bash tests/secret-env-api-live.sh
+          python3 tests/node-identity-live.py
+          python3 tests/node-workloads-live.py
 
   etcd-native:
     needs: build

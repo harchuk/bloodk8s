@@ -22,7 +22,7 @@ REQUIRED = {
     "adapter/etcd/gateway.py", "adapter/etcd/README.md",
     "scripts/run.sh", "scripts/serve-api.sh", "scripts/setup-runtime.sh", "scripts/systemd-health.sh",
     "scripts/api-tls.sh", "scripts/auth-token.sh", "scripts/auth-readers.sh", "scripts/kubeconfig.sh",
-    "scripts/state-backup.py", "scripts/remote-backup.py", "scripts/api-tls-rotate.py", "scripts/auth-admin-rotate.py", "scripts/storage-keys.py", "scripts/runtime-guard.py", "scripts/local-volume.py", "scripts/guarded-mode.sh", "network/service-sync.py", "network/mesh-sync.py", "network/bloodk8s-guard", "network/10-bloodk8s.conflist",
+    "scripts/state-backup.py", "scripts/remote-backup.py", "scripts/api-tls-rotate.py", "scripts/auth-admin-rotate.py", "scripts/storage-keys.py", "scripts/runtime-guard.py", "scripts/node-transport.py", "scripts/local-volume.py", "scripts/guarded-mode.sh", "network/service-sync.py", "network/mesh-sync.py", "network/bloodk8s-guard", "network/10-bloodk8s.conflist",
     "network/Corefile", "network/README.md", "monitoring/README.md",
     "monitoring/prometheus.yml.example", "monitoring/alerts.yml", "monitoring/alerts.test.yml",
     "monitoring/grafana-dashboard.json",

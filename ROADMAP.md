@@ -16,12 +16,16 @@ merely an etcd quorum. Workstreams proceed in parallel with strict gates:
   fencing under paused/partitioned leader, recovery with stable resource
   UID/RV/watch, and a documented load-balancer endpoint. Do not allow a stale
   process or standby to mutate the runtime. No same-node runtime takeover claim.
-- [ ] Dedicated node-agent CA, enrollment and scoped mTLS identity, durable
+- [x] Dedicated node-agent CA, enrollment and scoped mTLS identity, durable
   registration/session epoch and heartbeat sequence, replay and cross-node
-  denial. Report observed CRI state only; do not manufacture Ready nodes.
+  denial; actual two-cert TLS.
+- [x] Assigned-workload identity projection and fenced Pending/Unknown reports,
+  exact UID/RV/epoch/sequence, actual two-cert isolation and restart. No private PodSpec or secret data.
+- [ ] Authenticated worker runtime observations and genuine node readiness,
+  executable workload delivery and fenced runtime mutations.
 - [ ] Multi-node scheduling with real registered node capacity, taints,
   selectors, reservations, deterministic placement and isolated binding/status.
-- [ ] Native monotonic node CIDR ledger and WireGuard mesh transport isolated; native/renderer tests passed, privileged namespace transport CI required.
+- [x] Native monotonic node CIDR ledger and WireGuard mesh transport isolated; real encrypted cross-node private namespace traffic, anti-spoof, retirement, and dynamic CNI guard CI 53137107419 / 53137107379. Not whole-cluster activation.
 - [ ] Actual separate node agents and multi-node CNI/Service/DNS, partition
   and IP ownership/fencing safety; workload recovery after node loss.
 - [ ] Real multi-machine end-to-end, repeated leader/etcd/node failures under

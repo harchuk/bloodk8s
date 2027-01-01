@@ -183,11 +183,22 @@ fn capacity(node: std.json.Value) -> Option<Resources> {
 }
 
 fn node_ready(node: std.json.Value) -> bool {
-    if bloodk8s.json.field(bloodk8s.json.field(node, "spec"), "unschedulable").as_bool() == .Some(true) { return false }
-    for condition in bloodk8s.json.items(bloodk8s.json.field(bloodk8s.json.field(node, "status"), "conditions")) {
-        if bloodk8s.json.string(condition, "type") == "Ready" && bloodk8s.json.string(condition, "status") == "True" { return true }
+    let cordoned=bloodk8s.json.field(bloodk8s.json.field(node,"spec"),"unschedulable")
+    if !cordoned.is_null() && cordoned.as_bool()!=.Some(false){return false}
+    let ready_count=0u64
+    let reachable_count=0u64
+    for condition in bloodk8s.json.items(bloodk8s.json.field(bloodk8s.json.field(node,"status"),"conditions")) {
+        let kind=bloodk8s.json.string(condition,"type")
+        if kind=="Ready"{
+            if bloodk8s.json.string(condition,"status")!="True"{return false}
+            ready_count+=1
+        }
+        if kind=="Bloodk8sRuntimeReachable"{
+            if bloodk8s.json.string(condition,"status")!="True"{return false}
+            reachable_count+=1
+        }
     }
-    false
+    ready_count==1u64 && reachable_count<=1u64
 }
 
 pub fn selector_matches(pod: std.json.Value, node: std.json.Value) -> bool {
@@ -241,27 +252,68 @@ pub fn terminal(pod: std.json.Value) -> bool {
     phase == "Failed" || phase == "Succeeded"
 }
 
+fn lexical_before(a:str,b:str)->bool{
+    let first:[u8]=a
+    let second:[u8]=b
+    for i in 0u64..std.num.min<u64>(first.len(),second.len()){
+        if first[i]<second[i]{return true}
+        if first[i]>second[i]{return false}
+    }
+    first.len()<second.len()
+}
+// Quantity parser bounds each CPU/memory capacity at MAX_QUANTITY (2^53-1),
+// so multiplying an admitted in-capacity value by 1000 fits u64 exactly.
+fn ratio(value:u64,cap:u64)->u64{if cap==0u64{1000u64}else{(value*1000u64)/cap}}
+fn reservation_ended(pod:std.json.Value)->bool{
+    let policy=bloodk8s.json.string(bloodk8s.json.field(pod,"spec"),"restartPolicy")
+    if policy=="Always"{return false}
+    if policy=="OnFailure"{
+        return bloodk8s.json.string(bloodk8s.json.field(pod,"status"),"phase")=="Succeeded"
+    }
+    terminal(pod)
+}
+// Fit is a hard condition. Among fitting candidates choose the smallest
+// projected dominant resource utilization (CPU, memory, Pod slots), then
+// total utilization, then occupied slots and deterministic lexical name.
 pub fn choose_node(pod: std.json.Value, pods: Vec<std.json.Value>, nodes: Vec<std.json.Value>) -> Option<str> {
     let .Some(want) = requests(pod) else { return .None }
+    let best=""
+    let best_dominant=1001u64
+    let best_sum=3001u64
+    let best_slots=std.u64.MAX
     for node in nodes {
         if !node_ready(node) || !selector_matches(pod, node) || !taints_tolerated(pod,node) { continue }
-        let node_name = bloodk8s.json.string(bloodk8s.json.field(node, "metadata"), "name")
-        if node_name.len() == 0 { continue }
+        let node_name=bloodk8s.node_scope.node_name(node)
+        if !bloodk8s.admission.resource_name("nodes",node_name) || !bloodk8s.node_scope.allows_local_volume(pod,node_name){continue}
+        let duplicates=0u64
+        for other in nodes{if bloodk8s.node_scope.node_name(other)==node_name{duplicates+=1}}
+        if duplicates!=1u64{continue}
         let .Some(cap) = capacity(node) else { continue }
+        if cap.cpu_milli==0u64 || cap.memory_bytes==0u64{continue}
         let used = Resources {}
         let pod_capacity = bloodk8s.json.field(allocatable(node), "pods")
         let max_pods = if pod_capacity.is_null() { std.u64.MAX } else { quantity(pod_capacity, false) ?? 0u64 }
         let used_pods = 0u64
         let valid = true
         for existing in pods {
-            if bloodk8s.json.string(bloodk8s.json.field(existing, "spec"), "nodeName") == node_name && !terminal(existing) {
+            if bloodk8s.node_scope.assigned(existing,node_name) && !reservation_ended(existing) {
+                // Reservations include terminating and disconnected workloads
+                // until their desired object is actually removed by a fenced path.
                 if requests(existing) is .Some(res) { used = add(used, res); used_pods += 1 }
                 else { valid = false; break }
             }
         }
-        if valid && used_pods < max_pods && fits(cap, used, want) { return .Some(node_name.clone()) }
+        if !valid || used_pods>=max_pods || !fits(cap,used,want){continue}
+        let cpu=ratio(used.cpu_milli+want.cpu_milli,cap.cpu_milli)
+        let mem=ratio(used.memory_bytes+want.memory_bytes,cap.memory_bytes)
+        let slots=if max_pods==std.u64.MAX{0u64}else{ratio(used_pods+1u64,max_pods)}
+        let dominant=std.num.max<u64>(std.num.max<u64>(cpu,mem),slots)
+        let total=cpu+mem+slots
+        if best=="" || dominant<best_dominant || (dominant==best_dominant && (total<best_sum || (total==best_sum && (used_pods<best_slots || (used_pods==best_slots && lexical_before(node_name,best)))))){
+            best=node_name.clone();best_dominant=dominant;best_sum=total;best_slots=used_pods
+        }
     }
-    .None
+    if best==""{.None}else{.Some(best)}
 }
 
 // Publish the scheduler decision even before the kubelet creates a sandbox.
@@ -295,7 +347,8 @@ test "scheduler records an idempotent failed binding decision" {
 }
 
 pub fn bind_pending() needs { std.sys.Fs,std.sys.Process,std.sys.Random} fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    let nodes = bloodk8s.store.list("nodes", "")?
+    let nodes:Vec<std.json.Value>=[]
+    for node in bloodk8s.store.list("nodes","")?{if bloodk8s.node_scope.node_name(node)==bloodk8s.node_scope.LOCAL{nodes.push(node.clone())}}
     let pending = bloodk8s.store.list("pods", "")?
     for pod in pending {
         let spec = bloodk8s.json.field(pod, "spec")
@@ -307,8 +360,9 @@ pub fn bind_pending() needs { std.sys.Fs,std.sys.Process,std.sys.Random} fails {
         let live = bloodk8s.store.list("pods", "")?
         let choice:Option<str>=if bloodk8s.localvolume.claims_bound(pod)? {choose_node(pod,live,nodes)}else{.None}
         if choice is .Some(chosen) {
-            let bound_spec = bloodk8s.json.set(spec, "nodeName", bloodk8s.json.text(chosen))
-            let bound = scheduling_status(bloodk8s.json.set(pod, "spec", bound_spec), true)
+            let .Some(node)=bloodk8s.store.get("nodes","",chosen)? else{continue}
+            let .Some(binding)=bloodk8s.node_scope.bind(pod,node,"") else{continue}
+            let bound=scheduling_status(binding,true)
             let _ = bloodk8s.store.put("pods", bloodk8s.json.string(meta, "namespace"), bloodk8s.json.string(meta, "name"), bound)?
         } else {
             let rejected = scheduling_status(pod.clone(), false)
@@ -415,4 +469,27 @@ test "quantity conversion is exact at fractional, binary and exponent boundaries
     for bad in [".","+","-0.1","1..2","1e","1e+","1e1x"," 1","1 ","1mi"] {
         assert quantity(bloodk8s.json.text(bad),false).is_none()
     }
+}
+
+test "balanced multi-node fit is order-independent and accounts only actual assigned reservations"{
+    let a=std.json.Value.parse(r#"{"metadata":{"name":"alpha"},"status":{"allocatable":{"cpu":"2","memory":"1Gi","pods":"4"},"conditions":[{"type":"Ready","status":"True"}]}}"#)?
+    let b=bloodk8s.json.set(a,"metadata",std.json.Value.parse(r#"{"name":"beta"}"#)?)
+    let pending=std.json.Value.parse(r#"{"spec":{"containers":[{"resources":{"requests":{"cpu":"500m","memory":"128Mi"}}}]}}"#)?
+    let busy=std.json.Value.parse(r#"{"spec":{"nodeName":"alpha","containers":[{"resources":{"requests":{"cpu":"700m","memory":"128Mi"}}}]},"status":{"phase":"Pending"}}"#)?
+    assert choose_node(pending,[],[b.clone(),a.clone()])==.Some("alpha")
+    assert choose_node(pending,[busy.clone()],[a.clone(),b.clone()])==.Some("beta")
+    assert choose_node(pending,[busy.clone()],[b.clone(),a.clone()])==.Some("beta")
+    assert choose_node(pending,[busy],[a.clone(),a.clone(),b.clone()])==.Some("beta")
+    let contradictory=bloodk8s.json.set(b,"status",std.json.Value.parse(r#"{"allocatable":{"cpu":"2","memory":"1Gi"},"conditions":[{"type":"Ready","status":"True"},{"type":"Ready","status":"False"}]}"#)?)
+    assert choose_node(pending,[],[contradictory])==.None
+}
+
+test "a local claim cannot be placed on a remote node even if it has more free capacity"{
+    let local_=std.json.Value.parse(r#"{"metadata":{"name":"bloodk8s"},"status":{"allocatable":{"cpu":"1","memory":"1Gi","pods":"2"},"conditions":[{"type":"Ready","status":"True"}]}}"#)?
+    let remote=std.json.Value.parse(r#"{"metadata":{"name":"remote"},"status":{"allocatable":{"cpu":"8","memory":"8Gi","pods":"250"},"conditions":[{"type":"Ready","status":"True"}]}}"#)?
+    let claim=std.json.Value.parse(r#"{"spec":{"volumes":[{"name":"disk","persistentVolumeClaim":{"claimName":"data"}}],"containers":[{"resources":{"requests":{"cpu":"100m","memory":"1Mi"}}}]}}"#)?
+    assert choose_node(claim,[],[remote.clone()])==.None
+    assert choose_node(claim,[],[remote.clone(),local_.clone()])==.Some("bloodk8s")
+    let busy=std.json.Value.parse(r#"{"spec":{"nodeName":"bloodk8s","restartPolicy":"Always","containers":[{"resources":{"requests":{"cpu":"1","memory":"1Gi"}}}]},"status":{"phase":"Failed"}}"#)?
+    assert choose_node(claim,[busy],[remote,local_])==.None
 }

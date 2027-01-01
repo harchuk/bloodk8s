@@ -26,3 +26,5 @@ python3 -m unittest discover -s tests -p test_runtime_guard.py
 python3 -m unittest discover -s tests -p test_local_volume.py
 
 python3 -m unittest discover -s tests -p test_single_node_comparison.py
+
+python3 -m unittest discover -s tests -p test_ha_transport_gate.py

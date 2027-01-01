@@ -73,6 +73,8 @@ nav:
     - Overview: operator-manual.md
     - Systemd installation: systemd-operations.md
     - API authentication and TLS: local-auth.md
+    - Node identity: node-identity.md
+    - Node-scoped workloads: node-workloads.md
     - Workload security: workload-security.md
     - Audit: audit.md
     - Runtime ownership: runtime-owner.md
@@ -114,5 +116,6 @@ nav:
     - Validation evidence: validation.md
     - API benchmarks: api-benchmark.md
     - Single-node comparison: single-node-comparison.md
+    - HA failover measurement: ha-api-failover-measurement.md
     - Authenticated etcd pacing: benchmarks/authenticated-etcd-pacing.md
     - Roadmap: roadmap.md
