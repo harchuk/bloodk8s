@@ -1,7 +1,8 @@
 import importlib.util
 from pathlib import Path
 import unittest
-import json,os,tempfile
+import json,os,tempfile,copy
+from unittest import mock
 spec=importlib.util.spec_from_file_location("worker_lease",Path(__file__).parents[1]/"scripts/worker-lease.py")
 m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
 class LeaseTest(unittest.TestCase):
@@ -29,6 +30,31 @@ class LeaseTest(unittest.TestCase):
         for data in ({**p,"leaseSeconds":31},{**p,"leaseSeconds":2},{**p,"leaseSeconds":3,"sequence":2},{**p,"leaseSeconds":True}):
             with self.assertRaises(ValueError):m.command("confirm",v,data,at+3*m.SECOND)
         with self.assertRaises(ValueError):m.command("confirm",v,{**p,"leaseSeconds":5},at+6*m.SECOND)
+    def test_kernel_lease_remaining_is_conservative_and_never_uses_wall_time(self):
+        k=m.kernel;at=100*k.SECOND
+        self.assertEqual(k.remaining_ms(at+29*k.SECOND,at),26000)
+        self.assertEqual(k.remaining_ms(at+int(4.999*k.SECOND),at),1999)
+        for delta in (0,3,3.5,34):
+            with self.assertRaises(ValueError):k.remaining_ms(at+int(delta*k.SECOND),at)
+        with mock.patch.object(k,"verify") as verify,mock.patch.object(k,"nft") as nft,mock.patch.object(k.time,"monotonic_ns",return_value=at):
+            k.arm(at+int(12.5*k.SECOND))
+            self.assertEqual(nft.call_args.kwargs["data"],f'flush set inet {k.TABLE} {k.SET}\nadd element inet {k.TABLE} {k.SET} {{ "{k.IFACE}" timeout 9s }}\n')
+            verify.assert_called_with(True)
+    def test_kernel_exact_owned_table_and_timeout_proof(self):
+        k=m.kernel
+        fixture=[{"metainfo":{}},{"table":{"family":"inet","name":k.TABLE,"handle":1}},
+            {"set":{"family":"inet","table":k.TABLE,"name":k.SET,"type":"ifname","flags":["timeout"],"timeout":30}},
+            {"chain":{"family":"inet","table":k.TABLE,"name":k.CHAIN,"type":"filter","hook":"forward","prio":-150,"policy":"accept"}}]
+        fixture.extend({"rule":{"family":"inet","table":k.TABLE,"chain":k.CHAIN,"expr":expr}} for expr in k.expected_rules())
+        self.assertFalse(k.check_rows(copy.deepcopy(fixture),False))
+        active=copy.deepcopy(fixture);active[2]["set"]["elem"]=[{"elem":{"val":k.IFACE,"timeout":12,"expires":4}}]
+        self.assertTrue(k.check_rows(copy.deepcopy(active),True))
+        for bad in ([],[{"elem":{"val":"eth0","timeout":12,"expires":4}}],[{"elem":{"val":k.IFACE,"timeout":31,"expires":4}}]):
+            wrong=copy.deepcopy(active);wrong[2]["set"]["elem"]=bad
+            with self.assertRaises(ValueError):k.check_rows(wrong,True)
+        wrong=copy.deepcopy(active);wrong[4]["rule"]["expr"]=[{"return":None}]
+        with self.assertRaises(ValueError):k.check_rows(wrong,True)
+        with self.assertRaises(ValueError):k.check_rows(copy.deepcopy(active[:-1]),True)
     def test_live_watcher_record_requires_exact_pid_start_group_and_private_file(self):
         pid=os.getpid();group=os.getpgid(pid)
         proc=Path("/proc")/str(pid);raw=(proc/"stat").read_text()

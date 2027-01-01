@@ -132,7 +132,7 @@ prepare(){
   if ip link show blood0 >/dev/null 2>&1 || ip link show bloodwg0 >/dev/null 2>&1; then
     echo 'Refusing pre-existing Blood network interfaces' >&2; return 1
   fi
-  command -v wg >/dev/null
+  command -v wg >/dev/null && command -v nft >/dev/null
   [[ -x "$LIB/cni/bridge" && -x "$LIB/cni/host-local" && -x "$LIB/bin/coredns" ]] || { echo 'Run worker install first' >&2;return 1; }
   install -d -m 0700 "$HOME_DIR" "$HOME_DIR/cni" "$HOME_DIR/guard-receipts" "$HOME_DIR/mesh" "$RUN" /var/lib/bloodk8s/containerd
   install -m 0755 network/bloodk8s-guard "$LIB/cni/bloodk8s-guard"
@@ -147,9 +147,9 @@ case "${1:-}" in
   install)
     require_fresh_host
     BLOODK8S_GUARDED_RUNTIME=1 bash scripts/setup-runtime.sh install
-    if ! command -v wg >/dev/null; then
-      command -v apt-get >/dev/null || { echo 'Install wireguard-tools first' >&2; exit 1; }
-      apt-get update; DEBIAN_FRONTEND=noninteractive apt-get install -y wireguard-tools
+    if ! command -v wg >/dev/null || ! command -v nft >/dev/null; then
+      command -v apt-get >/dev/null || { echo 'Install wireguard-tools and nftables first' >&2; exit 1; }
+      apt-get update; DEBIAN_FRONTEND=noninteractive apt-get install -y wireguard-tools nftables
     fi
     ;;
   prepare) prepare ;;

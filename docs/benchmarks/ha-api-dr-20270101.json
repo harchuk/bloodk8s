@@ -1,0 +1,74 @@
+{
+  "actual_jsonl_sha256": "1d9a4d759797d88c3e67406eeeaf2f472941d404c699f1ea7b1b225c5b171567",
+  "blood_compiler": "0.0.29",
+  "cases": [
+    {
+      "atomic_mode_policy_encrypted_data_publication": true,
+      "exact_uid_rv_and_watch": true,
+      "independent_actual_three_member_clusters": true,
+      "layout": "records-v1",
+      "locked_standby_refused": true,
+      "old_source_api_token_denied": true,
+      "ordinary_mode_and_repeat_restore_refused": true,
+      "restore_directory_fenced": true,
+      "reused_source_policy_refused": true,
+      "runtime_dr_verified": false,
+      "status": "passed",
+      "temporary_verification_lease_released": true,
+      "unassigned_pending_workload_preserved": true,
+      "unsafe_worker_enrollment_refused_before_mutation": true
+    },
+    {
+      "atomic_mode_policy_encrypted_data_publication": true,
+      "exact_uid_rv_and_watch": true,
+      "independent_actual_three_member_clusters": true,
+      "layout": "snapshot-v2",
+      "locked_standby_refused": true,
+      "old_source_api_token_denied": true,
+      "ordinary_mode_and_repeat_restore_refused": true,
+      "restore_directory_fenced": true,
+      "reused_source_policy_refused": true,
+      "runtime_dr_verified": false,
+      "status": "passed",
+      "temporary_verification_lease_released": true,
+      "unassigned_pending_workload_preserved": true,
+      "unsafe_worker_enrollment_refused_before_mutation": true
+    }
+  ],
+  "date_utc": "2027-01-01",
+  "etcd": "v3.6.18",
+  "fixture_exit_code": 0,
+  "fixture_sha256": "7a735a774a77842da5356ac321226955aaa526c188f87aeac1c52e590fbf5119",
+  "ha_dr_implementation_patch_sha256": "76a0048dfe892ce7168c925f703e3c43ea48ba06f240106250e93d9d7e0e58e2",
+  "limitations": [
+    "No runtime/volume/multi-host worker recovery, no automatic migration or stale worker reactivation. Unknown and runtime-bound current or retained historical records are refused.",
+    "Bounded one-transaction restore, not an unbounded cluster-size guarantee or RTO/RPO SLA.",
+    "Aggregate policy digest comparison does not establish individual token disjointness; regenerate every destination credential. Legacy v1 escrow did not attest original mode.",
+    "These are isolated fixture results for the exact artifact hashes, not an assertion that a later integrated commit passed."
+  ],
+  "native_binary_sha256": {
+    "blood-cri": "cf4600ac814a95bb2ea88c9c254e9ce16b69281d76c80c49cc5b1d20e24e14ab",
+    "blood-tls": "12bc92fb78fe891c8e83cf99a6a7658f0327bc2ef9d9894fd859ecd98985a9ed",
+    "bloodk8s": "4094f9c8538cb8f90dda00e49141a6e39679d1de0648a603f605290b733c373b"
+  },
+  "native_build": "passed",
+  "native_check": "passed",
+  "native_tests": {
+    "failed": 0,
+    "passed": 203
+  },
+  "python_metadata_tests": {
+    "failed": 0,
+    "passed": 5
+  },
+  "rotation_source_patch_sha256": "7458c523f59ce506ebf770f79cca175acb1ade5fcd637c8ce3af9ad9580b092d",
+  "schema": 1,
+  "scope": "Actual offline API-only HA disaster recovery. Each layout used independent real three-member etcd source and destination clusters sequentially, with source quorum stopped before recovery. Authenticated mTLS/scoped credentials, encrypted storage and independent CMS escrow; no runtime recovery claim.",
+  "source_base_commit": "7d63fcee5220adf70cc6805f84e11de824ccf628",
+  "verified_details": [
+    "Safe source escrow retained actual ConfigMap/Secret create, mutate and deleted history and Deployment/ReplicaSet/two unassigned Pending Pods. Export did not change the authoritative source vector.",
+    "Restore requires explicit authenticated HA v2 format and distinct cluster identity, exact fresh shared destination aggregate policy and a newly generated keyring in fixture. Ordinary v1 command refused v2; reused exact policy, locked peer, worker enrollment history, and duplicate restore were refused without destination mutation.",
+    "Actual encrypted durable keys, nonleased mode and policy were committed at one physical etcd revision; key set preserved but ciphertext changed. Verification epoch released and restore directory fenced.",
+    "Fresh standby acquired a real lease, preserved exact UID/RV, object values and retained watch events, did not synthesize nodes, denied old source admin credential with independently generated destination tokens, and next accepted creation advanced logical RV by one."
+  ]
+}

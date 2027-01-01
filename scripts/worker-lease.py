@@ -6,6 +6,7 @@ this helper bounds the time before mandatory host quarantine, including when
 the native process hangs or dies. It must run under the real runtime owner lock.
 """
 import json
+import importlib.util
 import os
 from pathlib import Path
 import secrets
@@ -20,6 +21,8 @@ ROOT=Path(__file__).resolve().parents[1]
 STATE=Path("mesh-lease-clock.json")
 TOKEN="BLOODK8S_WORKER_SUPERVISOR_TOKEN"
 SECOND=1_000_000_000
+spec=importlib.util.spec_from_file_location("kernel_lease",ROOT/"network/mesh-lease-kernel.py")
+kernel=importlib.util.module_from_spec(spec);spec.loader.exec_module(kernel)
 def require(ok):
     if not ok:raise ValueError("worker lease precondition failed")
 def now():return time.monotonic_ns()
@@ -75,6 +78,15 @@ def quarantine():
     receipt=Path("/var/lib/bloodk8s/network/mesh/receipt.json")
     if receipt.exists():
         subprocess.run(["python3",ROOT/"scripts/worker-network.py","quarantine"],check=True,timeout=45)
+    else:kernel.prepare_closed()
+
+def confirm_kernel(value):
+    receipt=Path("/var/lib/bloodk8s/network/mesh/receipt.json")
+    parent=receipt.parent.lstat();st=receipt.lstat()
+    require(receipt.parent.resolve()==receipt.parent and stat.S_ISDIR(parent.st_mode) and parent.st_uid==0 and stat.S_IMODE(parent.st_mode)==0o700)
+    require(stat.S_ISREG(st.st_mode) and st.st_uid==0 and st.st_nlink==1 and stat.S_IMODE(st.st_mode)==0o600 and 0<st.st_size<=262144)
+    record=json.loads(receipt.read_bytes());require(record.get("applied") is True and record.get("digest")==value["digest"])
+    kernel.arm(value["deadline"])
 def watcher_started(path,pid,group,expected,owner=0):
     """Exact private watcher record plus actual live process identity."""
     try:
@@ -152,7 +164,9 @@ if __name__=="__main__":
         data=sys.stdin.buffer.read(1025);require(0<len(data)<=1024)
         raw=json.loads(data);require(isinstance(raw,dict))
         value=command(sys.argv[1],read(token),raw,now())
-        if sys.argv[1]!="check":write(value)
+        if sys.argv[1]=="confirm":confirm_kernel(value)
+        if sys.argv[1]=="check":kernel.verify(True)
+        else:write(value)
         print('{"accepted":true}')
     except (OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError):
         print("worker lease mechanism refused operation",file=sys.stderr);sys.exit(1)

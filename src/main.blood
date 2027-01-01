@@ -143,6 +143,11 @@ pub fn main() fails {std.sys.IoError,std.Malformed,std.json.Bad,http.RouteConfli
             bloodk8s.store.export_remote_backup_pipe()?
             return
         }
+        if args.len()==1u64 && (args.get(0u64) ?? "")=="--restore-ha-remote-backup" {
+            let rev=bloodk8s.store.restore_ha_remote_backup(bloodk8s.store.read_remote_backup_pipe()?)?
+            std.sys.Stdio.write_out(std.bytes.of_str("${rev}\n"))?
+            return
+        }
         if args.len()==1u64 && (args.get(0u64) ?? "")=="--restore-remote-backup" {
             let rev=bloodk8s.store.restore_remote_backup(bloodk8s.store.read_remote_backup_pipe()?)?
             std.sys.Stdio.write_out(std.bytes.of_str("${rev}\n"))?

@@ -164,6 +164,10 @@ def main():
                     except (OSError,ValueError):pass
                 time.sleep(.5)
             else:raise AssertionError("actual native worker ACK renewal unavailable")
+            # The active acknowledged native mesh must also be enforced by
+            # the actual kernel-timed direct-peer gate, not userland alone.
+            verify_peer_lease=runpy.run_path(str(ROOT/"network/mesh-lease-kernel.py"))["verify"]
+            assert verify_peer_lease(True) is True
             receipt=json.loads((runtime/"mesh/receipt.json").read_text())
             assert receipt["applied"] is True and receipt["digest"]==plan["receiptDigest"] and receipt["clusterID"]==cluster
             node=request("GET","/api/v1/nodes/worker-live")[1]
@@ -363,6 +367,7 @@ def main():
                 assert worker.wait(timeout=45)!=0
             assert json.loads((runtime/"mesh/receipt.json").read_text())["applied"] is False
             assert not (workerstate/"mesh-lease-clock.json").exists()
+            assert verify_peer_lease(False) is False
             links=json.loads(subprocess.check_output(["ip","-j","link","show","dev","bloodwg0"]))
             assert "UP" not in links[0]["flags"]
             print("PASS: actual native worker mTLS automatic Node/mesh allocation, actual mesh apply, receipt ACK renewal, control-plane-loss quarantine; "+("controlled actual worker health/capability tested, scheduler still cordoned" if health else ("controlled assigned workload tested, scheduler still cordoned" if execute else "no remote Ready or workload start")))

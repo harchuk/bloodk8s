@@ -27,6 +27,8 @@ MARKER=STATE/"worker-runtime"
 MAX_PLAN=262144
 spec=importlib.util.spec_from_file_location("mesh_sync",ROOT/"network/mesh-sync.py")
 mesh=importlib.util.module_from_spec(spec);spec.loader.exec_module(mesh)
+spec=importlib.util.spec_from_file_location("kernel_lease",ROOT/"network/mesh-lease-kernel.py")
+kernel=importlib.util.module_from_spec(spec);spec.loader.exec_module(kernel)
 
 def require(ok):
     if not ok:raise ValueError("worker network precondition not satisfied")
@@ -153,10 +155,12 @@ def quarantine_services():
 
 def quarantine_after_owner():
     try:
-        quarantine_services()
+        kernel.prepare_closed()
     finally:
-        receipt=MESH/"receipt.json"
-        if receipt.exists():mesh.quarantine(MESH)
+        try:quarantine_services()
+        finally:
+            receipt=MESH/"receipt.json"
+            if receipt.exists():mesh.quarantine(MESH)
 
 def quarantine():
     host_guard()
@@ -217,6 +221,7 @@ def receipt_proof(plan,attempts=1):
     require(allowed=={p["publicKey"]:p["podCIDR"] for p in plan["peers"]})
     require(int(run("wg","show","bloodwg0","listen-port").strip())==local["transportPort"])
     firewall_proof(plan)
+    kernel.verify() # pre-ACK proof may be closed; start checks require active.
     require(previous_cni(plan)==cni_config(plan))
     ready_cri(attempts)
     return {"applied":True,"receiptDigest":record["digest"],"meshGeneration":record["generation"],"clusterID":record["clusterID"],"nodeUID":local["nodeUID"],"epoch":local["epoch"],"podCIDR":local["podCIDR"],"networkReady":True}
@@ -231,6 +236,7 @@ def apply(plan,keyfile):
         owned_file(receipt,0o600)
         mesh.check_transition(json.loads(receipt.read_text()),plan)
     try:
+        kernel.prepare_closed()
         quarantine_services()
         prepare_bridge(plan)
         mesh.apply(plan,MESH,keyfile)

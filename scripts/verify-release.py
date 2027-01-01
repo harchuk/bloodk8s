@@ -22,7 +22,7 @@ REQUIRED = {
     "adapter/etcd/gateway.py", "adapter/etcd/README.md",
     "scripts/run.sh", "scripts/run-ha-api.sh", "scripts/ha-auth-provision.py", "scripts/ha-auth-rotate.py", "scripts/ha-lb-config.py", "scripts/run-worker.sh", "scripts/worker-transport.py", "scripts/serve-api.sh", "scripts/setup-runtime.sh", "scripts/setup-worker-runtime.sh", "scripts/worker-network.py", "scripts/worker-network-services.py", "scripts/worker-lease.py", "scripts/systemd-health.sh",
     "scripts/api-tls.sh", "scripts/auth-token.sh", "scripts/auth-readers.sh", "scripts/kubeconfig.sh",
-    "scripts/state-backup.py", "scripts/remote-backup.py", "scripts/api-tls-rotate.py", "scripts/auth-admin-rotate.py", "scripts/storage-keys.py", "scripts/runtime-guard.py", "scripts/node-transport.py", "scripts/local-volume.py", "scripts/guarded-mode.sh", "network/service-sync.py", "network/mesh-sync.py", "network/mesh-service-sync.py", "network/bloodk8s-guard", "network/10-bloodk8s.conflist",
+    "scripts/state-backup.py", "scripts/remote-backup.py", "scripts/api-tls-rotate.py", "scripts/auth-admin-rotate.py", "scripts/storage-keys.py", "scripts/runtime-guard.py", "scripts/node-transport.py", "scripts/local-volume.py", "scripts/guarded-mode.sh", "network/service-sync.py", "network/mesh-sync.py", "network/mesh-lease-kernel.py", "network/mesh-service-sync.py", "network/bloodk8s-guard", "network/10-bloodk8s.conflist",
     "network/Corefile", "network/README.md", "monitoring/README.md",
     "monitoring/prometheus.yml.example", "monitoring/alerts.yml", "monitoring/alerts.test.yml",
     "monitoring/grafana-dashboard.json",
@@ -82,7 +82,7 @@ def read_archive(archive):
             require(member.isfile(), "archive contains link or special member")
             name = str(PurePosixPath(*path.parts[1:]))
             require(allowed(name), f"unexpected candidate file: {name}")
-            executable = name.startswith(("bin/", "scripts/")) or name in ("network/service-sync.py", "network/mesh-sync.py", "network/mesh-service-sync.py", "network/bloodk8s-guard", "adapter/etcd/gateway.py")
+            executable = name.startswith(("bin/", "scripts/")) or name in ("network/service-sync.py", "network/mesh-sync.py", "network/mesh-lease-kernel.py", "network/mesh-service-sync.py", "network/bloodk8s-guard", "adapter/etcd/gateway.py")
             require(member.mode == (0o755 if executable else 0o644), f"invalid file mode: {name}")
             require(member.size <= 64 * 1024 * 1024, "oversized archive member")
             total += member.size

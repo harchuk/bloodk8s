@@ -89,6 +89,53 @@ request "$pa" 10.244.2.2 | grep -Fxq 'node-b real HTTP'
 # Prove actual encrypted peer handshake and transferred bytes.
 ip netns exec "$a" wg show bloodwg0 latest-handshakes | awk '$2>0 {ok=1} END {exit !ok}'
 ip netns exec "$b" wg show bloodwg0 transfer | awk '$2>0 && $3>0 {ok=1} END {exit !ok}'
+# Actual monotonic kernel peer lease: routes/interface/iptables can be
+# applied, but no direct peer traffic before the independent timed grant.
+# Mechanism-only fixture uses a bounded monotonic deadline. Actual worker
+# tests exercise authenticated server ACK integration separately.
+lease_gate(){
+  local namespace=$1 op=$2; shift 2
+  ip netns exec "$namespace" python3 - "$REPO/network/mesh-lease-kernel.py" "$op" "$@" <<'PY'
+import importlib.util,sys,time
+spec=importlib.util.spec_from_file_location("kernel",sys.argv[1]);k=importlib.util.module_from_spec(spec);spec.loader.exec_module(k)
+op=sys.argv[2]
+if op=="close":k.prepare_closed()
+elif op=="arm":k.arm(time.monotonic_ns()+int(sys.argv[3])*k.SECOND)
+elif op=="active":k.verify(True)
+elif op=="inactive":k.verify(False)
+else:raise ValueError("unknown test operation")
+PY
+}
+lease_gate "$a" close;lease_gate "$b" close
+if request "$pa" 10.244.2.2 >/dev/null 2>&1;then echo 'direct traffic before kernel grant';exit 1;fi
+lease_gate "$a" arm 12;lease_gate "$b" arm 12
+request "$pa" 10.244.2.2 | grep -Fxq 'node-b real HTTP'
+request "$pb" 10.244.1.2 | grep -Fxq 'node-b real HTTP'
+sleep 3
+# Renew using one atomic transaction while traffic is still active. Kill
+# the actual process that armed node A, without running any cleanup handler.
+ip netns exec "$a" python3 -c 'import importlib.util,sys,time,pathlib
+spec=importlib.util.spec_from_file_location("kernel",sys.argv[1]);k=importlib.util.module_from_spec(spec);spec.loader.exec_module(k)
+k.arm(time.monotonic_ns()+10*k.SECOND);pathlib.Path(sys.argv[2]).touch();time.sleep(120)' "$REPO/network/mesh-lease-kernel.py" "$tmp/lease-armed" & lease_owner=$!;pids+=("$lease_owner")
+for _ in {1..30};do [[ -f "$tmp/lease-armed" ]] && break;sleep .1;done
+[[ -f "$tmp/lease-armed" ]]
+lease_gate "$b" arm 10
+lease_gate "$a" active;lease_gate "$b" active
+request "$pa" 10.244.2.2 | grep -Fxq 'node-b real HTTP'
+kill -KILL "$lease_owner"; wait "$lease_owner" || true
+sleep 8
+lease_gate "$a" inactive;lease_gate "$b" inactive
+if request "$pa" 10.244.2.2 >/dev/null 2>&1 || request "$pb" 10.244.1.2 >/dev/null 2>&1;then echo 'expired kernel peer lease allowed direct traffic';exit 1;fi
+ip -n "$a" route show 10.244.2.0/24 | grep -q 'dev bloodwg0'
+ip -n "$b" route show 10.244.1.0/24 | grep -q 'dev bloodwg0'
+lease_gate "$a" arm 10;lease_gate "$b" arm 10
+request "$pa" 10.244.2.2 | grep -Fxq 'node-b real HTTP'
+lease_gate "$a" close;lease_gate "$b" close
+if request "$pa" 10.244.2.2 >/dev/null 2>&1;then echo 'withdrawn kernel peer lease allowed traffic';exit 1;fi
+# Delete only test-owned table inside private disposable netns.
+ip netns exec "$a" nft delete table inet bloodk8s_peer_lease_v1
+ip netns exec "$b" nft delete table inet bloodk8s_peer_lease_v1
+echo 'PASS: kernel direct peer lease initial deny, real traffic, renewal, userland exit/SIGKILL expiry, exact recovery and withdrawal'
 # Real ClusterIP and headless DNS using the cross-node explicit binding
 # transport. These are actual namespace backends, not a Kubernetes worker E2E.
 [[ -n ${BLOODK8S_MESH_COREDNS:-} && -x $BLOODK8S_MESH_COREDNS ]] || { echo "Pinned CoreDNS required for mesh Service transport";exit 1; }

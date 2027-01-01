@@ -175,6 +175,27 @@ def exercise(work, src_cluster, dst_cluster, layout, cert, key, wrong_cert, wron
         command(src, "backup", bundle, "--encrypt-to", cert, ok=False)
         assert bundle.read_bytes() == ciphertext
         source_data_at_rest = durable(src)
+
+        # Actual legacy single-mode API can contain remote-worker identity.
+        # Preserve its escrow, but refuse restoration under a new identity.
+        # The revoked enrollment remains durable historical fencing evidence.
+        worker_src=fresh_recovery(work/"worker-history-source",src,source_keyring)
+        try:
+            worker_src.start()
+            worker_body=work/"worker-enrollment.json"
+            worker_body.write_text(json.dumps({"fingerprint":"a"*64}));worker_body.chmod(0o600)
+            enrollment="/internal/v1/node-enrollments/escrow-stale-worker"
+            created=json.loads(worker_src.kc("create","--raw",enrollment,"-f",str(worker_body)))
+            assert created["spec"]["active"] is True
+            revoked=json.loads(worker_src.kc("delete","--raw",enrollment))
+            assert revoked["spec"]["active"] is False
+        finally:
+            worker_src.stop()
+        unsafe_bundle=work/"worker-history.cms"
+        command(worker_src,"backup",unsafe_bundle,"--encrypt-to",cert)
+        unsafe_meta,unsafe_snapshot=normalized(private.decrypt_bundle(unsafe_bundle.read_bytes(),cert,key,None))
+        assert unsafe_meta["format"]==backup.FORMAT
+        assert any(r["kind"]=="nodeenrollments" for r in unsafe_snapshot["records"])
         print("PASS", layout, "local and remote writer fencing, exact physical/logical source revision, independent CMS escrow", flush=True)
 
         # Model actual disaster recovery: source quorum is not available at all
@@ -204,6 +225,10 @@ def exercise(work, src_cluster, dst_cluster, layout, cert, key, wrong_cert, wron
             too_large.write_bytes(private.encrypt_bundle(oversized, cert)); too_large.chmod(0o600)
             command(dest, *restore_args(too_large, cert, key, big_meta), ok=False)
             assert not inspect_prefix(dst_cluster, dest) and not (dest.state / "cluster.backend").exists(), "Capacity preflight mutated destination"
+        command(dest,*restore_args(unsafe_bundle,cert,key,unsafe_meta),ok=False)
+        assert not inspect_prefix(dst_cluster,dest) and not any((dest.state/name).exists() for name in
+            ("cluster.backend","etcd.writer","etcd.lease","etcd.pending")), "Worker history refusal mutated destination"
+        print("PASS",layout,"actual revoked worker history refused before ordinary v1 publication",flush=True)
         command(dest, *args)
         # No active lease remains; all values were resealed to the new
         # cluster and persisted atomically, with exact logical history.

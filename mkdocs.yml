@@ -77,6 +77,7 @@ nav:
     - Worker heartbeat: worker-heartbeat.md
     - Dedicated worker runtime and network: worker-network.md
     - Dedicated worker Service and DNS: worker-services.md
+    - Kernel worker peer lease: worker-peer-lease.md
     - Separate worker VM acceptance: multi-vm-ha.md
     - Node-scoped workloads: node-workloads.md
     - Workload security: workload-security.md

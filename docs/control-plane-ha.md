@@ -125,9 +125,11 @@ supporting that marker. Older binaries predating this gate must not retain
 write access to the HA prefix. Revoke their credentials before deployment.
 The local mode identity is sticky as well. Ordinary single-mode launches
 cannot silently adopt this prefix. Do not rotate a single replica’s storage keyring independently; shared
-key management must be coordinated offline. Online mode conversion or HA escrow
-restore into a new HA prefix is not implemented; retain independent
-encrypted backup/restore procedures for existing single-mode storage.
+key management must be coordinated offline. Online mode conversion is not implemented. Explicit API-only HA disaster
+recovery to a distinct etcd cluster is supported for the bounded logical
+state subset described in [etcd recovery](etcd-recovery.md). It rejects all
+worker/runtime/volume history instead of erasing prior identity tombstones.
+This is not a recovery path for a workload-bearing multi-node cluster.
 
 This is active/passive API availability, not linearizable multi-writer
 runtime ownership. RTO depends on lease expiry, quorum and actual storage

@@ -454,6 +454,7 @@ pub fn verify_encrypted_remote()->u64 needs {std.sys.Fs,std.sys.Process} fails {
     checked_secret_mode(decode_snapshot(e.raw,MARKER_V2)?,true)?.revision
 }
 const REMOTE_BACKUP_FORMAT:str="bloodk8s-etcd-offline-escrow-v1"
+const HA_REMOTE_BACKUP_FORMAT:str="bloodk8s-etcd-offline-ha-escrow-v2"
 const REMOTE_BACKUP_LIMIT:u64=16777216u64
 @derive(std.Json)
 struct RemoteBackup {
@@ -465,12 +466,31 @@ struct RemoteBackup {
     logical_revision:u64,
     snapshot:str,
 }
+@derive(std.Json)
+struct HaRemoteBackup {
+    format:str,
+    source_cluster:str,
+    source_cluster_id:str,
+    source_layout:str,
+    source_etcd_revision:u64,
+    logical_revision:u64,
+    source_policy_sha256:str,
+    snapshot:str,
+}
+struct DecodedRemoteBackup { backup:RemoteBackup, source_policy:Option<str>=.None }
 fn build_remote_backup(c:bloodk8s.etcd_store.Config,s:Snapshot,physical:u64)->str fails {std.sys.IoError} {
     if physical==0u64 || !valid_snapshot(s) {fail std.sys.IoError{kind:.Invalid,path:"etcd backup invariants"}}
     require_secret_mode(s,true)?
-    let raw=std.json.encode(RemoteBackup{format:REMOTE_BACKUP_FORMAT,source_cluster:c.cluster.clone(),
-        source_cluster_id:c.etcd_cluster_id.clone(),source_layout:c.storage_format.clone(),source_etcd_revision:physical,
-        logical_revision:s.revision,snapshot:encode_snapshot(s)})
+    let raw=if bloodk8s.etcd_store.is_ha(c) {
+        if !bloodk8s.etcd_store.valid_epoch(c.ha_auth_digest){fail std.sys.IoError{kind:.Invalid,path:"HA escrow policy identity"}}
+        std.json.encode(HaRemoteBackup{format:HA_REMOTE_BACKUP_FORMAT,source_cluster:c.cluster.clone(),
+            source_cluster_id:c.etcd_cluster_id.clone(),source_layout:c.storage_format.clone(),source_etcd_revision:physical,
+            logical_revision:s.revision,source_policy_sha256:c.ha_auth_digest.clone(),snapshot:encode_snapshot(s)})
+    } else {
+        std.json.encode(RemoteBackup{format:REMOTE_BACKUP_FORMAT,source_cluster:c.cluster.clone(),
+            source_cluster_id:c.etcd_cluster_id.clone(),source_layout:c.storage_format.clone(),source_etcd_revision:physical,
+            logical_revision:s.revision,snapshot:encode_snapshot(s)})
+    }
     if raw.len()>REMOTE_BACKUP_LIMIT {fail std.sys.IoError{kind:.Invalid,path:"etcd backup size"}}
     raw
 }
@@ -493,44 +513,83 @@ pub fn export_remote_backup()->str needs {std.sys.Fs,std.sys.Process} fails {std
     if v.epoch.is_some(){fail std.sys.IoError{kind:.Invalid,path:"offline etcd snapshot backup requires no writer"}}
     build_remote_backup(c,decode_snapshot(e.raw,MARKER_V2)?,v.etcd_revision)?
 }
-fn decode_remote_backup(raw:str)->RemoteBackup fails {std.sys.IoError,std.json.Bad} {
+fn decode_remote_backup(raw:str)->DecodedRemoteBackup fails {std.sys.IoError,std.json.Bad} {
     if raw.len()>REMOTE_BACKUP_LIMIT {fail std.sys.IoError{kind:.Invalid,path:"etcd backup capacity"}}
     let value=std.json.Value.parse(raw)?
-    if !value.is_object() || value.len()!=7u64 {fail std.sys.IoError{kind:.Invalid,path:"etcd backup envelope"}}
-    let b=std.json.decode<RemoteBackup>(raw)?
+    if !value.is_object(){fail std.sys.IoError{kind:.Invalid,path:"etcd backup envelope"}}
+    let source_policy:Option<str>=.None
+    let b=if bloodk8s.json.string(value,"format")==HA_REMOTE_BACKUP_FORMAT {
+        if value.len()!=8u64 {fail std.sys.IoError{kind:.Invalid,path:"HA escrow envelope"}}
+        let ha=std.json.decode<HaRemoteBackup>(raw)?
+        if ha.format!=HA_REMOTE_BACKUP_FORMAT || std.json.encode(ha)!=raw || !bloodk8s.etcd_store.valid_epoch(ha.source_policy_sha256){
+            fail std.sys.IoError{kind:.Invalid,path:"HA escrow identity"}
+        }
+        source_policy=.Some(ha.source_policy_sha256.clone())
+        RemoteBackup{format:REMOTE_BACKUP_FORMAT,source_cluster:ha.source_cluster,source_cluster_id:ha.source_cluster_id,
+            source_layout:ha.source_layout,source_etcd_revision:ha.source_etcd_revision,logical_revision:ha.logical_revision,snapshot:ha.snapshot}
+    } else {
+        if value.len()!=7u64 {fail std.sys.IoError{kind:.Invalid,path:"etcd backup envelope"}}
+        let legacy=std.json.decode<RemoteBackup>(raw)?
+        if legacy.format!=REMOTE_BACKUP_FORMAT || std.json.encode(legacy)!=raw{fail std.sys.IoError{kind:.Invalid,path:"etcd backup identity"}}
+        legacy
+    }
     let id=std.num.parse_u64(b.source_cluster_id) ?? 0u64
-    if b.format!=REMOTE_BACKUP_FORMAT || std.json.encode(b)!=raw || b.source_etcd_revision==0u64 ||
-       id==0u64 || b.source_cluster_id!="${id}" || b.source_cluster=="" ||
+    if b.source_etcd_revision==0u64 || id==0u64 || b.source_cluster_id!="${id}" || b.source_cluster=="" ||
        (b.source_layout!="records-v1" && b.source_layout!="snapshot-v2") {
         fail std.sys.IoError{kind:.Invalid,path:"etcd backup identity"}
     }
-    b
+    DecodedRemoteBackup{backup:b,source_policy:source_policy}
 }
 // The wrapper verified authenticated CMS and explicit source identity/RV.
 // Native independently validates the entire snapshot before publishing and
 // preserves UID, logical RV, retained previous/next events and object values.
 pub fn restore_remote_backup(raw:str)->u64 needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    restore_remote_backup_mode(raw,false)?
+}
+pub fn restore_ha_remote_backup(raw:str)->u64 needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    restore_remote_backup_mode(raw,true)?
+}
+fn restore_remote_backup_mode(raw:str,ha:bool)->u64 needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let .Some(c)=bloodk8s.etcd_store.config()? else{fail std.sys.IoError{kind:.Invalid,path:"etcd configuration missing"}}
-    bloodk8s.etcd_store.require_fresh_restore(c)?
-    let b=decode_remote_backup(raw)?
+    bloodk8s.etcd_store.require_fresh_restore(c,ha)?
+    let decoded=decode_remote_backup(raw)?
+    if ha {
+        let .Some(old)=decoded.source_policy else{fail std.sys.IoError{kind:.Invalid,path:"HA restore requires policy-bound HA escrow v2"}}
+        if old==c.ha_auth_digest{fail std.sys.IoError{kind:.Invalid,path:"HA restore requires new API policy identity"}}
+    } else if decoded.source_policy.is_some(){
+        fail std.sys.IoError{kind:.Invalid,path:"HA escrow requires explicit safe HA restore"}
+    }
+    let b=decoded.backup
     if b.source_layout!=c.storage_format ||
-       (b.source_cluster_id==c.etcd_cluster_id && b.source_cluster==c.cluster) {
+       (b.source_cluster_id==c.etcd_cluster_id && (ha || b.source_cluster==c.cluster)) {
         fail std.sys.IoError{kind:.Invalid,path:"etcd restore must use new identity and same layout"}
     }
     let snapshot=decode_snapshot(b.snapshot,MARKER_V2)?
     require_secret_mode(snapshot,true)?
     if snapshot.revision!=b.logical_revision {fail std.sys.IoError{kind:.Invalid,path:"etcd backup logical revision"}}
+    // The explicit API-only HA path never drops or silently resets old
+    // worker identity/tombstone/history. It rejects unsafe material BEFORE
+    // any local backend marker, remote lease or prefix publication.
+    // Ordinary v1 escrow lacks source control-plane-mode attribution.
+    // Preserve compatible local Node/Pod records, but never restore a
+    // remote worker identity or historical binding into a new prefix.
+    if !ha && !bloodk8s.worker_restore.safe(snapshot){
+        fail std.sys.IoError{kind:.Invalid,path:"etcd v1 restore requires explicit remote worker fencing and re-enrollment"}
+    }
+    if ha && !bloodk8s.ha_dr.safe_snapshot(snapshot){
+        fail std.sys.IoError{kind:.Invalid,path:"HA DR contains runtime-bound or unsupported records/history"}
+    }
     let ops:Vec<std.json.Value>=[]
     if c.storage_format=="records-v1" {
         for op in bloodk8s.etcd_records.restore_ops(c,snapshot)? {ops.push(op.clone())}
     } else {ops.push(bloodk8s.etcd_store.snapshot_restore_op(c,encode_snapshot(snapshot))?)}
-    bloodk8s.etcd_store.restore_fresh(c,ops)?
+    bloodk8s.etcd_store.restore_fresh(c,ops,ha)?
     // Actual authoritative state read while we hold a temporary writer lease.
     // Verify exact content before releasing the new prefix to its first API.
     let stored=if c.storage_format=="records-v1" {bloodk8s.etcd_records.read(c)?.snapshot}
         else {decode_snapshot(bloodk8s.etcd_store.read(c)?.raw,MARKER_V2)?}
     require_secret_mode(stored,true)?
-    if !valid_snapshot(stored) || std.json.encode(stored)!=std.json.encode(snapshot) {
+    if !valid_snapshot(stored) || (!ha && !bloodk8s.worker_restore.safe(stored)) || (ha && !bloodk8s.ha_dr.safe_snapshot(stored)) || std.json.encode(stored)!=std.json.encode(snapshot) {
         fail std.sys.IoError{kind:.Invalid,path:"etcd restored snapshot verification"}
     }
     bloodk8s.etcd_store.release_owned(c)?

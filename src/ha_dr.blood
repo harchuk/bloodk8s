@@ -1,0 +1,164 @@
+namespace bloodk8s.ha_dr
+
+// Conservative API-only disaster recovery. This is not worker/volume DR.
+// Reject unknown or runtime-bound records, including prior/next retained
+// journal values, rather than silently erase tombstones or reactivate old
+// node identities, assignments, endpoints or observed readiness.
+fn f(v:std.json.Value,k:str)->std.json.Value {bloodk8s.json.field(v,k)}
+fn s(v:std.json.Value,k:str)->str {bloodk8s.json.string(v,k)}
+fn empty_status(v:std.json.Value)->bool {v.is_null() || (v.is_object() && v.len()==0u64)}
+fn only_keys(v:std.json.Value,allowed:Vec<str>)->bool {
+    v.is_null() || bloodk8s.admission.only(v,allowed)
+}
+fn absent_or_empty_array(v:std.json.Value)->bool {v.is_null() || (v.is_array() && v.len()==0u64)}
+fn absent_or_empty_text(v:std.json.Value)->bool {v.is_null() || v.as_str()==.Some("")}
+fn absent_or_false(v:std.json.Value)->bool {v.is_null() || v.as_bool()==.Some(false)}
+fn safe_owner_kind(kind:str)->bool {
+    kind=="Namespace" || kind=="ConfigMap" || kind=="Secret" || kind=="Role" || kind=="RoleBinding" ||
+    kind=="Deployment" || kind=="ReplicaSet" || kind=="Pod" || kind=="Service" || kind=="NetworkPolicy" || kind=="StorageClass"
+}
+fn safe_meta(meta:std.json.Value,allow_template_fingerprint:bool)->bool {
+    if meta.is_null(){return true}
+    if !meta.is_object(){return false}
+    let owners=f(meta,"ownerReferences")
+    if !owners.is_null() {
+        if !owners.is_array(){return false}
+        for owner in bloodk8s.json.items(owners){if !safe_owner_kind(s(owner,"kind")){return false}}
+    }
+    for field in ["annotations","labels"] {
+        let table=f(meta,field)
+        if table.is_null(){continue}
+        if table is .Object {keys,values} {
+            for i in 0u64..keys.len() {
+                let key=keys.get(i)
+                if key.starts_with("bloodk8s.io/") || key.starts_with("internal.bloodk8s.io/"){
+                    if !(allow_template_fingerprint && field=="annotations" && key=="bloodk8s.io/template-sha256"){return false}
+                }
+            }
+        } else{return false}
+    }
+    true
+}
+fn unassigned_spec(spec:std.json.Value)->bool {
+    if !spec.is_object() || !absent_or_empty_text(f(spec,"nodeName")) ||
+       !absent_or_false(f(spec,"hostNetwork")) || !absent_or_false(f(spec,"hostPID")) ||
+       !absent_or_false(f(spec,"hostIPC")) || !bloodk8s.admission.pod(spec){return false}
+    // No persistent/external/runtime host volume dependency in this slice.
+    // ConfigMap and Secret volume sources are desired logical references.
+    let volumes=f(spec,"volumes")
+    if !volumes.is_null(){
+        if !volumes.is_array(){return false}
+        for v in bloodk8s.json.items(volumes){
+            if !only_keys(v,["name","configMap","secret"]) ||
+              (f(v,"configMap").is_null()==f(v,"secret").is_null()){return false}
+        }
+    }
+    true
+}
+fn pending_pod_status(status:std.json.Value)->bool {
+    if !only_keys(status,["phase","conditions"]){return false}
+    let phase=f(status,"phase")
+    if !phase.is_null() && phase.as_str()!=.Some("Pending"){return false}
+    let conditions=f(status,"conditions")
+    if !conditions.is_null(){
+        if !conditions.is_array(){return false}
+        for c in bloodk8s.json.items(conditions){
+            if !only_keys(c,["type","status","reason","message"]) ||
+              s(c,"type")!="PodScheduled" || s(c,"status")!="False" || s(c,"reason")!="Unschedulable"{return false}
+        }
+    }
+    true
+}
+fn workload_status(status:std.json.Value,replicaset:bool)->bool {
+    if !only_keys(status,if replicaset {["replicas","fullyLabeledReplicas","readyReplicas","availableReplicas"]}
+        else {["replicas","updatedReplicas","readyReplicas","availableReplicas","unavailableReplicas","observedGeneration"]}) {return false}
+    if status is .Object {keys,values} {
+        for i in 0u64..keys.len(){
+            let key=keys.get(i)
+            let .Some(n)=values.get(i).as_u64() else{return false}
+            if (key=="readyReplicas" || key=="availableReplicas") && n!=0u64{return false}
+        }
+    }
+    true
+}
+fn safe_service(v:std.json.Value)->bool {
+    if !empty_status(f(v,"status")){return false}
+    let spec=f(v,"spec")
+    if !spec.is_object(){return false}
+    let type_=f(spec,"type")
+    if !type_.is_null() && type_.as_str()!=.Some("ClusterIP"){return false}
+    if !absent_or_empty_array(f(spec,"externalIPs")) ||
+       !absent_or_empty_array(f(spec,"loadBalancerSourceRanges")) ||
+       !absent_or_empty_text(f(spec,"loadBalancerIP")) ||
+       !absent_or_empty_text(f(spec,"externalName")){return false}
+    let ports=f(spec,"ports")
+    if !ports.is_null(){
+        if !ports.is_array(){return false}
+        for port in bloodk8s.json.items(ports){
+            let nodeport=f(port,"nodePort")
+            if !nodeport.is_null() && nodeport.as_u64()!=.Some(0u64){return false}
+        }
+    }
+    true
+}
+pub fn safe_record(r:bloodk8s.store.Record)->bool {
+    // Canonical record kind and version must agree with the value; never
+    // disguise an internal or runtime object as a known logical resource.
+    let expected=bloodk8s.api.singular(r.kind)
+    if expected=="" || s(r.value,"kind")!=expected || s(r.value,"apiVersion")!=bloodk8s.api.version(r.kind){return false}
+    if !safe_meta(f(r.value,"metadata"),r.kind=="replicasets"){return false}
+    match r.kind {
+        "namespaces"=>{
+            let status=f(r.value,"status")
+            only_keys(status,["phase"]) && (f(status,"phase").is_null() || s(status,"phase")=="Active")
+        },
+        "configmaps"|"secrets"|"roles"|"rolebindings"|"networkpolicies"|"storageclasses"=>empty_status(f(r.value,"status")),
+        "services"=>safe_service(r.value),
+        "pods"=>unassigned_spec(f(r.value,"spec")) && pending_pod_status(f(r.value,"status")),
+        "deployments"|"replicasets"=>{
+            let template=f(f(r.value,"spec"),"template")
+            template.is_object() && safe_meta(f(template,"metadata"),false) &&
+                unassigned_spec(f(template,"spec")) && workload_status(f(r.value,"status"),r.kind=="replicasets")
+        },
+        _=>false,
+    }
+}
+pub fn safe_snapshot(snapshot:bloodk8s.store.Snapshot)->bool {
+    for r in snapshot.records{if !safe_record(r){return false}}
+    for event in snapshot.events{
+        if !safe_record(event.record){return false}
+        if event.previous is .Some(old){if !safe_record(old){return false}}
+    }
+    true
+}
+
+fn fixture(kind:str,raw:str)->bloodk8s.store.Record fails {std.json.Bad} {
+    bloodk8s.store.Record{kind:kind.clone(),namespace_:"default",name:"probe",value:std.json.Value.parse(raw)?}
+}
+test "HA DR allows only unassigned pending logical Pod and safe desired resources" {
+    let p=fixture("pods",r#"{"apiVersion":"v1","kind":"Pod","metadata":{"name":"probe"},"spec":{"containers":[{"name":"app","image":"busybox:1.36"}]},"status":{"phase":"Pending","conditions":[{"type":"PodScheduled","status":"False","reason":"Unschedulable"}]}}"#)?
+    assert safe_record(p)
+    let assigned=fixture("pods",r#"{"apiVersion":"v1","kind":"Pod","metadata":{"name":"probe"},"spec":{"nodeName":"old-worker","containers":[{"name":"app","image":"busybox:1.36"}]},"status":{"phase":"Pending"}}"#)?
+    assert !safe_record(assigned)
+    let observed=fixture("pods",r#"{"apiVersion":"v1","kind":"Pod","metadata":{"name":"probe"},"spec":{"containers":[{"name":"app","image":"busybox:1.36"}]},"status":{"phase":"Running","podIP":"10.244.1.2"}}"#)?
+    assert !safe_record(observed)
+    let protected=fixture("pods",r#"{"apiVersion":"v1","kind":"Pod","metadata":{"name":"probe","annotations":{"bloodk8s.io/binding-node-uid":"old"}},"spec":{"containers":[{"name":"app","image":"busybox:1.36"}]},"status":{"phase":"Pending"}}"#)?
+    assert !safe_record(protected)
+    let v=fixture("pods",r#"{"apiVersion":"v1","kind":"Pod","spec":{"containers":[{"name":"app","image":"busybox:1.36"}],"volumes":[{"name":"data","persistentVolumeClaim":{"claimName":"old"}}]}}"#)?
+    assert !safe_record(v)
+    let d=fixture("deployments",r#"{"apiVersion":"apps/v1","kind":"Deployment","spec":{"template":{"spec":{"containers":[{"name":"app","image":"busybox:1.36"}]}}},"status":{"replicas":2,"readyReplicas":0,"availableReplicas":0,"observedGeneration":1}}"#)?
+    assert safe_record(d)
+    let ready=fixture("deployments",r#"{"apiVersion":"apps/v1","kind":"Deployment","spec":{"template":{"spec":{"containers":[{"name":"app","image":"busybox:1.36"}]}}},"status":{"readyReplicas":1}}"#)?
+    assert !safe_record(ready)
+}
+test "HA DR rejects internal identities and runtime history rather than dropping tombstones" {
+    for kind in ["nodes","nodeenrollments","nodeagents","nodecapabilities","meshledgers","meshacks","meshservices","endpoints","endpointslices","persistentvolumes","persistentvolumeclaims","jobs","cronjobs","daemonsets","statefulsets"] {
+        let r=fixture(kind,r#"{"apiVersion":"internal.bloodk8s.io/v1","kind":"Internal"}"#)?
+        assert !safe_record(r)
+    }
+    let safe=fixture("configmaps",r#"{"apiVersion":"v1","kind":"ConfigMap","data":{"a":"b"}}"#)?
+    let old=fixture("pods",r#"{"apiVersion":"v1","kind":"Pod","spec":{"nodeName":"old","containers":[{"name":"app","image":"busybox:1.36"}]}}"#)?
+    let next=fixture("pods",r#"{"apiVersion":"v1","kind":"Pod","spec":{"containers":[{"name":"app","image":"busybox:1.36"}]}}"#)?
+    assert safe_snapshot(bloodk8s.store.Snapshot{records:[safe.clone()]})
+    assert !safe_snapshot(bloodk8s.store.Snapshot{records:[safe],events:[bloodk8s.store.Event{revision:1u64,action:"MODIFIED",record:next,previous:.Some(old)}]})
+}

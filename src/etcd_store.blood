@@ -411,12 +411,18 @@ pub fn rotate_policy(c:Config,previous:str,data_compares:Vec<std.json.Value>) ne
         fail std.sys.IoError{kind:.Invalid,path:"HA policy rotation CAS conflict"}
     }
 }
-pub fn require_fresh_restore(c:Config) needs {std.sys.Fs} fails {std.sys.IoError} {
-    if c.storage_encryption!="aead-v1" || c.initialize || is_ha(c) ||
+pub fn require_fresh_restore(c:Config,ha:bool) needs {std.sys.Fs} fails {std.sys.IoError} {
+    if c.storage_encryption!="aead-v1" || c.initialize || is_ha(c)!=ha ||
        std.sys.Fs.exists(BACKEND)? || std.sys.Fs.exists(BLOCKED)? ||
        std.sys.Fs.exists(EPOCH)? || std.sys.Fs.exists(LEASE_FILE)? ||
        std.sys.Fs.exists(AUTH_REQUIRED)? {
-        fail std.sys.IoError{kind:.Invalid,path:"etcd restore requires new encrypted state; initialize false"}
+        fail std.sys.IoError{kind:.Invalid,path:"etcd restore requires new encrypted state and explicit mode; initialize false"}
+    }
+    if ha {
+        if !valid_epoch(c.ha_auth_digest){fail std.sys.IoError{kind:.Invalid,path:"HA restore policy not provisioned"}}
+        for marker in ["ha.role","ha-auth.pending","ha-auth.rotation.json","ha-auth.rotate.intent",".tls-rotation"] {
+            if std.sys.Fs.exists(marker)?{fail std.sys.IoError{kind:.Invalid,path:"HA restore requires fresh, verified offline policy"}}
+        }
     }
 }
 pub fn snapshot_restore_op(c:Config,payload:str)->std.json.Value needs {std.sys.Fs,std.sys.Random} fails {std.sys.IoError} {
@@ -428,13 +434,16 @@ pub fn snapshot_restore_op(c:Config,payload:str)->std.json.Value needs {std.sys.
 // and no existing key anywhere under this configured prefix may be replaced.
 // The temporary leased epoch prevents another cooperating writer from claiming
 // before verification. No automatic partial/staged restore is implemented.
-pub fn restore_fresh(c:Config,ops:Vec<std.json.Value>) needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
-    require_fresh_restore(c)?
-    if ops.len()==0u64 || ops.len()>120u64 {fail std.sys.IoError{kind:.Invalid,path:"etcd restore transaction operation limit"}}
+pub fn restore_fresh(c:Config,ops:Vec<std.json.Value>,ha:bool) needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    require_fresh_restore(c,ha)?
+    if ops.len()==0u64 {fail std.sys.IoError{kind:.Invalid,path:"etcd restore empty payload"}}
+    let payload=ops.clone()
+    if ha {payload.push(mode_put(c));payload.push(mode_policy_put(c))}
+    if payload.len()>120u64 {fail std.sys.IoError{kind:.Invalid,path:"etcd restore transaction operation limit"}}
     let prefix=cluster_prefix(c)
     let compares:Vec<std.json.Value>=[prefix_absent(prefix)]
     let next=fresh_epoch()?
-    let probe=ops.clone()
+    let probe=payload.clone()
     probe.push(put_leased_epoch(c,next,"-9223372036854775808"))
     if transaction(compares.clone(),probe).encode().len()>1048576u64 {
         fail std.sys.IoError{kind:.Invalid,path:"etcd restore transaction size limit"}
@@ -451,7 +460,7 @@ pub fn restore_fresh(c:Config,ops:Vec<std.json.Value>) needs {std.sys.Fs,std.sys
     // Sticky association before the first possibly committed transaction.
     let _=begin(c)?
     let lease=grant(c)?
-    let actual=ops.clone()
+    let actual=payload.clone()
     actual.push(put_leased_epoch(c,next,lease))
     pending()?
     let ok=committed(call(c,transaction(compares,actual.clone()))?,actual.len())?
