@@ -114,9 +114,45 @@ printf 'guard real IPv4 HTTP\n' > "$tmp/index.html"
 ip netns exec "$server" python3 -m http.server 8080 --bind "$server_ip" --directory "$tmp" > "$tmp/http.log" 2>&1 &
 server_pid=$!
 request() { ip netns exec "$client" curl --noproxy '*' -fsS --connect-timeout 1 --max-time 2 "$@" "http://$server_ip:8080/"; }
+# Legacy fixture verifies ungated baseline before adding the source guard.
+# The dynamic worker's actual kernel gate must remain closed until after
+# both chained guard ADD/CHECK receipts exist; do not expect pregrant HTTP.
+if [[ $slot == 0 ]];then
+  for _ in {1..30}; do
+    if request >/dev/null 2>&1; then break; fi
+    sleep .2
+  done
+  request | grep -Fx 'guard real IPv4 HTTP'
+fi
+# Tampered host peer identity must fail before touching either veth.
+jq --arg wrong "$server_veth" '(.prevResult.interfaces[]|select((.sandbox//"")=="" and .name!="blood0")|.name)=$wrong' \
+  "$tmp/$client-guard.json" > "$tmp/wrong-peer.json"
+if guard_cmd ADD "$client" "$tmp/wrong-peer.json"; then
+  echo 'Accepted wrong veth identity' >&2; exit 1
+fi
 if [[ $slot != 0 ]];then
+  # A colliding scope/epoch or CIDR from the wrong committed assignment
+  # must be rejected before installing guard qdiscs on a valid veth.
+  for mutation in '.podCIDR="10.244.8.0/24"' '.meshAssignment.nodeUID="uid-eight"' '.meshAssignment.epoch=("f"*64)' '.meshAssignment.minimumGeneration=8';do
+    jq "$mutation" "$tmp/$client-guard.json" > "$tmp/wrong-scope.json"
+    if guard_cmd ADD "$client" "$tmp/wrong-scope.json";then echo 'accepted wrong dynamic assignment';exit 1;fi
+  done
+fi
+guard_cmd ADD "$server" >/dev/null
+guard_cmd ADD "$client" >/dev/null
+guard_cmd CHECK "$server"
+guard_cmd CHECK "$client"
+python3 "$REPO/network/bloodk8s-guard" --verify-receipt "$tmp/receipts" "$client" "$client_ip" "${verify_args[@]}"
+if python3 "$REPO/network/bloodk8s-guard" --verify-receipt "$tmp/receipts" "$client" "$server_ip" "${verify_args[@]}"; then
+  echo "Accepted wrong receipt IP" >&2; exit 1
+fi
+if [[ $slot != 0 ]];then
+  # Both actual chained guards have been installed and checked before
+  # any grant. Verify both durable CNI identities independently.
+  python3 "$REPO/network/bloodk8s-guard" --verify-receipt "$tmp/receipts" "$client" "$client_ip" "${verify_args[@]}"
+  python3 "$REPO/network/bloodk8s-guard" --verify-receipt "$tmp/receipts" "$server" "$server_ip" "${verify_args[@]}"
   # Confirm actual application before proving denial, not merely a dead
-  # listener. Both Pod veths were created and checked by pinned real CNI.
+  # listener.
   for _ in {1..30};do
     if ip netns exec "$server" curl --noproxy '*' -fsS --connect-timeout 1 --max-time 2 "http://$server_ip:8080/" | grep -Fxq 'guard real IPv4 HTTP';then break;fi
     sleep .2
@@ -151,33 +187,6 @@ k.arm(time.monotonic_ns()+10*k.SECOND);pathlib.Path(sys.argv[2]).touch();time.sl
   nft delete table inet bloodk8s_peer_lease_v1
   nft delete table inet bloodk8s_local_lease_v1
   echo 'PASS: actual same-worker guarded raw Pod-to-Pod HTTP under restrictive FORWARD, both atomic kernel gates, SIGKILL expiry with real CNI intact, recovery and withdrawal'
-fi
-for _ in {1..30}; do
-  if request >/dev/null 2>&1; then break; fi
-  sleep .2
-done
-request | grep -Fx 'guard real IPv4 HTTP'
-# Tampered host peer identity must fail before touching either veth.
-jq --arg wrong "$server_veth" '(.prevResult.interfaces[]|select((.sandbox//"")=="" and .name!="blood0")|.name)=$wrong' \
-  "$tmp/$client-guard.json" > "$tmp/wrong-peer.json"
-if guard_cmd ADD "$client" "$tmp/wrong-peer.json"; then
-  echo 'Accepted wrong veth identity' >&2; exit 1
-fi
-if [[ $slot != 0 ]];then
-  # A colliding scope/epoch or CIDR from the wrong committed assignment
-  # must be rejected before installing guard qdiscs on a valid veth.
-  for mutation in '.podCIDR="10.244.8.0/24"' '.meshAssignment.nodeUID="uid-eight"' '.meshAssignment.epoch=("f"*64)' '.meshAssignment.minimumGeneration=8';do
-    jq "$mutation" "$tmp/$client-guard.json" > "$tmp/wrong-scope.json"
-    if guard_cmd ADD "$client" "$tmp/wrong-scope.json";then echo 'accepted wrong dynamic assignment';exit 1;fi
-  done
-fi
-guard_cmd ADD "$server" >/dev/null
-guard_cmd ADD "$client" >/dev/null
-guard_cmd CHECK "$server"
-guard_cmd CHECK "$client"
-python3 "$REPO/network/bloodk8s-guard" --verify-receipt "$tmp/receipts" "$client" "$client_ip" "${verify_args[@]}"
-if python3 "$REPO/network/bloodk8s-guard" --verify-receipt "$tmp/receipts" "$client" "$server_ip" "${verify_args[@]}"; then
-  echo "Accepted wrong receipt IP" >&2; exit 1
 fi
 request | grep -Fx 'guard real IPv4 HTTP'
 if [[ $slot != 0 ]];then
