@@ -268,7 +268,7 @@ def main():
                             last=(type(exc).__name__+": "+raw[:300]).replace("\n"," ")
                         time.sleep(.5)
                     raise AssertionError("actual in-Pod "+label+" unavailable before bounded deadline: "+last+"\n"+(work/"worker.log").read_text()[-6000:])
-                def http(url):return exec_sync("wget","-T","4","-q","-O","-",url)
+                def pod_http(url):return exec_sync("wget","-T","4","-q","-O","-",url)
                 def resolver_ok(raw):
                     return [row.split()[1] for row in raw.splitlines() if row.split()[:1]==["nameserver"] and len(row.split())==2]==[gateway]
                 def exact_answer(raw):
@@ -278,12 +278,12 @@ def main():
                     import re
                     pattern=r"(?m)^Address(?: [0-9]+)?:[ \t]+"+re.escape(vip)+r"(?:[ \t]|$)"
                     return re.search(pattern,raw) is not None
-                bounded_check("application localhost HTTP",lambda:http("http://127.0.0.1:8080/"),lambda out:marker in out,15)
-                bounded_check("application PodIP HTTP",lambda:http("http://"+ip+":8080/"),lambda out:marker in out,15)
+                bounded_check("application localhost HTTP",lambda:pod_http("http://127.0.0.1:8080/"),lambda out:marker in out,15)
+                bounded_check("application PodIP HTTP",lambda:pod_http("http://"+ip+":8080/"),lambda out:marker in out,15)
                 bounded_check("configured resolver gateway",lambda:exec_sync("cat","/etc/resolv.conf"),resolver_ok,10)
                 bounded_check("exact Service A record",lambda:exec_sync("nslookup","-type=A",fqdn+".",gateway),exact_answer,30)
-                bounded_check("direct ClusterIP HTTP",lambda:http("http://"+vip+"/"),lambda out:marker in out,30)
-                bounded_check("Service FQDN HTTP",lambda:http("http://"+fqdn+"/"),lambda out:marker in out,30)
+                bounded_check("direct ClusterIP HTTP",lambda:pod_http("http://"+vip+"/"),lambda out:marker in out,30)
+                bounded_check("Service FQDN HTTP",lambda:pod_http("http://"+fqdn+"/"),lambda out:marker in out,30)
                 print("Actual in-Pod Service DNS and HTTP verified",flush=True)
                 code,_=request("DELETE",endpoint);assert code==200
                 for _ in range(120):

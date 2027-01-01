@@ -3,6 +3,7 @@
 import copy
 import base64
 import hashlib
+import http.client
 import importlib.util
 import json
 import os
@@ -10,6 +11,7 @@ from pathlib import Path
 import runpy
 import secrets
 import socket
+import ssl
 import subprocess
 import tempfile
 
@@ -44,6 +46,29 @@ def command(api, *args, ok=True):
         capture_output=True, timeout=200, env=api.env)
     assert (result.returncode == 0) == ok, (args[:1], result.returncode, result.stderr.decode())
     return result.stdout
+
+
+def worker_identity_request(api, method, path, expected, body=None):
+    # Worker enrollment is the private non-Kubernetes protocol. Use its
+    # exact authenticated HTTPS JSON contract, not kubectl raw conversion.
+    token = subprocess.check_output(
+        ["bash", str(ROOT / "scripts/auth-token.sh"), "read"],
+        env=api.env, stderr=subprocess.DEVNULL, timeout=10).decode().strip()
+    headers = {"Authorization": "Bearer " + token, "Accept": "application/json"}
+    payload = None
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+        payload = json.dumps(body, separators=(",", ":"))
+    context = ssl.create_default_context(cafile=str(api.state / "api.crt"))
+    conn = http.client.HTTPSConnection("127.0.0.1", 6443, context=context, timeout=25)
+    try:
+        conn.request(method, path, body=payload, headers=headers)
+        response = conn.getresponse()
+        raw = response.read()
+        assert response.status == expected, (method, "private worker identity", response.status)
+        return json.loads(raw)
+    finally:
+        conn.close()
 
 
 def normalized(data):
@@ -182,12 +207,10 @@ def exercise(work, src_cluster, dst_cluster, layout, cert, key, wrong_cert, wron
         worker_src=fresh_recovery(work/"worker-history-source",src,source_keyring)
         try:
             worker_src.start()
-            worker_body=work/"worker-enrollment.json"
-            worker_body.write_text(json.dumps({"fingerprint":"a"*64}));worker_body.chmod(0o600)
             enrollment="/internal/v1/node-enrollments/escrow-stale-worker"
-            created=json.loads(worker_src.kc("create","--raw",enrollment,"-f",str(worker_body)))
+            created=worker_identity_request(worker_src,"POST",enrollment,201,{"fingerprint":"a"*64})
             assert created["spec"]["active"] is True
-            revoked=json.loads(worker_src.kc("delete","--raw",enrollment))
+            revoked=worker_identity_request(worker_src,"DELETE",enrollment,200)
             assert revoked["spec"]["active"] is False
         finally:
             worker_src.stop()
