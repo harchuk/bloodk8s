@@ -724,16 +724,44 @@ fn capability_error(code:u16,reason:str,message:str)->http.Response{
 fn capability_result(sequence:u64,until:u64,active:bool)->std.json.Value{
     set(set(set(obj(),"sequence",rn(sequence)),"leaseUntilUnixSeconds",rn(until)),"active",.Bool{value:active})
 }
+// Capture a bounded actual writer proof, including the same local identity
+// before and after the linearizable compare. Standalone mode is protected
+// by its process/state owner lock. A different epoch cannot acknowledge a
+// previous owner's in-flight capability result.
+fn capability_owner_proof()->Option<str> needs {std.sys.Fs,std.sys.Process}{
+    let .Some(config):Option<Option<bloodk8s.etcd_store.Config>>=try bloodk8s.etcd_store.config() else{return .None}
+    if config is .Some(c){
+        let .Some(before):Option<bloodk8s.etcd_store.Owner>=try bloodk8s.etcd_store.owner_identity(c) else{return .None}
+        let checked:Option<()>=try bloodk8s.etcd_store.prove_current_owner(c)
+        if checked.is_none(){return .None}
+        let .Some(after):Option<bloodk8s.etcd_store.Owner>=try bloodk8s.etcd_store.owner_identity(c) else{return .None}
+        if before.epoch!=after.epoch || before.lease!=after.lease{return .None}
+        return .Some("${before.epoch}/${before.lease}")
+    }
+    .Some("standalone")
+}
+fn capability_time()->Option<u64> needs {std.sys.Clock}{
+    let wall=std.sys.Clock.wall().ns
+    if wall<=0i64{.None}else{.Some((wall/1000000000i64).to_u64())}
+}
+fn capability_final_proof(snapshot:bloodk8s.store.Snapshot,node:std.json.Value,owner:str,minimum_time:u64)->Option<bool> needs {std.sys.Fs,std.sys.Process,std.sys.Clock} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
+    if bloodk8s.store.read()?.revision!=snapshot.revision{return .None}
+    if capability_owner_proof()!=.Some(owner.clone()){return .None}
+    let .Some(now)=capability_time() else{return .None}
+    if now<minimum_time{return .None}
+    let active=remote_execution_capable(snapshot,node,now)
+    // The computation is pure; if a second tick elapsed, conservatively
+    // retry instead of sending active based on an older wall-clock second.
+    if capability_time()!=.Some(now){return .None}
+    .Some(active)
+}
 pub fn capability_handle(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
     let path=std.bytes.to_str(req.path()) ?? ""
     let .Some(route)=capability_route(path,req.method()) else{return capability_error(404u16,"NotFound","Unknown worker capability route")}
     if req.query().len()!=0u64{return capability_error(400u16,"BadRequest","Capability query unsupported")}
     let .Some(actor)=bloodk8s.node_agent.authenticate(req) else{return capability_error(403u16,"Forbidden","Current enrolled session required")}
-    let .Some(configuration):Option<Option<bloodk8s.etcd_store.Config>>=try bloodk8s.etcd_store.config() else{return capability_error(503u16,"ServiceUnavailable","Current writer unavailable")}
-    if configuration is .Some(c){let owner:Option<()>=try bloodk8s.etcd_store.assert_current_owner(c);if owner.is_none(){return capability_error(503u16,"ServiceUnavailable","Current writer unavailable")}}
-    let wall=std.sys.Clock.wall().ns
-    if wall<=0i64{return capability_error(503u16,"ServiceUnavailable","Clock unavailable")}
-    let now=(wall/1000000000i64).to_u64()
+    let .Some(owner)=capability_owner_proof() else{return capability_error(503u16,"ServiceUnavailable","Current writer unavailable")}
+    let .Some(now)=capability_time() else{return capability_error(503u16,"ServiceUnavailable","Clock unavailable")}
     let snapshot=bloodk8s.store.read()?
     let .Some(node)=remote_lookup(snapshot,"nodes",route.name) else{return capability_error(403u16,"Forbidden","Current Node unavailable")}
     let .Some(id)=remote_identity(snapshot,route.name,now,true) else{return capability_error(403u16,"Forbidden","Fresh worker session required")}
@@ -746,7 +774,8 @@ pub fn capability_handle(req:http.Request)->http.Response needs {std.sys.Fs,std.
     let seq=if same{capability_sequence(prior_spec)}else{0u64}
     if !route.report{
         if req.body_bytes().len()!=0u64{return capability_error(400u16,"BadRequest","Capability GET body unsupported")}
-        return capability_reply(200u16,capability_result(seq,if same{f(prior_spec,"leaseUntilUnixSeconds").as_u64() ?? 0u64}else{0u64},remote_execution_capable(snapshot,node,now)))
+        let .Some(active)=capability_final_proof(snapshot,node,owner,now)? else{return capability_error(409u16,"Conflict","Capability writer, snapshot or clock changed; retry")}
+        return capability_reply(200u16,capability_result(seq,if same{f(prior_spec,"leaseUntilUnixSeconds").as_u64() ?? 0u64}else{0u64},active))
     }
     let raw=req.body_bytes()
     if raw.len()==0u64 || raw.len()>4096u64{return capability_error(400u16,"BadRequest","Capability report body size invalid")}
@@ -765,7 +794,13 @@ pub fn capability_handle(req:http.Request)->http.Response needs {std.sys.Fs,std.
         let meta=f(old,"metadata")
         saved=bloodk8s.store.put_if_version_at_revision(CAPABILITY_KIND,"",id.name,s(meta,"uid"),s(meta,"resourceVersion"),snapshot.revision,record)?
     }else{saved=bloodk8s.store.put_if_absent_at_revision(CAPABILITY_KIND,"",id.name,snapshot.revision,record)?}
-    if saved.is_none(){return capability_error(409u16,"Conflict","Capability snapshot changed; fetch current")}
+    let .Some(committed)=saved else{return capability_error(409u16,"Conflict","Capability snapshot changed; fetch current")}
+    let after=bloodk8s.store.read()?
+    let .Some(latest)=remote_lookup(after,CAPABILITY_KIND,id.name) else{return capability_error(409u16,"Conflict","Capability committed; fetch current")}
+    let .Some(current_node)=remote_lookup(after,"nodes",id.name) else{return capability_error(409u16,"Conflict","Capability committed; Node changed")}
+    if f(f(latest,"metadata"),"uid")!=f(f(committed,"metadata"),"uid") ||
+      f(f(latest,"metadata"),"resourceVersion")!=f(f(committed,"metadata"),"resourceVersion"){return capability_error(409u16,"Conflict","Capability committed; sequence changed")}
+    if capability_final_proof(after,current_node,owner,now)?!=.Some(true){return capability_error(409u16,"Conflict","Capability committed but writer, lease or inputs changed; fetch current")}
     capability_reply(200u16,capability_result(capability_sequence(body),until,true))
 }
 

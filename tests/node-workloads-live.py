@@ -154,6 +154,7 @@ def main():
             assert_private(a);assert_private(b)
             mine_obj=want(200,"GET",mine,identity="a")
             assert mine_obj["runtimeSpecAvailable"] is False and mine_obj["containers"]==[{"name":"main"}]
+            assert mine_obj["containerAttempts"]==[{"name":"main","restartCount":0,"observedContainer":False,"lastContainerId":""}]
             assert_private(mine_obj)
             def runtime_url(item,obj):
                 m=obj["metadata"]
@@ -272,9 +273,12 @@ def main():
             body["resourceVersion"]=updated["metadata"]["resourceVersion"]
             want(409,"POST",mine+"/status",body,identity="a")
             body["sequence"]=2;body["status"]={"phase":"Unknown","containers":[{"name":"main","waitingReason":"RuntimeStatusUnavailable","restartCount":0}]}
+            current_attempts=want(200,"GET",mine,identity="a")["containerAttempts"]
+            assert current_attempts==[{"name":"main","restartCount":0,"observedContainer":False,"lastContainerId":""}]
             updated=want(200,"POST",mine+"/status",body,identity="a")
             assert updated["reportSequence"]==2
             want(422,"PATCH",adminpod,{"metadata":{"annotations":{REPORT_SEQ:"9"}}},admin_auth=True,headers={"Content-Type":"application/merge-patch+json"})
+            want(422,"PATCH",adminpod,{"metadata":{"annotations":{"bloodk8s.io/node-container-attempts":"[]"}}},admin_auth=True,headers={"Content-Type":"application/merge-patch+json"})
             # Offline change only the disposable receipt time, preserving exact
             # journal. Proof of freshness rejection needs no 30-second sleep.
             stop(p);fixture_expire_heartbeat(state,"worker-a");p=start()

@@ -15,6 +15,7 @@ PLAN=Path("/var/lib/bloodk8s/worker/service-plan.json")
 BINARY=Path("/usr/local/lib/bloodk8s/bin/coredns")
 DNS_CHAIN="BLOODK8S-MESH-DNS"
 MAX_PLAN=1048576
+STAGES={"startup","spool","validate","dns-close","service-dataplane","dns-process","dns-authority","mesh-recheck","dns-publish","receipt","active","watch"}
 spec=importlib.util.spec_from_file_location("mesh_service",ROOT/"network/mesh-service-sync.py")
 service=importlib.util.module_from_spec(spec);spec.loader.exec_module(service)
 mesh=service.mesh
@@ -155,7 +156,8 @@ class Supervisor:
         self.mesh_state=mesh_state;self.state=state;self.plan=plan;self.binary=binary
         self.owner_check=owner_check;self.argv=argv;self.proc=None;self.log=None
         self.last_revision=0;self.current=None;self.deadline=0;self.gateway=None;self.cidr=None;self.stopping=False;self.rejected=None
-        self.watch_record=state/"watcher.json";self.dns_record=state/"dns-process.json";self.result=state/"worker-services.json"
+        self.stage="startup";self.attempt_revision=0
+        self.watch_record=state/"watcher.json";self.dns_record=state/"dns-process.json";self.result=state/"worker-services.json";self.failure=state/"worker-services-error.json"
     def dns_argv(self):
         return [str(self.binary),"-conf",str(self.state/"Corefile")]
     def close_dns(self):
@@ -185,7 +187,17 @@ class Supervisor:
             if self.gateway and self.cidr:dns_guard(self.gateway,self.cidr)
             self.close_dns()
         mesh.durable(self.result,{"applied":False,"dnsReady":False,"stateRevision":self.last_revision})
+    def report_failure(self,exc):
+        # Only a fixed stage and exception class category, no raw process
+        # output, command arguments, plan/credential content or host paths.
+        stage=self.stage if self.stage in STAGES else "watch"
+        category=type(exc).__name__
+        if category not in {"OSError","FileNotFoundError","PermissionError","ValueError","RuntimeError","CalledProcessError","TimeoutExpired","KeyError","TypeError","error"}:category="Other"
+        revision=self.attempt_revision if type(self.attempt_revision) is int and self.attempt_revision>=0 else 0
+        mesh.durable(self.failure,{"stage":stage,"category":category,"stateRevision":revision,"observedUnixSeconds":int(time.time())})
+        print(f"Worker Service publication refused stage={stage} category={category} revision={revision}",file=sys.stderr,flush=True)
     def apply(self,data):
+        self.stage="validate";self.attempt_revision=data.get("stateRevision",0)
         # Every plan is from authenticated worker spool. Its digest, exact
         # actual mesh generation and short expiry are revalidated by adapter.
         self.owner_check();legacy_conflict()
@@ -209,13 +221,16 @@ class Supervisor:
                 keep_dns=True
             except (OSError,ValueError,RuntimeError,subprocess.SubprocessError,KeyError,TypeError,struct.error):pass
         self.deadline=time.monotonic()+max(0,expires-time.time())
+        self.stage="dns-close"
         if not keep_dns:dns_guard(self.gateway,self.cidr)
+        self.stage="service-dataplane"
         service.apply(data,self.mesh_state,self.state,(lambda:dns_guard(self.gateway,self.cidr)) if keep_dns else None)
         applied=read_json(self.state/"receipt.json")
         require(applied.get("applied") is True and applied.get("digest")==mesh.digest(data) and applied.get("stateRevision")==data["stateRevision"] and applied.get("meshGeneration")==data["meshGeneration"],"actual Service receipt mismatch")
         # Reuse the actual owned same-gateway DNS process on routine
         # plan updates. Pod DNS remains closed until its authoritative SOA
         # proves the exact newly rendered zone has reloaded.
+        self.stage="dns-process"
         owned_binary(self.binary)
         config=self.state/"Corefile"
         wanted=corefile(self.state,self.gateway)
@@ -231,6 +246,7 @@ class Supervisor:
             parent=os.getpid()
             self.proc=subprocess.Popen(self.dns_argv(),stdout=self.log,stderr=subprocess.STDOUT,preexec_fn=lambda:pdeath(parent))
             mesh.durable(self.dns_record,process_token(self.proc.pid,self.dns_argv()))
+        self.stage="dns-authority"
         serial=zone_serial(self.state);stop=min(self.deadline,time.monotonic()+4)
         while time.monotonic()<stop and time.time()<expires:
             require(self.proc.poll() is None,"dedicated CoreDNS exited")
@@ -243,11 +259,15 @@ class Supervisor:
         self.owner_check()
         # Mesh may have changed since adapter application. Exact generation
         # and digest still required before opening DNS.
+        self.stage="mesh-recheck"
         current=read_json(self.mesh_state/"receipt.json",262144)
         require(current.get("applied") is True and current.get("digest")==data["meshReceiptDigest"] and current.get("generation")==data["meshGeneration"],"mesh receipt changed during DNS provisioning")
+        self.stage="dns-publish"
         dns_guard(self.gateway,self.cidr,expires)
+        self.stage="receipt"
         self.last_revision=data["stateRevision"];self.current={"digest":mesh.digest(data),"semantic":semantic,"meshDigest":data["meshReceiptDigest"],"generation":data["meshGeneration"],"expires":expires}
         mesh.durable(self.result,{"applied":True,"dnsReady":True,"stateRevision":self.last_revision,"meshGeneration":data["meshGeneration"],"meshReceiptDigest":data["meshReceiptDigest"],"servicePlanDigest":self.current["digest"],"local":data["local"],"clusterID":data["clusterID"],"expiresAt":expires,"dnsGateway":self.gateway,"zoneSerial":serial,"podBindings":data["podBindings"],"bootID":Path("/proc/sys/kernel/random/boot_id").read_text().strip(),"monotonicDeadlineNs":int(self.deadline*1e9)})
+        self.failure.unlink(missing_ok=True);self.stage="active"
     def tick(self):
         self.owner_check()
         if self.current:
@@ -268,6 +288,7 @@ class Supervisor:
                     self.fence()
                     mesh.durable(ack,value)
             return
+        self.stage="spool"
         data=read_json(self.plan);digest=mesh.digest(data)
         if self.rejected==digest:return
         if self.current and digest==self.current["digest"]:return
@@ -294,10 +315,11 @@ class Supervisor:
                 try:self.owner_check()
                 except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):break
                 try:self.tick()
-                except (OSError,ValueError,RuntimeError,subprocess.SubprocessError,KeyError,TypeError,struct.error):
+                except (OSError,ValueError,RuntimeError,subprocess.SubprocessError,KeyError,TypeError,struct.error) as exc:
                     try:self.owner_check()
                     except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):break
-                    self.fence()
+                    try:self.report_failure(exc)
+                    finally:self.fence()
                 time.sleep(.25)
         finally:
             try:

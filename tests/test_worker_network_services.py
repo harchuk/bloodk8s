@@ -1,4 +1,5 @@
-import importlib.util, tempfile, unittest
+import importlib.util, tempfile, unittest, subprocess
+from unittest import mock
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 spec=importlib.util.spec_from_file_location("worker_service",ROOT/"scripts/worker-network-services.py")
@@ -11,6 +12,18 @@ class WorkerServicesTest(unittest.TestCase):
         self.assertEqual(worker.service.semantic_digest(dict(plan,stateRevision=2,expiresAt=125)),digest)
         for changed in (dict(plan,clusterID="b"),dict(plan,local={"epoch":"two"}),dict(plan,podBindings=[]),dict(plan,services=[{"name":"web"}]),dict(plan,headlessServices=[{"name":"head"}])):
             self.assertNotEqual(worker.service.semantic_digest(changed),digest)
+    def test_failure_diagnostics_never_include_raw_exception_or_plan(self):
+        with tempfile.TemporaryDirectory(prefix="worker-diagnostic-") as tmp:
+            state=Path(tmp)
+            watcher=worker.Supervisor(state,state,state/"plan",state/"binary",lambda:None,[])
+            watcher.stage="dns-authority";watcher.attempt_revision=7
+            with mock.patch.object(worker.mesh,"durable") as save, mock.patch("builtins.print") as out:
+                watcher.report_failure(subprocess.CalledProcessError(1,["secret-argument"],stderr=b"secret-output"))
+                record=save.call_args.args[1]
+                self.assertEqual(set(record),{"stage","category","stateRevision","observedUnixSeconds"})
+                self.assertEqual((record["stage"],record["category"],record["stateRevision"]),("dns-authority","CalledProcessError",7))
+                self.assertNotIn("secret",str(out.call_args))
+                self.assertNotIn("secret",str(record))
     def test_kernel_cutoff_does_not_extend_lease(self):
         self.assertEqual(worker.service.cutoff(1798800000),"2027-01-01T10:39:59")
         for invalid in (0,True,2**31):

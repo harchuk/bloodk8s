@@ -55,6 +55,57 @@ fn names_valid(v:std.json.Value)->bool{
     }
     true
 }
+pub struct AttemptFloor {count:u64,observed:bool,lastID:str}
+fn attempts_valid(row:std.json.Value)->bool{
+    let floors=f(row,"containerAttempts")
+    let names=f(row,"containers")
+    if !floors.is_array() || floors.len()!=names.len(){return false}
+    let seen:Vec<str>=[]
+    for floor in items(floors){
+        if !only(floor,["name","restartCount","observedContainer","lastContainerId"]){return false}
+        let name_=s(floor,"name")
+        let .Some(count)=f(floor,"restartCount").as_u64() else{return false}
+        let .Some(observed)=f(floor,"observedContainer").as_bool() else{return false}
+        let .Some(id)=f(floor,"lastContainerId").as_str() else{return false}
+        if count>4294967295u64 || (id!="" && !bloodk8s.etcd_store.valid_epoch(id)) ||
+           (!observed && (count!=0u64 || id!="")){return false}
+        let found=false
+        for c in items(names){if s(c,"name")==name_{found=true}}
+        if !found{return false}
+        for prior in seen{if prior==name_{return false}}
+        seen.push(name_)
+    }
+    true
+}
+pub fn attempt_floor(row:std.json.Value,name_:str)->Option<AttemptFloor>{
+    if !attempts_valid(row){return .None}
+    for floor in items(f(row,"containerAttempts")){
+        if s(floor,"name")==name_{
+            return .Some(AttemptFloor{count:f(floor,"restartCount").as_u64() ?? 0u64,observed:f(floor,"observedContainer").as_bool() ?? false,lastID:s(floor,"lastContainerId")})
+        }
+    }
+    .None
+}
+pub fn actual_matches_floor(actual:std.json.Value,floor:AttemptFloor)->bool{
+    if actual.is_null(){return true}
+    let .Some(attempt)=f(meta(actual),"attempt").as_u64() else{return false}
+    let id=s(actual,"id")
+    if !bloodk8s.etcd_store.valid_epoch(id) || attempt<floor.count || attempt>4294967295u64{return false}
+    if floor.lastID!="" && id==floor.lastID{return attempt==floor.count}
+    if floor.lastID!="" && attempt==floor.count{return false}
+    true
+}
+pub fn next_attempt(actual:std.json.Value,floor:AttemptFloor)->Option<u64>{
+    if !actual_matches_floor(actual,floor){return .None}
+    if actual.is_null(){
+        if !floor.observed{return .Some(0u64)}
+        if floor.count>=4294967295u64{return .None}
+        return .Some(floor.count+1u64)
+    }
+    let attempt=f(meta(actual),"attempt").as_u64() ?? 4294967295u64
+    if attempt>=4294967295u64{return .None}
+    .Some(attempt+1u64)
+}
 pub fn assignment_list(v:std.json.Value,session:bloodk8s.worker.Session)->bool{
     if !only(v,["apiVersion","kind","metadata","items"]) || s(v,"apiVersion")!="internal.bloodk8s.io/v1" || s(v,"kind")!="AssignedWorkloadList"{return false}
     if !only(meta(v),["resourceVersion"]) || !rv_valid(rv(v)){return false}
@@ -64,10 +115,11 @@ pub fn assignment_list(v:std.json.Value,session:bloodk8s.worker.Session)->bool{
     let identities:Vec<str>=[]
     let expected_node=""
     for row in items(rows){
-        if !only(row,["apiVersion","kind","metadata","binding","containers","reportSequence","runtimeSpecAvailable","desiredState"]) || s(row,"kind")!="AssignedWorkload" || s(row,"apiVersion")!="internal.bloodk8s.io/v1" || !metadata_valid(row) || !exact_binding(row,session){return false}
+        if !only(row,["apiVersion","kind","metadata","binding","containers","containerAttempts","reportSequence","runtimeSpecAvailable","desiredState"]) || s(row,"kind")!="AssignedWorkload" || s(row,"apiVersion")!="internal.bloodk8s.io/v1" || !metadata_valid(row) || !exact_binding(row,session){return false}
         if !f(row,"runtimeSpecAvailable").as_bool().is_some() || f(row,"reportSequence").as_u64().is_none() || !names_valid(f(row,"containers")){return false}
         if s(row,"desiredState")!="Assigned" && s(row,"desiredState")!="Deleting"{return false}
         for c in items(f(row,"containers")){if !only(c,["name"]){return false}}
+        if !attempts_valid(row){return false}
         if expected_node==""{expected_node=nodeuid(row)}else if expected_node!=nodeuid(row){return false}
         let key="${ns(row)}/${name(row)}"
         for old in seen{if old==uid(row){return false}}
@@ -299,13 +351,22 @@ fn current_gate(session:bloodk8s.worker.Session,prior:Gate)->Option<Gate> needs 
     if gate_digest(g)!=gate_digest(prior) || gate_node(g)!=gate_node(prior) || gate_epoch(g)!=gate_epoch(prior){return .None}
     .Some(g)
 }
-fn current_work(config:str,session:bloodk8s.worker.Session,prior:std.json.Value)->Option<std.json.Value> needs {std.sys.Process}{
+struct CurrentWork {work:std.json.Value,row:std.json.Value}
+fn current_pair(config:str,session:bloodk8s.worker.Session,prior:std.json.Value)->Option<CurrentWork> needs {std.sys.Process}{
     let .Some(view)=inspect(config,session) else{return .None}
     for work in view.specs {
         if uid(work)==uid(prior) && name(work)==name(prior) && ns(work)==ns(prior) && binding(work)==binding(prior) &&
-          f(work,"spec")==f(prior,"spec"){return .Some(work.clone())}
+          f(work,"spec")==f(prior,"spec"){
+            for row in items(f(view.assignments,"items")){if uid(row)==uid(work) && rv(row)==rv(work) && binding(row)==binding(work){
+                return .Some(CurrentWork{work:work.clone(),row:row.clone()})
+            }}
+        }
     }
     .None
+}
+fn current_work(config:str,session:bloodk8s.worker.Session,prior:std.json.Value)->Option<std.json.Value> needs {std.sys.Process}{
+    let .Some(pair)=current_pair(config,session,prior) else{return .None}
+    .Some(pair.work.clone())
 }
 fn guarded_call(session:bloodk8s.worker.Session,prior:Gate,op:str,body:std.json.Value)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
     if current_gate(session,prior).is_none(){return .None}
@@ -343,6 +404,47 @@ fn owned_sandbox(work:std.json.Value)->Option<str> needs {std.sys.Fs,std.sys.Pro
     }
     .Some(id)
 }
+fn stopped_sandbox(g:Gate,work:std.json.Value,id:str)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
+    let .Some(reply)=bloodk8s.kubelet.call("sandbox-status",reqid("podSandboxId",id)) else{return .None}
+    let sb=f(reply,"status")
+    if s(sb,"id")!=id || s(sb,"state")!="SANDBOX_NOTREADY" || !gate_binding(g,work) || !own(work,sb) ||
+      s(meta(sb),"uid")!=uid(work) || s(meta(sb),"name")!=name(work) || s(meta(sb),"namespace")!=ns(work){return .None}
+    .Some(sb)
+}
+fn recovery_current(config:str,session:bloodk8s.worker.Session,prior:Gate,work:std.json.Value,id:str)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
+    let .Some(g)=current_gate(session,prior) else{return false}
+    current_work(config,session,work).is_some() && stopped_sandbox(g,work,id).is_some()
+}
+fn recover_stopped_actual(config:str,session:bloodk8s.worker.Session,prior:Gate,work:std.json.Value,id:str)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
+    if !recovery_current(config,session,prior,work,id){return false}
+    let .Some(pair)=current_pair(config,session,work) else{return false}
+    let .Some(statuses)=actual_containers(work,id) else{return false}
+    // Validate the complete stopped inventory before removing any attempt.
+    // A running child or unreported newer attempt is never silently discarded.
+    for c in items(f(f(work,"spec"),"containers")){
+        let .Some(floor)=attempt_floor(pair.row,s(c,"name")) else{return false}
+        let .Some(latest)=latest_container(work,c,statuses.clone()) else{return false}
+        if !latest.is_null(){
+            if !floor.observed || !actual_matches_floor(latest,floor) ||
+              (f(meta(latest),"attempt").as_u64() ?? 4294967295u64)!=floor.count ||
+              s(latest,"state")!="CONTAINER_EXITED"{return false}
+        }
+    }
+    for row in statuses{if s(row,"state")!="CONTAINER_EXITED"{return false}}
+    for row in statuses{
+        if !recovery_current(config,session,prior,work,id){return false}
+        let cid=s(row,"id")
+        let .Some(reply)=bloodk8s.kubelet.call("container-status",reqid("containerId",cid)) else{return false}
+        let actual=f(reply,"status")
+        if s(actual,"id")!=cid || !own(work,actual) || s(actual,"state")!="CONTAINER_EXITED" ||
+          f(meta(actual),"attempt")!=f(meta(row),"attempt"){return false}
+        if guarded_call(session,prior,"remove-container",reqid("containerId",cid)).is_none(){return false}
+    }
+    if !recovery_current(config,session,prior,work,id){return false}
+    if guarded_call(session,prior,"stop-sandbox",reqid("podSandboxId",id)).is_none(){return false}
+    if !recovery_current(config,session,prior,work,id){return false}
+    guarded_call(session,prior,"remove-sandbox",reqid("podSandboxId",id)).is_some()
+}
 pub fn reserve_actual(config:str,session:bloodk8s.worker.Session,prior:Gate,work:std.json.Value)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
     let .Some(g)=current_gate(session,prior) else{return .None}
     if !gate_binding(g,work) || current_work(config,session,work).is_none(){return .None}
@@ -356,7 +458,9 @@ pub fn reserve_actual(config:str,session:bloodk8s.worker.Session,prior:Gate,work
         if !bloodk8s.etcd_store.valid_epoch(id){return .None}
     }
     if current_gate(session,g).is_none(){return .None}
-    sandbox_status(g,work,id)
+    let observed=sandbox_status(g,work,id)
+    if observed.is_none(){let _=recover_stopped_actual(config,session,g,work,id)}
+    observed
 }
 pub fn service_proof_matches(g:Gate,work:std.json.Value,sandbox:std.json.Value,p:std.json.Value)->bool{
     let local=f(p,"local")
@@ -430,6 +534,9 @@ pub fn container_step_actual(config:str,session:bloodk8s.worker.Session,prior:Ga
     let id=s(sandbox,"id")
     let .Some(statuses)=actual_containers(work,id) else{return false}
     let .Some(status)=latest_container(work,c,statuses) else{return false}
+    let .Some(pair)=current_pair(config,session,work) else{return false}
+    let .Some(floor)=attempt_floor(pair.row,s(c,"name")) else{return false}
+    if !actual_matches_floor(status,floor){return false}
     let action=container_action(work,c,status)
     if action is .Running || action is .Completed || action is .Failed{return true}
     if action is .Refuse{return false}
@@ -448,8 +555,14 @@ pub fn container_step_actual(config:str,session:bloodk8s.worker.Session,prior:Ga
         if guarded_call(session,g,"pull-image",image).is_none(){return false}
     }
     let .Some(current)=start_authorized(config,session,g,work,sandbox) else{return false}
-    let attempt=if action is .Restart{(f(meta(status),"attempt").as_u64() ?? 4294967295u64)+1u64}else{0u64}
-    if attempt>4294967295u64{return false}
+    // Refresh both the authoritative attempt floor and actual inventory
+    // after a potentially long image pull/uncertain prior create RPC.
+    let .Some(pair_now)=current_pair(config,session,work) else{return false}
+    let .Some(floor_now)=attempt_floor(pair_now.row,s(c,"name")) else{return false}
+    let .Some(status_now)=actual_containers(work,id) else{return false}
+    let .Some(latest_now)=latest_container(work,c,status_now) else{return false}
+    if s(latest_now,"id")!=s(status,"id") || f(meta(latest_now),"attempt")!=f(meta(status),"attempt"){return false}
+    let .Some(attempt)=next_attempt(latest_now,floor_now) else{return false}
     let .Some(cfg)=container_config(work,c,attempt) else{return false}
     let .Some(sb_cfg)=sandbox_config(work,gate_cidr(current)) else{return false}
     // Keep exited previous attempt until the replacement exists so crashes
@@ -473,8 +586,10 @@ pub fn actual_report(config:str,session:bloodk8s.worker.Session,prior:Gate,work:
     let containers:Vec<std.json.Value>=[]
     for c in items(f(f(work,"spec"),"containers")){
         let .Some(status)=latest_container(work,c,statuses.clone()) else{return false}
+        let .Some(floor)=attempt_floor(row,s(c,"name")) else{return false}
+        if !actual_matches_floor(status,floor){return false}
         let entry=reqid("name",s(c,"name"))
-        if status.is_null(){entry=set(set(entry,"state",t("ABSENT")),"restartCount",n(0u64))}
+        if status.is_null(){entry=set(set(entry,"state",t("ABSENT")),"restartCount",n(floor.count))}
         else{
             let .Some(attempt)=f(meta(status),"attempt").as_u64() else{return false}
             let state=match s(status,"state"){"CONTAINER_RUNNING"=>"RUNNING","CONTAINER_CREATED"=>"CREATED","CONTAINER_EXITED"=>"EXITED",_=>""}
@@ -695,4 +810,20 @@ pub fn service_tick(config:str,session:bloodk8s.worker.Session)->bool needs {std
     // worker Ready; the existing actual data-plane lease remains bounded.
     if report_capability(config,session,g,proof){std.sys.Stdio.eprintln("Worker actual execution inventory and Service capability acknowledged")}
     true
+}
+
+test "durable attempt floor never resets after missing container and rejects replaced equal attempt"{
+    let old="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let new="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    let row=parse(r#"{"containers":[{"name":"app"}],"containerAttempts":[{"name":"app","restartCount":2,"observedContainer":true,"lastContainerId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}"#)
+    let floor=attempt_floor(row,"app") ?? AttemptFloor{count:0u64,observed:false,lastID:""}
+    assert floor.count==2u64 && floor.observed && floor.lastID==old
+    assert next_attempt(.Null,floor)==.Some(3u64)
+    let same=set(reqid("id",old),"metadata",set(obj(),"attempt",n(2u64)))
+    assert actual_matches_floor(same,floor) && next_attempt(same,floor)==.Some(3u64)
+    assert !actual_matches_floor(set(same,"id",t(new)),floor)
+    assert !actual_matches_floor(set(same,"metadata",set(obj(),"attempt",n(1u64))),floor)
+    assert actual_matches_floor(set(set(same,"id",t(new)),"metadata",set(obj(),"attempt",n(3u64))),floor)
+    let fresh=parse(r#"{"containers":[{"name":"app"}],"containerAttempts":[{"name":"app","restartCount":0,"observedContainer":false,"lastContainerId":""}]}"#)
+    assert next_attempt(.Null,attempt_floor(fresh,"app") ?? AttemptFloor{count:0u64,observed:false,lastID:""})==.Some(0u64)
 }
