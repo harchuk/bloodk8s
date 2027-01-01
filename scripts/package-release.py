@@ -26,7 +26,7 @@ BINARIES = ("bloodk8s", "blood-cri", "blood-tls")
 SUPPORT = (
     "README.md", "ARCHITECTURE.md", "ROADMAP.md", "SECURITY.md",
     "CONTRIBUTING.md", "LICENSE", "package.blood", "package.lock",
-    "adapter/cri/go.mod", "adapter/cri/go.sum",
+    "adapter/cri/go.mod", "adapter/cri/go.sum", "adapter/etcd/gateway.py", "adapter/etcd/README.md",
     "scripts/run.sh", "scripts/serve-api.sh", "scripts/setup-runtime.sh",
     "scripts/systemd-health.sh", "scripts/api-tls.sh", "scripts/auth-token.sh",
     "scripts/auth-readers.sh", "scripts/kubeconfig.sh", "scripts/state-backup.py",
@@ -317,7 +317,7 @@ def main():
         support.update(str(path.relative_to(stage)) for path in (stage / "docs").glob("*.md"))
         for name in sorted(support):
             data = checked_file(stage / name)
-            mode = 0o755 if name.startswith("scripts/") or name == "network/service-sync.py" else 0o644
+            mode = 0o755 if name.startswith("scripts/") or name in ("network/service-sync.py", "adapter/etcd/gateway.py") else 0o644
             files[name] = (data, mode)
         bom, provenance = sbom_and_provenance(stage, files, commit, epoch, env, blood_tool)
         files["sbom.cdx.json"] = (bom, 0o644)

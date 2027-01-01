@@ -107,7 +107,7 @@ fn decode_snapshot(raw:str,marker:str)->Snapshot fails {std.sys.IoError,std.json
     }
     move s
 }
-pub fn read() -> Snapshot needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+fn read_local() -> Snapshot needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let marker=initialized_marker()?
     if !std.sys.Fs.exists(SNAPSHOT)? {
         if marker!="" {
@@ -117,6 +117,19 @@ pub fn read() -> Snapshot needs { std.sys.Fs } fails { std.sys.IoError, std.Malf
     }
     decode_snapshot(std.sys.Fs.read_text(SNAPSHOT)?,marker)?
 }
+struct Observed {
+    snapshot:Snapshot,
+    remote:Option<bloodk8s.etcd_store.Config>=.None,
+    mod:u64=0u64,
+}
+fn observe()->Observed needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    if bloodk8s.etcd_store.config()? is .Some(c) {
+        let e=bloodk8s.etcd_store.read(c)?
+        return Observed{snapshot:decode_snapshot(e.raw,MARKER_V2)?,remote:.Some(c),mod:e.mod}
+    }
+    Observed{snapshot:read_local()?}
+}
+pub fn read()->Snapshot needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {observe()?.snapshot}
 fn write(s: Snapshot) needs { std.sys.Fs } fails { std.sys.IoError,std.Malformed } {
     // Validate existing marker before any mutation. Publish the entire digest
     // envelope atomically; only then upgrade marker so an interrupted migration
@@ -128,22 +141,40 @@ fn write(s: Snapshot) needs { std.sys.Fs } fails { std.sys.IoError,std.Malformed
         std.sys.Fs.write_durable(INITIALIZED,std.bytes.of_str(MARKER_V2),.Stable)?
     }
 }
-pub fn migrate() needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+fn commit(s:Snapshot,remote:Option<bloodk8s.etcd_store.Config>,mod:u64) needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    if remote is .Some(c) {bloodk8s.etcd_store.commit(c,mod,encode_snapshot(s))?}
+    else {write(s)?}
+}
+pub fn migrate() needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    if bloodk8s.etcd_store.config()? is .Some(c) {
+        let fresh=bloodk8s.etcd_store.begin(c)?
+        let view=bloodk8s.etcd_store.inspect(c)?
+        let initial:Option<str>=.None
+        if view.snapshot is .Some(entry) {
+            if fresh && c.initialize {fail std.sys.IoError{kind:.Invalid,path:"etcd prefix already initialized"}}
+            let _=decode_snapshot(entry.raw,MARKER_V2)?
+        } else {
+            if !fresh || !c.initialize {fail std.sys.IoError{kind:.Invalid,path:"etcd snapshot missing"}}
+            initial=.Some(encode_snapshot(Snapshot{}))
+        }
+        bloodk8s.etcd_store.claim(c,view,initial)?
+        return
+    }
     // Startup under the exclusive control-plane lock. No revision or UID change,
     // and never write anything if legacy data fails its structural validation.
     let marker=initialized_marker()?
     let s=read()?
     if marker!=MARKER_V2 && std.sys.Fs.exists(SNAPSHOT)? {write(s)?}
 }
-pub fn revision() -> u64 needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed,std.json.Bad} { read()?.revision }
-pub fn list(kind: str, ns: str) -> Vec<std.json.Value> needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+pub fn revision() -> u64 needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} { read()?.revision }
+pub fn list(kind: str, ns: str) -> Vec<std.json.Value> needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let out: Vec<std.json.Value> = []
     for r in read()?.records {
         if r.kind == kind && (ns == "" || r.namespace_ == ns) { out.push(r.value.clone()) }
     }
     move out
 }
-pub fn get(kind: str, ns: str, name: str) -> Option<std.json.Value> needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+pub fn get(kind: str, ns: str, name: str) -> Option<std.json.Value> needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     for r in read()?.records {
         if r.kind == kind && r.namespace_ == ns && r.name == name { return .Some(r.value.clone()) }
     }
@@ -153,8 +184,11 @@ fn append(mut s: Snapshot, action: str, r: Record, previous: Option<Record>) {
     s.events.push(Event {revision:s.revision,action:action.clone(),record:r.clone(),previous:previous.clone()})
     if s.events.len() > JOURNAL_LIMIT { s.events = s.events.slice(s.events.len()-JOURNAL_LIMIT, s.events.len()) }
 }
-pub fn put(kind: str, ns: str, name: str, value: std.json.Value) -> std.json.Value needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
-    let s = read()?
+pub fn put(kind: str, ns: str, name: str, value: std.json.Value) -> std.json.Value needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let observed=observe()?
+    let remote=observed.remote
+    let mod=observed.mod
+    let s=observed.snapshot
     let existing: Option<Record> = .None
     let idx = 0u64
     for r in s.records {
@@ -182,11 +216,14 @@ pub fn put(kind: str, ns: str, name: str, value: std.json.Value) -> std.json.Val
     if action == "ADDED" { s.records.push(rec.clone()) }
     else { s.records.replace(idx,rec.clone()) catch { std.NotFound {} => fail std.sys.IoError {kind:.Invalid,path:SNAPSHOT} } }
     append(mut s,action,rec,existing)
-    write(s)?
+    commit(s,remote,mod)?
     move v
 }
-pub fn remove(kind: str, ns: str, name: str) -> bool needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
-    let s = read()?
+pub fn remove(kind: str, ns: str, name: str) -> bool needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let observed=observe()?
+    let remote=observed.remote
+    let mod=observed.mod
+    let s=observed.snapshot
     let idx = 0u64
     for r in s.records {
         if r.kind == kind && r.namespace_ == ns && r.name == name {
@@ -197,7 +234,7 @@ pub fn remove(kind: str, ns: str, name: str) -> bool needs {std.sys.Fs} fails {s
             deleted.value = bloodk8s.json.set(deleted.value,"metadata",bloodk8s.json.set(bloodk8s.json.field(deleted.value,"metadata"),"resourceVersion",bloodk8s.json.text("${s.revision}")))
             s.records.remove(idx) catch { std.NotFound {} => fail std.sys.IoError {kind:.Invalid,path:SNAPSHOT} }
             append(mut s,"DELETED",deleted,.Some(previous))
-            write(s)?
+            commit(s,remote,mod)?
             return true
         }
         idx += 1
@@ -206,7 +243,7 @@ pub fn remove(kind: str, ns: str, name: str) -> bool needs {std.sys.Fs} fails {s
 }
 
 test "persistent store revisions and delete" {
-    provide {std.sys.MemFs} {
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed} {
         let v = std.json.Value.parse(r#"{"kind":"Pod","metadata":{"name":"demo"}}"#)?
         let created = put("pods","default","demo",v)?
         assert revision()? == 1
@@ -220,7 +257,7 @@ test "persistent store revisions and delete" {
 
 
 test "persistent store refuses missing initialized snapshot" {
-    provide {std.sys.MemFs} {
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed} {
         let v = std.json.Value.parse(r#"{"kind":"Pod","metadata":{"name":"demo"}}"#)?
         let _ = put("pods","default","demo",v)?
         assert std.sys.Fs.exists(INITIALIZED)?
@@ -232,7 +269,7 @@ test "persistent store refuses missing initialized snapshot" {
     }
 }
 test "persistent store refuses default-filled or gapped snapshots" {
-    provide {std.sys.MemFs} {
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed} {
         std.sys.Fs.write_durable(SNAPSHOT,std.bytes.of_str("{}"),.Stable)?
         let failed = false
         try { let _ = read()? } catch { std.sys.IoError {..} => { failed = true }, _ => ? }
@@ -244,7 +281,7 @@ test "persistent store refuses default-filled or gapped snapshots" {
     }
 }
 test "persistent store rejects incorrect watch event metadata revisions" {
-    provide {std.sys.MemFs} {
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed} {
         let v = std.json.Value.parse(r#"{"kind":"Pod","metadata":{"name":"demo"}}"#)?
         let _ = put("pods","default","demo",v)?
         let valid=read()?
@@ -261,7 +298,7 @@ test "sha256 snapshot digest matches independent known vector" {
     assert checksum("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
 }
 test "legacy migration preserves resource and journal without revision increment" {
-    provide {std.sys.MemFs} {
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed} {
         let v=std.json.Value.parse(r#"{"kind":"Pod","metadata":{"name":"demo"}}"#)?
         let original=put("pods","default","demo",v)?
         let legacy=std.json.encode(read()?)
@@ -288,7 +325,7 @@ test "legacy migration preserves resource and journal without revision increment
     }
 }
 test "digest rejects structurally valid payload modification" {
-    provide {std.sys.MemFs} {
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed} {
         let v=std.json.Value.parse(r#"{"kind":"Pod","metadata":{"name":"demo"},"spec":{"image":"old"}}"#)?
         let _=put("pods","default","demo",v)?
         let good=std.json.decode<Envelope>(std.sys.Fs.read_text(SNAPSHOT)?)?

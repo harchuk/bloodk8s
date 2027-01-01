@@ -148,7 +148,7 @@ fn duplicate_list_options(q:Vec<(str,str)>)->bool{
     }
     false
 }
-fn list_response(kind:str,ns:str,q:Vec<(str,str)>,as_table:bool)->http.Response needs {std.sys.Fs,std.sys.Clock} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+fn list_response(kind:str,ns:str,q:Vec<(str,str)>,as_table:bool)->http.Response needs {std.sys.Fs,std.sys.Clock,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     if duplicate_list_options(q){return failure(400,"BadRequest","Duplicate list options")}
     let labels=query(q,"labelSelector")
     let fields=query(q,"fieldSelector")
@@ -244,7 +244,7 @@ fn parse_body(req:http.Request)->Option<std.json.Value> {
     let raw=std.bytes.to_str(req.body_bytes()) ?? ""
     try std.json.Value.parse(raw)
 }
-fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->http.Response needs {std.sys.Fs,std.sys.Clock} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->http.Response needs {std.sys.Fs,std.sys.Clock,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     if kind=="nodes"{return failure(405,"MethodNotAllowed","Node is runtime managed")}
     if namespaced(kind) && ns==""{return failure(400,"BadRequest","Namespace required")}
     if ns!="" && bloodk8s.store.get("namespaces","",ns)?.is_none(){return missing("namespaces",ns)}
@@ -311,7 +311,7 @@ fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->h
     if query(q,"dryRun")!=""{return failure(400,"BadRequest","Dry run unsupported")}
     json(if creating {201} else {200},bloodk8s.store.put(kind,ns,actual,value)?)
 }
-fn scale(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->http.Response needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+fn scale(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->http.Response needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let .Some(old)=bloodk8s.store.get(kind,ns,name)? else{return missing(kind,name)}
     if req.method()==.Get{return json(200,scale_view(old))}
     let content=req.header("Content-Type") ?? ""
@@ -348,6 +348,7 @@ fn dispatch(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Clock,std
         "/apis/rbac.authorization.k8s.io"=>return json(200,parse(RBAC)),
         "/apis/rbac.authorization.k8s.io/v1"=>return discover(bloodk8s.rbac.VERSION),
         "/openapi/v2"=>return bloodk8s.openapi.response(req)?,
+        "/openapi/v3"|"/openapi/v3/api/v1"|"/openapi/v3/apis/apps/v1"|"/openapi/v3/apis/rbac.authorization.k8s.io/v1"=>return bloodk8s.openapi_v3.response(req,path),
         "/api/v1"=>return discover("v1"),
         "/apis/apps/v1"=>return discover("apps/v1"),
         "/metrics"=>return bloodk8s.metrics.response()?,
@@ -418,7 +419,7 @@ fn dispatch(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Clock,std
 pub layer Api: http.App needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio,bloodk8s.reconcile_metrics.Stats} {
     fn routes(mut b:http.RouterBuilder) fails {http.RouteConflict} {
         let id=1u32
-        for path in ["/version","/api","/apis","/apis/apps","/api/v1","/apis/apps/v1","/apis/rbac.authorization.k8s.io","/apis/rbac.authorization.k8s.io/v1","/openapi/v2","/healthz","/livez","/readyz","/metrics"]{b.add(.Get,path,id)?;id+=1}
+        for path in ["/version","/api","/apis","/apis/apps","/api/v1","/apis/apps/v1","/apis/rbac.authorization.k8s.io","/apis/rbac.authorization.k8s.io/v1","/openapi/v2","/openapi/v3","/openapi/v3/api/v1","/openapi/v3/apis/apps/v1","/openapi/v3/apis/rbac.authorization.k8s.io/v1","/healthz","/livez","/readyz","/metrics"]{b.add(.Get,path,id)?;id+=1}
         for kind in ["nodes","namespaces"] {
             let coll="/api/v1/$kind"
             let item=coll.clone();item.push("/{name}")

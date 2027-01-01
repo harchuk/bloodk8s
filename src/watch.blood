@@ -127,11 +127,11 @@ fn advance(mut w:WatchState,s:bloodk8s.store.Snapshot,now:u64)->Batch {
     // global journal; this prevents unnecessary expiry on unrelated churn.
     if output!="" {Batch{text:move output,step:.More}} else {Batch{step:.Wait}}
 }
-fn read_store()->Option<bloodk8s.store.Snapshot> needs {std.sys.Fs} {
+fn read_store()->Option<bloodk8s.store.Snapshot> needs {std.sys.Fs,std.sys.Process} {
     (try bloodk8s.store.read()).ok()
 }
 
-pub layer Watch: http.Exchange needs {http.App,std.sys.Fs,std.sys.Clock,std.sys.Stdio} {
+pub layer Watch: http.Exchange needs {http.App,std.sys.Fs,std.sys.Clock,std.sys.Stdio,std.sys.Process} {
     let states:std.sync.Mutex<Vec<WatchState>>=std.sync.Mutex.new<Vec<WatchState>>([])
     fn routes(mut b:http.RouterBuilder) fails {http.RouteConflict} {
         http.App.routes(mut b)?
@@ -242,7 +242,7 @@ test "watch scope accepts only actual resource collections" {
     assert parse_scope("/api/v2/pods").is_none()
 }
 test "watch resumes from durable revision and returns Wait when caught up" {
-    provide {std.sys.MemFs} {
+    provide {std.sys.MemFs,std.sys.Process.Test} {
         let pod=std.json.Value.parse(r#"{"kind":"Pod","metadata":{"name":"demo","labels":{"app":"x"}}}"#)?
         let _=bloodk8s.store.put("pods","default","demo",pod)?
         let start=bloodk8s.store.read()?
@@ -270,7 +270,7 @@ test "watch resumes from durable revision and returns Wait when caught up" {
     }
 }
 test "watch initial snapshot and matching selector transitions" {
-    provide {std.sys.MemFs} {
+    provide {std.sys.MemFs,std.sys.Process.Test} {
         let p=std.json.Value.parse(r#"{"kind":"Pod","metadata":{"labels":{"app":"x"}}}"#)?
         let n=std.json.Value.parse(r#"{"kind":"Pod","metadata":{"labels":{"app":"y"}}}"#)?
         let _=bloodk8s.store.put("pods","default","a",p)?

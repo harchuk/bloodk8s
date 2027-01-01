@@ -26,7 +26,9 @@ injection at each commit boundary. The v2 single-file checksum envelope uses sta
 validated legacy decoding; see [snapshot format](snapshot-format.md).
 Do not introduce a separately committed checksum sidecar.
 
-## Quorum design (proposed; no backend is enabled)
+## Per-object quorum design (proposed)
+
+A bounded optional [single-writer etcd snapshot store](etcd-snapshot-store.md) is implemented; this section specifies the subsequent individual-resource, multi-writer design.
 
 Use an explicitly configured, independently operated three-member etcd cluster
 with mutually authenticated transport. A small, pinned adapter may implement
@@ -100,7 +102,7 @@ stale leaders and runtime side effects before enabling multiple control planes.
 5. Publish measured scale, RTO/RPO, fault-injection and failover evidence before
    claiming HA or production storage support.
 
-No distributed backend, migration code, live-store encryption, or HA capability
+No per-object backend, migration code, live-store encryption, or HA capability
 is claimed by this design. Encryption of offline backups is a separate
 implemented improvement.
 

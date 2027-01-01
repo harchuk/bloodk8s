@@ -462,9 +462,31 @@ kubec delete service nginx --wait=false
 service_removed() {
   local rules answer
   rules="$(iptables -t nat -S BLOODK8S-SVC)" || return 1
-  if grep -Fq -- "-d $cluster_ip/32 " <<<"$rules"; then return 1; fi
-  answer="$(cri exec --sync --timeout 10 "$probe_id" nslookup nginx.default.svc.cluster.local. 2>&1 || true)"
-  grep -Fq 'NXDOMAIN' <<<"$answer" && ! grep -Fq "$cluster_ip" <<<"$answer"
+  if grep -Fq -- "-d $cluster_ip/32 " <<<"$rules"; then
+    printf '%s\n' "$rules" >&2; return 1
+  fi
+  # Verify an explicit negative DNS response in the actual Pod. Some
+  # BusyBox builds render RCODE 3 as "Name does not resolve" rather than
+  # the literal NXDOMAIN; do not mistake timeouts for deletion.
+  answer="$(cri exec --sync --timeout 10 "$probe_id" nslookup -type=A nginx.default.svc.cluster.local. 10.244.0.1 2>&1 || true)"
+  printf '%s\n' "$answer"
+  if grep -Fq "$cluster_ip" <<<"$answer" || grep -Eiq 'timed out|no servers could be reached|connection refused|SERVFAIL' <<<"$answer"; then return 1; fi
+  grep -Eiq 'NXDOMAIN|name does not resolve|cannot resolve|can.t resolve|can.t find|no answer' <<<"$answer" || return 1
+  # Independently assert the authoritative wire RCODE, not a client-specific
+  # rendering of a negative result; query the live CoreDNS bridge address.
+  python3 - <<'PYDNS'
+import secrets, socket, struct
+qid = secrets.randbelow(65536)
+question = b"\x05nginx\x07default\x03svc\x07cluster\x05local\x00" + struct.pack("!HH", 1, 1)
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+    sock.settimeout(2)
+    sock.connect(("10.244.0.1", 53))
+    sock.send(struct.pack("!6H", qid, 0x0100, 1, 0, 0, 0) + question)
+    data = sock.recv(4096)
+ident, flags, questions, answers, _, _ = struct.unpack("!6H", data[:12])
+print("authoritative DNS response", hex(flags), "answers", answers)
+assert ident == qid and flags & 0x8000 and flags & 0x0400 and flags & 15 == 3 and answers == 0
+PYDNS
 }
 wait_for 60 'deleted Service removed from actual DNAT and DNS returns NXDOMAIN' service_removed
 kubec delete pod dns-probe --wait=false

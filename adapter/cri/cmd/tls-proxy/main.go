@@ -1,37 +1,301 @@
 // The Blood HTTP Exchange currently has no integrated server TLS transport.
-// This adapter handles only TLS and streaming HTTP forwarding. Authentication,
-// admission, API storage, watches, reconciliation and runtime decisions remain
-// in the Blood process. Both sockets are loopback-only.
+// This adapter handles only TLS and bounded streaming HTTP forwarding.
+// Authentication, authorization, admission, API storage, watches,
+// reconciliation and runtime decisions remain in the Blood process.
 package main
 
 import (
+	"bytes"
+	"context"
 	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"io"
 	"log"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"strings"
+	"sync"
 	"time"
 )
 
 const listenAddr = "127.0.0.1:6443"
 const backendURL = "http://127.0.0.1:8080"
 
-func proxyHandler(target *url.URL) *httputil.ReverseProxy {
-	p := httputil.NewSingleHostReverseProxy(target)
-	p.FlushInterval = -1 // Watches must deliver each event without buffering.
-	p.Transport = &http.Transport{
-		DialContext:           (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-		Proxy:                 nil, // Never route local credentials through environment proxies.
-		DisableCompression:    true,
-		MaxIdleConns:          64,
-		MaxIdleConnsPerHost:   64,
-		MaxConnsPerHost:       64,
-		IdleConnTimeout:       60 * time.Second,
-		ResponseHeaderTimeout: 30 * time.Second,
+type transportLimits struct {
+	bodyBytes    int64
+	targetBytes  int
+	headerBytes  int
+	headerFields int
+	active       int
+	watches      int
+	connections  int
+	normalTTL    time.Duration
+	watchTTL     time.Duration
+	writeGrace   time.Duration
+}
+
+var defaultLimits = transportLimits{
+	bodyBytes: 1 << 20, targetBytes: 4096,
+	// Leave space for generated HTTP/1.1 framing within the native Blood
+	// parser's 8 KiB head / 32-field limits.
+	headerBytes: 6 << 10, headerFields: 24,
+	active: 48, watches: 24, connections: 64,
+	normalTTL: 60 * time.Second, watchTTL: 610 * time.Second,
+	writeGrace: 5 * time.Second,
+}
+
+func status(w http.ResponseWriter, code int, reason, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"kind": "Status", "apiVersion": "v1", "status": "Failure",
+		"reason": reason, "message": message, "code": code,
+	})
+}
+
+func reject(w http.ResponseWriter, r *http.Request, code int, reason, message string) {
+	// Do not reuse a connection with an unread/untrusted request body.
+	r.Close = true
+	w.Header().Set("Connection", "close")
+	if code == http.StatusTooManyRequests {
+		w.Header().Set("Retry-After", "1")
 	}
-	return p
+	status(w, code, reason, message)
+}
+
+func take(capacity chan struct{}) bool {
+	select {
+	case capacity <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func validHeaders(r *http.Request, limits transportLimits) bool {
+	// Include request line and Host (net/http removes Host from Header).
+	total := len(r.Method) + len(r.RequestURI) + len(r.Proto) + 4 + len(r.Host) + 8
+	fields := 1
+	for key, values := range r.Header {
+		for _, value := range values {
+			fields++
+			total += len(key) + len(value) + 4
+			if fields > limits.headerFields || total > limits.headerBytes {
+				return false
+			}
+		}
+	}
+	return fields <= limits.headerFields && total <= limits.headerBytes
+}
+
+func proxyHandler(target *url.URL) http.Handler {
+	return proxyHandlerWithLimits(target, defaultLimits)
+}
+
+func proxyHandlerWithLimits(target *url.URL, limits transportLimits) http.Handler {
+	p := &httputil.ReverseProxy{
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			// Do not trust or add forwarded identity headers. Native Blood
+			// authenticates the original bearer credential. The validated
+			// query is retained exactly; no auth interpretation here.
+			pr.SetURL(target)
+			pr.Out.URL.RawQuery = pr.In.URL.RawQuery
+		},
+		FlushInterval: -1, // Watches deliver each event without buffering.
+		ErrorLog:      log.New(io.Discard, "", 0),
+		Transport: &http.Transport{
+			DialContext:            (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+			Proxy:                  nil, // Never route local credentials via environment proxies.
+			DisableCompression:     true,
+			MaxIdleConns:           16,
+			MaxIdleConnsPerHost:    16,
+			MaxConnsPerHost:        limits.active,
+			IdleConnTimeout:        20 * time.Second,
+			ResponseHeaderTimeout:  30 * time.Second,
+			MaxResponseHeaderBytes: 64 << 10,
+		},
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			var networkError net.Error
+			if errors.Is(err, context.DeadlineExceeded) ||
+				(errors.As(err, &networkError) && networkError.Timeout()) {
+				status(w, http.StatusGatewayTimeout, "Timeout", "API response deadline exceeded")
+				return
+			}
+			// Never include a raw upstream URL, request, token, or error.
+			status(w, http.StatusBadGateway, "ServiceUnavailable", "Native API unavailable")
+		},
+	}
+	active := make(chan struct{}, limits.active)
+	watches := make(chan struct{}, limits.watches)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rc := http.NewResponseController(w)
+		if err := rc.SetWriteDeadline(time.Now().Add(limits.writeGrace)); err != nil {
+			// The production listener is HTTP/1.1, which supports this.
+			reject(w, r, http.StatusServiceUnavailable, "ServiceUnavailable", "Transport deadline unavailable")
+			return
+		}
+		defer rc.SetWriteDeadline(time.Time{}) // reset before keep-alive reuse
+
+		if len(r.RequestURI) > limits.targetBytes {
+			reject(w, r, http.StatusRequestURITooLong, "RequestURITooLong", "Request target exceeds limit")
+			return
+		}
+		if !validHeaders(r, limits) {
+			reject(w, r, http.StatusRequestHeaderFieldsTooLarge, "RequestHeaderFieldsTooLarge", "Request headers exceed limit")
+			return
+		}
+		if r.Method == http.MethodConnect || r.Header.Get("Upgrade") != "" {
+			reject(w, r, http.StatusMethodNotAllowed, "MethodNotAllowed", "Connection upgrades are unsupported")
+			return
+		}
+		query, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil {
+			reject(w, r, http.StatusBadRequest, "BadRequest", "Malformed query")
+			return
+		}
+		if r.ContentLength > limits.bodyBytes {
+			reject(w, r, http.StatusRequestEntityTooLarge, "RequestEntityTooLarge", "Request body exceeds limit")
+			return
+		}
+		enc := r.Header.Values("Content-Encoding")
+		if len(enc) > 1 || (len(enc) == 1 && enc[0] != "" && !strings.EqualFold(enc[0], "identity")) {
+			reject(w, r, http.StatusUnsupportedMediaType, "UnsupportedMediaType", "Compressed request bodies are unsupported")
+			return
+		}
+		if len(r.Trailer) != 0 || r.Header.Get("Trailer") != "" {
+			reject(w, r, http.StatusBadRequest, "BadRequest", "Request trailers are unsupported")
+			return
+		}
+
+		ttl := limits.normalTTL
+		watch := r.Method == http.MethodGet && (query.Get("watch") == "true" || query.Get("watch") == "1")
+		if watch {
+			if !take(watches) {
+				reject(w, r, http.StatusTooManyRequests, "TooManyRequests", "Watch capacity exhausted")
+				return
+			}
+			defer func() { <-watches }()
+			ttl = limits.watchTTL
+		}
+		if !take(active) {
+			reject(w, r, http.StatusTooManyRequests, "TooManyRequests", "Request capacity exhausted")
+			return
+		}
+		defer func() { <-active }()
+
+		// Bound a slow downstream writer, including a watch that never
+		// consumes its events. A small grace permits writing a timeout
+		// status if no response has started.
+		if err := rc.SetWriteDeadline(time.Now().Add(ttl + limits.writeGrace)); err != nil {
+			reject(w, r, http.StatusServiceUnavailable, "ServiceUnavailable", "Transport deadline unavailable")
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), ttl)
+		defer cancel()
+
+		// Fully validate the bounded decoded body before dispatching any
+		// bytes upstream. This guarantees 413 for oversized chunked input,
+		// not a partial write to the native API followed by a proxy error.
+		if r.Body != nil && r.Body != http.NoBody {
+			limited := http.MaxBytesReader(w, r.Body, limits.bodyBytes)
+			body, err := io.ReadAll(limited)
+			_ = limited.Close()
+			if err != nil {
+				var tooLarge *http.MaxBytesError
+				var networkError net.Error
+				switch {
+				case errors.As(err, &tooLarge):
+					reject(w, r, http.StatusRequestEntityTooLarge, "RequestEntityTooLarge", "Request body exceeds limit")
+				case errors.As(err, &networkError) && networkError.Timeout():
+					reject(w, r, http.StatusRequestTimeout, "Timeout", "Request body read timed out")
+				default:
+					reject(w, r, http.StatusBadRequest, "BadRequest", "Invalid request body")
+				}
+				return
+			}
+			if len(r.Trailer) != 0 {
+				reject(w, r, http.StatusBadRequest, "BadRequest", "Request trailers are unsupported")
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			r.ContentLength = int64(len(body))
+			r.TransferEncoding = nil
+			r.Trailer = nil
+			r.Header.Del("Trailer")
+			r.Header.Del("Expect")
+		}
+		p.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+// Limit accepted TCP connections before net/http starts TLS handshakes or
+// waits for headers. At capacity we leave additional connections in the
+// kernel's bounded listen backlog; there is no HTTP response before a
+// connection has been accepted and parsed.
+type cappedListener struct {
+	net.Listener
+	slots chan struct{}
+	done  chan struct{}
+	once  sync.Once
+}
+type cappedConn struct {
+	net.Conn
+	release func()
+	once    sync.Once
+}
+
+func limitListener(listener net.Listener, capacity int) *cappedListener {
+	return &cappedListener{Listener: listener, slots: make(chan struct{}, capacity), done: make(chan struct{})}
+}
+func (l *cappedListener) Accept() (net.Conn, error) {
+	select {
+	case l.slots <- struct{}{}:
+	case <-l.done:
+		return nil, net.ErrClosed
+	}
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		<-l.slots
+		return nil, err
+	}
+	return &cappedConn{Conn: conn, release: func() { <-l.slots }}, nil
+}
+func (l *cappedListener) Close() error {
+	var err error
+	l.once.Do(func() {
+		close(l.done)
+		err = l.Listener.Close()
+	})
+	return err
+}
+func (c *cappedConn) Close() error {
+	err := c.Conn.Close()
+	c.once.Do(c.release)
+	return err
+}
+
+func server(handler http.Handler) *http.Server {
+	// Go 1.24's HTTP2Config is not enforced by Server. This local endpoint
+	// deliberately negotiates HTTP/1.1 only; standard kubectl falls back to
+	// it. No unbounded multiplexed streams or upgrade/hijack paths.
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	return &http.Server{
+		Addr:              listenAddr,
+		Handler:           handler,
+		Protocols:         protocols,
+		TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS13},
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		IdleTimeout:       30 * time.Second,
+		MaxHeaderBytes:    8 << 10,
+		// Per-request WriteDeadline preserves streaming watches.
+	}
 }
 
 func main() {
@@ -42,17 +306,12 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	srv := &http.Server{
-		Addr:              listenAddr,
-		Handler:           proxyHandler(target),
-		TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS13},
-		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       30 * time.Second,
-		IdleTimeout:       60 * time.Second,
-		MaxHeaderBytes:    64 << 10,
-		// A global WriteTimeout would terminate valid long-running watches.
+	listener, err := net.Listen("tcp", listenAddr)
+	if err != nil {
+		log.Fatal(err)
 	}
-	if err := srv.ListenAndServeTLS(os.Args[1], os.Args[2]); err != nil {
+	srv := server(proxyHandler(target))
+	if err := srv.ServeTLS(limitListener(listener, defaultLimits.connections), os.Args[1], os.Args[2]); err != nil {
 		log.Fatal(err)
 	}
 }

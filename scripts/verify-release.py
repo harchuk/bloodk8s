@@ -19,6 +19,7 @@ SCHEMA_FILES = {
 REQUIRED = {
     "LICENSE", "README.md", "ARCHITECTURE.md", "ROADMAP.md", "SECURITY.md", "CONTRIBUTING.md",
     "package.blood", "package.lock", "adapter/cri/go.mod", "adapter/cri/go.sum",
+    "adapter/etcd/gateway.py", "adapter/etcd/README.md",
     "scripts/run.sh", "scripts/serve-api.sh", "scripts/setup-runtime.sh", "scripts/systemd-health.sh",
     "scripts/api-tls.sh", "scripts/auth-token.sh", "scripts/auth-readers.sh", "scripts/kubeconfig.sh",
     "scripts/state-backup.py", "scripts/api-tls-rotate.py", "network/service-sync.py", "network/10-bloodk8s.conflist",
@@ -29,7 +30,7 @@ REQUIRED = {
     "packaging/systemd/bloodk8s-network.service",
     "licenses/blood/LICENSE", "licenses/blood/THIRD-PARTY-NOTICES.md",
     "licenses/blood/UNICODE-LICENSE.txt", "licenses/go-stdlib/LICENSE",
-    "docs/systemd-operations.md", "docs/release-packaging.md",
+    "docs/systemd-operations.md", "docs/release-packaging.md", "docs/etcd-snapshot-store.md",
     "sbom.cdx.json", "build-info.json", "MANIFEST.sha256",
     *[f"bin/{name}" for name in BINARIES],
 }
@@ -78,7 +79,7 @@ def read_archive(archive):
             require(member.isfile(), "archive contains link or special member")
             name = str(PurePosixPath(*path.parts[1:]))
             require(allowed(name), f"unexpected candidate file: {name}")
-            executable = name.startswith(("bin/", "scripts/")) or name == "network/service-sync.py"
+            executable = name.startswith(("bin/", "scripts/")) or name in ("network/service-sync.py", "adapter/etcd/gateway.py")
             require(member.mode == (0o755 if executable else 0o644), f"invalid file mode: {name}")
             require(member.size <= 64 * 1024 * 1024, "oversized archive member")
             total += member.size

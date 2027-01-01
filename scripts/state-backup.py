@@ -383,6 +383,8 @@ def backup(state, output, encrypt_to=None):
     separate_credentials(state, output, encrypt_to)
     with directory(output.parent) as target, directory(state, private=True) as source, locks(source):
         require(not exists(source, ".tls-rotation"), "Pending TLS rotation; complete recovery first")
+        require(not exists(source, "cluster.backend") and not exists(source, "etcd.config.json"),
+                "Remote etcd state requires dedicated etcd backup procedure")
         require(not exists(target, output.name), "Backup destination already exists")
         files = {name: read_file(source, name, MAX_SNAPSHOT if name == "cluster.json" else MAX_CREDENTIAL)
                  for name in FILES}
@@ -449,6 +451,8 @@ def restore(state, input_file, replace, decrypt_cert=None, decrypt_key=None, pas
     if state.exists():
         with directory(state, private=True) as dest, locks(dest):
             require(not exists(dest, ".tls-rotation"), "Pending TLS rotation; complete recovery first")
+            require(not exists(dest, "cluster.backend") and not exists(dest, "etcd.config.json"),
+                    "Remote etcd state cannot be replaced by local snapshot")
             require(replace, "Destination exists; --replace is required")
             require(all(read_file(dest, name, MAX_CREDENTIAL) == files[name] for name in IDENTITY),
                     "Existing state identity differs; restore to a new directory instead")

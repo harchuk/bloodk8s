@@ -100,6 +100,7 @@ bash "$root/tests/placement-api.sh" "$work"
 # fields through the protobuf schema; the JSON endpoint is available for tooling.
 curl --cacert "$work/api.crt" --header "@$work/auth-header" -fsS https://127.0.0.1:6443/openapi/v2 | python3 -c 'import json,sys; s=json.load(sys.stdin); assert s["swagger"]=="2.0" and "io.bloodk8s.Pod" in s["definitions"] and "/api/v1/namespaces/{ns}/pods" in s["paths"]'
 kc explain pod.spec.containers --output=plaintext-openapiv2 | grep -F 'Container image, command'
+bash "$root/tests/openapi-v3-live.sh" "$work"
 kc create -f "$root/tests/e2e/oversized.yaml"
 kc create -f "$root/tests/e2e/probe.yaml"
 kc delete pod impossible-request dns-probe
@@ -137,6 +138,7 @@ done
 kc delete namespace rollout-check
 kc create deployment nginx --image=nginx --replicas=2
 wait_pods 2
+bash "$root/tests/transport-live.sh" "$work"
 bash "$root/tests/scoped-auth-live.sh" "$work"
 bash "$root/tests/rbac-live.sh" "$work"
 bash "$root/tests/metrics-auth-live.sh" "$work"

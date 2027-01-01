@@ -57,3 +57,9 @@ metrics.token
 # Private local audit segments
 audit.jsonl
 audit.previous.jsonl
+
+# Optional remote storage operational state
+etcd.config.json
+cluster.backend
+etcd.writer
+etcd.pending

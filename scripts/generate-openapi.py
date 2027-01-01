@@ -6,6 +6,7 @@ The generated wire format follows google/gnostic-models v0.6.8 OpenAPIv2.proto
 (Apache-2.0). No runtime dependency on this generator or gnostic is needed.
 """
 import argparse
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -73,7 +74,7 @@ def resource(group, kind, spec, status, description, required=True):
     schema=record(props, ["apiVersion","kind","metadata"]+(["spec"] if required else []),description)
     schema[GVK]=[dict(group=group,version="v1",kind=kind)]
     base=define(kind,schema)
-    define(kind+"List",record({"apiVersion":S,"kind":S,"metadata":record({"resourceVersion":S}),"items":array(base)},["items"]))
+    define(kind+"List",record({"apiVersion":S,"kind":S,"metadata":record({"resourceVersion":S,"continue":S,"remainingItemCount":I}),"items":array(base)},["items"]))
     return base
 resource("","Pod",pod_spec,pod_status,"A Pod scheduled and managed by bloodk8s.")
 resource("","Namespace",namespace_spec,namespace_status,"A namespace for namespaced resources.",False)
@@ -90,7 +91,7 @@ def rbac_resource(kind, props):
     schema=record({"apiVersion":S,"kind":S,"metadata":meta,**props},["apiVersion","kind","metadata",*props])
     schema[GVK]=[dict(group=rbac_group,version="v1",kind=kind)]
     base=define(kind,schema)
-    define(kind+"List",record({"apiVersion":S,"kind":S,"metadata":record({"resourceVersion":S}),"items":array(base)},["items"]))
+    define(kind+"List",record({"apiVersion":S,"kind":S,"metadata":record({"resourceVersion":S,"continue":S,"remainingItemCount":I}),"items":array(base)},["items"]))
 rbac_resource("Role",{"rules":array(rule)})
 rbac_resource("RoleBinding",{"subjects":array(subject),"roleRef":role_ref})
 status=define("Status",record({"apiVersion":S,"kind":S,"status":S,"reason":S,"message":S,"code":I}))
@@ -207,14 +208,166 @@ pub fn response(req:http.Request)->http.Response fails {std.Malformed} {
 }
 '''
 
+# OAS3 documents share the same authoritative field/operation definitions as
+# v2, converted to native requestBody/content/components structure. A document
+# contains only the routes in its group and their transitive schema references.
+GROUPS = ["api/v1", "apis/apps/v1", "apis/rbac.authorization.k8s.io/v1"]
+
+def convert_schema(value):
+    if isinstance(value, list):
+        return [convert_schema(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    result = {k:convert_schema(v) for k,v in value.items()}
+    if "$ref" in result:
+        result["$ref"] = result["$ref"].replace("#/definitions/", "#/components/schemas/")
+    if result.get("format") == "int-or-string":
+        result.pop("format")
+        result["oneOf"] = [{"type":"integer"},{"type":"string"}]
+        result["x-kubernetes-int-or-string"] = True
+    if result.get("format") == "quantity":
+        # Admission accepts numeric JSON quantities or strings in Kubernetes
+        # quantity notation. Express the actual union without collapsing it.
+        result.pop("format")
+        result.pop("type",None)
+        result["oneOf"] = [{"type":"number"},{"type":"string"}]
+    return result
+
+def convert_operation(operation):
+    result = {key:operation[key] for key in ("operationId","summary",GVK)}
+    parameters = []
+    for p in operation["parameters"]:
+        if p["in"] == "body":
+            result["requestBody"] = {
+                "required":p["required"],
+                "content": {media:{"schema":convert_schema(p["schema"])} for media in operation.get("consumes",["application/json"])}
+            }
+        else:
+            parameters.append({"name":p["name"],"in":p["in"],"required":p["required"],"schema":{"type":p["type"]}})
+    response_ref=operation["responses"].get("200",{}).get("schema",{}).get("$ref","")
+    if response_ref.endswith("List"):
+        # Only options genuinely supported by collection LIST admission.
+        # WATCH uses the same endpoint but a distinct streaming representation;
+        # don't declare unsupported query flags or server-side fieldValidation.
+        for name, schema_, description in [
+            ("limit", {"type":"integer","format":"int64","minimum":0}, "Maximum matching items in a page."),
+            ("continue", {"type":"string"}, "Opaque continuation for the same exact snapshot and query."),
+            ("labelSelector", {"type":"string"}, "Filter by labels."),
+            ("fieldSelector", {"type":"string"}, "Filter by supported object fields."),
+            ("resourceVersion", {"type":"string"}, "Requested durable resource version."),
+            ("resourceVersionMatch", {"type":"string","enum":["Exact","NotOlderThan"]}, "Version consistency requirement.")
+        ]:
+            parameters.append({"name":name,"in":"query","required":False,"schema":schema_,"description":description})
+    if parameters:
+        result["parameters"] = parameters
+    result["responses"] = {}
+    for code,response in operation["responses"].items():
+        media = operation["produces"] if code != "default" else ["application/json"]
+        result["responses"][code] = {"description":response["description"],
+            "content":{t:{"schema":convert_schema(response["schema"])} for t in media}}
+    return result
+
+def references(value):
+    if isinstance(value, list):
+        for item in value:
+            yield from references(item)
+    elif isinstance(value, dict):
+        for key,item in value.items():
+            if key == "$ref":
+                prefix = "#/components/schemas/"
+                if not item.startswith(prefix):
+                    raise ValueError("Unsupported OpenAPI v3 reference: "+item)
+                yield item[len(prefix):]
+            else:
+                yield from references(item)
+
+def v3_document(group):
+    group_paths={p:{m:convert_operation(o) for m,o in methods.items()}
+                 for p,methods in paths.items() if p.startswith("/"+group+"/")}
+    if not group_paths:
+        raise ValueError("OpenAPI group has no supported routes: "+group)
+    components={}
+    pending=list(references(group_paths))
+    while pending:
+        name=pending.pop()
+        if name in components:
+            continue
+        schema=convert_schema(D[name])
+        components[name]=schema
+        pending.extend(references(schema))
+    return {"openapi":"3.0.0","info":doc["info"],"paths":group_paths,
+            "components":{"schemas":{k:components[k] for k in sorted(components)}}}
+
+def compact(value):
+    return json.dumps(value,separators=(",",":"),ensure_ascii=True)
+
+def render_v3():
+    documents={group:compact(v3_document(group)) for group in GROUPS}
+    hashes={group:hashlib.sha256(body.encode("utf-8")).hexdigest() for group,body in documents.items()}
+    index=compact({"paths":{group:{"serverRelativeURL":"/openapi/v3/"+group+"?hash="+hashes[group]} for group in GROUPS}})
+    rows=['// Generated by scripts/generate-openapi.py. Do not edit by hand.',
+          'namespace bloodk8s.openapi_v3',
+          'const INDEX:str=r##"'+index+'"##']
+    for i,group in enumerate(GROUPS):
+        rows.append('const DOC_'+str(i)+':str=r##"'+documents[group]+'"##')
+        rows.append('const HASH_'+str(i)+':str="'+hashes[group]+'"')
+    rows.extend([
+        'fn accepts_json(req:http.Request)->bool {',
+        '    let accept=req.header("Accept") ?? ""',
+        '    if accept==""{return true}',
+        '    let specificity=0u64',
+        '    let quality=0.0',
+        '    for entry in std.text.split(accept,","){',
+        '        let parts=std.text.split(entry,";")',
+        '        let media=(parts.get(0) ?? "").trim()',
+        '        let rank=if media=="application/json"{3u64}else if media=="application/*"{2u64}else if media=="*/*"{1u64}else{0u64}',
+        '        if rank==0u64{continue}',
+        '        let weight=1.0',
+        '        for i in 1u64..parts.len(){',
+        '            let param=parts[i].trim()',
+        '            if param.starts_with("q=") {',
+        '                let q=std.num.parse_f64(param.strip_prefix("q=") ?? "") ?? -1.0',
+        '                weight=if std.f64.is_finite(q) && q>=0.0 && q<=1.0{q}else{0.0}',
+        '            }',
+        '        }',
+        '        if rank>specificity{specificity=rank;quality=weight}',
+        '        else if rank==specificity && weight>quality{quality=weight}',
+        '    }',
+        '    specificity>0u64 && quality>0.0',
+        '}',
+        'fn document(req:http.Request,path:str,hash:str,body:str)->http.Response {',
+        '    let raw=std.bytes.to_str(req.query()) ?? ""',
+        '    let .Ok(q)=try http.parse_query_pairs(raw) else{return http.Response.text(400,"Malformed OpenAPI query")}',
+        '    let requested=""',
+        '    let count=0u64',
+        '    for pair in q{let (k,v)=pair;if k=="hash"{requested=v.clone();count+=1}}',
+        '    if count>1{return http.Response.text(400,"Duplicate OpenAPI hash")}',
+        '    if requested!="" && requested!=hash{',
+        '        return http.Response.text(301,"").with_added_header("Location","$path?hash=$hash").with_added_header("Cache-Control","no-cache")',
+        '    }',
+        '    let cache=if requested==hash {"private, max-age=31536000, immutable"} else {"no-cache"}',
+        '    http.Response.text(200,body.clone()).with_content_type("application/json").with_added_header("Cache-Control",cache).with_added_header("Vary","Accept")',
+        '}',
+        'pub fn response(req:http.Request,path:str)->http.Response {',
+        '    if !accepts_json(req){return http.Response.text(406,"OpenAPI v3 supports application/json").with_content_type("text/plain")}',
+        '    match path {',
+        '        "/openapi/v3"=>http.Response.text(200,INDEX.clone()).with_content_type("application/json").with_added_header("Cache-Control","no-cache").with_added_header("Vary","Accept"),'
+    ])
+    for i,group in enumerate(GROUPS):
+        rows.append('        "/openapi/v3/'+group+'"=>document(req,path,HASH_'+str(i)+',DOC_'+str(i)+'),')
+    rows.extend(['        _=>http.Response.text(404,"Unknown OpenAPI group/version"),','    }','}',''])
+    return "\n".join(rows)
+
+
 def main():
-    output=Path(__file__).resolve().parents[1]/"src/openapi.blood"
+    src=Path(__file__).resolve().parents[1]/"src"
     parser=argparse.ArgumentParser()
     parser.add_argument("--check",action="store_true")
     args=parser.parse_args()
-    current=render()
-    if args.check:
-        if not output.is_file() or output.read_text()!=current:
-            raise SystemExit("OpenAPI generated source is stale; run scripts/generate-openapi.py")
-    else: output.write_text(current)
+    for output,current in ((src/"openapi.blood",render()),(src/"openapi_v3.blood",render_v3())):
+        if args.check:
+            if not output.is_file() or output.read_text()!=current:
+                raise SystemExit(f"OpenAPI generated source {output.name} is stale; run scripts/generate-openapi.py")
+        else:
+            output.write_text(current)
 if __name__=="__main__": main()

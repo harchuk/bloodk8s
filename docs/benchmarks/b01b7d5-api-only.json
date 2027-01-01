@@ -1,0 +1,314 @@
+{
+  "benchmark_seconds": 10.868,
+  "build": {
+    "binary_sha256": {
+      "blood-cri": "4c822551b744bbc581fe06b3dd72782b659265068a37f72dce0cf0bc022502f9",
+      "blood-tls": "91f623703131a4480aa6903b8d609399afb75ddd540f5b2af618e838e159d7a6",
+      "bloodk8s": "ed83eba6331b9842cd17617733ce442b7989313776730ea0da1d6f3fb505e1e4"
+    },
+    "blood": "blood 0.0.29 (#60aab0c7, store vintage #0a10e4f8)",
+    "build_seconds": 5.104,
+    "go": "go version go1.24.12 linux/amd64"
+  },
+  "final": {
+    "audit_bytes": 38913,
+    "journal_events": 105,
+    "records": 5,
+    "revision": 105,
+    "snapshot_bytes": 60083
+  },
+  "format": "bloodk8s-api-benchmark-v1",
+  "host": {
+    "affinity_cpus": 9,
+    "kernel": "6.18.64",
+    "logical_cpus": 9,
+    "machine": "x86_64",
+    "python": "3.12.16"
+  },
+  "initial": {
+    "audit_bytes": 0,
+    "journal_events": 5,
+    "records": 5,
+    "revision": 5,
+    "snapshot_bytes": 3814
+  },
+  "memory": {
+    "interval_seconds": 0.2,
+    "max_observed_snapshot_bytes": 60083,
+    "max_sampled_snapshot_bytes": 59686,
+    "processes": {
+      "native_api": {
+        "first_rss_bytes": 2490368,
+        "last_rss_bytes": 3584000,
+        "peak_kernel_hwm_bytes": 3584000,
+        "peak_sampled_rss_bytes": 3584000
+      },
+      "tls_proxy": {
+        "first_rss_bytes": 8282112,
+        "last_rss_bytes": 14422016,
+        "peak_kernel_hwm_bytes": 14503936,
+        "peak_sampled_rss_bytes": 14503936
+      }
+    },
+    "samples": 55
+  },
+  "parameters": {
+    "api_port": 18085,
+    "deadline_seconds": 180,
+    "objects": 25,
+    "reads_per_worker": 20,
+    "rounds": 2,
+    "serial_reads": 10,
+    "soak_seconds": 10,
+    "tls_port": 16445,
+    "watchers": 2,
+    "workers": 4
+  },
+  "rounds": [
+    {
+      "after_create": {
+        "audit_bytes": 9038,
+        "journal_events": 30,
+        "records": 30,
+        "revision": 30,
+        "snapshot_bytes": 22043
+      },
+      "after_delete": {
+        "audit_bytes": 19375,
+        "journal_events": 55,
+        "records": 5,
+        "revision": 55,
+        "snapshot_bytes": 31938
+      },
+      "concurrent_reads": {
+        "combined": {
+          "count": 80,
+          "max_ms": 8.456,
+          "min_ms": 0.823,
+          "operations_per_second": 1693.7,
+          "p50_ms": 1.79,
+          "p95_ms": 4.636,
+          "p99_ms": 8.456,
+          "wall_seconds": 0.047
+        },
+        "get": {
+          "count": 40,
+          "max_ms": 3.72,
+          "min_ms": 1.027,
+          "p50_ms": 1.818,
+          "p95_ms": 2.707,
+          "p99_ms": 3.72
+        },
+        "list": {
+          "count": 40,
+          "max_ms": 8.456,
+          "min_ms": 0.823,
+          "p50_ms": 1.733,
+          "p95_ms": 7.456,
+          "p99_ms": 8.456
+        },
+        "workers": 4
+      },
+      "create": {
+        "mutations": {
+          "count": 25,
+          "max_ms": 2.453,
+          "min_ms": 0.82,
+          "operations_per_second": 695.01,
+          "p50_ms": 1.2,
+          "p95_ms": 2.431,
+          "p99_ms": 2.453,
+          "wall_seconds": 0.036
+        },
+        "watch_delivery": {
+          "actual_events": 50,
+          "count": 50,
+          "expected_events": 50,
+          "headers_before_writes": 2,
+          "max_ms": 3.06,
+          "min_ms": 0.826,
+          "p50_ms": 1.526,
+          "p95_ms": 2.857,
+          "p99_ms": 3.06,
+          "streams": 2
+        }
+      },
+      "delete": {
+        "mutations": {
+          "count": 25,
+          "max_ms": 16.316,
+          "min_ms": 3.137,
+          "operations_per_second": 196.44,
+          "p50_ms": 4.703,
+          "p95_ms": 6.03,
+          "p99_ms": 16.316,
+          "wall_seconds": 0.127
+        },
+        "watch_delivery": {
+          "actual_events": 50,
+          "count": 50,
+          "expected_events": 50,
+          "headers_before_writes": 2,
+          "max_ms": 17.198,
+          "min_ms": 3.302,
+          "p50_ms": 5.262,
+          "p95_ms": 7.25,
+          "p99_ms": 17.198,
+          "streams": 2
+        }
+      },
+      "round": 1,
+      "serial_list": {
+        "count": 10,
+        "max_ms": 1.316,
+        "min_ms": 0.73,
+        "operations_per_second": 992.75,
+        "p50_ms": 0.821,
+        "p95_ms": 1.316,
+        "p99_ms": 1.316,
+        "wall_seconds": 0.01
+      }
+    },
+    {
+      "after_create": {
+        "audit_bytes": 28468,
+        "journal_events": 80,
+        "records": 30,
+        "revision": 80,
+        "snapshot_bytes": 50176
+      },
+      "after_delete": {
+        "audit_bytes": 38913,
+        "journal_events": 105,
+        "records": 5,
+        "revision": 105,
+        "snapshot_bytes": 60083
+      },
+      "concurrent_reads": {
+        "combined": {
+          "count": 80,
+          "max_ms": 10.711,
+          "min_ms": 1.336,
+          "operations_per_second": 1145.69,
+          "p50_ms": 2.183,
+          "p95_ms": 5.375,
+          "p99_ms": 10.711,
+          "wall_seconds": 0.07
+        },
+        "get": {
+          "count": 40,
+          "max_ms": 5.375,
+          "min_ms": 1.336,
+          "p50_ms": 2.126,
+          "p95_ms": 4.49,
+          "p99_ms": 5.375
+        },
+        "list": {
+          "count": 40,
+          "max_ms": 10.711,
+          "min_ms": 1.539,
+          "p50_ms": 2.23,
+          "p95_ms": 9.248,
+          "p99_ms": 10.711
+        },
+        "workers": 4
+      },
+      "create": {
+        "mutations": {
+          "count": 25,
+          "max_ms": 11.909,
+          "min_ms": 2.749,
+          "operations_per_second": 238.96,
+          "p50_ms": 3.92,
+          "p95_ms": 4.867,
+          "p99_ms": 11.909,
+          "wall_seconds": 0.105
+        },
+        "watch_delivery": {
+          "actual_events": 50,
+          "count": 50,
+          "expected_events": 50,
+          "headers_before_writes": 2,
+          "max_ms": 14.505,
+          "min_ms": 3.115,
+          "p50_ms": 4.854,
+          "p95_ms": 8.405,
+          "p99_ms": 14.505,
+          "streams": 2
+        }
+      },
+      "delete": {
+        "mutations": {
+          "count": 25,
+          "max_ms": 17.635,
+          "min_ms": 9.944,
+          "operations_per_second": 68.44,
+          "p50_ms": 14.856,
+          "p95_ms": 16.599,
+          "p99_ms": 17.635,
+          "wall_seconds": 0.365
+        },
+        "watch_delivery": {
+          "actual_events": 50,
+          "count": 50,
+          "expected_events": 50,
+          "headers_before_writes": 2,
+          "max_ms": 22.146,
+          "min_ms": 9.528,
+          "p50_ms": 17.006,
+          "p95_ms": 20.765,
+          "p99_ms": 22.146,
+          "streams": 2
+        }
+      },
+      "mixed_read_soak": {
+        "combined": {
+          "count": 10288,
+          "max_ms": 74.529,
+          "min_ms": 1.059,
+          "operations_per_second": 1028.1,
+          "p50_ms": 3.091,
+          "p95_ms": 7.165,
+          "p99_ms": 12.665,
+          "wall_seconds": 10.007
+        },
+        "get": {
+          "count": 5144,
+          "max_ms": 74.529,
+          "min_ms": 1.059,
+          "p50_ms": 3.037,
+          "p95_ms": 7.109,
+          "p99_ms": 12.038
+        },
+        "list": {
+          "count": 5144,
+          "max_ms": 67.504,
+          "min_ms": 1.143,
+          "p50_ms": 3.139,
+          "p95_ms": 7.23,
+          "p99_ms": 12.689
+        },
+        "operation_cap_per_worker": 10000,
+        "target_duration_reached": true,
+        "target_seconds": 10,
+        "workers": 4
+      },
+      "round": 2,
+      "serial_list": {
+        "count": 10,
+        "max_ms": 1.337,
+        "min_ms": 1.03,
+        "operations_per_second": 800.71,
+        "p50_ms": 1.114,
+        "p95_ms": 1.337,
+        "p99_ms": 1.337,
+        "wall_seconds": 0.012
+      }
+    }
+  ],
+  "runner_sha256": "8e00dc0667dab4b5206ae8491cc7876e0d86c2edcf29a60af7f6caa63c64411a",
+  "scope": "API only; no Pod/container/CNI/storage-runtime scale claims",
+  "source_changes": "isolated loopback listen/log/backend port literals only",
+  "source_commit": "b01b7d5bc51c33119bfb8f075f57c54aad1fca95",
+  "successful": true
+}

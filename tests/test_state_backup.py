@@ -368,6 +368,15 @@ class StateBackupTests(unittest.TestCase):
         self.call("restore", "--input", self.output, state=self.restored)
         self.assertEqual((self.restored / "cluster.initialized").read_bytes(), b"bloodk8s-state-v1")
 
+    def test_remote_backend_refuses_local_backup_restore(self):
+        self.export()
+        for name in ("cluster.backend", "etcd.config.json"):
+            self.write(self.state / name, b"remote")
+            self.call("backup", "--output", self.root / "remote.json", ok=False)
+            self.call("restore", "--input", self.output, "--replace", ok=False)
+            self.assertFalse((self.root / "remote.json").exists())
+            (self.state / name).unlink()
+
     def test_pending_tls_rotation_refused(self):
         self.export()
         pending = self.state / ".tls-rotation"

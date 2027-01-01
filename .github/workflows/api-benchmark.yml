@@ -1,0 +1,46 @@
+name: API benchmark
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/benchmark-api.py'
+      - '.github/workflows/api-benchmark.yml'
+  pull_request:
+    paths:
+      - 'scripts/benchmark-api.py'
+      - '.github/workflows/api-benchmark.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  api-benchmark:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compiler prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm lld pkg-config libclang-dev curl openssl
+      - name: Install exact Blood compiler
+        run: |
+          bash scripts/install-blood.sh
+          echo "$PWD/.deps/blood/bin" >> "$GITHUB_PATH"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.12'
+          cache-dependency-path: adapter/cri/go.sum
+      - name: Isolated native API benchmark
+        run: |
+          python3 scripts/benchmark-api.py --objects 25 --rounds 2 --workers 4 \
+            --reads-per-worker 20 --serial-reads 10 --watchers 2 \
+            --output build/api-benchmark.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bloodk8s-api-benchmark-${{ github.sha }}
+          path: build/api-benchmark.json
+          if-no-files-found: error
+          retention-days: 14

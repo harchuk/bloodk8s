@@ -17,13 +17,14 @@ parallel. A checkbox denotes verified evidence, not simply merged code.
   status match CRI; kubectl logs read actual output on Ubuntu CI.
 - [x] Verify deleted Pod replacement, restartPolicy behavior, CPU/RAM
   admission and replica scale-up against the actual runtime.
-- [ ] Verify actual replica scale-down and final resource reclamation.
-- [ ] Verify Pod-to-Pod connectivity, ClusterIP traffic and Service DNS,
-  including endpoint updates, service removal and recovery from host-rule drift.
-- [ ] Kill/restart the control plane; preserve resource UIDs and runtime
-  ownership, reconcile without duplicate or orphan containers and IPs.
-- [ ] Verify deletion of Deployment-owned resources without touching
-  unrelated objects; add an E2E resource-leak assertion.
+- [x] Verify actual replica scale-down, removed Service DNAT endpoint and Deployment runtime cleanup.
+- [ ] Verify final probe sandbox and IPAM allocation reclamation.
+- [x] Actual Pod-to-Pod and ClusterIP HTTP, Service DNS and host-rule drift repair passed.
+- [ ] Verify negative DNS after Service removal.
+- [x] Restart the control plane with real workloads; preserve resource UIDs and Service/DNS functionality.
+- [ ] Actual runtime recovery through forced process kill and orphan/IP leak checks.
+- [x] Verify deletion of Deployment-owned real sandboxes, containers, Pods and ReplicaSets; unrelated probe survives.
+- [ ] Final CNI allocation leak assertion and failure cases.
 - [x] Actual absent-image failure preserves Pending, backs off, reports error and reclaims sandbox; healthy Pods remain Running.
 - [ ] Add automated failure injection for inaccessible CRI, unavailable DNS, network application errors and process crashes.
 
@@ -52,8 +53,8 @@ substitute for the actual acceptance run.
   unsupported features rather than silently accepting them.
 - [x] Bounded durable structured mutation and denial audit with redaction, mode validation and fail-closed mutation guard.
 - [ ] Secret encryption at rest, least-privilege node process and restricted CRI/storage sockets.
-- [ ] Bound request size, API concurrency and watch queues; deadlines,
-  rate limits and protection from expensive untrusted inputs.
+- [x] Bounded TLS/native request size, active connections, body and watch limits; real 24-stream saturation and recovery.
+- [ ] Per-principal rate controls and broader untrusted-input/load/fuzz validation.
 
 **Gate:** negative E2E tests prove authentication/authorization isolation,
 including namespaced resources, logs and watches; certificate rotation and
@@ -64,7 +65,8 @@ this gate passes.
 ## P2 — API and workload interoperability
 
 - [x] OpenAPI v2 JSON and protobuf for the supported subset; standard kubectl manifest creation and explain validated locally.
-- [ ] OpenAPI v3, comprehensive status/error contracts, defaulting and validation; Kubernetes quantity and selector semantics.
+- [x] OpenAPI v3 JSON discovery and per-group hashed schemas; actual kubectl explain through v3.
+- [ ] Comprehensive status/error contracts, defaulting, expanded quantities and OpenAPI v3 protobuf.
 - [x] Native LIST/WATCH label and field filtering with selector transitions and malformed input rejection.
 - [x] Consistent current-revision pagination with signed continuation, expiration and real kubectl 409 conflict checks.
 - [ ] Watch bookmarks, cancellation and expanded historical revision/bounded replay semantics.
@@ -109,8 +111,8 @@ scale-down, eviction or deletion.
 - [x] Versioned native SHA-256 snapshot format, atomic publication, legacy migration and crash/restart/corruption checks.
 - [ ] Quorum storage consistency, revisions, compaction and recovery contract.
 - [x] Real three-member etcd transport feasibility: mTLS, transactional CAS, watch/compaction, leader failure and quorum recovery.
-- [ ] Introduce a quorum-backed durable store or verified equivalent; retain
-  a well-defined transaction boundary and watch history semantics.
+- [x] Optional real etcd snapshot CAS backend: native logical revision/watch, writer fencing, lost-ACK fail-closed recovery, no local fallback.
+- [ ] Scalable per-object quorum storage, transactional multi-writer semantics and expanded watch history.
 - [ ] Separate replicated API servers, control-plane leadership and node
   agents; authenticated registration, node heartbeat and fencing.
 - [x] Offline local control-plane backup/restore, verified native API object recovery.
@@ -156,6 +158,7 @@ orchestrator.
 - [ ] CI gates: unit/property tests, real protocol integration, privileged
   single- and multi-node E2E, failure/chaos suites, security checks and
   release regression tests; no test disabling to produce a green release.
+- [x] Repeatable API-only throughput/latency, watch fan-out and RSS/snapshot measurements with actual native process.
 - [ ] Define and measure workload scale, scheduling latency, API throughput,
   watch fan-out, reconciliation latency and memory use; soak-test with
   simultaneous deployments, failures and upgrades.

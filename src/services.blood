@@ -75,7 +75,7 @@ fn used(ip:str, existing:Vec<std.json.Value>)->bool {
 
 // Only single-stack ClusterIP is implemented. The API serializes allocation and
 // storage under its request lock; duplicate user-requested addresses fail closed.
-pub fn allocate(spec:std.json.Value)->Option<std.json.Value> needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+pub fn allocate(spec:std.json.Value)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let kind=s(spec,"type")
     if kind!="" && kind!="ClusterIP" {return .None}
     let selector=f(spec,"selector")
@@ -243,7 +243,7 @@ test "numeric and omitted targetPort and invalid addresses" {
 }
 
 test "Service allocation preserves existing addresses and rejects invalid requests" {
-    provide {std.sys.MemFs} {
+    provide {std.sys.MemFs,std.sys.Process.Test} {
         let request=std.json.Value.parse(r#"{"ports":[{"port":80}],"selector":{"app":"web"}}"#)?
         let first=allocate(request)? ?? .Null
         assert s(first,"clusterIP")=="10.96.0.1"

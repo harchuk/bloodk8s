@@ -241,7 +241,7 @@ test "scheduler records an idempotent failed binding decision" {
     assert bloodk8s.json.string(after.get(1)?,"status") == "True"
 }
 
-pub fn bind_pending() needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+pub fn bind_pending() needs { std.sys.Fs,std.sys.Process } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let nodes = bloodk8s.store.list("nodes", "")?
     let pending = bloodk8s.store.list("pods", "")?
     for pod in pending {

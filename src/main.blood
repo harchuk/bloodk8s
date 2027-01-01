@@ -44,6 +44,10 @@ pub fn main() fails {std.sys.IoError,std.Malformed,std.json.Bad,http.RouteConfli
         node.bootstrap()?
         let _=services.resync()?
         std.sys.Stdio.eprintln("bloodk8s API listening on 127.0.0.1:8080")
-        http.serve_exchange(8080,http.ServeOptions {tick_ms:.Some(1000u64)})?
+        http.serve_exchange(8080,http.ServeOptions {
+            tick_ms:.Some(1000u64),max_conns:64u64,
+            config:http.Config{max_body:1048576u64,max_chunked_wire:2162688u64,max_head:8192u64,max_headers:32u64,
+                idle_ms:30000u64,read_progress_ms:5000u64,write_ms:30000u64,linger_max_bytes:65536u64,max_requests:1000u64}
+        })?
     }
 }

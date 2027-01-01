@@ -91,14 +91,14 @@ pub fn render(snapshot:bloodk8s.store.Snapshot)->str {
     move out
 }
 
-pub fn response()->http.Response needs {std.sys.Fs,std.sys.Clock,bloodk8s.reconcile_metrics.Stats} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+pub fn response()->http.Response needs {std.sys.Fs,std.sys.Clock,bloodk8s.reconcile_metrics.Stats,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let out=render(bloodk8s.store.read()?)
     out.push(bloodk8s.reconcile_metrics.Stats.exposition(std.sys.Clock.now()))
     http.Response.text(200,out).with_content_type("text/plain; version=0.0.4; charset=utf-8")
 }
 
 test "metrics report observed state, with stable series and no object names" {
-    provide {std.sys.MemFs} {
+    provide {std.sys.MemFs,std.sys.Process.Test} {
         let node=std.json.Value.parse(r#"{"kind":"Node","status":{"conditions":[{"type":"Ready","status":"True"}]}}"#)?
         let _=bloodk8s.store.put("nodes","","secret-node",node)?
         let pod=std.json.Value.parse(r#"{"kind":"Pod","spec":{"nodeName":"secret-node","containers":[{"name":"app","image":"private-image"}]},"status":{"phase":"Running","containerStatuses":[{"name":"app","restartCount":2}]}}"#)?

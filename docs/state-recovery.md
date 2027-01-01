@@ -1,5 +1,7 @@
 # Offline state recovery
 
+This tool is for the default local store only. The optional [etcd snapshot backend](etcd-snapshot-store.md) requires a dedicated etcd recovery procedure; local backup and in-place restore explicitly refuse remote-configured state.
+
 The backup command exports a single committed local control-plane snapshot,
 the initialization marker, administrator token, current TLS certificate/key and optional scoped reader policy.
 It does **not** back up container images, writable layers, persistent volumes,

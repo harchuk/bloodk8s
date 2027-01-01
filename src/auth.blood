@@ -104,7 +104,7 @@ fn parse_readers(raw:str)->Option<Vec<Reader>> {
 
 fn discovery(path:str)->bool {
     match path {
-        "/version"|"/api"|"/apis"|"/apis/apps"|"/api/v1"|"/apis/apps/v1"|"/openapi/v2"|"/apis/rbac.authorization.k8s.io"|"/apis/rbac.authorization.k8s.io/v1"=>true,
+        "/version"|"/api"|"/apis"|"/apis/apps"|"/api/v1"|"/apis/apps/v1"|"/openapi/v2"|"/openapi/v3"|"/openapi/v3/api/v1"|"/openapi/v3/apis/apps/v1"|"/openapi/v3/apis/rbac.authorization.k8s.io/v1"|"/apis/rbac.authorization.k8s.io"|"/apis/rbac.authorization.k8s.io/v1"=>true,
         _=>false,
     }
 }
@@ -133,7 +133,7 @@ fn metrics_query(req:http.Request)->bool {
     let (key,value)=q[0u64]
     key=="timeout" && value!=""
 }
-pub fn authorize(req: http.Request)->Access needs {std.sys.Fs} {
+pub fn authorize(req: http.Request)->Access needs {std.sys.Fs,std.sys.Process} {
     let path=std.bytes.to_str(req.path()) ?? ""
     if req.method()==.Get && (path=="/healthz" || path=="/livez") {return access(.Allow,"public","public")}
     if !single_authorization(req) {return anonymous()}

@@ -138,7 +138,7 @@ fn unknown_status(previous:std.json.Value)->std.json.Value {
     }
     set(set(set(previous,"phase",t("Unknown")),"conditions",conditions),"containerStatuses",bloodk8s.json.array(statuses))
 }
-fn mark_unknown(p:std.json.Value) needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+fn mark_unknown(p:std.json.Value) needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     if s(f(p,"spec"),"nodeName")=="" {return}
     let meta=f(p,"metadata")
     let _=bloodk8s.store.put("pods",s(meta,"namespace"),s(meta,"name"),set(p,"status",unknown_status(f(p,"status"))))?

@@ -1,12 +1,12 @@
 # etcd v3 transport feasibility
 
-This is an independently testable **transport adapter**, not a configured
-bloodk8s storage backend. It forwards caller-supplied official etcd v3 JSON
+This is an independently testable **transport adapter**, also used by the
+optional [native single-writer snapshot backend](../../docs/etcd-snapshot-store.md). It forwards caller-supplied official etcd v3 JSON
 gateway requests to an explicitly supplied HTTPS mTLS endpoint. Kubernetes
 resource schema, logical revisions, key namespaces, CAS comparisons,
 transaction intent, journal, compaction policy, retries and writer fencing
-remain Blood's responsibilities. No runtime state is redirected to etcd;
-the current control plane continues to use its native local store.
+remain Blood's responsibilities. By default the control plane continues to use its native local store; explicit
+remote configuration enables the bounded snapshot path, not an HA control plane.
 
 The adapter supports:
 

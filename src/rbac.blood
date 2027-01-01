@@ -112,7 +112,7 @@ fn allowed(snapshot:bloodk8s.store.Snapshot,user:str,attr:Attribute)->bool {
     }
     false
 }
-pub fn permitted(user:str,req:http.Request)->bool needs {std.sys.Fs} {
+pub fn permitted(user:str,req:http.Request)->bool needs {std.sys.Fs,std.sys.Process} {
     let path=std.bytes.to_str(req.path()) ?? ""
     let raw=std.bytes.to_str(req.query()) ?? ""
     let .Ok(q)=try http.parse_query_pairs(raw) else{return false}
