@@ -7,6 +7,7 @@ import argparse
 import base64
 import collections
 import http.client
+import hmac
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,7 @@ import signal
 import socket
 import ssl
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -26,6 +28,7 @@ E=runpy.run_path(str(ROOT/'tests/etcd-live.py'))
 Gate=runpy.run_path(str(ROOT/'tests/ha-transport-gate.py'))['Gate']
 Cluster,rbac=P['ScopedCluster'],P['rbac_fixture']
 read,private=E['read'],S['private']
+prefix_read=runpy.run_path(str(ROOT/'tests/etcd-records-api-live.py'))['prefix_read']
 PREFIX=b'/bloodk8s/api-live/'
 LEASE_TTL=10
 MAX_RTO=90
@@ -40,8 +43,38 @@ def owner(cluster):
     return None if not kv else (base64.b64decode(kv[0]['value']),str(kv[0].get('lease','0')))
 
 
+def durable_mode(cluster):
+    records=cluster.transport(0,'range',read(PREFIX+b'control-plane-mode')).get('kvs',[])
+    require(len(records)==1,'durable HA control-plane marker missing')
+    kv=records[0]
+    require(base64.b64decode(kv['value'])==b'bloodk8s-control-plane-ha-api-only-v1' and int(kv.get('lease','0'))==0,'HA marker incorrect or leased')
+    return int(kv['mod_revision'])
+
+
+def single_mode_refused(work,instance,cluster,marker):
+    require(owner(cluster) is None and durable_mode(cluster)==marker,'HA epoch not released or mode marker changed')
+    work.mkdir(mode=0o700);config=json.loads((instance.state/'etcd.config.json').read_bytes())
+    config.pop('control_plane_mode');config['initialize']=False
+    private(work/'etcd.config.json',json.dumps(config).encode());private(work/'storage.keys',(instance.state/'storage.keys').read_bytes())
+    env=dict(instance.env,BLOODK8S_STATE_DIR=str(work))
+    subprocess.run(['bash',str(ROOT/'scripts/auth-token.sh'),'init'],env=env,check=True,capture_output=True,timeout=10)
+    before=prefix_read(cluster,PREFIX)
+    for args,msg in ((['--ha-api',str(instance.api_port)],b'HA control-plane mode required'),([],b'etcd control-plane mode mismatch')):
+        result=subprocess.run([str(ROOT/'bin/bloodk8s'),*args],cwd=work,env=env,capture_output=True,timeout=25)
+        require(result.returncode!=0 and msg in result.stderr+result.stdout,'single-mode attempt did not fail at explicit native mode gate')
+        require(not any((work/name).exists() for name in ('etcd.writer','etcd.lease','etcd.pending','ha.role')),'single-mode attempt created ownership state')
+        if args:
+            require(not (work/'cluster.backend').exists(),'single configuration entered HA prepare/backend path')
+        else:
+            fmt='bloodk8s-etcd-records-v1:' if config['storage_format']=='records-v1' else 'bloodk8s-etcd-v1:'
+            expected=fmt+'\n'+config['cluster']+'\n'+config['etcd_cluster_id']+'\naead-v1'
+            require((work/'cluster.backend').read_text()==expected,'ordinary startup did not reach the exact valid single-mode remote backend gate')
+        require(owner(cluster) is None and durable_mode(cluster)==marker,'single-mode attempt altered HA epoch/mode')
+        require(prefix_read(cluster,PREFIX)==before,'single-mode attempt modified actual durable etcd key/value/revision vector')
+
+
 class Instance:
-    def __init__(self,work,cluster,ports,*,initialize,layout,endpoint,account,keyring=None):
+    def __init__(self,work,cluster,ports,*,initialize,layout,endpoint,account,keyring=None,auth_source=None):
         self.work=work;work.mkdir(mode=0o700);self.state=work/'state';self.state.mkdir(mode=0o700)
         self.api_port,self.tls_port=ports;self.cluster=cluster;self.process=None
         self.env=dict(os.environ,BLOODK8S_STATE_DIR=str(self.state),BLOODK8S_TLS_PORT=str(self.tls_port),KUBECONFIG=str(work/'kubeconfig'),PATH=str(ROOT/'bin')+':'+os.environ['PATH'])
@@ -52,10 +85,26 @@ class Instance:
         if keyring is None:
             subprocess.run(['python3',str(ROOT/'scripts/storage-keys.py'),'--state-dir',str(self.state),'init-remote'],env=self.env,check=True,capture_output=True,timeout=30)
         else:private(self.state/'storage.keys',keyring)
+        if auth_source is not None:
+            provision=['python3',str(ROOT/'scripts/ha-auth-provision.py'),'--source',str(auth_source),'--destination',str(self.state)]
+            for action in ('provision','verify'):
+                subprocess.run(provision+[action],env=self.env,check=True,capture_output=True,timeout=30)
+            # Reproduce the exact interrupted offline publication marker after
+            # credential files were written, then require both real entry
+            # points to fail rather than create a divergent API identity.
+            pending=self.state/'ha-auth.pending';private(pending,b'bloodk8s-ha-auth-provision-v1')
+            for command in (['bash',str(ROOT/'scripts/run-ha-api.sh'),str(self.api_port),str(self.tls_port)],[str(ROOT/'bin/bloodk8s'),'--ha-api',str(self.api_port)]):
+                blocked=subprocess.run(command,cwd=self.state,env=self.env,capture_output=True,timeout=20)
+                require(blocked.returncode!=0 and b'Pending HA API credential provision; resume offline' in blocked.stderr+blocked.stdout,'pending credential publication did not block real API entry point')
+                require(not any((self.state/name).exists() for name in ('ha.role','cluster.backend','etcd.writer','etcd.lease')),'pending publication acquired API/storage role')
+            for action in ('provision','verify'):
+                subprocess.run(provision+[action],env=self.env,check=True,capture_output=True,timeout=30)
+            require(not pending.exists(),'exact offline resume did not clear pending marker')
         with (work/'kubeconfig').open('wb') as f:
             subprocess.run(['bash',str(ROOT/'scripts/kubeconfig.sh')],env=self.env,stdout=f,stderr=subprocess.DEVNULL,check=True,timeout=10)
         self.token=subprocess.check_output(['bash',str(ROOT/'scripts/auth-token.sh'),'read'],env=self.env,stderr=subprocess.DEVNULL,timeout=10).decode().strip()
-        subprocess.run(['bash',str(ROOT/'scripts/auth-readers.sh'),'add-leader','ha-probe'],env=self.env,capture_output=True,check=True,timeout=10)
+        if auth_source is None:
+            subprocess.run(['bash',str(ROOT/'scripts/auth-readers.sh'),'add-leader','ha-probe'],env=self.env,capture_output=True,check=True,timeout=10)
         self.leader_token=subprocess.check_output(['bash',str(ROOT/'scripts/auth-readers.sh'),'leader-token','ha-probe'],env=self.env,stderr=subprocess.DEVNULL,timeout=10).decode().strip()
         self.context=ssl.create_default_context(cafile=self.state/'api.crt')
 
@@ -160,11 +209,33 @@ def exercise(work,cluster,mode,layout):
     ports=E['free_ports'](4);gate=Gate(cluster.endpoints[0]);primary=standby=None;stop=threading.Event();stop_writes=threading.Event();faulted=threading.Event();failed=[];acks=[];uncertain=[];reads=collections.Counter();lock=threading.Lock();threads=[]
     try:
         primary=Instance(work/'primary',cluster,ports[:2],initialize=True,layout=layout,endpoint=gate.endpoint,account='ha-primary')
+        standby=Instance(work/'standby',cluster,ports[2:],initialize=False,layout=layout,endpoint=cluster.endpoints[0],account='ha-standby',keyring=(primary.state/'storage.keys').read_bytes(),auth_source=primary.state)
+        # Same cluster/client authorization, deliberately distinct transport TLS
+        # certificates and datastore credentials. No secret value is reported.
+        require(hmac.compare_digest(primary.token,standby.token) and hmac.compare_digest(primary.leader_token,standby.leader_token),'HA replicas have different logical client auth policy')
+        require((primary.state/'api.crt').read_bytes()!=(standby.state/'api.crt').read_bytes(),'HA fixture TLS identity was copied instead of generated independently')
+        require(json.loads((primary.state/'etcd.config.json').read_bytes())['auth_file']!=json.loads((standby.state/'etcd.config.json').read_bytes())['auth_file'],'HA datastore credentials were not independent')
+        require(hmac.compare_digest((primary.state/'ha-auth.shared').read_bytes(),(standby.state/'ha-auth.shared').read_bytes()),'shared local policy digest differs')
+        for instance in (primary,standby):
+            for command in (['bash',str(ROOT/'scripts/auth-token.sh'),'rotate'],['bash',str(ROOT/'scripts/auth-readers.sh'),'add-leader','forbidden-unilateral-change']):
+                refused=subprocess.run(command,env=instance.env,capture_output=True,timeout=15)
+                require(refused.returncode!=0,'shared offline credential policy permitted unilateral mutation')
+        subprocess.run(['python3',str(ROOT/'scripts/ha-auth-provision.py'),'--source',str(primary.state),'--destination',str(standby.state),'verify'],env=primary.env,check=True,capture_output=True,timeout=30)
         primary.start();await_leader(primary,200);first_owner=owner(cluster);require(first_owner is not None and int(first_owner[1])!=0,'no actual primary lease')
-        standby=Instance(work/'standby',cluster,ports[2:],initialize=False,layout=layout,endpoint=cluster.endpoints[0],account='ha-standby',keyring=(primary.state/'storage.keys').read_bytes())
+        marker=durable_mode(cluster)
+        require(json.loads(primary.kc('get','nodes','-o','json'))['items']==[],'HA boot synthesized local node')
         standby.start();await_leader(standby,503);require(owner(cluster)==first_owner,'standby preempted live owner')
         for instance,expected in ((primary,200),(standby,503)):
-            require(instance.req('GET','/leaderz',authenticated=False)[0] in (401,403),'leader status leaked without auth')
+            code,raw=instance.req('GET','/leaderz',authenticated=False)
+            if code not in (401,403):
+                category='leader-text' if raw.strip() in (b'ok',b'not leader') else 'json' if raw.startswith(b'{') else 'empty' if not raw else 'other'
+                detail={}
+                if category=='json':
+                    try:
+                        status=json.loads(raw);detail={'reason':status.get('reason'),'message':status.get('message')}
+                    except ValueError:detail={'reason':'malformed-json'}
+                print(json.dumps({'unauth_leader_precondition_failed':True,'replica':'primary' if instance is primary else 'standby','code':code,'body_class':category,**detail}),file=sys.stderr,flush=True)
+            require(code in (401,403),'unauthenticated leader probe did not return actual auth denial')
             require(native_leader(instance.req('GET','/leaderz'),expected),'actual admin leader probe mismatch')
             require(instance.req('GET','/api/v1/namespaces',leader_probe=True)[0]==403,'leader probe credential gained resource access')
             body={'apiVersion':'v1','kind':'Namespace','metadata':{'name':'ha-probe-must-not-write'}}
@@ -232,6 +303,11 @@ def exercise(work,cluster,mode,layout):
         require(not failed,'background load failed')
         require(any(k.startswith('postfault_') for k in reads),'no actual read traffic during failover')
         new_owner=owner(cluster);require(new_owner is not None and new_owner!=first_owner and int(new_owner[1])!=0,'no actual new writer lease')
+        require(durable_mode(cluster)==marker,'HA mode marker changed at takeover')
+        require(standby.req('GET','/api/v1/namespaces',leader_probe=True)[0]==403,'replacement leader probe acquired resource access')
+        require(standby.req('POST','/api/v1/namespaces',namespace_body('ha-post-probe-must-not-write'),leader_probe=True)[0]==403,'replacement leader probe acquired mutation access')
+        require(get(standby,'ha-post-probe-must-not-write')[0]==404,'replacement denied probe write persisted')
+        require(json.loads(standby.kc('get','nodes','-o','json'))['items']==[],'HA takeover synthesized local node')
         require(get(standby,'ha-anchor')==(200,anchor),'anchor identity lost on failover')
         lost,duplicate=verified_acknowledgements(standby,anchor,acks+post_acks);require(lost==0 and duplicate==0,'acknowledged resources/journal lost or duplicated')
         require(get(standby,'ha-standby-must-not-write')[0]==404 and get(standby,'ha-probe-must-not-write')[0]==404,'denied pre-fault write persisted')
@@ -264,7 +340,10 @@ def exercise(work,cluster,mode,layout):
             code,_=get(standby,name);require(code in (200,404),'ambiguous write verification failed')
             uncertain_committed+=int(code==200)
         require(json.loads(standby.kc('get','namespace',ack['name'],'-o','json'))['metadata']['uid']==ack['uid'],'post-failover stock kubectl mismatch')
-        return {'status':'passed','mode':mode,'layout':layout,'lease_ttl_s':LEASE_TTL,'leader_observed_ms':round(leader_ms,3),'first_acknowledged_new_write_ms':round(write_ms,3),'acknowledged_writes_verified':len(acks)+len(post_acks),'primary_acknowledged_writes':len(acks),'replacement_acknowledged_writes':len(post_acks),'acknowledged_writes_lost':lost,'duplicate_ack_events':duplicate,'uncertain_writes':len(uncertain),'uncertain_writes_committed':uncertain_committed,'background_read_status_counts':dict(reads),'post_fault_write_statuses':attempts,'actual_owner_changed':True,'stale_healed_write_denied':stale_denied,'stale_restarted_write_denied':True,'runtime_ha_verified':False}
+        print(json.dumps({'core_measurement_partial':True,'mode':mode,'leader_ms':round(leader_ms,3),'rto_ms':round(write_ms,3),'acked':len(acks)+len(post_acks),'lost':lost,'duplicates':duplicate,'stale_restart_denied':True}),file=sys.stderr,flush=True)
+        standby.stop();single_mode_refused(work/'single-mode',standby,cluster,marker)
+        runtime=Path('/run/bloodk8s/containerd.sock');require(not runtime.exists() and not runtime.is_symlink(),'HA API-only created local CRI socket')
+        return {'status':'passed','mode':mode,'layout':layout,'lease_ttl_s':LEASE_TTL,'leader_observed_ms':round(leader_ms,3),'first_acknowledged_new_write_ms':round(write_ms,3),'acknowledged_writes_verified':len(acks)+len(post_acks),'primary_acknowledged_writes':len(acks),'replacement_acknowledged_writes':len(post_acks),'acknowledged_writes_lost':lost,'duplicate_ack_events':duplicate,'uncertain_writes':len(uncertain),'uncertain_writes_committed':uncertain_committed,'background_read_status_counts':dict(reads),'post_fault_write_statuses':attempts,'actual_owner_changed':True,'same_client_policy_verified':True,'unilateral_policy_mutation_refused':True,'pending_policy_entrypoints_refused_and_resumed':True,'distinct_replica_tls_verified':True,'durable_unleased_ha_mode_verified':True,'single_mode_handoff_refused':True,'no_synthetic_local_node':True,'stale_healed_write_denied':stale_denied,'stale_restarted_write_denied':True,'runtime_ha_verified':False}
     finally:
         stop.set();stop_writes.set()
         for t in threads:t.join(timeout=15)
@@ -282,7 +361,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--mode',choices=('sigkill','transport-partition','both'),default='both');p.add_argument('--layout',choices=('records-v1','snapshot-v2'),default='records-v1');args=p.parse_args()
     require(os.environ.get('BLOODK8S_HA_TEST_DISPOSABLE')=='1','explicit disposable HA fixture required')
     runtime=Path('/run/bloodk8s/containerd.sock');require(not runtime.exists() and not runtime.is_symlink(),'refuse existing dedicated runtime')
-    require((ROOT/'scripts/run-ha-api.sh').is_file(),'actual HA implementation not present')
+    require((ROOT/'scripts/run-ha-api.sh').is_file() and (ROOT/'scripts/ha-auth-provision.py').is_file(),'actual HA implementation/shared auth provision not present')
     os.umask(0o077);base=Path(os.environ.get('BLOODK8S_ETCD_TEST_TMPDIR',ROOT/'.deps/ha-test-tmp'));base.mkdir(mode=0o700,parents=True,exist_ok=True)
     modes=('sigkill','transport-partition') if args.mode=='both' else (args.mode,)
     for mode in modes:

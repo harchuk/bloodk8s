@@ -81,7 +81,8 @@ reject python3 "$root/scripts/storage-keys.py" --state-dir "$state" --binary "$w
 cmp -s "$work/plaintext-test-snapshot" "$state/cluster.json"
 refuse_native
 reject backup backup --output "$work/pending-backup"
-keys activate-local
+(umask 022; keys activate-local)
+[[ "$(stat -c '%a:%h' "$state/cluster.json")" == 600:1 && "$(stat -c '%a:%h' "$state/cluster.initialized")" == 600:1 ]]
 [[ "$(cat "$state/cluster.initialized")" == bloodk8s-state-v3-encrypted ]]
 assert_encrypted
 # Crash after AEAD publication before v3 marker: resume existing ciphertext.

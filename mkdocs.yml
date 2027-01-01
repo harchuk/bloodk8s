@@ -88,6 +88,7 @@ nav:
     - Etcd snapshot backend: etcd-snapshot-store.md
     - Etcd records backend: etcd-records-store.md
     - Etcd leases: etcd-writer-lease.md
+    - Active/passive control plane: control-plane-ha.md
     - Etcd encrypted recovery: etcd-recovery.md
     - Network policy design: network-policy-design.md
     - NetworkPolicy API: network-policy-api.md

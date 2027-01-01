@@ -4,6 +4,8 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 # The state owner (usually root) must generate the private kubeconfig.
 bash "$root/scripts/api-tls.sh"
 state="${BLOODK8S_STATE_DIR:-/var/lib/bloodk8s/control-plane}"
+tls_port="${BLOODK8S_TLS_PORT:-6443}"
+[[ "$tls_port" =~ ^[1-9][0-9]{3,4}$ ]] && (( tls_port >= 1024 && tls_port <= 65535 )) || { echo "Invalid loopback TLS port" >&2; exit 1; }
 ca="$(
     {
         flock -s 9 || exit 1
@@ -27,7 +29,7 @@ kind: Config
 clusters:
 - name: bloodk8s
   cluster:
-    server: https://127.0.0.1:6443
+    server: https://127.0.0.1:$tls_port
     certificate-authority-data: "$ca"
 contexts:
 - name: bloodk8s

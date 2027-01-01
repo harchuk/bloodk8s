@@ -2,11 +2,12 @@ namespace bloodk8s
 
 fn stage_result(stage:reconcile_metrics.Stage)->reconcile_metrics.Outcome needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock,runtime_retry.Retry,probe.Probes,services.SyncClock,std.sys.Random} {
     try {
+        let local_runtime=ha.allow_local_runtime()
         match stage {
-            .Node=>if node.reconcile()? {.Success} else {.NodeNotReady},
+            .Node=>if !local_runtime {.NodeNotReady} else if node.reconcile()? {.Success} else {.NodeNotReady},
             .Controller=>{cronjob.reconcile(std.sys.Clock.wall())?;controller.reconcile()?;.Success},
-            .Kubelet=>if kubelet.reconcile()? {.Success} else {.StageFailed},
-            .Services=>if services.reconcile()? {.Success} else {.ServiceSync},
+            .Kubelet=>if !local_runtime {.StageFailed} else if kubelet.reconcile()? {.Success} else {.StageFailed},
+            .Services=>if !local_runtime {.ServiceSync} else if services.reconcile()? {.Success} else {.ServiceSync},
             .Cycle=>.StageFailed,
         }
     } catch {
@@ -46,11 +47,26 @@ layer Reconcile: http.Ticker needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std
             |mut value:reconcile_cycle.Cursor|{value.clone()})
         let now=std.sys.Clock.now()
         if !reconcile_cycle.due(c,now) {return .Continue}
+        let role=ha.role()
+        if role is .Fenced {
+            ha.fence_if_former_active()
+            return .Continue
+        }
+        if role is .Standby {
+            let changed=ha.poll()
+            let after=std.sys.Clock.now()
+            let delay=if changed is .Active {200000000u64}else{1000000000u64}
+            let next=reconcile_cycle.Cursor{deadline:std.u64.saturating_add(after,delay)}
+            std.sync.Mutex.with<reconcile_cycle.Cursor,()>(cursor,|mut value:reconcile_cycle.Cursor|{value=next.clone();()})
+            std.sync.Mutex.with<u64,()>(heartbeat_at,|mut value:u64|{value=0u64;()})
+            return .Continue
+        }
         let due=std.sync.Mutex.with<u64,u64>(heartbeat_at,|mut value:u64|{value})
         if now>=due {
             let heartbeat=heartbeat_result()
             let after=std.sys.Clock.now()
             if heartbeat.failure is .Some(failure) {
+                if role is .Active {ha.fence()}
                 // Failed prerequisite aborts this stage and cycle, including
                 // any later CRI/CNI actions. Retry only the same lease, never
                 // silently acquire a new writer or fall back to local state.
@@ -71,6 +87,7 @@ layer Reconcile: http.Ticker needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std
         }
         let start=std.sys.Clock.now()
         let result=stage_result(c.stage)
+        if role is .Active && (result is .Io || result is .Malformed || result is .Json){ha.fence()}
         let finish=std.sys.Clock.now()
         let next=finish_stage(c,result,start,finish)
         std.sync.Mutex.with<reconcile_cycle.Cursor,()>(cursor,|mut value:reconcile_cycle.Cursor|{value=next.clone();()})
@@ -112,8 +129,34 @@ pub fn main() fails {std.sys.IoError,std.Malformed,std.json.Bad,http.RouteConfli
             bloodk8s.store.activate_local_encryption()?
             return
         }
+        if args.len()==2u64 && (args.get(0u64) ?? "")=="--ha-api" {
+            let raw=args.get(1u64) ?? ""
+            let port=std.num.parse_u64(raw) ?? 0u64
+            if port<1024u64 || port>65535u64 || raw!="${port}" {fail std.sys.IoError{kind:.Invalid,path:"HA loopback API port"}}
+            bloodk8s.auth.require_config()?
+            ha.prepare()?
+            std.sys.Stdio.eprintln("HA API-only process listening on loopback:${port}")
+            http.serve_exchange(port.to_u16(),http.ServeOptions {
+                tick_ms:.Some(100u64),max_conns:64u64,
+                config:http.Config{max_body:1048576u64,max_chunked_wire:2162688u64,max_head:8192u64,max_headers:32u64,
+                    idle_ms:30000u64,read_progress_ms:5000u64,write_ms:30000u64,linger_max_bytes:65536u64,max_requests:1000u64}
+            })?
+            return
+        }
+        if args.len()!=0u64 || !ha.allow_local_runtime(){fail std.sys.IoError{kind:.Invalid,path:"HA API-only launcher required"}}
         bloodk8s.auth.require_config()?
-        bloodk8s.store.migrate()?
+        // Blood's top-level typed failure display currently omits the IoError
+        // payload. Surface this specific non-secret mode mismatch, then
+        // preserve the original failure rather than reporting generic success.
+        try {bloodk8s.store.migrate()?} catch {
+            std.sys.IoError {kind,path}=>{
+                if path=="etcd control-plane mode mismatch" {
+                    std.sys.Stdio.eprintln("etcd control-plane mode mismatch")
+                }
+                fail std.sys.IoError{kind,path}
+            },
+            _=>?,
+        }
         node.bootstrap()?
         let _=services.resync()?
         std.sys.Stdio.eprintln("bloodk8s API listening on 127.0.0.1:8080")

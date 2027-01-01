@@ -98,6 +98,15 @@ PY
     trap - EXIT
 }
 known() { label "$1" && [[ -v grants[$1] ]]; }
+# Initial HA policy is provisioned before either candidate starts. Do
+# not rotate/revoke one replica independently while a peer could take over.
+case "${1:-}" in
+    add|add-rbac|add-metrics|add-leader|rotate|remove)
+        for marker in ha-auth.shared ha-auth.pending ha.role; do
+            [[ ! -e "$state/$marker" && ! -L "$state/$marker" ]] || die "Frozen HA API policy; unilateral mutation refused"
+        done
+        ;;
+esac
 case "${1:-}" in
     check) [[ $# == 1 ]] || usage ;;
     add|add-rbac|add-metrics|add-leader)

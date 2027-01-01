@@ -29,6 +29,9 @@ def main():
         with state.directory(path, private=True) as fd, state.locks(fd):
             state.require(not state.exists(fd, ".tls-rotation"),
                           "Pending TLS rotation; resume it first")
+            state.require(not any(state.exists(fd, marker) for marker in
+                                  ("ha-auth.shared", "ha-auth.pending", "ha.role")),
+                          "Frozen HA API policy; unilateral mutation refused")
             old = state.read_file(fd, "auth.token", 65)
             state.require(re.fullmatch(rb"[0-9a-f]{64}\n", old) is not None,
                           "Invalid administrator credential")

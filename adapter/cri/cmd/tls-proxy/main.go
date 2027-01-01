@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -344,15 +345,34 @@ func server(handler http.Handler) *http.Server {
 	}
 }
 
-func main() {
-	if len(os.Args) != 3 {
-		log.Fatal("usage: blood-tls CERT KEY")
+// Only explicit canonical unprivileged loopback ports may override the
+// defaults. No arbitrary proxy target or public listener is introduced.
+func endpoints(args []string) (string, string, error) {
+	if len(args) == 2 {
+		return listenAddr, backendURL, nil
 	}
-	target, err := url.Parse(backendURL)
+	if len(args) != 4 {
+		return "", "", errors.New("usage: blood-tls CERT KEY [TLS_PORT NATIVE_PORT]")
+	}
+	tlsPort, err1 := strconv.Atoi(args[2])
+	nativePort, err2 := strconv.Atoi(args[3])
+	if err1 != nil || err2 != nil || strconv.Itoa(tlsPort) != args[2] || strconv.Itoa(nativePort) != args[3] ||
+		tlsPort < 1024 || tlsPort > 65535 || nativePort < 1024 || nativePort > 65535 || tlsPort == nativePort {
+		return "", "", errors.New("invalid distinct loopback ports")
+	}
+	return net.JoinHostPort("127.0.0.1", args[2]), "http://" + net.JoinHostPort("127.0.0.1", args[3]), nil
+}
+
+func main() {
+	listen, backend, err := endpoints(os.Args[1:])
 	if err != nil {
 		log.Fatal(err)
 	}
-	listener, err := net.Listen("tcp", listenAddr)
+	target, err := url.Parse(backend)
+	if err != nil {
+		log.Fatal(err)
+	}
+	listener, err := net.Listen("tcp", listen)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -361,6 +381,7 @@ func main() {
 		log.Fatal("Node TLS provisioning invalid")
 	}
 	srv := server(proxyHandlerWithNodeGateway(target, defaultLimits, nodes))
+	srv.Addr = listen
 	nodes.configureTLS(srv.TLSConfig)
 	if err := srv.ServeTLS(limitListener(listener, defaultLimits.connections), os.Args[1], os.Args[2]); err != nil {
 		log.Fatal(err)

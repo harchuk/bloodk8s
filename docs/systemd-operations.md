@@ -332,3 +332,14 @@ installation/restart acceptance. Static validation of this script or the
 unit templates alone is not that evidence.
 
 The API launcher takes the fixed per-host runtime lock before the state-directory writer lock. See [runtime ownership](runtime-owner.md) for fencing and operator maintenance limits.
+
+
+## API-only standby deployment
+
+The standard unit intentionally remains the local runtime owner. For
+separate HA API replicas use `scripts/run-ha-api.sh NATIVE_PORT TLS_PORT`
+with distinct private state directories, explicit HA etcd config,
+distinct TLS/etcd identities, the exact same offline-provisioned API
+credential policy and the same escrowed encryption keyring.
+See [Control-plane HA](control-plane-ha.md). Do not launch two local
+runtime-owning systemd units as a substitute for control-plane HA.

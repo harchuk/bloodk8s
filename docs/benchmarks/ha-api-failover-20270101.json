@@ -1,0 +1,177 @@
+{
+  "binary_sha256": {
+    "blood-cri": "cf4600ac814a95bb2ea88c9c254e9ce16b69281d76c80c49cc5b1d20e24e14ab",
+    "blood-tls": "509dd1d5651968dc33810cc21b795779cdc8f7392f4b0eb84f57507d0681d014",
+    "bloodk8s": "e0563008b4a98c237e1a6dabcd64b6394810d608193e10fb4d9a751d7fd4d0c3"
+  },
+  "blood_compiler": "0.0.29",
+  "cases": [
+    {
+      "acknowledged_writes_lost": 0,
+      "acknowledged_writes_verified": 9,
+      "actual_owner_changed": true,
+      "background_read_status_counts": {
+        "postfault_primary:0": 106,
+        "postfault_standby:200": 5,
+        "postfault_standby:503": 44,
+        "primary:0": 106,
+        "primary:200": 2,
+        "standby:200": 5,
+        "standby:503": 82
+      },
+      "distinct_replica_tls_verified": true,
+      "duplicate_ack_events": 0,
+      "durable_unleased_ha_mode_verified": true,
+      "first_acknowledged_new_write_ms": 13179.15,
+      "layout": "records-v1",
+      "leader_observed_ms": 11972.174,
+      "lease_ttl_s": 10,
+      "mode": "sigkill",
+      "no_synthetic_local_node": true,
+      "pending_policy_entrypoints_refused_and_resumed": true,
+      "post_fault_write_statuses": [
+        201
+      ],
+      "primary_acknowledged_writes": 4,
+      "replacement_acknowledged_writes": 5,
+      "runtime_ha_verified": false,
+      "same_client_policy_verified": true,
+      "single_mode_handoff_refused": true,
+      "stale_healed_write_denied": null,
+      "stale_restarted_write_denied": true,
+      "status": "passed",
+      "uncertain_writes": 0,
+      "uncertain_writes_committed": 0,
+      "unilateral_policy_mutation_refused": true
+    },
+    {
+      "acknowledged_writes_lost": 0,
+      "acknowledged_writes_verified": 9,
+      "actual_owner_changed": true,
+      "background_read_status_counts": {
+        "postfault_primary:503": 102,
+        "postfault_standby:200": 5,
+        "postfault_standby:503": 45,
+        "primary:200": 2,
+        "primary:503": 102,
+        "standby:200": 5,
+        "standby:503": 80
+      },
+      "distinct_replica_tls_verified": true,
+      "duplicate_ack_events": 0,
+      "durable_unleased_ha_mode_verified": true,
+      "first_acknowledged_new_write_ms": 13107.311,
+      "layout": "records-v1",
+      "leader_observed_ms": 12031.179,
+      "lease_ttl_s": 10,
+      "mode": "transport-partition",
+      "no_synthetic_local_node": true,
+      "pending_policy_entrypoints_refused_and_resumed": true,
+      "post_fault_write_statuses": [
+        201
+      ],
+      "primary_acknowledged_writes": 4,
+      "replacement_acknowledged_writes": 5,
+      "runtime_ha_verified": false,
+      "same_client_policy_verified": true,
+      "single_mode_handoff_refused": true,
+      "stale_healed_write_denied": true,
+      "stale_restarted_write_denied": true,
+      "status": "passed",
+      "uncertain_writes": 0,
+      "uncertain_writes_committed": 0,
+      "unilateral_policy_mutation_refused": true
+    },
+    {
+      "acknowledged_writes_lost": 0,
+      "acknowledged_writes_verified": 9,
+      "actual_owner_changed": true,
+      "background_read_status_counts": {
+        "postfault_primary:0": 104,
+        "postfault_standby:200": 5,
+        "postfault_standby:503": 43,
+        "primary:0": 104,
+        "primary:200": 3,
+        "standby:200": 5,
+        "standby:503": 62
+      },
+      "distinct_replica_tls_verified": true,
+      "duplicate_ack_events": 0,
+      "durable_unleased_ha_mode_verified": true,
+      "first_acknowledged_new_write_ms": 13262.77,
+      "layout": "snapshot-v2",
+      "leader_observed_ms": 11981.262,
+      "lease_ttl_s": 10,
+      "mode": "sigkill",
+      "no_synthetic_local_node": true,
+      "pending_policy_entrypoints_refused_and_resumed": true,
+      "post_fault_write_statuses": [
+        201
+      ],
+      "primary_acknowledged_writes": 4,
+      "replacement_acknowledged_writes": 5,
+      "runtime_ha_verified": false,
+      "same_client_policy_verified": true,
+      "single_mode_handoff_refused": true,
+      "stale_healed_write_denied": null,
+      "stale_restarted_write_denied": true,
+      "status": "passed",
+      "uncertain_writes": 1,
+      "uncertain_writes_committed": 0,
+      "unilateral_policy_mutation_refused": true
+    },
+    {
+      "acknowledged_writes_lost": 0,
+      "acknowledged_writes_verified": 9,
+      "actual_owner_changed": true,
+      "background_read_status_counts": {
+        "postfault_primary:503": 106,
+        "postfault_standby:200": 5,
+        "postfault_standby:503": 44,
+        "primary:200": 3,
+        "primary:503": 106,
+        "standby:200": 5,
+        "standby:503": 80
+      },
+      "distinct_replica_tls_verified": true,
+      "duplicate_ack_events": 0,
+      "durable_unleased_ha_mode_verified": true,
+      "first_acknowledged_new_write_ms": 13433.463,
+      "layout": "snapshot-v2",
+      "leader_observed_ms": 12163.487,
+      "lease_ttl_s": 10,
+      "mode": "transport-partition",
+      "no_synthetic_local_node": true,
+      "pending_policy_entrypoints_refused_and_resumed": true,
+      "post_fault_write_statuses": [
+        201
+      ],
+      "primary_acknowledged_writes": 4,
+      "replacement_acknowledged_writes": 5,
+      "runtime_ha_verified": false,
+      "same_client_policy_verified": true,
+      "single_mode_handoff_refused": true,
+      "stale_healed_write_denied": true,
+      "stale_restarted_write_denied": true,
+      "status": "passed",
+      "uncertain_writes": 1,
+      "uncertain_writes_committed": 0,
+      "unilateral_policy_mutation_refused": true
+    }
+  ],
+  "date_utc": "2027-01-01",
+  "etcd": "v3.6.18",
+  "failed_precondition_attempts": [
+    {
+      "layout": "snapshot-v2",
+      "mode": "transport-partition",
+      "original_http_code": "not recorded",
+      "repeat": "same binary and deadlines passed all auth preconditions and failover",
+      "stage": "before fault: unauthenticated leader probe did not meet 401/403 assertion"
+    }
+  ],
+  "kubectl": "v1.30.0",
+  "schema": 1,
+  "scope": "real disposable encrypted authenticated three-member etcd, two native loopback TLS HA API replicas; no CRI/runtime HA or external load balancer",
+  "source_base": "11a942d (isolated combined source plus verified heartbeat, HA API-only/shared-auth, exact diagnostics and pending guard patches)"
+}

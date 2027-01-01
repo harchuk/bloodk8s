@@ -562,6 +562,7 @@ fn dispatch(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Clock,std
         "/apis/apps/v1"=>return discover("apps/v1",false),
         "/metrics"=>return bloodk8s.metrics.response()?,
         "/healthz"|"/livez"=>return http.Response.text(200,"ok"),
+        "/leaderz"=>return http.Response.text(503,"not leader").with_added_header("Cache-Control","no-store"),
         "/readyz"=>{
             let raw=std.bytes.to_str(req.query()) ?? ""
             let .Ok(q)=try http.parse_query_pairs(raw) else{return failure(400,"BadRequest","Malformed query")}
@@ -636,7 +637,7 @@ pub layer Api: http.App needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.
         for (method,path) in [(http.Method.Get,"/internal/v1/nodes/{name}/session"),(http.Method.Post,"/internal/v1/nodes/{name}/register"),(http.Method.Post,"/internal/v1/nodes/{name}/heartbeat")]{b.add(method,path,id)?;id+=1}
         for (method,path) in [(http.Method.Get,"/internal/v1/nodes/{name}/session/{epoch}/workloads"),(http.Method.Get,"/internal/v1/nodes/{name}/session/{epoch}/workloads/{ns}/{pod}"),(http.Method.Post,"/internal/v1/nodes/{name}/session/{epoch}/workloads/{ns}/{pod}/status"), (http.Method.Get,"/internal/v1/nodes/{name}/session/{epoch}/workloads/{ns}/{pod}/runtime-spec/{uid}/{rv}")]{b.add(method,path,id)?;id+=1}
         for method in [http.Method.Get,.Post,.Delete]{b.add(method,"/internal/v1/node-enrollments/{name}",id)?;id+=1}
-        for path in ["/version","/api","/apis","/apis/apps","/apis/batch","/apis/batch/v1","/apis/storage.k8s.io","/apis/storage.k8s.io/v1","/api/v1","/apis/apps/v1","/apis/rbac.authorization.k8s.io","/apis/rbac.authorization.k8s.io/v1","/apis/discovery.k8s.io","/apis/discovery.k8s.io/v1","/apis/networking.k8s.io","/apis/networking.k8s.io/v1","/openapi/v2","/openapi/v3","/openapi/v3/api/v1","/openapi/v3/apis/apps/v1","/openapi/v3/apis/rbac.authorization.k8s.io/v1","/openapi/v3/apis/discovery.k8s.io/v1","/openapi/v3/apis/batch/v1","/openapi/v3/apis/networking.k8s.io/v1","/openapi/v3/apis/storage.k8s.io/v1","/healthz","/livez","/readyz","/metrics"]{b.add(.Get,path,id)?;id+=1}
+        for path in ["/version","/api","/apis","/apis/apps","/apis/batch","/apis/batch/v1","/apis/storage.k8s.io","/apis/storage.k8s.io/v1","/api/v1","/apis/apps/v1","/apis/rbac.authorization.k8s.io","/apis/rbac.authorization.k8s.io/v1","/apis/discovery.k8s.io","/apis/discovery.k8s.io/v1","/apis/networking.k8s.io","/apis/networking.k8s.io/v1","/openapi/v2","/openapi/v3","/openapi/v3/api/v1","/openapi/v3/apis/apps/v1","/openapi/v3/apis/rbac.authorization.k8s.io/v1","/openapi/v3/apis/discovery.k8s.io/v1","/openapi/v3/apis/batch/v1","/openapi/v3/apis/networking.k8s.io/v1","/openapi/v3/apis/storage.k8s.io/v1","/healthz","/livez","/leaderz","/readyz","/metrics"]{b.add(.Get,path,id)?;id+=1}
         for kind in ["nodes","namespaces","persistentvolumes","storageclasses"] {
             let prefix=if version(kind)=="v1"{"/api/v1"}else{"/apis/${version(kind)}"}
             let coll="$prefix/$kind"

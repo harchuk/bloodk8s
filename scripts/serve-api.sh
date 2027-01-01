@@ -4,6 +4,10 @@
 set -Eeuo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 state="${BLOODK8S_STATE_DIR:-/var/lib/bloodk8s/control-plane}"
+# This check runs under the cluster supervisor lock. A partially copied
+# shared credential policy must never become a new API identity.
+[[ ! -e "$state/ha-auth.pending" && ! -L "$state/ha-auth.pending" ]] || { echo 'Pending HA API credential provision; resume offline' >&2; exit 1; }
+if [[ $# == 5 && "$3" == --ha ]]; then bash "$root/scripts/auth-token.sh" init; fi
 bash "$root/scripts/api-tls.sh"
 bash "$root/scripts/auth-readers.sh" check
 # Validate owner/mode and committed format before spawning TLS/native children.
@@ -36,8 +40,16 @@ trap cleanup EXIT
 trap 'exit 143' TERM
 trap 'exit 130' INT
 cd "$state"
-"$1" & api_pid=$!
-"$2" "$state/api.crt" "$state/api.key" & tls_pid=$!
+if [[ $# == 5 && "$3" == --ha ]]; then
+    "$1" --ha-api "$4" & api_pid=$!
+    "$2" "$state/api.crt" "$state/api.key" "$5" "$4" & tls_pid=$!
+elif [[ $# == 2 ]]; then
+    "$1" & api_pid=$!
+    "$2" "$state/api.crt" "$state/api.key" & tls_pid=$!
+else
+    echo "Unsupported native/TLS supervisor arguments" >&2
+    exit 1
+fi
 wait -n "$api_pid" "$tls_pid"
 echo "API process exited unexpectedly" >&2
 exit 1

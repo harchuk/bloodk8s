@@ -1,0 +1,96 @@
+namespace bloodk8s.ha
+
+// This is API-only HA, not an implicit migration to multi-host runtime
+// ownership. Operational role is local/private and never part of the logical
+// cluster journal; the actual leased etcd epoch remains the writer fence.
+const ROLE_FILE:str="ha.role"
+pub enum Role {Standalone,Standby,Active,Fenced}
+fn saved_role()->str needs {std.sys.Fs} {
+    let .Some(present):Option<bool>=try std.sys.Fs.exists(ROLE_FILE) else{return "invalid"}
+    if !present {return "missing"}
+    let .Some(st):Option<std.sys.Stat>=try std.sys.Fs.lstat(ROLE_FILE) else{return "invalid"}
+    if st.kind!=.File || st.nlink!=1u64 || (st.mode & 0o7777u16)!=0o600u16 || st.len>16u64 {return "invalid"}
+    let .Some(bytes):Option<std.bytes.Bytes>=try std.sys.Fs.read_regular_bounded_nofollow(ROLE_FILE,16u64) else{return "invalid"}
+    std.bytes.to_str(bytes.view_of()) ?? "invalid"
+}
+pub fn role()->Role needs {std.sys.Fs} {
+    let saved=saved_role()
+    let .Some(config):Option<Option<bloodk8s.etcd_store.Config>>=try bloodk8s.etcd_store.config() else {
+        // Invalid remote config cannot enable local runtime or HA writes.
+        return .Fenced
+    }
+    if config is .Some(c) {
+        if bloodk8s.etcd_store.is_ha(c) {
+            return match saved {"standby"=>.Standby,"active"=>.Active,_=>.Fenced}
+        }
+    }
+    if saved=="missing" {.Standalone}else{.Fenced}
+}
+fn has_previous_owner()->bool needs {std.sys.Fs} {
+    for file in ["etcd.pending","etcd.writer","etcd.lease"] {
+        let .Some(exists):Option<bool>=try std.sys.Fs.exists(file) else{return true}
+        if exists{return true}
+    }
+    false
+}
+fn publish(value:str) needs {std.sys.Fs} fails {std.sys.IoError} {
+    std.sys.Fs.write_durable(ROLE_FILE,std.bytes.of_str(value),.Stable)?
+}
+pub fn fence() needs {std.sys.Fs,std.sys.Process} {
+    // A formerly active process may never retry promotion. If the durable
+    // fence cannot be published, fail-stop the process rather than serve as
+    // an ambiguously active writer. Its old owner files fence auto-restart.
+    let result:Option<()>=try publish("fenced")
+    if result.is_none(){std.sys.Process.exit(1u8)}
+}
+pub fn fence_if_former_active() needs {std.sys.Fs,std.sys.Process} {
+    if saved_role()=="active"{fence()}
+}
+pub fn prepare() needs {std.sys.Fs,std.sys.Stdio} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    if std.sys.Fs.exists("ha-auth.pending")? {
+        std.sys.Stdio.eprintln("Pending HA API credential provision; resume offline")
+        fail std.sys.IoError{kind:.Invalid,path:"HA API credential provision"}
+    }
+    let .Some(c)=bloodk8s.etcd_store.config()? else{fail std.sys.IoError{kind:.Invalid,path:"HA requires remote etcd"}}
+    if !bloodk8s.etcd_store.is_ha(c){
+        std.sys.Stdio.eprintln("HA control-plane mode required")
+        fail std.sys.IoError{kind:.Invalid,path:"HA control-plane mode required"}
+    }
+    let saved=saved_role()
+    if has_previous_owner() || (saved!="missing" && saved!="standby") {publish("fenced")?}
+    else {publish("standby")?}
+}
+pub fn allow_local_runtime()->bool needs {std.sys.Fs} {role() is .Standalone}
+pub fn allow_resource_requests()->bool needs {std.sys.Fs} {
+    match role() {
+        .Standalone=>true,
+        .Active=>{
+            let .Some(config):Option<Option<bloodk8s.etcd_store.Config>>=try bloodk8s.etcd_store.config() else{return false}
+            let .Some(c)=config else{return false}
+            let current:Option<bloodk8s.etcd_store.Owner>=try bloodk8s.etcd_store.owner_identity(c)
+            current.is_some()
+        },
+        _=>false,
+    }
+}
+// The authenticated probe is active-only and checks the actual remote epoch
+// and lease without refreshing them. It is not runtime readiness.
+pub fn leader_ready()->bool needs {std.sys.Fs,std.sys.Process} {
+    if !(role() is .Active) || !allow_resource_requests(){return false}
+    let current:Option<bloodk8s.store.Snapshot>=try bloodk8s.store.read()
+    current.is_some()
+}
+pub fn poll()->Role needs {std.sys.Fs,std.sys.Process,std.sys.Random,std.sys.Stdio} {
+    let current=role()
+    if !(current is .Standby) {return current}
+    if has_previous_owner(){fence();return .Fenced}
+    let result:Option<bool>=try bloodk8s.store.ha_try_promote()
+    if result==.Some(true) {
+        let published:Option<()>=try publish("active")
+        if published.is_none(){fence();return .Fenced}
+        std.sys.Stdio.eprintln("HA control-plane role active")
+        return .Active
+    }
+    if has_previous_owner(){fence();return .Fenced}
+    .Standby
+}

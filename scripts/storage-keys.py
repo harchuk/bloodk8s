@@ -67,6 +67,10 @@ def remote_config(fd):
     config = private.decode_json(private.read_file(fd, "etcd.config.json", 16384))
     private.require(isinstance(config, dict), "Invalid etcd configuration")
     mode = config.get("storage_encryption", "none")
+    cp_mode = config.get("control_plane_mode", "single")
+    private.require(cp_mode in ("single", "ha-api-only") and
+                    (cp_mode == "single" or (mode == "aead-v1" and bool(config.get("auth_file")))),
+                    "Invalid control-plane writer mode")
     storage_format = config.get("storage_format", "snapshot-v2")
     private.require(mode in ("none", "aead-v1") and storage_format in ("snapshot-v2", "records-v1"), "Invalid etcd storage mode")
     private.require(not any(private.exists(fd, name) for name in (CONTEXT, "cluster.json", "cluster.initialized")),
@@ -81,7 +85,8 @@ def remote_config(fd):
                     "Invalid encrypted etcd identity")
     if private.exists(fd, "cluster.backend"):
         prefix = "bloodk8s-etcd-records-v1:" if storage_format == "records-v1" else "bloodk8s-etcd-v1:"
-        expected = f"{prefix}\n{cluster}\n{cluster_id}\naead-v1".encode("ascii")
+        suffix = "\nha-api-only" if cp_mode == "ha-api-only" else ""
+        expected = f"{prefix}\n{cluster}\n{cluster_id}\naead-v1{suffix}".encode("ascii")
         private.require(private.read_file(fd, "cluster.backend", 1024) == expected, "Encrypted backend identity mismatch")
     return config, mode
 
@@ -99,7 +104,7 @@ def invoke_native(state, binary, action="--encrypt-local-state"):
     # and publishes the encrypted snapshot and marker durably itself.
     result = subprocess.run([str(binary), action], cwd=state,
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL, timeout=180)
+                            stderr=subprocess.DEVNULL, timeout=180, umask=0o077)
     private.require(result.returncode == 0, {
         "--check-local-encryption-source": "Native local encryption preflight rejected",
         "--encrypt-local-state": "Native local encryption activation failed",
@@ -208,6 +213,9 @@ def operate(state, action, binary):
 
 
 def main():
+    # Never inherit an operator's permissive umask for native state/marker
+    # publication during offline migration or rotation.
+    os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state-dir", default=os.environ.get("BLOODK8S_STATE_DIR", "/var/lib/bloodk8s/control-plane"))
     parser.add_argument("--binary", type=Path, default=Path(__file__).resolve().parents[1] / "bin/bloodk8s")

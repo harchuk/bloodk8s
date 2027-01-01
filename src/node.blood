@@ -46,7 +46,7 @@ fn namespace_object(name:str)->std.json.Value {
     set(ns,"metadata",set(set(obj(),"name",t(name)),"labels",set(obj(),"kubernetes.io/metadata.name",t(name))))
 }
 
-pub fn bootstrap() needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+pub fn bootstrap_namespaces() needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     for name in ["default","kube-system","kube-public","kube-node-lease"] {
         if bloodk8s.store.get("namespaces","",name)?.is_none() {
             let _=bloodk8s.store.put("namespaces","",name,namespace_object(name))?
@@ -61,6 +61,9 @@ pub fn bootstrap() needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Rando
             let _=bloodk8s.store.put("namespaces","",name,set(namespace_,"metadata",set(meta,"labels",labels)))?
         }
     }
+}
+pub fn bootstrap() needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    bootstrap_namespaces()?
     bloodk8s.localvolume.bootstrap()?
     let _=reconcile()?
 }

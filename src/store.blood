@@ -250,8 +250,58 @@ fn commit(s:Snapshot,remote:Option<bloodk8s.etcd_store.Config>,mod:u64,records:O
         } else {bloodk8s.etcd_store.commit(c,mod,encode_snapshot(s))?}
     } else {write(s)?}
 }
+// HA candidates observe the durable state and writer epoch before attempting
+// any claim. Existing active epochs (including legacy/unleased ones) are
+// never preempted. A failed claim with pending outcome is distinguished from
+// a known lost CAS by the durable local ownership/pending markers.
+pub fn ha_try_promote()->bool needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let .Some(c)=bloodk8s.etcd_store.config()? else{fail std.sys.IoError{kind:.Invalid,path:"HA requires encrypted remote etcd"}}
+    if !bloodk8s.etcd_store.is_ha(c) || std.sys.Fs.exists("etcd.pending")? ||
+       std.sys.Fs.exists("etcd.writer")? || std.sys.Fs.exists("etcd.lease")? {
+        fail std.sys.IoError{kind:.Invalid,path:"HA fresh standby required"}
+    }
+    if !bloodk8s.etcd_store.ha_may_claim(c)?{return false}
+    let fresh=bloodk8s.etcd_store.begin(c)?
+    let claimed:Option<()>=.None
+    if c.storage_format=="records-v1" {
+        let view=bloodk8s.etcd_records.inspect(c)?
+        if view.initialized {
+            if fresh && c.initialize {fail std.sys.IoError{kind:.Invalid,path:"HA records prefix already initialized"}}
+            if !valid_snapshot(view.snapshot){fail std.sys.IoError{kind:.Invalid,path:"HA records invariants"}}
+            require_secret_mode(view.snapshot,true)?
+            if view.epoch.is_some(){return false}
+        } else {
+            if !c.initialize {return false}
+            if !fresh {fail std.sys.IoError{kind:.Invalid,path:"HA initialization requires fresh state"}}
+        }
+        claimed=try bloodk8s.etcd_records.claim(c,view)
+    } else {
+        let view=bloodk8s.etcd_store.inspect(c)?
+        let initial:Option<str>=.None
+        if view.snapshot is .Some(entry) {
+            if fresh && c.initialize {fail std.sys.IoError{kind:.Invalid,path:"HA snapshot prefix already initialized"}}
+            require_secret_mode(decode_snapshot(entry.raw,MARKER_V2)?,true)?
+            if view.epoch.is_some(){return false}
+        } else {
+            if !c.initialize {return false}
+            if !fresh {fail std.sys.IoError{kind:.Invalid,path:"HA initialization requires fresh state"}}
+            initial=.Some(encode_snapshot(Snapshot{}))
+        }
+        claimed=try bloodk8s.etcd_store.claim(c,view,initial)
+    }
+    if claimed.is_none() {
+        if std.sys.Fs.exists("etcd.pending")? || std.sys.Fs.exists("etcd.writer")? || std.sys.Fs.exists("etcd.lease")? {
+            fail std.sys.IoError{kind:.Invalid,path:"HA claim uncertain; fence candidate"}
+        }
+        return false
+    }
+    // No local Node, CRI/CNI or host-local volume creation in HA mode.
+    bloodk8s.node.bootstrap_namespaces()?
+    true
+}
 pub fn migrate() needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     if bloodk8s.etcd_store.config()? is .Some(c) {
+        if bloodk8s.etcd_store.is_ha(c){fail std.sys.IoError{kind:.Invalid,path:"HA API-only launcher required"}}
         let fresh=bloodk8s.etcd_store.begin(c)?
         if c.storage_format=="records-v1" {
             let v=bloodk8s.etcd_records.inspect(c)?

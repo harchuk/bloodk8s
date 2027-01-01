@@ -288,3 +288,40 @@ jobs:
         run: |
           sudo journalctl -u bloodk8s-worker-mesh-ci --no-pager -n 300 || true
           sudo systemctl stop bloodk8s-worker-mesh-ci || true
+
+  ha-api:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        layout: [records-v1, snapshot-v2]
+        fault: [sigkill, transport-partition]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bloodk8s-tested-binaries-${{ github.sha }}
+          path: bin/
+      - name: Verify tested binary digests and permissions
+        run: |
+          (cd bin && sha256sum -c SHA256SUMS)
+          chmod 0755 bin/bloodk8s bin/bloodk8s-worker bin/blood-cri bin/blood-tls
+      - uses: ./.github/actions/pinned-kubectl
+      - name: Install verified pinned etcd
+        run: bash scripts/install-etcd-test.sh
+      - name: Real HA API failover with encrypted three-member etcd
+        env:
+          BLOODK8S_HA_TEST_DISPOSABLE: "1"
+        run: |
+          set -o pipefail
+          mkdir -p build/ha-evidence
+          python3 tests/ha-api-failover-live.py --layout "${{ matrix.layout }}" --mode "${{ matrix.fault }}" | tee "build/ha-evidence/${{ matrix.layout }}-${{ matrix.fault }}.jsonl"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ha-evidence-${{ matrix.layout }}-${{ matrix.fault }}-${{ github.sha }}
+          path: build/ha-evidence/
+          if-no-files-found: warn
+          retention-days: 14

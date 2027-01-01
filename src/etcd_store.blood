@@ -24,6 +24,7 @@ pub struct Config {
     storage_format:str="snapshot-v2",
     lease_ttl_seconds:u64=300u64,
     storage_encryption:str="none",
+    control_plane_mode:str="single",
 }
 pub struct Entry { raw:str, mod:u64, lease:str="0" }
 pub struct Owner { epoch:str, lease:str }
@@ -41,9 +42,26 @@ pub fn epoch_key(c:Config)->str {"/bloodk8s/${c.cluster}/writer-epoch"}
 fn marker(c:Config)->str {
     let format=if c.storage_format=="records-v1" {"bloodk8s-etcd-records-v1:"}else{"bloodk8s-etcd-v1:"}
     let identity="${format}\n${c.cluster}\n${c.etcd_cluster_id}"
-    if c.storage_encryption=="aead-v1" {"${identity}\naead-v1"} else {identity}
+    let protected_=if c.storage_encryption=="aead-v1" {"${identity}\naead-v1"} else {identity}
+    if is_ha(c) {"${protected_}\nha-api-only"}else{protected_}
 }
 pub fn cluster_prefix(c:Config)->str {"/bloodk8s/${c.cluster}/"}
+const HA_MODE:str="bloodk8s-control-plane-ha-api-only-v1"
+pub fn is_ha(c:Config)->bool {c.control_plane_mode=="ha-api-only"}
+pub fn mode_key(c:Config)->str {"${cluster_prefix(c)}control-plane-mode"}
+pub fn mode_compare(c:Config)->std.json.Value {
+    if is_ha(c) {epoch_eq(mode_key(c),HA_MODE)} else {absent(mode_key(c))}
+}
+pub fn mode_put(c:Config)->std.json.Value {put_op(mode_key(c),HA_MODE)}
+pub fn verify_mode(c:Config,entry:Option<Entry>,initialized:bool) fails {std.sys.IoError} {
+    if is_ha(c) && initialized {
+        if entry is .Some(value) {
+            if value.raw==HA_MODE && value.lease=="0" {return}
+        }
+        fail std.sys.IoError{kind:.Invalid,path:"etcd HA durable mode missing or mismatched"}
+    }
+    if entry.is_some() {fail std.sys.IoError{kind:.Invalid,path:"etcd control-plane mode mismatch"}}
+}
 pub fn records_prefix(c:Config)->str {"/bloodk8s/${c.cluster}/records-v1/"}
 
 // Remote payload encryption belongs before gateway request construction and
@@ -103,6 +121,8 @@ pub fn config()->Option<Config> needs {std.sys.Fs} fails {std.sys.IoError,std.Ma
         (c.auth_file!="" && !absolute(c.auth_file)) ||
         (c.storage_format!="snapshot-v2" && c.storage_format!="records-v1") ||
         (c.storage_encryption!="none" && c.storage_encryption!="aead-v1") ||
+        (c.control_plane_mode!="single" && c.control_plane_mode!="ha-api-only") ||
+        (is_ha(c) && (c.storage_encryption!="aead-v1" || c.auth_file=="")) ||
         c.lease_ttl_seconds<5u64 || c.lease_ttl_seconds>300u64 {
         fail std.sys.IoError{kind:.Invalid,path:CONFIG}
     }
@@ -244,9 +264,9 @@ pub fn entry(response:std.json.Value,key:str)->Option<Entry> fails {std.sys.IoEr
 }
 pub fn inspect(c:Config)->View needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     if c.storage_format!="snapshot-v2" {fail std.sys.IoError{kind:.Invalid,path:"etcd storage format"}}
-    let resp=call(c,transaction([],[range_op(snapshot_key(c)),range_op(epoch_key(c)),prefix_range(records_prefix(c),1u64)]))?
+    let resp=call(c,transaction([],[range_op(snapshot_key(c)),range_op(epoch_key(c)),prefix_range(records_prefix(c),1u64),range_op(mode_key(c))]))?
     let responses=f(resp,"responses")
-    if f(resp,"succeeded").as_bool()!=.Some(true) || !responses.is_array() || responses.len()!=3u64 {
+    if f(resp,"succeeded").as_bool()!=.Some(true) || !responses.is_array() || responses.len()!=4u64 {
         fail std.sys.IoError{kind:.Invalid,path:"etcd read transaction"}
     }
     let items=bloodk8s.json.items(responses)
@@ -256,6 +276,8 @@ pub fn inspect(c:Config)->View needs {std.sys.Fs,std.sys.Process} fails {std.sys
     }
     let snap=entry(items.get(0u64) ?? .Null,snapshot_key(c))?
     let epoch=entry(items.get(1u64) ?? .Null,epoch_key(c))?
+    let mode=entry(items.get(3u64) ?? .Null,mode_key(c))?
+    verify_mode(c,mode,snap.is_some())?
     if snap.is_none() && epoch.is_some() {fail std.sys.IoError{kind:.Invalid,path:"etcd incomplete cluster"}}
     let plaintext:Option<Entry>=.None
     if snap is .Some(v) {
@@ -295,6 +317,22 @@ fn committed(resp:std.json.Value,expected:u64)->bool fails {std.sys.IoError} {
     fail std.sys.IoError{kind:.Invalid,path:"etcd transaction verdict"}
 }
 // Backups are offline and must not export an unknown local publication outcome.
+// Cheap real standby election observation. No lease, object mutation or
+// full snapshot reconstruction while another active writer exists. A later
+// complete inspect and atomic mode/epoch/data CAS still gate every claim.
+pub fn ha_may_claim(c:Config)->bool needs {std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    if !is_ha(c){return false}
+    let response=call(c,transaction([],[range_op(mode_key(c)),range_op(epoch_key(c))]))?
+    let rows=bloodk8s.json.items(f(response,"responses"))
+    if f(response,"succeeded").as_bool()!=.Some(true) || rows.len()!=2u64 {
+        fail std.sys.IoError{kind:.Invalid,path:"HA standby epoch observation"}
+    }
+    let mode=entry(rows.get(0u64) ?? .Null,mode_key(c))?
+    let epoch=entry(rows.get(1u64) ?? .Null,epoch_key(c))?
+    if mode.is_some(){verify_mode(c,mode,true)?}
+    else if !c.initialize {return false}
+    epoch.is_none()
+}
 pub fn require_offline_export(c:Config) needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed} {
     if c.storage_encryption!="aead-v1" || !std.sys.Fs.exists(BACKEND)? ||
        private_text(BACKEND,1024u64)?!=marker(c) || std.sys.Fs.exists(BLOCKED)? {
@@ -302,7 +340,7 @@ pub fn require_offline_export(c:Config) needs {std.sys.Fs} fails {std.sys.IoErro
     }
 }
 pub fn require_fresh_restore(c:Config) needs {std.sys.Fs} fails {std.sys.IoError} {
-    if c.storage_encryption!="aead-v1" || c.initialize ||
+    if c.storage_encryption!="aead-v1" || c.initialize || is_ha(c) ||
        std.sys.Fs.exists(BACKEND)? || std.sys.Fs.exists(BLOCKED)? ||
        std.sys.Fs.exists(EPOCH)? || std.sys.Fs.exists(LEASE_FILE)? ||
        std.sys.Fs.exists(AUTH_REQUIRED)? {
@@ -358,6 +396,7 @@ pub fn claim(c:Config,v:View,initial:Option<str>) needs {std.sys.Fs,std.sys.Proc
     let compares:Vec<std.json.Value>=[]
     let ops:Vec<std.json.Value>=[]
     if v.snapshot is .Some(snapshot) {
+        compares.push(mode_compare(c))
         compares.push(mod_eq(snapshot_key(c),snapshot.mod))
         if v.epoch is .Some(old) {compares.push(legacy_compare(c,old)?)}
         else {compares.push(absent(epoch_key(c)))}
@@ -368,6 +407,11 @@ pub fn claim(c:Config,v:View,initial:Option<str>) needs {std.sys.Fs,std.sys.Proc
         compares.push(absent(snapshot_key(c)))
         compares.push(absent(epoch_key(c)))
         compares.push(prefix_absent(records_prefix(c)))
+        compares.push(absent(mode_key(c)))
+        if is_ha(c) {
+            compares.push(prefix_absent(cluster_prefix(c)))
+            ops.push(mode_put(c))
+        }
         ops.push(put_op(snapshot_key(c),sealed))
     }
     let lease=grant(c)?
@@ -408,7 +452,7 @@ pub fn active_owner(c:Config)->Owner needs {std.sys.Fs,std.sys.Process} fails {s
 // the actual epoch and lease immediately before each newly launched mutation.
 pub fn assert_current_owner(c:Config) needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let expected=active_owner(c)?
-    let response=call(c,transaction([epoch_eq(epoch_key(c),expected.epoch),lease_eq(c,expected.lease)],[]))?
+    let response=call(c,transaction([epoch_eq(epoch_key(c),expected.epoch),lease_eq(c,expected.lease),mode_compare(c)],[]))?
     if f(response,"succeeded").as_bool()!=.Some(true) {
         fail std.sys.IoError{kind:.Invalid,path:"etcd runtime writer fenced"}
     }
@@ -460,7 +504,7 @@ pub fn commit(c:Config,observed_mod:u64,payload:str) needs {std.sys.Fs,std.sys.P
     }
     let owner=active_owner(c)?
     pending()?
-    let ok=committed(call(c,transaction([mod_eq(snapshot_key(c),observed_mod),epoch_eq(epoch_key(c),owner.epoch),lease_eq(c,owner.lease)],
+    let ok=committed(call(c,transaction([mod_eq(snapshot_key(c),observed_mod),epoch_eq(epoch_key(c),owner.epoch),lease_eq(c,owner.lease),mode_compare(c)],
                                       [put_op(snapshot_key(c),sealed)]))?,1u64)?
     // A transport/parse/identity failure leaves pending durable, blocking the
     // next operation until startup validates authoritative state and reclaims.

@@ -187,6 +187,17 @@ fn dispatch(meta:http.RequestMeta,mut req:http.Request,states:std.sync.Mutex<Vec
         },
         .Allow=>(),
     }
+    // Authenticated active-only control-plane probe; liveness remains public
+    // and is never advertised as workload readiness. Standby/fenced replicas
+    // reject every resource request and watch even if credentials are valid.
+    if method==.Get && path=="/leaderz" {
+        let ready=bloodk8s.ha.leader_ready()
+        return .Reply(http.Response.text(if ready {200u16}else{503u16},if ready {"ok"}else{"not leader"})
+            .with_added_header("Cache-Control","no-store"))
+    }
+    if path!="/livez" && path!="/healthz" && !bloodk8s.ha.allow_resource_requests(){
+        return failure(503u16,"ServiceUnavailable","Control-plane writer unavailable")
+    }
     // A runtime spec may contain workload arguments or resource values.
     // Audit metadata before disclosure, never body/arguments or epoch.
     if bloodk8s.node_workloads.route(path,method) is .Some(workload){
@@ -303,6 +314,10 @@ pub layer Watch: http.Exchange needs {http.App,std.sys.Fs,std.sys.Clock,std.sys.
         move outcome
     }
     fn pull(_meta:http.RequestMeta,flight:http.FlightId,mut out:std.bytes.Bytes)->http.PullStep {
+        if !bloodk8s.ha.allow_resource_requests(){
+            out.push_str(line("ERROR",status(503u16,"ServiceUnavailable","Control-plane writer unavailable")))
+            return .Done
+        }
         let .Some(s)=read_store() else{
             out.push_str(line("ERROR",status(503u16,"ServiceUnavailable","Cluster state unavailable")))
             return .Done
