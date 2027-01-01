@@ -299,6 +299,31 @@ pub fn ha_try_promote()->bool needs {std.sys.Fs,std.sys.Process,std.sys.Random} 
     bloodk8s.node.bootstrap_namespaces()?
     true
 }
+// Deliberate offline upgrade of a previously initialized HA prefix that
+// predates remote credential binding. Verify all current/history data before
+// the one-key CAS; never silently adopt a missing/different policy during
+// election or ordinary startup.
+pub fn bind_ha_policy() needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let .Some(c)=bloodk8s.etcd_store.config()? else{fail std.sys.IoError{kind:.Invalid,path:"HA policy binding requires remote state"}}
+    if !bloodk8s.etcd_store.is_ha(c){fail std.sys.IoError{kind:.Invalid,path:"HA policy binding mode"}}
+    bloodk8s.etcd_store.require_offline_export(c)?
+    if c.storage_format=="records-v1" {
+        let view=bloodk8s.etcd_records.inspect_policy_binding(c,true)?
+        if view.epoch.is_some() || !view.initialized || !valid_snapshot(view.snapshot) {
+            fail std.sys.IoError{kind:.Invalid,path:"HA policy binding requires valid offline records"}
+        }
+        require_secret_mode(view.snapshot,true)?
+        if !view.policy_bound {bloodk8s.etcd_store.bind_policy(c,bloodk8s.etcd_records.policy_binding_compares(c,view.meta))?}
+    } else {
+        let view=bloodk8s.etcd_store.inspect_policy_binding(c,true)?
+        let .Some(entry)=view.snapshot else{fail std.sys.IoError{kind:.Invalid,path:"HA policy binding requires existing snapshot"}}
+        if view.epoch.is_some(){fail std.sys.IoError{kind:.Invalid,path:"HA policy binding requires offline epoch"}}
+        require_secret_mode(decode_snapshot(entry.raw,MARKER_V2)?,true)?
+        if !view.policy_bound {
+            bloodk8s.etcd_store.bind_policy(c,[bloodk8s.etcd_store.mod_eq(bloodk8s.etcd_store.snapshot_key(c),entry.mod),bloodk8s.etcd_store.prefix_absent(bloodk8s.etcd_store.records_prefix(c))])?
+        }
+    }
+}
 pub fn migrate() needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     if bloodk8s.etcd_store.config()? is .Some(c) {
         if bloodk8s.etcd_store.is_ha(c){fail std.sys.IoError{kind:.Invalid,path:"HA API-only launcher required"}}

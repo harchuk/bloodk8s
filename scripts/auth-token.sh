@@ -15,6 +15,9 @@ if [[ "${1:-}" == rotate ]]; then
 fi
 file="$state/auth.token"
 if [[ "${1:-}" == init && ! -e "$file" && ! -L "$file" ]]; then
+    for marker in ha-auth.shared ha-auth.pending ha.role; do
+        [[ ! -e "$state/$marker" && ! -L "$state/$marker" ]] || die "Frozen HA API credential missing; restore exact operator policy"
+    done
     tmp="$(mktemp -- "$state/.auth-token.XXXXXX")"
     trap 'rm -f -- "$tmp"' EXIT
     token="$(od -An -v -N32 -tx1 /dev/urandom | tr -d '[:space:]')"

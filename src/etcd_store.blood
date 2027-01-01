@@ -25,10 +25,11 @@ pub struct Config {
     lease_ttl_seconds:u64=300u64,
     storage_encryption:str="none",
     control_plane_mode:str="single",
+    ha_auth_digest:str="",
 }
 pub struct Entry { raw:str, mod:u64, lease:str="0" }
 pub struct Owner { epoch:str, lease:str }
-pub struct View { snapshot:Option<Entry>, epoch:Option<Entry>, etcd_revision:u64=0u64 }
+pub struct View { snapshot:Option<Entry>, epoch:Option<Entry>, etcd_revision:u64=0u64, policy_bound:bool=false }
 
 fn obj()->std.json.Value {bloodk8s.json.empty()}
 fn t(v:str)->std.json.Value {bloodk8s.json.text(v)}
@@ -49,10 +50,25 @@ pub fn cluster_prefix(c:Config)->str {"/bloodk8s/${c.cluster}/"}
 const HA_MODE:str="bloodk8s-control-plane-ha-api-only-v1"
 pub fn is_ha(c:Config)->bool {c.control_plane_mode=="ha-api-only"}
 pub fn mode_key(c:Config)->str {"${cluster_prefix(c)}control-plane-mode"}
-pub fn mode_compare(c:Config)->std.json.Value {
-    if is_ha(c) {epoch_eq(mode_key(c),HA_MODE)} else {absent(mode_key(c))}
+pub fn mode_policy_key(c:Config)->str {"${cluster_prefix(c)}control-plane-auth-sha256"}
+pub fn mode_compares(c:Config)->Vec<std.json.Value> {
+    if is_ha(c) {
+        [epoch_eq(mode_key(c),HA_MODE),cmp(mode_key(c),"LEASE","lease","0"),
+         epoch_eq(mode_policy_key(c),c.ha_auth_digest),cmp(mode_policy_key(c),"LEASE","lease","0")]
+    } else {[absent(mode_key(c)),absent(mode_policy_key(c))]}
 }
 pub fn mode_put(c:Config)->std.json.Value {put_op(mode_key(c),HA_MODE)}
+pub fn mode_policy_put(c:Config)->std.json.Value {put_op(mode_policy_key(c),c.ha_auth_digest)}
+pub fn verify_mode_policy(c:Config,entry:Option<Entry>,initialized:bool,allow_unbound:bool) fails {std.sys.IoError} {
+    if is_ha(c) && initialized {
+        if allow_unbound && entry.is_none(){return}
+        if entry is .Some(value) {
+            if valid_epoch(c.ha_auth_digest) && value.raw==c.ha_auth_digest && value.lease=="0" {return}
+        }
+        fail std.sys.IoError{kind:.Invalid,path:"etcd HA durable API policy missing or mismatched"}
+    }
+    if entry.is_some(){fail std.sys.IoError{kind:.Invalid,path:"etcd control-plane policy mismatch"}}
+}
 pub fn verify_mode(c:Config,entry:Option<Entry>,initialized:bool) fails {std.sys.IoError} {
     if is_ha(c) && initialized {
         if entry is .Some(value) {
@@ -123,6 +139,7 @@ pub fn config()->Option<Config> needs {std.sys.Fs} fails {std.sys.IoError,std.Ma
         (c.storage_encryption!="none" && c.storage_encryption!="aead-v1") ||
         (c.control_plane_mode!="single" && c.control_plane_mode!="ha-api-only") ||
         (is_ha(c) && (c.storage_encryption!="aead-v1" || c.auth_file=="")) ||
+        c.ha_auth_digest!="" ||
         c.lease_ttl_seconds<5u64 || c.lease_ttl_seconds>300u64 {
         fail std.sys.IoError{kind:.Invalid,path:CONFIG}
     }
@@ -133,6 +150,12 @@ pub fn config()->Option<Config> needs {std.sys.Fs} fails {std.sys.IoError,std.Ma
         fail std.sys.IoError{kind:.Invalid,path:"etcd encryption identity"}
     }
     if c.storage_encryption=="aead-v1" {let _=bloodk8s.encryption.load()?}
+    if is_ha(c) {
+        let .Some(digest)=bloodk8s.auth.ha_shared_policy_digest() else {
+            fail std.sys.IoError{kind:.Invalid,path:"HA API policy not provisioned or locally changed"}
+        }
+        c.ha_auth_digest=digest
+    }
     if std.sys.Fs.exists(AUTH_REQUIRED)? &&
        (private_text(AUTH_REQUIRED,128u64)?!="bloodk8s-etcd-auth-v1" || c.auth_file=="") {
         fail std.sys.IoError{kind:.Invalid,path:AUTH_REQUIRED}
@@ -263,10 +286,13 @@ pub fn entry(response:std.json.Value,key:str)->Option<Entry> fails {std.sys.IoEr
     .Some(Entry{raw:decoded(s(item,"value"))?,mod:mod,lease:if lease=="" {"0"}else{lease}})
 }
 pub fn inspect(c:Config)->View needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    inspect_policy_binding(c,false)?
+}
+pub fn inspect_policy_binding(c:Config,allow_unbound:bool)->View needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     if c.storage_format!="snapshot-v2" {fail std.sys.IoError{kind:.Invalid,path:"etcd storage format"}}
-    let resp=call(c,transaction([],[range_op(snapshot_key(c)),range_op(epoch_key(c)),prefix_range(records_prefix(c),1u64),range_op(mode_key(c))]))?
+    let resp=call(c,transaction([],[range_op(snapshot_key(c)),range_op(epoch_key(c)),prefix_range(records_prefix(c),1u64),range_op(mode_key(c)),range_op(mode_policy_key(c))]))?
     let responses=f(resp,"responses")
-    if f(resp,"succeeded").as_bool()!=.Some(true) || !responses.is_array() || responses.len()!=4u64 {
+    if f(resp,"succeeded").as_bool()!=.Some(true) || !responses.is_array() || responses.len()!=5u64 {
         fail std.sys.IoError{kind:.Invalid,path:"etcd read transaction"}
     }
     let items=bloodk8s.json.items(responses)
@@ -278,13 +304,15 @@ pub fn inspect(c:Config)->View needs {std.sys.Fs,std.sys.Process} fails {std.sys
     let epoch=entry(items.get(1u64) ?? .Null,epoch_key(c))?
     let mode=entry(items.get(3u64) ?? .Null,mode_key(c))?
     verify_mode(c,mode,snap.is_some())?
+    let policy=entry(items.get(4u64) ?? .Null,mode_policy_key(c))?
+    verify_mode_policy(c,policy,snap.is_some(),allow_unbound)?
     if snap.is_none() && epoch.is_some() {fail std.sys.IoError{kind:.Invalid,path:"etcd incomplete cluster"}}
     let plaintext:Option<Entry>=.None
     if snap is .Some(v) {
         if v.raw.len()>MAX_ENVELOPE {fail std.sys.IoError{kind:.Invalid,path:"etcd capacity"}}
         plaintext=.Some(Entry{raw:open_value(c,snapshot_key(c),v.raw)?,mod:v.mod,lease:v.lease.clone()})
     }
-    View{snapshot:plaintext,epoch:epoch,etcd_revision:response_revision(resp)?}
+    View{snapshot:plaintext,epoch:epoch,etcd_revision:response_revision(resp)?,policy_bound:policy.is_some()}
 }
 pub fn fresh_epoch()->str needs {std.sys.Random} fails {std.sys.IoError} {
     {
@@ -322,21 +350,38 @@ fn committed(resp:std.json.Value,expected:u64)->bool fails {std.sys.IoError} {
 // complete inspect and atomic mode/epoch/data CAS still gate every claim.
 pub fn ha_may_claim(c:Config)->bool needs {std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     if !is_ha(c){return false}
-    let response=call(c,transaction([],[range_op(mode_key(c)),range_op(epoch_key(c))]))?
+    let response=call(c,transaction([],[range_op(mode_key(c)),range_op(epoch_key(c)),range_op(mode_policy_key(c))]))?
     let rows=bloodk8s.json.items(f(response,"responses"))
-    if f(response,"succeeded").as_bool()!=.Some(true) || rows.len()!=2u64 {
+    if f(response,"succeeded").as_bool()!=.Some(true) || rows.len()!=3u64 {
         fail std.sys.IoError{kind:.Invalid,path:"HA standby epoch observation"}
     }
     let mode=entry(rows.get(0u64) ?? .Null,mode_key(c))?
     let epoch=entry(rows.get(1u64) ?? .Null,epoch_key(c))?
-    if mode.is_some(){verify_mode(c,mode,true)?}
-    else if !c.initialize {return false}
+    let policy=entry(rows.get(2u64) ?? .Null,mode_policy_key(c))?
+    if mode.is_some(){verify_mode(c,mode,true)?;verify_mode_policy(c,policy,true,false)?}
+    else {
+        verify_mode_policy(c,policy,false,false)?
+        if !c.initialize{return false}
+    }
     epoch.is_none()
 }
 pub fn require_offline_export(c:Config) needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed} {
     if c.storage_encryption!="aead-v1" || !std.sys.Fs.exists(BACKEND)? ||
        private_text(BACKEND,1024u64)?!=marker(c) || std.sys.Fs.exists(BLOCKED)? {
         fail std.sys.IoError{kind:.Invalid,path:"etcd offline backup source"}
+    }
+}
+// Explicit offline migration for previously published HA mode prefixes.
+// No runtime lease, logical revision, data, or history is changed. The
+// caller has validated the complete encrypted state and includes its data
+// CAS. A lost response may be retried: the matching durable key is idempotent.
+pub fn bind_policy(c:Config,data_compares:Vec<std.json.Value>) needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    require_offline_export(c)?
+    if !is_ha(c) || !valid_epoch(c.ha_auth_digest){fail std.sys.IoError{kind:.Invalid,path:"HA policy binding requires valid offline HA state"}}
+    let compares:Vec<std.json.Value>=[epoch_eq(mode_key(c),HA_MODE),cmp(mode_key(c),"LEASE","lease","0"),absent(epoch_key(c)),absent(mode_policy_key(c))]
+    for comparison in data_compares{compares.push(comparison.clone())}
+    if !committed(call(c,transaction(compares,[mode_policy_put(c)]))?,1u64)? {
+        fail std.sys.IoError{kind:.Invalid,path:"HA policy binding CAS conflict"}
     }
 }
 pub fn require_fresh_restore(c:Config) needs {std.sys.Fs} fails {std.sys.IoError} {
@@ -396,7 +441,7 @@ pub fn claim(c:Config,v:View,initial:Option<str>) needs {std.sys.Fs,std.sys.Proc
     let compares:Vec<std.json.Value>=[]
     let ops:Vec<std.json.Value>=[]
     if v.snapshot is .Some(snapshot) {
-        compares.push(mode_compare(c))
+        for mode in mode_compares(c){compares.push(mode.clone())}
         compares.push(mod_eq(snapshot_key(c),snapshot.mod))
         if v.epoch is .Some(old) {compares.push(legacy_compare(c,old)?)}
         else {compares.push(absent(epoch_key(c)))}
@@ -408,9 +453,11 @@ pub fn claim(c:Config,v:View,initial:Option<str>) needs {std.sys.Fs,std.sys.Proc
         compares.push(absent(epoch_key(c)))
         compares.push(prefix_absent(records_prefix(c)))
         compares.push(absent(mode_key(c)))
+        compares.push(absent(mode_policy_key(c)))
         if is_ha(c) {
             compares.push(prefix_absent(cluster_prefix(c)))
             ops.push(mode_put(c))
+            ops.push(mode_policy_put(c))
         }
         ops.push(put_op(snapshot_key(c),sealed))
     }
@@ -452,7 +499,9 @@ pub fn active_owner(c:Config)->Owner needs {std.sys.Fs,std.sys.Process} fails {s
 // the actual epoch and lease immediately before each newly launched mutation.
 pub fn assert_current_owner(c:Config) needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let expected=active_owner(c)?
-    let response=call(c,transaction([epoch_eq(epoch_key(c),expected.epoch),lease_eq(c,expected.lease),mode_compare(c)],[]))?
+    let compares:Vec<std.json.Value>=[epoch_eq(epoch_key(c),expected.epoch),lease_eq(c,expected.lease)]
+    for mode in mode_compares(c){compares.push(mode.clone())}
+    let response=call(c,transaction(compares,[]))?
     if f(response,"succeeded").as_bool()!=.Some(true) {
         fail std.sys.IoError{kind:.Invalid,path:"etcd runtime writer fenced"}
     }
@@ -504,7 +553,9 @@ pub fn commit(c:Config,observed_mod:u64,payload:str) needs {std.sys.Fs,std.sys.P
     }
     let owner=active_owner(c)?
     pending()?
-    let ok=committed(call(c,transaction([mod_eq(snapshot_key(c),observed_mod),epoch_eq(epoch_key(c),owner.epoch),lease_eq(c,owner.lease),mode_compare(c)],
+    let compares:Vec<std.json.Value>=[mod_eq(snapshot_key(c),observed_mod),epoch_eq(epoch_key(c),owner.epoch),lease_eq(c,owner.lease)]
+    for mode in mode_compares(c){compares.push(mode.clone())}
+    let ok=committed(call(c,transaction(compares,
                                       [put_op(snapshot_key(c),sealed)]))?,1u64)?
     // A transport/parse/identity failure leaves pending durable, blocking the
     // next operation until startup validates authoritative state and reclaims.
@@ -524,4 +575,24 @@ test "heartbeat cadence leaves explicit renewal margin" {
     assert heartbeat_interval(5u64)==1000000000u64
     assert heartbeat_interval(10u64)==3000000000u64
     assert heartbeat_interval(300u64)==5000000000u64
+}
+
+test "HA policy guard requires exact durable unleased digest; migration only tolerates absent key" {
+    let cfg=std.json.decode<Config>(r#"{"endpoint":"https://localhost:2379","ca":"/ca","certificate":"/client","private_key":"/key","gateway":"/gateway","cluster":"ha-test","etcd_cluster_id":"1","initialize":false,"control_plane_mode":"ha-api-only","storage_encryption":"aead-v1","auth_file":"/private"}"#)?
+    cfg.ha_auth_digest="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let exact=Entry{raw:cfg.ha_auth_digest.clone(),mod:1u64}
+    verify_mode_policy(cfg,.Some(exact.clone()),true,false)?
+    verify_mode_policy(cfg,.None,true,true)?
+    let missing:Option<()>=try verify_mode_policy(cfg,.None,true,false)
+    assert missing.is_none()
+    let wrong:Option<()>=try verify_mode_policy(cfg,.Some(Entry{raw:"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",mod:2u64}),true,true)
+    assert wrong.is_none()
+    let leased:Option<()>=try verify_mode_policy(cfg,.Some(Entry{raw:cfg.ha_auth_digest.clone(),mod:2u64,lease:"123"}),true,false)
+    assert leased.is_none()
+    let compares=mode_compares(cfg)
+    assert compares.len()==4u64
+    cfg.control_plane_mode="single"
+    assert mode_compares(cfg).len()==2u64
+    let unexpected:Option<()>=try verify_mode_policy(cfg,.Some(exact),true,false)
+    assert unexpected.is_none()
 }

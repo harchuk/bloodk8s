@@ -1,0 +1,76 @@
+{
+  "blood_compiler": "0.0.29",
+  "cases": [
+    {
+      "durable_policy_nonleased": true,
+      "exact_policy_standby_claimed_and_wrote": true,
+      "initial_policy_mode_storage_same_actual_transaction": true,
+      "layout": "records-v1",
+      "runtime_ha_verified": false,
+      "scenario": "fresh-initial-binding",
+      "status": "passed"
+    },
+    {
+      "actual_leader_health_content_length_2": true,
+      "different_valid_local_policy_refused_without_owner": true,
+      "durable_policy_survived_release": true,
+      "exact_policy_claimed": true,
+      "foreign_policy_credentials_denied_by_active": true,
+      "idempotent_bind": true,
+      "journal_events_duplicated": 0,
+      "journal_events_lost": 0,
+      "journal_events_verified": 2,
+      "layout": "records-v1",
+      "mismatch_denied_after_exact_takeover": true,
+      "offline_bind_only_one_unleased_key": true,
+      "offline_bind_preserved_complete_remote_vector": true,
+      "old_anchor_and_acknowledged_uid_rv_preserved": true,
+      "old_real_prefix_without_binding": true,
+      "runtime_ha_verified": false,
+      "scenario": "offline-migration-and-mismatch",
+      "status": "passed",
+      "unbound_candidate_refused": true
+    },
+    {
+      "durable_policy_nonleased": true,
+      "exact_policy_standby_claimed_and_wrote": true,
+      "initial_policy_mode_storage_same_actual_transaction": true,
+      "layout": "snapshot-v2",
+      "runtime_ha_verified": false,
+      "scenario": "fresh-initial-binding",
+      "status": "passed"
+    },
+    {
+      "actual_leader_health_content_length_2": true,
+      "different_valid_local_policy_refused_without_owner": true,
+      "durable_policy_survived_release": true,
+      "exact_policy_claimed": true,
+      "foreign_policy_credentials_denied_by_active": true,
+      "idempotent_bind": true,
+      "journal_events_duplicated": 0,
+      "journal_events_lost": 0,
+      "journal_events_verified": 2,
+      "layout": "snapshot-v2",
+      "mismatch_denied_after_exact_takeover": true,
+      "offline_bind_only_one_unleased_key": true,
+      "offline_bind_preserved_complete_remote_vector": true,
+      "old_anchor_and_acknowledged_uid_rv_preserved": true,
+      "old_real_prefix_without_binding": true,
+      "runtime_ha_verified": false,
+      "scenario": "offline-migration-and-mismatch",
+      "status": "passed",
+      "unbound_candidate_refused": true
+    }
+  ],
+  "date_utc": "2027-01-01",
+  "etcd": "v3.6.18",
+  "kubectl": "v1.30.0",
+  "new_binary_sha256": {
+    "blood-cri": "cf4600ac814a95bb2ea88c9c254e9ce16b69281d76c80c49cc5b1d20e24e14ab",
+    "blood-tls": "509dd1d5651968dc33810cc21b795779cdc8f7392f4b0eb84f57507d0681d014",
+    "bloodk8s": "dbff9df0f6c7e5ef762748d049d6a574913fe8935219db2ac86225280629a1bb"
+  },
+  "old_native_sha256": "e0563008b4a98c237e1a6dabcd64b6394810d608193e10fb4d9a751d7fd4d0c3",
+  "schema": 1,
+  "scope": "actual API-only fresh binding and offline old-prefix encrypted migration with valid distinct policy rejection, three real authenticated/mTLS etcd members each scenario"
+}

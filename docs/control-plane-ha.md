@@ -57,9 +57,15 @@ On separate hosts use equivalent securely transferred private policy
 files, preserving the exact verification requirements; do not copy API
 TLS private keys, scoped etcd credential files, `ha.role`, writer, lease
 or transaction markers. The helper is not distributed secret management.
-Coordinated shared-policy rotation and durable remote policy binding are
-separate outstanding production gates; never edit or rotate one replica's
-local credential files independently.
+Native Blood independently checks the frozen digest against exact
+owner-only credential files. Fresh HA initialization atomically binds
+the exact SHA-256 policy identity to an unleased etcd
+`control-plane-auth-sha256` key. Every actual read, claim, write and
+heartbeat enforces that identity; a different valid local policy is not
+an authorized standby even after writer lease expiry. The key contains
+no raw credential: do not log or routinely export it.
+Coordinated shared-policy rotation remains an outstanding production
+gate; never edit or rotate one replica's local credential files independently.
 
 ```bash
 export BLOODK8S_STATE_DIR=/var/lib/bloodk8s/ha-api-a
@@ -74,7 +80,7 @@ endpoint, not the standby. The two independently provisioned TLS
 identities require appropriate trust/SAN handling at any external
 logical endpoint; no external load-balancer deployment is implied.
 Do not advertise a transparent production LB until coordinated shared
-policy rotation and remote policy binding are verified. `BLOODK8S_TLS_PORT=16443 scripts/kubeconfig.sh`
+policy rotation and external routing/trust deployment are verified. `BLOODK8S_TLS_PORT=16443 scripts/kubeconfig.sh`
 generates a local configuration for the first API instance.
 
 ## Routing and fencing
@@ -112,3 +118,29 @@ This is active/passive API availability, not linearizable multi-writer
 runtime ownership. RTO depends on lease expiry, quorum and actual storage
 latency. Confirm real failover behavior and acknowledged-write recovery
 with the provided integration fixture before production acceptance.
+
+
+## Offline upgrade from a prior unbound HA prefix
+
+Ordinary startup and election refuse an initialized HA prefix without a
+durable policy digest. First stop every API replica and revoke/disable
+obsolete executables and write credentials that do not enforce the marker.
+Keep the same encrypted state, escrowed keyring, mode and logical identity.
+With the original private offline state directories:
+
+```bash
+python3 scripts/ha-auth-provision.py --source /var/lib/bloodk8s/ha-api-a \
+    --destination /var/lib/bloodk8s/ha-api-b bind
+```
+
+The helper verifies identical frozen credentials under both existing locks
+and invokes native validation of the complete actual encrypted snapshot or
+records/journal while requiring the writer epoch to be absent. One atomic
+compare-and-swap binds only the previously absent policy marker, comparing
+mode, epoch, and observed storage revisions. No resource, UID,
+resourceVersion, journal, runtime or lease is changed. On a lost
+acknowledgement retry: an already matching marker is verified without
+mutation; a different existing marker is refused. Former-active state
+stays fenced; restart only an eligible standby or newly provisioned
+exact-policy candidate. Never delete fencing files or the remote policy
+key to force promotion.

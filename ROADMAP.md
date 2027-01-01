@@ -20,8 +20,11 @@ merely an etcd quorum. Workstreams proceed in parallel with strict gates:
 - [x] Actual records-v1 committed-but-unacknowledged mutation HA test: exact
   object/journal commit, lost response, old writer fenced, one recovered
   ambiguous object, retry conflict, no acknowledged loss/duplicate.
-- [ ] Independently verified TLS load-balancer endpoint, durable shared-auth
-  policy digest/rotation, snapshot-v2 ambiguous ACK, repeated multi-host load tests.
+- [x] Durable shared-auth policy digest, atomic fresh initialization and
+  offline migration of both encrypted formats: actual mismatch refusal,
+  complete prior vector unchanged, exact-policy replica takeover.
+- [ ] Independently verified native TLS load-balancer endpoint, coordinated
+  shared-auth policy rotation, snapshot-v2 ambiguous ACK, repeated multi-host load tests.
   No standby or stale runtime mutations; no same-node runtime takeover claim.
 - [x] Dedicated node-agent CA, enrollment and scoped mTLS identity, durable
   registration/session epoch and heartbeat sequence, replay and cross-node

@@ -27,6 +27,7 @@ pub struct View {
     meta:Meta,
     epoch:Option<bloodk8s.etcd_store.Entry>=.None,
     etcd_revision:u64=0u64,
+    policy_bound:bool=false,
 }
 struct KV {key:str,raw:str,mod:u64}
 fn f(v:std.json.Value,k:str)->std.json.Value {bloodk8s.json.field(v,k)}
@@ -88,6 +89,9 @@ fn length_check(total:u64,extra:u64)->u64 fails {std.sys.IoError} {
     total+extra
 }
 pub fn inspect(c:bloodk8s.etcd_store.Config)->View needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    inspect_policy_binding(c,false)?
+}
+pub fn inspect_policy_binding(c:bloodk8s.etcd_store.Config,allow_unbound:bool)->View needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     if c.storage_format!="records-v1" {fail std.sys.IoError{kind:.Invalid,path:"etcd storage format"}}
     let resp=bloodk8s.etcd_store.call(c,bloodk8s.etcd_store.transaction([],[
         bloodk8s.etcd_store.range_op(bloodk8s.etcd_store.snapshot_key(c)),
@@ -97,9 +101,10 @@ pub fn inspect(c:bloodk8s.etcd_store.Config)->View needs {std.sys.Fs,std.sys.Pro
         bloodk8s.etcd_store.prefix_range(objects(c),MAX_RECORDS),
         bloodk8s.etcd_store.prefix_range(journal(c),JOURNAL),
         bloodk8s.etcd_store.range_op(bloodk8s.etcd_store.mode_key(c)),
+        bloodk8s.etcd_store.range_op(bloodk8s.etcd_store.mode_policy_key(c)),
     ]))?
     let response=f(resp,"responses")
-    if f(resp,"succeeded").as_bool()!=.Some(true) || !response.is_array() || response.len()!=7u64 {
+    if f(resp,"succeeded").as_bool()!=.Some(true) || !response.is_array() || response.len()!=8u64 {
         fail std.sys.IoError{kind:.Invalid,path:"etcd records read transaction"}
     }
     let items=bloodk8s.json.items(response)
@@ -112,6 +117,8 @@ pub fn inspect(c:bloodk8s.etcd_store.Config)->View needs {std.sys.Fs,std.sys.Pro
     let events=range_items(items.get(5u64) ?? .Null,JOURNAL)?
     let mode=bloodk8s.etcd_store.entry(items.get(6u64) ?? .Null,bloodk8s.etcd_store.mode_key(c))?
     bloodk8s.etcd_store.verify_mode(c,mode,fmt.is_some())?
+    let policy=bloodk8s.etcd_store.entry(items.get(7u64) ?? .Null,bloodk8s.etcd_store.mode_policy_key(c))?
+    bloodk8s.etcd_store.verify_mode_policy(c,policy,fmt.is_some(),allow_unbound)?
     if fmt.is_none() {
         if epoch.is_some() || rv.is_some() || records.len()!=0u64 || events.len()!=0u64 {
             fail std.sys.IoError{kind:.Invalid,path:"etcd incomplete records cluster"}
@@ -139,7 +146,12 @@ pub fn inspect(c:bloodk8s.etcd_store.Config)->View needs {std.sys.Fs,std.sys.Pro
         if meta.oldest_event.is_none() {meta.oldest_event=.Some(Version{key:kv.key.clone(),mod:kv.mod,bytes:kv.raw.len()})}
         snap.events.push(event)
     }
-    View{initialized:true,snapshot:snap,meta:meta,epoch:epoch,etcd_revision:bloodk8s.etcd_store.response_revision(resp)?}
+    View{initialized:true,snapshot:snap,meta:meta,epoch:epoch,etcd_revision:bloodk8s.etcd_store.response_revision(resp)?,policy_bound:policy.is_some()}
+}
+pub fn policy_binding_compares(c:bloodk8s.etcd_store.Config,meta:Meta)->Vec<std.json.Value> {
+    [bloodk8s.etcd_store.mod_eq(format_key(c),meta.format_mod),
+     bloodk8s.etcd_store.mod_eq(revision_key(c),meta.revision_mod),
+     bloodk8s.etcd_store.absent(bloodk8s.etcd_store.snapshot_key(c))]
 }
 // Prepare exact logical history and record publication without touching etcd.
 // Encryption overhead counts toward all established storage bounds. The
@@ -194,7 +206,7 @@ pub fn claim(c:bloodk8s.etcd_store.Config,v:View) needs {std.sys.Fs,std.sys.Proc
     let ops:Vec<std.json.Value>=[]
     let expected:Vec<str>=[]
     if v.initialized {
-        compares.push(bloodk8s.etcd_store.mode_compare(c))
+        for mode in bloodk8s.etcd_store.mode_compares(c){compares.push(mode.clone())}
         compares.push(bloodk8s.etcd_store.mod_eq(revision_key(c),v.meta.revision_mod))
         compares.push(bloodk8s.etcd_store.mod_eq(format_key(c),v.meta.format_mod))
         if v.epoch is .Some(epoch) {compares.push(bloodk8s.etcd_store.legacy_compare(c,epoch)?)}
@@ -205,9 +217,12 @@ pub fn claim(c:bloodk8s.etcd_store.Config,v:View) needs {std.sys.Fs,std.sys.Proc
         compares.push(bloodk8s.etcd_store.absent(bloodk8s.etcd_store.epoch_key(c)))
         compares.push(bloodk8s.etcd_store.prefix_absent(prefix(c)))
         compares.push(bloodk8s.etcd_store.absent(bloodk8s.etcd_store.mode_key(c)))
+        compares.push(bloodk8s.etcd_store.absent(bloodk8s.etcd_store.mode_policy_key(c)))
         if bloodk8s.etcd_store.is_ha(c) {
             compares.push(bloodk8s.etcd_store.prefix_absent(bloodk8s.etcd_store.cluster_prefix(c)))
             ops.push(bloodk8s.etcd_store.mode_put(c))
+            expected.push("response_put")
+            ops.push(bloodk8s.etcd_store.mode_policy_put(c))
             expected.push("response_put")
         }
         ops.push(bloodk8s.etcd_store.put_op(format_key(c),bloodk8s.etcd_store.seal_value(c,format_key(c),FORMAT)?))
@@ -252,10 +267,10 @@ fn plan(c:bloodk8s.etcd_store.Config,meta:Meta,event:bloodk8s.store.Event,owner:
         bloodk8s.etcd_store.mod_eq(format_key(c),meta.format_mod),
         bloodk8s.etcd_store.epoch_eq(bloodk8s.etcd_store.epoch_key(c),owner.epoch),
         bloodk8s.etcd_store.lease_eq(c,owner.lease),
-        bloodk8s.etcd_store.mode_compare(c),
         bloodk8s.etcd_store.absent(bloodk8s.etcd_store.snapshot_key(c)),
         bloodk8s.etcd_store.absent(event_key(c,event.revision)),
     ]
+    for mode in bloodk8s.etcd_store.mode_compares(c){compares.push(mode.clone())}
     let ops:Vec<std.json.Value>=[]
     let expected:Vec<str>=[]
     if event.action=="ADDED" {

@@ -90,6 +90,7 @@ nav:
     - Etcd records backend: etcd-records-store.md
     - Etcd leases: etcd-writer-lease.md
     - Active/passive control plane: control-plane-ha.md
+    - Durable HA client policy: ha-policy-binding-acceptance.md
     - HA active-only TLS endpoint: ha-load-balancer.md
     - Etcd encrypted recovery: etcd-recovery.md
     - Network policy design: network-policy-design.md

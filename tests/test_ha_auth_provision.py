@@ -58,6 +58,14 @@ class SharedPolicy(unittest.TestCase):
             self.assertNotEqual(subprocess.run(command,env=env,capture_output=True).returncode,0)
         self.assertEqual(subprocess.run(["bash",str(ROOT/"scripts/auth-readers.sh"),"check"],env=env,capture_output=True).returncode,0)
 
+    def test_frozen_missing_admin_is_not_regenerated(self):
+        ha.operate(self.a,self.b,"provision")
+        (self.b/"auth.token").unlink()
+        env=dict(os.environ,BLOODK8S_STATE_DIR=str(self.b))
+        result=subprocess.run(["bash",str(ROOT/"scripts/auth-token.sh"),"init"],env=env,capture_output=True)
+        self.assertNotEqual(result.returncode,0)
+        self.assertFalse((self.b/"auth.token").exists())
+
     def test_fresh_and_wrong_cluster_or_account(self):
         self.config(self.b,cluster="wrong")
         with self.assertRaises(ha.private.BackupError): ha.operate(self.a,self.b,"provision")

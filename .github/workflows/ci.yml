@@ -357,3 +357,87 @@ jobs:
           path: build/ha-evidence/
           if-no-files-found: warn
           retention-days: 14
+
+  ha-policy-binding:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        layout: [records-v1, snapshot-v2]
+        scenario: [fresh, migration]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bloodk8s-tested-binaries-${{ github.sha }}
+          path: bin/
+      - name: Verify tested binary digests and permissions
+        run: |
+          (cd bin && sha256sum -c SHA256SUMS)
+          chmod 0755 bin/bloodk8s bin/bloodk8s-worker bin/blood-cri bin/blood-tls
+      - name: Checkout exact pre-binding HA source
+        if: matrix.scenario == 'migration'
+        uses: actions/checkout@v4
+        with:
+          ref: b7f887e7e1ce0f3ec5af7a26ecc56e6eecebcb8a
+          path: .deps/old-ha
+          persist-credentials: false
+      - name: Download exact old tested binaries if retained
+        if: matrix.scenario == 'migration'
+        id: old-artifact
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: bloodk8s-tested-binaries-b7f887e7e1ce0f3ec5af7a26ecc56e6eecebcb8a
+          path: .deps/old-ha/bin/
+          run-id: 53139851567
+          github-token: ${{ github.token }}
+      - name: Rebuild pinned old source if artifact expired
+        if: matrix.scenario == 'migration' && steps.old-artifact.outcome == 'failure'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm pkg-config libclang-dev jq curl openssl
+          cd .deps/old-ha
+          bash scripts/install-blood.sh
+          echo "$PWD/.deps/blood/bin" >> "$GITHUB_PATH"
+      - uses: actions/setup-go@v5
+        if: matrix.scenario == 'migration' && steps.old-artifact.outcome == 'failure'
+        with:
+          go-version: "1.26.12"
+          cache-dependency-path: .deps/old-ha/adapter/cri/go.sum
+      - name: Build exact historical HA baseline
+        if: matrix.scenario == 'migration' && steps.old-artifact.outcome == 'failure'
+        run: |
+          cd .deps/old-ha
+          BLOOD_TOOLCHAIN=local bash scripts/build.sh
+          (cd bin && sha256sum bloodk8s bloodk8s-worker blood-cri blood-tls > SHA256SUMS)
+      - name: Verify exact old source and binary bundle
+        if: matrix.scenario == 'migration'
+        run: |
+          test "$(git -C .deps/old-ha rev-parse HEAD)" = b7f887e7e1ce0f3ec5af7a26ecc56e6eecebcb8a
+          (cd .deps/old-ha/bin && sha256sum -c SHA256SUMS)
+          chmod 0755 .deps/old-ha/bin/bloodk8s .deps/old-ha/bin/bloodk8s-worker .deps/old-ha/bin/blood-cri .deps/old-ha/bin/blood-tls
+      - uses: ./.github/actions/pinned-kubectl
+      - name: Install verified pinned etcd
+        run: bash scripts/install-etcd-test.sh
+      - name: Real encrypted HA policy binding and mismatch refusal
+        env:
+          BLOODK8S_HA_TEST_DISPOSABLE: "1"
+        run: |
+          set -o pipefail
+          mkdir -p build/ha-evidence
+          old_args=()
+          if [[ "${{ matrix.scenario }}" == migration ]]; then old_args=(--old-root "$PWD/.deps/old-ha"); fi
+          python3 tests/ha-policy-binding-live.py --layout "${{ matrix.layout }}" --scenario "${{ matrix.scenario }}" "${old_args[@]}" | tee "build/ha-evidence/policy-${{ matrix.layout }}-${{ matrix.scenario }}.jsonl"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ha-policy-${{ matrix.layout }}-${{ matrix.scenario }}-${{ github.sha }}
+          path: build/ha-evidence/
+          if-no-files-found: warn
+          retention-days: 14

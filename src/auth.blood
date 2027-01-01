@@ -135,6 +135,44 @@ fn parse_readers(raw:str)->Option<Vec<Reader>> {
     .Some(rows)
 }
 
+// HA policy identity binds exact private bearer files, including the
+// difference between absent and present-empty reader policy. Never expose
+// credentials; a digest consists only of SHA-256 of high-entropy tokens.
+fn ha_private_text(path:str,limit:u64)->Option<str> needs {std.sys.Fs} {
+    let .Some(info):Option<std.sys.Stat>=try std.sys.Fs.lstat(path) else{return .None}
+    if info.kind!=.File || info.nlink!=1u64 || (info.mode & 0o7777u16)!=0o600u16 || info.len>limit{return .None}
+    let .Some(raw):Option<std.bytes.Bytes>=try std.sys.Fs.read_regular_bounded_nofollow(path,limit) else{return .None}
+    let .Some(text):Option<str>=try std.bytes.to_str(raw.view_of()) else{return .None}
+    .Some(text)
+}
+fn ha_digest(raw:str,policy:Option<str>)->Option<str> {
+    let .Some(token):Option<str>=try raw.strip_suffix("\n") else{return .None}
+    if !valid_token(token){return .None}
+    let suffix="absent"
+    if policy is .Some(readers) {
+        if readers!="" && !readers.ends_with("\n"){return .None}
+        let .Some(rows)=parse_readers(readers) else{return .None}
+        for row in rows {if matches(token,row.token){return .None}}
+        suffix="present:${readers}"
+    }
+    .Some(std.enc.hex_32(std.crypto.sha256(std.bytes.of_str("bloodk8s-ha-auth-v1\nauth:${raw}readers:${suffix}"))))
+}
+pub fn ha_policy_digest()->Option<str> needs {std.sys.Fs} {
+    let .Some(raw)=ha_private_text(TOKEN_FILE,65u64) else{return .None}
+    let .Some(present):Option<bool>=try std.sys.Fs.exists(READER_FILE) else{return .None}
+    let policy:Option<str>=.None
+    if present {
+        let .Some(readers)=ha_private_text(READER_FILE,MAX_POLICY) else{return .None}
+        policy=.Some(readers)
+    }
+    ha_digest(raw,policy)
+}
+pub fn ha_shared_policy_digest()->Option<str> needs {std.sys.Fs} {
+    let .Some(digest)=ha_policy_digest() else{return .None}
+    let .Some(marker)=ha_private_text("ha-auth.shared",64u64) else{return .None}
+    if matches(digest,marker){.Some(digest)}else{.None}
+}
+
 fn discovery(path:str)->bool {
     match path {
         "/version"|"/api"|"/apis"|"/apis/batch"|"/apis/batch/v1"|"/apis/storage.k8s.io"|"/apis/storage.k8s.io/v1"|"/openapi/v3/apis/storage.k8s.io/v1"|"/openapi/v3/apis/batch/v1"|"/apis/apps"|"/api/v1"|"/apis/apps/v1"|"/openapi/v2"|"/openapi/v3"|"/openapi/v3/api/v1"|"/openapi/v3/apis/apps/v1"|"/openapi/v3/apis/rbac.authorization.k8s.io/v1"|"/openapi/v3/apis/discovery.k8s.io/v1"|"/apis/discovery.k8s.io"|"/apis/discovery.k8s.io/v1"|"/apis/networking.k8s.io"|"/apis/networking.k8s.io/v1"|"/openapi/v3/apis/networking.k8s.io/v1"|"/apis/rbac.authorization.k8s.io"|"/apis/rbac.authorization.k8s.io/v1"=>true,
@@ -336,4 +374,15 @@ test "watch credential proof is not a bearer and rotation invalidates old identi
         assert !still_valid(a)
         assert still_valid(credential_access(.Allow,"alice","reader","default",fresh))
     }
+}
+
+
+test "HA API policy digest matches independent vectors and distinguishes missing or empty policy" {
+    let raw="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"
+    let readers="probe --- bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n"
+    assert ha_digest(raw,.None)==.Some("413a986a8b361947332248d298b750366142961e5846e4b3837cb96455476eda")
+    assert ha_digest(raw,.Some(readers))==.Some("bbf44cbf1dad4ced8e874d845e882df8ddea75eb6c4f8a9e8e41615d78f79926")
+    assert ha_digest(raw,.Some(""))!=ha_digest(raw,.None)
+    assert ha_digest(raw,.Some("probe --- aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n")).is_none()
+    assert ha_digest("bad\n",.None).is_none()
 }

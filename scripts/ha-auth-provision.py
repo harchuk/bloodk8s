@@ -11,6 +11,7 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 
 spec = importlib.util.spec_from_file_location("ha_private", Path(__file__).with_name("state-backup.py"))
@@ -55,7 +56,7 @@ def policy_digest(policy):
     return hashlib.sha256(payload).hexdigest().encode("ascii")
 
 
-def operate(source, destination, action):
+def operate(source, destination, action, binary=None):
     source, destination = private.normalize(source), private.normalize(destination)
     private.require(source != destination, "Distinct private state directories required")
     with contextlib.ExitStack() as stack:
@@ -79,11 +80,17 @@ def operate(source, destination, action):
                         "Pending identity/commit operation")
         policy = credentials(src)
         digest = policy_digest(policy)
-        if action == "verify":
+        if action in ("verify", "bind"):
             private.require(not private.exists(dst, PENDING) and credentials(dst) == policy
                             and private.read_file(src, SHARED, 64) == digest
                             and private.read_file(dst, SHARED, 64) == digest,
                             "HA API credential policy differs")
+            if action == "bind":
+                private.require(binary is not None, "Native binding executable required")
+                result = subprocess.run([str(binary), "--bind-ha-policy"], cwd=source,
+                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                        stderr=subprocess.DEVNULL, timeout=180)
+                private.require(result.returncode == 0, "Native offline policy binding refused")
             return
         private.require(dc.get("initialize") is False and not any(private.exists(dst, p) for p in
                         ("ha.role", "cluster.backend", "etcd.writer", "etcd.lease", "etcd.pending",
@@ -124,12 +131,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", required=True)
     parser.add_argument("--destination", required=True)
-    parser.add_argument("action", choices=("provision", "verify"))
+    parser.add_argument("--binary", type=Path, default=Path(__file__).resolve().parents[1]/"bin/bloodk8s")
+    parser.add_argument("action", choices=("provision", "verify", "bind"))
     args = parser.parse_args()
     os.umask(0o077)
     try:
-        operate(args.source, args.destination, args.action)
-    except (private.BackupError, OSError, ValueError):
+        operate(args.source, args.destination, args.action, args.binary.resolve())
+    except (private.BackupError, OSError, ValueError, subprocess.SubprocessError):
         print("HA API policy operation refused or incomplete; preserve the private directories and verify offline prerequisites.",
               file=sys.stderr)
         return 1
