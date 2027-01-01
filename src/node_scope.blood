@@ -17,10 +17,10 @@ pub fn assigned(p:std.json.Value,node:str)->bool{node!="" && s(f(p,"spec"),"node
 pub fn binding_uid(p:std.json.Value)->str{s(annotations(p),BIND_UID)}
 pub fn binding_epoch(p:std.json.Value)->str{s(annotations(p),BIND_EPOCH)}
 pub fn reserved(v:std.json.Value)->bool{
-    !f(annotations(v),BIND_UID).is_null() || !f(annotations(v),BIND_EPOCH).is_null() || !f(annotations(v),REPORT_SEQ).is_null() || !f(annotations(v),SANDBOX_PROOF).is_null()
+    !f(annotations(v),BIND_UID).is_null() || !f(annotations(v),BIND_EPOCH).is_null() || !f(annotations(v),REPORT_SEQ).is_null() || !f(annotations(v),SANDBOX_PROOF).is_null() || health_marked(v)
 }
 pub fn protected(old:std.json.Value,new:std.json.Value)->bool{
-    f(annotations(old),BIND_UID)==f(annotations(new),BIND_UID) && f(annotations(old),BIND_EPOCH)==f(annotations(new),BIND_EPOCH) && f(annotations(old),REPORT_SEQ)==f(annotations(new),REPORT_SEQ) && f(annotations(old),SANDBOX_PROOF)==f(annotations(new),SANDBOX_PROOF)
+    f(annotations(old),BIND_UID)==f(annotations(new),BIND_UID) && f(annotations(old),BIND_EPOCH)==f(annotations(new),BIND_EPOCH) && f(annotations(old),REPORT_SEQ)==f(annotations(new),REPORT_SEQ) && f(annotations(old),SANDBOX_PROOF)==f(annotations(new),SANDBOX_PROOF) && f(annotations(old),HEALTH_PROBE)==f(annotations(new),HEALTH_PROBE)
 }
 pub fn bind(p:std.json.Value,node:std.json.Value,epoch:str)->Option<std.json.Value>{
     let n=node_name(node)
@@ -74,4 +74,36 @@ test "local worker never consumes remote or wrong node-UID binding"{
 test "local PVC pin cannot select remote node via matching labels"{
     let p=std.json.Value.parse(r#"{"spec":{"volumes":[{"name":"disk","persistentVolumeClaim":{"claimName":"data"}}]}}"#)?
     assert allows_local_volume(p,LOCAL) && !allows_local_volume(p,"remote")
+}
+
+// Reserved, server-only health sandbox identity. Marker alone is never
+// authority: namespace, deterministic UID-derived name, exact Node owner,
+// fixed execution spec and binding must all match.
+pub const HEALTH_PROBE:str="bloodk8s.io/worker-health-probe"
+pub fn health_marked(p:std.json.Value)->bool{(try annotations(p).get(HEALTH_PROBE)) is .Ok(_)}
+pub fn health_reserved_name(ns:str,name:str)->bool{ns=="kube-system" && name.starts_with("bloodk8s-health-")}
+pub fn health_name(uid:str)->str{"bloodk8s-health-$uid"}
+fn health_base_spec()->std.json.Value{
+    std.json.Value.parse(r#"{"hostname":"bloodk8s-health","restartPolicy":"Always","containers":[{"name":"main","image":"docker.io/library/busybox@sha256:b7f3d86d6e84fc17718c48bcde1450807faa2d56704205c697b4bd5df7b9e29f","imagePullPolicy":"IfNotPresent","command":["sleep","2147483647"],"resources":{"requests":{"cpu":"10m","memory":"8Mi"},"limits":{"cpu":"50m","memory":"32Mi"}}}]}"#) ?? .Null
+}
+fn health_reference(name:str,uid:str)->std.json.Value{
+    set(set(set(set(set(bloodk8s.json.empty(),"apiVersion",t("v1")),"kind",t("Node")),"name",t(name)),"uid",t(uid)),"controller",.Bool{value:true})
+}
+pub fn health_probe(p:std.json.Value,name:str,uid:str,epoch:str)->bool{
+    if name==LOCAL || uid=="" || !bloodk8s.etcd_store.valid_epoch(epoch){return false}
+    let m=f(p,"metadata");let ref=f(m,"ownerReferences")
+    s(p,"kind")=="Pod" && s(p,"apiVersion")=="v1" && s(m,"namespace")=="kube-system" &&
+      s(m,"name")==health_name(uid) && s(annotations(p),HEALTH_PROBE)=="$uid/$epoch" &&
+      assigned(p,name) && binding_uid(p)==uid && binding_epoch(p)==epoch &&
+      ref==bloodk8s.json.array([health_reference(name,uid)]) &&
+      f(p,"spec")==set(health_base_spec(),"nodeName",t(name))
+}
+pub fn new_health_probe(node:std.json.Value,epoch:str)->Option<std.json.Value>{
+    let name=node_name(node);let uid=node_uid(node)
+    if name==LOCAL || name=="" || uid=="" || !bloodk8s.etcd_store.valid_epoch(epoch){return .None}
+    let meta=set(set(set(set(bloodk8s.json.empty(),"namespace",t("kube-system")),"name",t(health_name(uid))),"annotations",set(bloodk8s.json.empty(),HEALTH_PROBE,t("$uid/$epoch"))),"ownerReferences",bloodk8s.json.array([health_reference(name,uid)]))
+    let value=set(set(set(set(set(bloodk8s.json.empty(),"kind",t("Pod")),"apiVersion",t("v1")),"metadata",meta),"spec",health_base_spec()),"status",set(bloodk8s.json.empty(),"phase",t("Pending")))
+    let .Some(bound)=bind(value,node,epoch) else{return .None}
+    if !health_probe(bound,name,uid,epoch){return .None}
+    .Some(bound)
 }

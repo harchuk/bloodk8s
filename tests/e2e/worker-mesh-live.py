@@ -21,6 +21,8 @@ def main():
     os.umask(0o077)
     assert os.geteuid()==0 and os.environ.get("BLOODK8S_E2E_DISPOSABLE")=="1"
     execute=os.environ.get("BLOODK8S_WORKER_EXECUTE")=="1"
+    health=os.environ.get("BLOODK8S_WORKER_HEALTH")=="1"
+    assert not (execute and health), "separate controlled assigned and health bootstrap modes"
     runtime=Path("/var/lib/bloodk8s/network")
     assert (runtime/"worker-runtime").read_text()=="bloodk8s-dedicated-worker-v1\n"
     assert not (runtime/"mesh/receipt.json").exists()
@@ -33,7 +35,8 @@ def main():
         wrapper=fakebin/"blood-cri"
         wrapper.write_text(f'#!/bin/sh\nexec "{ROOT}/bin/blood-cri" --endpoint "unix://{work}/missing.sock" "$@"\n');wrapper.chmod(0o700)
         env=dict(os.environ,BLOODK8S_STATE_DIR=str(state),PATH=f'{fakebin}:{os.environ["PATH"]}')
-        for k in ("BLOODK8S_NETWORK_SYNC","BLOODK8S_CRI_ENDPOINT"):env.pop(k,None)
+        for k in ("BLOODK8S_NETWORK_SYNC","BLOODK8S_CRI_ENDPOINT","BLOODK8S_REMOTE_HEALTH_BOOTSTRAP"):env.pop(k,None)
+        if health:env["BLOODK8S_REMOTE_HEALTH_BOOTSTRAP"]="1"
         run("bash",ROOT/"scripts/api-tls.sh",env=env);ca=work/"ca";make_ca(ca)
         client=cert(ca,work,"worker-live","worker-live")
         run("python3",ROOT/"scripts/node-transport.py","--state-dir",state,"--ca",ca.with_suffix(".crt"),env=env)
@@ -46,8 +49,8 @@ def main():
         public=subprocess.check_output(["wg","pubkey"],input=key.read_bytes()).decode().strip()
         with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as sock:
             sock.bind(("0.0.0.0",0));port=sock.getsockname()[1]
-        def request(method,path,body=None,who="admin"):
-            h={"Content-Type":"application/json"} if body is not None else {}
+        def request(method,path,body=None,who="admin",content_type="application/json"):
+            h={"Content-Type":content_type} if body is not None else {}
             if who=="admin":h["Authorization"]="Bearer "+admin
             conn=http.client.HTTPSConnection("127.0.0.1",6443,context=workerctx if who=="worker" else ctx,timeout=6)
             try:
@@ -120,7 +123,7 @@ def main():
                 code,svc=request("POST","/api/v1/namespaces/default/services",{"apiVersion":"v1","kind":"Service","metadata":{"name":"worker-web"},"spec":{"selector":{"app":"worker-web"},"ports":[{"name":"http","port":80,"targetPort":8080}]}})
                 assert code==201, (code,svc)
             with open(work/"worker.log","wb") as out:
-                worker=subprocess.Popen(["bash",str(ROOT/"scripts/run-worker.sh"),str(cfg),"--mesh"]+(["--execute-assigned"] if execute else []),env=launch_env,stdout=out,stderr=out)
+                worker=subprocess.Popen(["bash",str(ROOT/"scripts/run-worker.sh"),str(cfg),"--mesh"]+(["--execute-assigned"] if execute or health else []),env=launch_env,stdout=out,stderr=out)
             url=f"/internal/v1/nodes/worker-live/session/{epoch}/mesh-plan"
             # Require two actual native ACKs, not a manually supplied ACK.
             for _ in range(80):
@@ -137,7 +140,7 @@ def main():
             assert receipt["applied"] is True and receipt["digest"]==plan["receiptDigest"] and receipt["clusterID"]==cluster
             node=request("GET","/api/v1/nodes/worker-live")[1]
             assert not any(c.get("type")=="Ready" and c.get("status")=="True" for c in node["status"]["conditions"])
-            if not execute:
+            if not execute and not health:
                 # Actual mesh ACK alone is insufficient for Service leasing.
                 assert request("GET",service_url,who="worker")[0]==503
             if execute:
@@ -213,13 +216,67 @@ def main():
                 else:raise AssertionError("deleted Pod still has a Service plan")
                 code,_=request("DELETE","/api/v1/namespaces/default/services/worker-web");assert code==200
                 print("PASS: native assigned worker actual CRI Running/Ready, logs, Pod IP, Service DNS/HTTP, API deletion and exact CRI/IPAM cleanup")
-            stop(p);p=None
-            assert worker.wait(timeout=45)!=0
+            if health:
+                # No user Pod or assignment fixture has been seeded. The
+                # controller itself creates the protected real health Pod.
+                probe=f"/api/v1/namespaces/kube-system/pods/bloodk8s-health-{node_uid}"
+                capability=f"/internal/v1/nodes/worker-live/session/{epoch}/execution-capability"
+                for _ in range(240):
+                    assert worker.poll() is None,(work/"worker.log").read_text()[-2000:]
+                    code,pod=request("GET",probe)
+                    if code==200 and pod.get("status",{}).get("phase")=="Running" and any(c.get("type")=="Ready" and c.get("status")=="True" for c in pod["status"].get("conditions",[])):
+                        ccode,cap=request("GET",capability,who="worker")
+                        ncode,node=request("GET","/api/v1/nodes/worker-live")
+                        if ccode==200 and cap.get("active") is True and ncode==200 and any(c.get("type")=="Bloodk8sExecutionCapability" and c.get("status")=="True" for c in node["status"]["conditions"]):break
+                    time.sleep(.5)
+                else:raise AssertionError("actual protected health Pod and capability unavailable: "+(work/"worker.log").read_text()[-2000:])
+                assert pod["metadata"]["annotations"]["bloodk8s.io/worker-health-probe"]==node_uid+"/"+epoch
+                assert any(ref["uid"]==node_uid and ref["kind"]=="Node" and ref.get("controller") is True for ref in pod["metadata"]["ownerReferences"])
+                assert pod["spec"]["nodeName"]=="worker-live" and pod["spec"]["containers"][0]["image"].startswith("docker.io/library/busybox@sha256:")
+                assert node["spec"]["unschedulable"] is True and node["status"]["allocatable"]["pods"]=="0"
+                assert not any(c.get("type")=="Ready" and c.get("status")=="True" for c in node["status"]["conditions"])
+                assert 0<cap["sequence"] and time.time()<cap["leaseUntilUnixSeconds"]<=time.time()+10
+                cri=["crictl","--runtime-endpoint","unix:///run/bloodk8s/containerd.sock"]
+                uid=pod["metadata"]["uid"];ip=pod["status"]["podIP"]
+                rows=json.loads(subprocess.check_output([*cri,"ps","-o","json"])).get("containers",[])
+                cid=next(c["id"] for c in rows if c.get("labels",{}).get("io.kubernetes.pod.uid")==uid and c["metadata"]["name"]=="main")
+                sandboxes=json.loads(subprocess.check_output([*cri,"pods","-o","json"])).get("items",[])
+                sid=next(s["id"] for s in sandboxes if s["metadata"]["uid"]==uid)
+                assert json.loads(subprocess.check_output([*cri,"inspect",cid]))["status"]["state"]=="CONTAINER_RUNNING"
+                assert json.loads(subprocess.check_output([*cri,"inspectp",sid]))["status"]["network"]["ip"]==ip
+                subprocess.run(["/usr/local/lib/bloodk8s/cni/bloodk8s-guard","--verify-receipt",str(runtime/"guard-receipts"),sid,ip,node["spec"]["podCIDR"],cluster,node_uid,epoch],check=True,timeout=10)
+                for _ in range(60):
+                    code,desired=request("GET",service_url,who="worker")
+                    if code==200 and {"nodeUID":node_uid,"epoch":epoch,"podUID":uid,"sandboxID":sid,"ip":ip} in desired.get("podBindings",[]):
+                        assert all(ep.get("ip")!=ip for svc_row in desired.get("services",[]) for port_row in svc_row.get("ports",[]) for ep in port_row.get("endpoints",[]))
+                        assert all(ep.get("ip")!=ip for svc_row in desired.get("headlessServices",[]) for ep in svc_row.get("endpoints",[]))
+                        break
+                    time.sleep(.2)
+                else:raise AssertionError("real health sandbox not committed in Service plan")
+                assert request("PATCH",probe,{"metadata":{"labels":{"attempt":"forged"}}},content_type="application/merge-patch+json")[0]==403
+                assert request("DELETE",probe)[0]==403
+                assert request("GET",probe)[1]["metadata"]["uid"]==uid
+                # Keep the actual API alive and stop the real worker, prove
+                # capability and materialized Ready gate expire without it.
+                worker.terminate();assert worker.wait(timeout=45)!=0
+                for _ in range(100):
+                    ccode,cap=request("GET",capability,who="worker")
+                    ncode,node=request("GET","/api/v1/nodes/worker-live")
+                    if ncode==200 and not any(c.get("type")=="Bloodk8sExecutionCapability" and c.get("status")=="True" for c in node["status"]["conditions"]) and (ccode==403 or (ccode==200 and cap.get("active") is False)):break
+                    time.sleep(.2)
+                else:raise AssertionError("stopped worker capability remained active")
+                assert node["metadata"]["uid"]==node_uid
+                assert request("GET",probe)[1]["metadata"]["uid"]==uid
+                print("PASS: automatic protected real health sandbox and Running application, actual CNI receipt and excluded Service endpoints, current execution capability then real loss expiry, no forged Node Ready")
+                stop(p);p=None
+            else:
+                stop(p);p=None
+                assert worker.wait(timeout=45)!=0
             assert json.loads((runtime/"mesh/receipt.json").read_text())["applied"] is False
             assert not (workerstate/"mesh-lease-clock.json").exists()
             links=json.loads(subprocess.check_output(["ip","-j","link","show","dev","bloodwg0"]))
             assert "UP" not in links[0]["flags"]
-            print("PASS: actual native worker mTLS automatic Node/mesh allocation, actual mesh apply, receipt ACK renewal, control-plane-loss quarantine; "+("controlled assigned workload tested, scheduler still cordoned" if execute else "no remote Ready or workload start"))
+            print("PASS: actual native worker mTLS automatic Node/mesh allocation, actual mesh apply, receipt ACK renewal, control-plane-loss quarantine; "+("controlled actual worker health/capability tested, scheduler still cordoned" if health else ("controlled assigned workload tested, scheduler still cordoned" if execute else "no remote Ready or workload start")))
         finally:
             if worker is not None and worker.poll() is None:worker.terminate();worker.wait(timeout=60)
             stop(p)

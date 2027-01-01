@@ -143,6 +143,29 @@ def main():
             assert observed['metadata']['uid']==node_a['metadata']['uid']
             cordoned(observed)
             assert condition(observed,'Ready')['reason']=='RemoteExecutionNotActivated'
+            cap=prefix('a')+'/session/'+ids['a']['epoch']+'/execution-capability'
+            # This fixture has no reserved real sandbox/Service lease. Even
+            # a well-shaped reported owner/inventory claim cannot create an
+            # execution capability, and generic Kubernetes API cannot see it.
+            first=want(200,'GET',cap,identity='a')
+            assert first=={'sequence':0,'leaseUntilUnixSeconds':0,'active':False}
+            body_cap={'sequence':1,'meshGeneration':a['plan']['generation'],'meshReceiptDigest':a['receiptDigest'],
+                      'serviceProof':{'stateRevision':1,'expiresAt':int(time.time())+5,'servicePlanDigest':'d'*64},
+                      'assignmentCount':0,'assignmentDigest':hashlib.sha256(b'[]').hexdigest(),'sandboxCount':0,
+                      'ownerGuard':True,'runtimeInventoryVerified':True}
+            want(409,'POST',cap,body_cap,identity='a')
+            want(403,'POST',cap,body_cap,identity='b')
+            want(401,'POST',cap,body_cap,admin_auth=True)
+            want(409,'POST',cap,dict(body_cap,sequence=2),identity='a')
+            want(422,'POST',cap,dict(body_cap,ready=True),identity='a')
+            assert want(200,'GET',cap,identity='a')==first
+            want(404,'GET','/api/v1/nodecapabilities',admin_auth=True)
+            fake={'apiVersion':'v1','kind':'Pod','metadata':{'name':'bloodk8s-health-user'},'spec':{'containers':[{'name':'main','image':'busybox'}]}}
+            want(403,'POST','/api/v1/namespaces/kube-system/pods',fake,admin_auth=True)
+            fake['metadata']={'name':'forged','annotations':{'bloodk8s.io/worker-health-probe':'fake/fake'}}
+            want(422,'POST','/api/v1/namespaces/kube-system/pods',fake,admin_auth=True)
+
+
             stop(p);p=start();beat('a');beat('b');assert plan('a')['ackSequence']==1;ack('a',plan('a'),2)
             want(409,'POST',mesh('a')+'/ack',body,identity='a')
             # Revoked active peer prevents all lease renewal until retirement.

@@ -14,7 +14,7 @@ MAX_CONFIG = 16384
 MAX_BODY = 4096
 MAX_REPLY = 131072
 NODE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
-OPERATIONS = {"session": "GET", "register": "POST", "heartbeat": "POST", "workloads": "GET", "runtime-spec": "GET", "mesh-plan":"GET", "mesh-ack":"POST", "service-plan":"GET", "runtime-status":"POST", "waiting-status":"POST"}
+OPERATIONS = {"session": "GET", "register": "POST", "heartbeat": "POST", "workloads": "GET", "runtime-spec": "GET", "mesh-plan":"GET", "mesh-ack":"POST", "service-plan":"GET", "capability-get":"GET", "capability-report":"POST", "runtime-status":"POST", "waiting-status":"POST"}
 EPOCH = re.compile(r"[0-9a-f]{64}")
 SUBDOMAIN = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*")
 UID = re.compile(r"bloodk8s-[1-9][0-9]{0,19}")
@@ -25,6 +25,10 @@ def path_for(name,op,body):
     if op in ("session","register","heartbeat"):
         return f"{base}/{op}"
     require(isinstance(body,dict) and isinstance(body.get("epoch"),str) and EPOCH.fullmatch(body["epoch"]))
+    if op in ("capability-get","capability-report"):
+        require(set(body)=={"epoch"} if op=="capability-get" else set(body)=={"epoch","report"})
+        if op=="capability-report":require(isinstance(body["report"],dict))
+        return f"{base}/session/{body['epoch']}/execution-capability"
     if op=="service-plan":
         require(set(body)=={"epoch"})
         return f"{base}/session/{body['epoch']}/service-plan"
@@ -112,8 +116,8 @@ def request(config,op,raw):
         require(0<len(raw)<=(17408 if op=="runtime-status" else MAX_BODY))
         parsed=json.loads(raw,object_pairs_hook=unique)
         require(isinstance(parsed,dict))
-        params=parsed if op in ("mesh-ack","runtime-status","waiting-status") else {}
-        if op in ("runtime-status","waiting-status"):
+        params=parsed if op in ("mesh-ack","runtime-status","waiting-status","capability-report") else {}
+        if op in ("runtime-status","waiting-status","capability-report"):
             require(isinstance(parsed.get("report"),dict))
             body=json.dumps(parsed["report"],separators=(",",":")).encode()
             require(len(body)<=(16384 if op=="runtime-status" else MAX_BODY))

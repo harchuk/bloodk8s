@@ -33,6 +33,7 @@ pub fn target(path:str,details:bool)->Target {
     if bloodk8s.node_workloads.route(path,.Post) is .Some(workload){
         if workload.action=="runtime-report"{return Target{group:"node-protocol",resource:"runtime-status",ns:if details{workload.ns.clone()}else{""},name:if details{workload.pod.clone()}else{""}}}
     }
+    if bloodk8s.node.capability_route(path,.Get) is .Some(capability){return Target{group:"node-protocol",resource:"execution-capability",name:if details{capability.name.clone()}else{""}}}
     if bloodk8s.node_agent.is_private_route(path){
         let parts=std.text.split(path,"/")
         let resource=if path.starts_with("/internal/v1/nodes/"){"nodeagents"}else{"nodeenrollments"}

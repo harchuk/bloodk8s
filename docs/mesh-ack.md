@@ -70,3 +70,31 @@ The mTLS protocol test now verifies automatic Node/ledger creation,
 restart, revocation, permanent CIDR non-reuse and epoch fencing via the
 native API without seeding Node or ledger fixtures. Reported ACK fixtures
 cannot activate Node Ready and do not prove remote container execution.
+
+## Guarded execution capability
+
+The exact node-authenticated execution-capability GET/POST route returns
+the durable sequence floor and accepts the next report only. It verifies
+current mesh ACK, actual worker owner/Service-DNS proof, complete assignment
+identity and executable spec digest, and actual runtime inventory counts.
+The API reconstructs the current canonical Service projection (allowing
+only prior state revision and bounded expiry), then commits under exact
+global revision CAS. The short lease (at most ten seconds) ends on any
+identity, mesh, desired Service, or assignment difference. Internal
+capability records are not exposed through Kubernetes CRUD.
+
+BLOODK8S_REMOTE_HEALTH_BOOTSTRAP=1 is a private, default-off operator gate
+for a single fixed kube-system health Pod, pinned by Linux amd64 OCI digest.
+The Node's fresh guarded host prerequisites authorize creation, never
+ordinary scheduling. The probe's actual guarded reservation permits
+Service/DNS bootstrap; its fresh real Running/Ready observation is required
+for capability. The Node's exact UID/epoch owner, marker, name and restricted
+spec are immutable and protected from ordinary API/template injection or
+deletion. A user collision is never adopted. A fenced worker retains its
+historical probe until actual runtime cleanup acknowledgement; no old
+ownership is silently transferred. Probe resources are explicit, and it
+is excluded from user Service endpoints.
+
+Capability is distinct from Node Ready. Node Ready, allocatable resources
+and ordinary remote scheduling stay disabled until privileged lifecycle
+and health bootstrap acceptance.

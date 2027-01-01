@@ -586,7 +586,73 @@ fn withdraw_service()->bool needs {std.sys.Process}{
     only(proof,["applied","dnsReady","stateRevision"]) && f(proof,"stateRevision").as_u64().is_some() &&
       f(proof,"applied").as_bool()==.Some(false) && f(proof,"dnsReady").as_bool()==.Some(false)
 }
-pub fn service_tick(config:str,session:bloodk8s.worker.Session)->bool needs {std.sys.Fs,std.sys.Process}{
+// Complete actual dedicated runtime inventory, not a filtered count.
+// An old-epoch or unowned sandbox/container prevents a capability report.
+pub fn inventory_actual(g:Gate,view:ReadSet,proof:std.json.Value)->Option<u64> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
+    if !bloodk8s.runtime_guard.allowed(){return .None}
+    let .Some(sb_reply)=bloodk8s.kubelet.call("list-sandboxes",obj()) else{return .None}
+    let .Some(c_reply)=bloodk8s.kubelet.call("list-containers",obj()) else{return .None}
+    if !f(sb_reply,"items").is_array() || !f(c_reply,"containers").is_array(){return .None}
+    let sid_seen:Vec<str>=[];let pod_seen:Vec<str>=[];let cid_seen:Vec<str>=[]
+    for sb in items(f(sb_reply,"items")){
+        let id=s(sb,"id");let puid=s(meta(sb),"uid")
+        if !bloodk8s.etcd_store.valid_epoch(id) || !uid_valid(puid){return .None}
+        for prior in sid_seen{if prior==id{return .None}}
+        for prior in pod_seen{if prior==puid{return .None}}
+        let work:std.json.Value=.Null
+        for candidate in view.specs{if uid(candidate)==puid{work=candidate.clone()}}
+        if work.is_null() || !gate_binding(g,work) || !own(work,sb){return .None}
+        let .Some(observed)=sandbox_status(g,work,id) else{return .None}
+        if s(observed,"id")!=id || !service_proof_matches(g,work,observed,proof){return .None}
+        let .Some(containers)=actual_containers(work,id) else{return .None}
+        for c in containers{
+            let cid=s(c,"id")
+            for prior in cid_seen{if prior==cid{return .None}}
+            let exact=0u64
+            for row in items(f(c_reply,"containers")){
+                if s(row,"id")==cid{
+                    if s(row,"podSandboxId")!=id || !own(work,row) || f(row,"metadata")!=f(c,"metadata"){return .None}
+                    exact+=1u64
+                }
+            }
+            if exact!=1u64{return .None}
+            cid_seen.push(cid)
+        }
+        sid_seen.push(id);pod_seen.push(puid)
+    }
+    // Missing, unowned or duplicate containers cannot be hidden by a filter.
+    if cid_seen.len()!=f(c_reply,"containers").len() || !f(proof,"podBindings").is_array() || f(proof,"podBindings").len()!=sid_seen.len(){return .None}
+    .Some(sid_seen.len())
+}
+fn capability_reply(v:std.json.Value)->bool{
+    only(v,["sequence","leaseUntilUnixSeconds","active"]) && f(v,"sequence").as_u64().is_some() &&
+      f(v,"leaseUntilUnixSeconds").as_u64().is_some() && f(v,"active").as_bool().is_some()
+}
+fn report_capability(config:str,session:bloodk8s.worker.Session,prior:Gate,proof:std.json.Value)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
+    let .Some(g)=current_gate(session,prior) else{return false}
+    let .Some(view)=inspect(config,session) else{return false}
+    let .Some(digest)=bloodk8s.node_workloads.capability_assignment_digest(f(view.assignments,"items"),view.specs.clone()) else{return false}
+    let .Some(sandboxes)=inventory_actual(g,view,proof) else{return false}
+    if sandboxes>digest.count{return false}
+    let .Some(verified)=bloodk8s.worker.mesh_helper("BLOODK8S_WORKER_SERVICE_HELPER","verify","",obj(),10000000000u64) else{return false}
+    if f(verified,"applied").as_bool()!=.Some(true) || f(verified,"dnsReady").as_bool()!=.Some(true) ||
+      s(verified,"meshReceiptDigest")!=gate_digest(g) || f(verified,"meshGeneration")!=f(g.ack,"meshGeneration") ||
+      f(verified,"clusterID")!=f(g.ack,"clusterID") || s(f(verified,"local"),"nodeUID")!=gate_node(g) ||
+      s(f(verified,"local"),"epoch")!=gate_epoch(g) || s(f(verified,"local"),"podCIDR")!=gate_cidr(g) ||
+      f(verified,"servicePlanDigest")!=f(proof,"servicePlanDigest") || f(verified,"stateRevision")!=f(proof,"stateRevision") ||
+      !bloodk8s.etcd_store.valid_epoch(s(verified,"servicePlanDigest")){return false}
+    let .Some(floor)=success(bloodk8s.worker.request(config,"capability-get",reqid("epoch",session.epoch))) else{return false}
+    if !capability_reply(floor){return false}
+    let seq=f(floor,"sequence").as_u64() ?? 9007199254740991u64
+    if seq>=9007199254740991u64 || current_gate(session,g).is_none() || !bloodk8s.runtime_guard.allowed(){return false}
+    let service=set(set(set(obj(),"stateRevision",f(verified,"stateRevision")),"expiresAt",f(verified,"expiresAt")),"servicePlanDigest",f(verified,"servicePlanDigest"))
+    let report=set(set(set(set(set(set(set(set(obj(),"sequence",n(seq+1u64)),"meshGeneration",f(g.ack,"meshGeneration")),"meshReceiptDigest",f(g.ack,"receiptDigest")),"serviceProof",service),"assignmentCount",n(digest.count)),"assignmentDigest",t(digest.digest)),"sandboxCount",n(sandboxes)),"ownerGuard",.Bool{value:true})
+    report=set(report,"runtimeInventoryVerified",.Bool{value:true})
+    let .Some(reply)=success(bloodk8s.worker.request(config,"capability-report",set(reqid("epoch",session.epoch),"report",report))) else{return false}
+    capability_reply(reply) && f(reply,"active").as_bool()==.Some(true) && f(reply,"sequence").as_u64()==.Some(seq+1u64) &&
+      (f(reply,"leaseUntilUnixSeconds").as_u64() ?? 0u64)>0u64
+}
+pub fn service_tick(config:str,session:bloodk8s.worker.Session)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
     // A normal mesh heartbeat renewal briefly has no active current
     // sequence. Existing independently bounded Service lease still fences.
     let .Some(g)=active_gate(session) else{return true}
@@ -605,5 +671,9 @@ pub fn service_tick(config:str,session:bloodk8s.worker.Session)->bool needs {std
     let .Some(proof)=bloodk8s.worker.mesh_helper("BLOODK8S_WORKER_SERVICE_HELPER","apply","",plan,12000000000u64) else{return withdraw_service()}
     if f(proof,"applied").as_bool()!=.Some(true) || f(proof,"dnsReady").as_bool()!=.Some(true) ||
       f(proof,"stateRevision")!=f(plan,"stateRevision") || s(proof,"meshReceiptDigest")!=gate_digest(g){return withdraw_service()}
+    // Capability is a short-lived controller-side readiness prerequisite,
+    // never local authorization for workload start. Failure cannot mark the
+    // worker Ready; the existing actual data-plane lease remains bounded.
+    if report_capability(config,session,g,proof){std.sys.Stdio.eprintln("Worker actual execution inventory and Service capability acknowledged")}
     true
 }

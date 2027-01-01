@@ -51,6 +51,8 @@ fn snapshot_shape(raw: std.json.Value) -> bool {
 fn record_revision(r: Record) -> u64 {
     if !bloodk8s.mesh.record_valid(r.kind,r.namespace_,r.name,r.value){return 0u64}
     if !bloodk8s.mesh_protocol.record_valid(r.kind,r.namespace_,r.name,r.value){return 0u64}
+    if !bloodk8s.node.capability_record_valid(r.kind,r.namespace_,r.name,r.value){return 0u64}
+    if r.kind=="pods" && bloodk8s.node_scope.health_marked(r.value) && !bloodk8s.node_scope.health_probe(r.value,bloodk8s.json.string(bloodk8s.json.field(r.value,"spec"),"nodeName"),bloodk8s.node_scope.binding_uid(r.value),bloodk8s.node_scope.binding_epoch(r.value)){return 0u64}
     let meta = bloodk8s.json.field(r.value,"metadata")
     if r.kind=="" || r.name=="" || bloodk8s.json.string(meta,"name") != r.name ||
         bloodk8s.json.string(meta,"uid") == "" ||
@@ -74,6 +76,7 @@ fn valid_snapshot(s: Snapshot) -> bool {
             if e.previous.is_some() {return false}
             if e.record.kind==bloodk8s.mesh.RECORD_KIND && !bloodk8s.mesh.record_initial(e.record.value){return false}
             if e.record.kind==bloodk8s.mesh_protocol.RECORD_KIND && !bloodk8s.mesh_protocol.record_initial(e.record.value){return false}
+            if e.record.kind==bloodk8s.node.CAPABILITY_KIND && !bloodk8s.node.capability_record_initial(e.record.value){return false}
         } else {
             if e.action!="MODIFIED" && e.action!="DELETED" {return false}
             let .Some(old)=e.previous else {return false}
@@ -81,6 +84,12 @@ fn valid_snapshot(s: Snapshot) -> bool {
             if prior==0u64 || prior>=e.revision || identity(old)!=identity(e.record) || uid(old)!=uid(e.record) {return false}
             if e.record.kind==bloodk8s.mesh.RECORD_KIND && (e.action=="DELETED" || !bloodk8s.mesh.record_transition(old.value,e.record.value)){return false}
             if e.record.kind==bloodk8s.mesh_protocol.RECORD_KIND && (e.action=="DELETED" || !bloodk8s.mesh_protocol.record_transition(old.value,e.record.value)){return false}
+            if e.record.kind==bloodk8s.node.CAPABILITY_KIND && (e.action=="DELETED" || !bloodk8s.node.capability_record_transition(old.value,e.record.value)){return false}
+            if e.record.kind=="pods" && (bloodk8s.node_scope.health_marked(old.value) || bloodk8s.node_scope.health_marked(e.record.value)){
+                if e.action=="DELETED" || !bloodk8s.node_scope.health_marked(old.value) || !bloodk8s.node_scope.health_marked(e.record.value) ||
+                  bloodk8s.node_scope.binding_uid(old.value)!=bloodk8s.node_scope.binding_uid(e.record.value) ||
+                  bloodk8s.node_scope.binding_epoch(old.value)!=bloodk8s.node_scope.binding_epoch(e.record.value){return false}
+            }
         }
         last.insert(identity(e.record),e.clone())
         previous = e.revision
@@ -589,6 +598,7 @@ pub fn put_if_absent_at_revision(kind:str,ns:str,name:str,global_rv:u64,value:st
 fn put_checked(kind:str,ns:str,name:str,value:std.json.Value,expected:Option<ExpectedRecord>)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     if !bloodk8s.mesh.record_valid(kind,ns,name,value){fail std.sys.IoError{kind:.Invalid,path:"Mesh ledger storage policy"}}
     if !bloodk8s.mesh_protocol.record_valid(kind,ns,name,value){fail std.sys.IoError{kind:.Invalid,path:"Mesh ACK storage policy"}}
+    if !bloodk8s.node.capability_record_valid(kind,ns,name,value){fail std.sys.IoError{kind:.Invalid,path:"Worker capability storage policy"}}
     if kind=="secrets" || bloodk8s.json.string(value,"kind")=="Secret" {
         if kind!="secrets" || !secrets_enabled() || ns=="" || !bloodk8s.admission.resource_name("namespaces",ns) || !bloodk8s.admission.resource_name("secrets",name) || !bloodk8s.secret.valid_stored(value) {
             fail std.sys.IoError{kind:.Invalid,path:"Secret storage policy"}
@@ -614,6 +624,27 @@ fn put_checked(kind:str,ns:str,name:str,value:std.json.Value,expected:Option<Exp
             let previous=bloodk8s.json.field(old.value,"metadata")
             if bloodk8s.json.string(previous,"uid")!=want.uid || bloodk8s.json.string(previous,"resourceVersion")!=want.rv {return .None}
         } else {return .None}
+    }
+    if kind=="pods"{
+        let marked=bloodk8s.node_scope.health_marked(value)
+        let before=if existing is .Some(old){bloodk8s.node_scope.health_marked(old.value)}else{false}
+        if marked || before{
+            let .Some(want)=expected else{fail std.sys.IoError{kind:.Invalid,path:"Worker health probe requires exact global CAS"}}
+            if want.global_rv.is_none() || !marked || !bloodk8s.node_scope.health_probe(value,bloodk8s.json.string(bloodk8s.json.field(value,"spec"),"nodeName"),bloodk8s.node_scope.binding_uid(value),bloodk8s.node_scope.binding_epoch(value)) ||
+                ns!="kube-system" || name!=bloodk8s.json.string(bloodk8s.json.field(value,"metadata"),"name"){fail std.sys.IoError{kind:.Invalid,path:"Worker health probe identity"}}
+            if existing.is_none(){
+                if !bloodk8s.node.health_binding_current(s,value){fail std.sys.IoError{kind:.Invalid,path:"Worker health probe current binding"}}
+            }else if existing is .Some(old){
+                if !before || bloodk8s.node_scope.binding_uid(old.value)!=bloodk8s.node_scope.binding_uid(value) || bloodk8s.node_scope.binding_epoch(old.value)!=bloodk8s.node_scope.binding_epoch(value){fail std.sys.IoError{kind:.Invalid,path:"Worker health probe immutable ownership"}}
+            }
+        }
+    }
+    if kind==bloodk8s.node.CAPABILITY_KIND {
+        let .Some(want)=expected else{fail std.sys.IoError{kind:.Invalid,path:"Worker capability requires exact global CAS"}}
+        if want.global_rv.is_none() || !bloodk8s.node.capability_proposed_valid(s,name,value){fail std.sys.IoError{kind:.Invalid,path:"Worker capability does not match current observed assignment/Service proof"}}
+        if existing is .Some(old){
+            if !bloodk8s.node.capability_record_transition(old.value,value){fail std.sys.IoError{kind:.Invalid,path:"Worker capability transition"}}
+        }else if !bloodk8s.node.capability_record_initial(value){fail std.sys.IoError{kind:.Invalid,path:"Worker capability initial state"}}
     }
     if kind==bloodk8s.mesh_protocol.RECORD_KIND {
         let .Some(want)=expected else{fail std.sys.IoError{kind:.Invalid,path:"Mesh ACK requires exact global CAS"}}
@@ -660,6 +691,7 @@ fn put_checked(kind:str,ns:str,name:str,value:std.json.Value,expected:Option<Exp
 pub fn remove(kind: str, ns: str, name: str) -> bool needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     if kind==bloodk8s.mesh.RECORD_KIND{fail std.sys.IoError{kind:.Invalid,path:"Mesh ledger cannot be removed"}}
     if kind==bloodk8s.mesh_protocol.RECORD_KIND{fail std.sys.IoError{kind:.Invalid,path:"Mesh ACK sequence floor cannot be removed"}}
+    if kind==bloodk8s.node.CAPABILITY_KIND{fail std.sys.IoError{kind:.Invalid,path:"Worker capability sequence floor cannot be removed"}}
     let observed=observe()?
     let remote=observed.remote
     let mod=observed.mod
@@ -668,6 +700,7 @@ pub fn remove(kind: str, ns: str, name: str) -> bool needs {std.sys.Fs,std.sys.P
     let idx = 0u64
     for r in s.records {
         if r.kind == kind && r.namespace_ == ns && r.name == name {
+            if kind=="pods" && bloodk8s.node_scope.health_marked(r.value){fail std.sys.IoError{kind:.Invalid,path:"Worker health probe retained until verified cleanup"}}
             if s.revision == std.u64.MAX { fail std.sys.IoError { kind:.Other {code:75}, path:SNAPSHOT } }
             let previous = r.clone()
             let deleted = previous.clone()

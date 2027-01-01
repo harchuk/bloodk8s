@@ -31,6 +31,9 @@ class WorkerTransportTest(unittest.TestCase):
 
     def test_mesh_routes_are_exact_and_ack_keeps_authenticated_epoch(self):
         epoch="a"*64
+        self.assertEqual(m.path_for("worker-a","capability-get",{"epoch":epoch}),f"/internal/v1/nodes/worker-a/session/{epoch}/execution-capability")
+        self.assertEqual(m.path_for("worker-a","capability-report",{"epoch":epoch,"report":{}}),f"/internal/v1/nodes/worker-a/session/{epoch}/execution-capability")
+        with self.assertRaises(ValueError):m.path_for("worker-a","capability-report",{"epoch":epoch,"report":{},"path":"/api/v1/secrets"})
         self.assertEqual(m.path_for("worker-a","mesh-plan",{"epoch":epoch}),f"/internal/v1/nodes/worker-a/session/{epoch}/mesh-plan")
         ack={"epoch":epoch,"nodeUID":"bloodk8s-4","enrollmentUid":"bloodk8s-2","enrollmentGeneration":1,"clusterID":"b"*64,"meshGeneration":2,"receiptDigest":"c"*64,"sequence":1,"applied":True}
         self.assertEqual(m.path_for("worker-a","mesh-ack",ack),f"/internal/v1/nodes/worker-a/session/{epoch}/mesh-plan/ack")

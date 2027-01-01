@@ -77,6 +77,70 @@ fn local_reservation(transport:std.json.Value,uid:str,epoch:str)->bool {
     }
     false
 }
+// Exact compact sorted-key ASCII JSON matching Python mesh.digest(data).
+// The fixed transport shape is produced only from native typed validation,
+// with no arbitrary user JSON values or uncontrolled keys. Preserve the
+// array order too; changing endpoint/record order must change the hash.
+fn ordered(v:std.json.Value,keys:Vec<str>)->std.json.Value {
+    let result=obj()
+    for key in keys{result=set(result,key,f(v,key))}
+    result
+}
+fn ordered_list(v:std.json.Value,keys:Vec<str>)->std.json.Value {
+    let rows:Vec<std.json.Value>=[]
+    for row in bloodk8s.json.items(v){rows.push(ordered(row,keys))}
+    bloodk8s.json.array(rows)
+}
+fn canonical_services(v:std.json.Value)->std.json.Value {
+    let rows:Vec<std.json.Value>=[]
+    for row in bloodk8s.json.items(v){
+        let ports:Vec<std.json.Value>=[]
+        for p in bloodk8s.json.items(f(row,"ports")){
+            let ep=ordered_list(f(p,"endpoints"),["ip","port"])
+            ports.push(set(set(set(obj(),"endpoints",ep),"port",f(p,"port")),"protocol",f(p,"protocol")))
+        }
+        rows.push(set(ordered(row,["clusterIP","name","namespace"]),"ports",bloodk8s.json.array(ports)))
+    }
+    bloodk8s.json.array(rows)
+}
+fn canonical_headless(v:std.json.Value)->std.json.Value {
+    let rows:Vec<std.json.Value>=[]
+    for row in bloodk8s.json.items(v){
+        let a=ordered_list(f(row,"addresses"),["hostname","ip"])
+        let srv=ordered_list(f(row,"srv"),["hostname","ip","name","port","protocol"])
+        rows.push(set(set(set(set(obj(),"addresses",a),"name",f(row,"name")),"namespace",f(row,"namespace")),"srv",srv))
+    }
+    bloodk8s.json.array(rows)
+}
+pub fn canonical_transport(v:std.json.Value)->str {
+    let a=set(set(set(set(obj(),"clusterID",f(v,"clusterID")),"expiresAt",f(v,"expiresAt")),"headlessServices",canonical_headless(f(v,"headlessServices"))),"local",ordered(f(v,"local"),["epoch","nodeUID","podCIDR"]))
+    a=set(set(a,"meshGeneration",f(v,"meshGeneration")),"meshReceiptDigest",f(v,"meshReceiptDigest"))
+    a=set(a,"podBindings",ordered_list(f(v,"podBindings"),["epoch","ip","nodeUID","podUID","sandboxID"]))
+    a=set(set(a,"services",canonical_services(f(v,"services"))),"stateRevision",f(v,"stateRevision"))
+    a.encode()
+}
+pub fn transport_digest(v:std.json.Value)->str {
+    std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(canonical_transport(v))))
+}
+fn proof_matches_plan(current:std.json.Value,snapshot_revision:u64,now:u64,proof:std.json.Value)->bool {
+    if proof.len()!=3u64 || !bloodk8s.admission.only(proof,["stateRevision","expiresAt","servicePlanDigest"]){return false}
+    let .Some(rev)=f(proof,"stateRevision").as_u64() else{return false}
+    let .Some(expiry)=f(proof,"expiresAt").as_u64() else{return false}
+    let claimed=s(proof,"servicePlanDigest")
+    if rev==0u64 || rev>snapshot_revision || expiry<=now || expiry>(f(current,"expiresAt").as_u64() ?? 0u64) ||
+       expiry-now>30u64 || !bloodk8s.etcd_store.valid_epoch(claimed){return false}
+    let observed=set(set(current,"stateRevision",n(rev)),"expiresAt",n(expiry))
+    std.crypto.ct_eq(std.bytes.of_str(claimed),std.bytes.of_str(transport_digest(observed)))
+}
+// Caller authenticates the node, checks the active writer, and commits only
+// against this same exact snapshot revision. Recompute every desired field;
+// replace only the worker-observed revision/expiry after bounding both.
+// This proves exact scope under currently valid ACK+CRI proof, not hardware
+// attestation of a compromised enrolled node.
+pub fn verify_capability(snapshot:bloodk8s.store.Snapshot,id:bloodk8s.node_agent.Identity,epoch:str,now:u64,service_proof:std.json.Value)->bool {
+    let .Some(prepared)=plan(snapshot,id,epoch,now) else{return false}
+    proof_matches_plan(prepared.transport,snapshot.revision,now,service_proof)
+}
 fn failure(code:u16,reason:str,message:str)->http.Response{
     let value=set(set(set(set(set(obj(),"kind",t("Status")),"status",t("Failure")),"reason",t(reason)),"message",t(message)),"code",n(code.to_u64()))
     http.Response.text(code,value.encode()).with_content_type("application/json").with_added_header("Cache-Control","no-store")
@@ -115,4 +179,21 @@ test "mesh service publication requires exact local reserved sandbox" {
     assert !local_reservation(plan,"bloodk8s-3","e")
     assert !local_reservation(plan,"bloodk8s-2","old")
     assert !local_reservation(obj(),"bloodk8s-2","e")
+}
+
+test "worker capability exact canonical service proof ignores only bounded volatile revision and expiry" {
+    let old=std.json.Value.parse(r#"{"services":[{"namespace":"default","name":"web","clusterIP":"10.96.0.2","ports":[{"protocol":"TCP","port":80,"endpoints":[{"port":8080,"ip":"10.244.1.2"}]}]}],"headlessServices":[{"namespace":"default","name":"head","addresses":[{"ip":"10.244.1.2","hostname":"server"}],"srv":[{"ip":"10.244.1.2","hostname":"server","name":"http","protocol":"TCP","port":8080}]}],"clusterID":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","meshGeneration":1,"stateRevision":30,"expiresAt":120,"local":{"nodeUID":"bloodk8s-2","epoch":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","podCIDR":"10.244.1.0/24"},"meshReceiptDigest":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","podBindings":[{"nodeUID":"bloodk8s-2","epoch":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","podUID":"bloodk8s-12","sandboxID":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","ip":"10.244.1.2"}]}"#) ?? obj()
+    let digest="bc91551416c352e158292a47f17754bbcffff1642e7d8bf9668dd1401127bc0f"
+    assert transport_digest(old)==digest
+    let proof=std.json.Value.parse(r#"{"stateRevision":30,"expiresAt":120,"servicePlanDigest":"bc91551416c352e158292a47f17754bbcffff1642e7d8bf9668dd1401127bc0f"}"#) ?? obj()
+    let current=set(set(old,"stateRevision",n(34u64)),"expiresAt",n(126u64))
+    assert proof_matches_plan(current,34u64,110u64,proof)
+    assert !proof_matches_plan(current,29u64,110u64,proof)
+    assert !proof_matches_plan(current,34u64,120u64,proof)
+    assert !proof_matches_plan(set(current,"expiresAt",n(119u64)),34u64,110u64,proof)
+    assert !proof_matches_plan(set(current,"services",bloodk8s.json.array([])),34u64,110u64,proof)
+    assert !proof_matches_plan(set(current,"podBindings",bloodk8s.json.array([])),34u64,110u64,proof)
+    assert !proof_matches_plan(set(current,"meshReceiptDigest",t("different")),34u64,110u64,proof)
+    assert !proof_matches_plan(current,34u64,110u64,set(proof,"servicePlanDigest",t("different")))
+    assert !proof_matches_plan(current,34u64,110u64,set(proof,"extra",t("unexpected")))
 }

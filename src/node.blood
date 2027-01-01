@@ -245,6 +245,9 @@ fn managed_remote(node:std.json.Value)->bool{
     let .Some(n)=bloodk8s.pagination.decimal(gen) else{return false}
     bloodk8s.node_agent.node_name(name) && s(a,ENROLL_UID)!="" && n>0u64 && gen=="$n" && bloodk8s.etcd_store.valid_epoch(s(a,SESSION_EPOCH))
 }
+pub fn remote_node_epoch(node:std.json.Value)->Option<str>{
+    if managed_remote(node){.Some(s(remote_annotations(node),SESSION_EPOCH))}else{.None}
+}
 fn node_identity_exact(node:std.json.Value,id:RemoteIdentity)->bool{
     let a=remote_annotations(node)
     managed_remote(node) && s(f(node,"metadata"),"name")==id.name && s(a,ENROLL_UID)==id.enrollment_uid && s(a,ENROLL_GENERATION)=="${id.generation}" && s(a,SESSION_EPOCH)==id.epoch
@@ -315,6 +318,8 @@ fn reconcile_remote_value(snapshot:bloodk8s.store.Snapshot,node:std.json.Value,n
             conditions.push(remote_condition("Bloodk8sRemoteRuntime",if observed{"True"}else{"False"},if observed{"WorkerReportedRuntimeAndNetworkReady"}else{"WorkerReportedUnavailable"}))
             conditions.push(remote_condition("Bloodk8sMeshLease",if ack{"True"}else{"False"},if ack{"CurrentGuardedMeshAcknowledgement"}else{"MeshLeaseUnavailable"}))
             conditions.push(remote_condition("Bloodk8sRemotePrerequisites",if healthy{"True"}else{"False"},if healthy{"ObservedHostPrerequisites"}else{"RemotePrerequisitesUnavailable"}))
+            let capable=healthy && remote_execution_capable(snapshot,node,now)
+            conditions.push(remote_condition("Bloodk8sExecutionCapability",if capable{"True"}else{"False"},if capable{"VerifiedWorkerCapabilityLease"}else{"WorkerCapabilityUnavailable"}))
         }else{
             conditions.push(remote_condition("Ready","Unknown","RemoteIdentityFenced"))
         }
@@ -325,7 +330,7 @@ fn reconcile_remote_value(snapshot:bloodk8s.store.Snapshot,node:std.json.Value,n
         conditions.push(remote_condition("Ready","Unknown",if fenced{"RemoteIdentityFenced"}else{"RemoteHeartbeatUnavailable"}))
     }
     if conditions.len()==1u64{
-        for k in ["Bloodk8sRemoteRuntime","Bloodk8sMeshLease","Bloodk8sRemotePrerequisites"]{conditions.push(remote_condition(k,"Unknown","RemoteObservationUnavailable"))}
+        for k in ["Bloodk8sRemoteRuntime","Bloodk8sMeshLease","Bloodk8sRemotePrerequisites","Bloodk8sExecutionCapability"]{conditions.push(remote_condition(k,"Unknown","RemoteObservationUnavailable"))}
     }
     let status=set(set(set(obj(),"capacity",capacity),"allocatable",allocatable),"conditions",bloodk8s.json.array(conditions))
     set(set(node,"spec",spec),"status",status)
@@ -336,7 +341,7 @@ fn new_remote_node(id:RemoteIdentity)->std.json.Value{
     let metadata=set(set(set(obj(),"name",t(id.name)),"annotations",a),"labels",labels)
     let capacity=remote_capacity(id.observed)
     let observed=remote_observed_ready(id)
-    let conditions=bloodk8s.json.array([remote_condition("Ready","False","RemoteMeshLeasePending"),remote_condition("Bloodk8sRemoteRuntime",if observed{"True"}else{"False"},if observed{"WorkerReportedRuntimeAndNetworkReady"}else{"WorkerReportedUnavailable"}),remote_condition("Bloodk8sMeshLease","False","MeshLeaseUnavailable"),remote_condition("Bloodk8sRemotePrerequisites","False","RemotePrerequisitesUnavailable")])
+    let conditions=bloodk8s.json.array([remote_condition("Ready","False","RemoteMeshLeasePending"),remote_condition("Bloodk8sRemoteRuntime",if observed{"True"}else{"False"},if observed{"WorkerReportedRuntimeAndNetworkReady"}else{"WorkerReportedUnavailable"}),remote_condition("Bloodk8sMeshLease","False","MeshLeaseUnavailable"),remote_condition("Bloodk8sRemotePrerequisites","False","RemotePrerequisitesUnavailable"),remote_condition("Bloodk8sExecutionCapability","False","WorkerCapabilityUnavailable")])
     let status=set(set(set(obj(),"capacity",capacity),"allocatable",remote_capacity(.Null)),"conditions",conditions)
     set(set(set(set(set(obj(),"apiVersion",t("v1")),"kind",t("Node")),"metadata",metadata),"spec",set(obj(),"unschedulable",.Bool{value:true})),"status",status)
 }
@@ -376,7 +381,7 @@ fn remote_put(snapshot:bloodk8s.store.Snapshot,kind:str,name:str,old:std.json.Va
     let meta=f(old,"metadata")
     if bloodk8s.store.put_if_version_at_revision(kind,"",name,s(meta,"uid"),s(meta,"resourceVersion"),snapshot.revision,value)?.is_some(){.Changed}else{.Retry}
 }
-fn remote_pass(snapshot:bloodk8s.store.Snapshot,now:u64)->RemoteReconcile needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
+fn remote_pass(snapshot:bloodk8s.store.Snapshot,now:u64,bootstrap:bool)->RemoteReconcile needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
     let ledger_record=remote_lookup(snapshot,bloodk8s.mesh.RECORD_KIND,bloodk8s.mesh.RECORD_NAME)
     let ledger:Option<bloodk8s.mesh.Ledger>=.None
     if ledger_record is .Some(v){ledger=bloodk8s.mesh.decode(f(v,"spec"));if ledger.is_none(){return .Retry}}
@@ -432,19 +437,42 @@ fn remote_pass(snapshot:bloodk8s.store.Snapshot,now:u64)->RemoteReconcile needs 
         let .Some(l)=ledger else{return .Retry}
         let included=false
         for row in l.rows{if same_attachment(row,candidate){included=true}}
-        if included{continue}
+        if included{
+            // This opt-in privileged bootstrap is not scheduler placement.
+            // Reserve exactly one system-owned fixed probe only after a
+            // fresh worker and guarded mesh ACK. Absence or collision keeps
+            // capability unavailable; do not adopt the user object.
+            if bootstrap && remote_host_prerequisites(snapshot,node,now){
+                let name=bloodk8s.node_scope.health_name(s(f(node,"metadata"),"uid"))
+                let exists=false
+                let ns_exists=remote_lookup(snapshot,"namespaces","kube-system").is_some()
+                for r in snapshot.records{if r.kind=="pods" && r.namespace_=="kube-system" && r.name==name{exists=true}}
+                if !exists && ns_exists{
+                    let .Some(probe)=bloodk8s.node_scope.new_health_probe(node,id.epoch) else{return .Retry}
+                    if bloodk8s.store.put_if_absent_at_revision("pods","kube-system",name,snapshot.revision,probe)?.is_some(){return .Changed}
+                    return .Retry
+                }
+            }
+            continue
+        }
         let .Some(next)=bloodk8s.mesh.allocate(l,l.generation,candidate) else{continue}
         let .Some(value)=bloodk8s.mesh.record(next) else{return .Retry}
         return remote_put(snapshot,bloodk8s.mesh.RECORD_KIND,bloodk8s.mesh.RECORD_NAME,ledger_record ?? .Null,value)?
     }
     .Idle
 }
+fn health_bootstrap_enabled()->bool needs {std.sys.Process}{
+    let cmd=std.sys.command("printenv");std.sys.arg(mut cmd,"BLOODK8S_REMOTE_HEALTH_BOOTSTRAP")
+    let .Some(out):Option<std.sys.Output>=try std.sys.Process.run_status(cmd) else{return false}
+    out.status==(.Code{code:0u8}) && out.stdout.trim()=="1"
+}
 pub fn reconcile_remote()->bool needs {std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
+    let bootstrap=health_bootstrap_enabled()
     for _ in 0u64..REMOTE_BATCH{
         let wall=std.sys.Clock.wall().ns
         if wall<=0i64{return false}
         let now=(wall/1000000000i64).to_u64()
-        match remote_pass(bloodk8s.store.read()?,now)?{
+        match remote_pass(bloodk8s.store.read()?,now,bootstrap)?{
             .Idle=>return true,
             .Retry=>return false,
             .Changed=>(),
@@ -464,12 +492,13 @@ fn test_remote_enrollment(name:str,ip:str,key:str,epoch:str,heartbeat:u64)->std.
     let _=bloodk8s.store.put("nodeagents","",name,set(set(set(set(obj(),"kind",t("BloodNodeSession")),"metadata",set(obj(),"name",t(name))),"spec",ss),"status",status))?
     e
 }
-fn test_remote_drain(now:u64) needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
+fn test_remote_drain_mode(now:u64,bootstrap:bool) needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
     for _ in 0u64..32u64{
-        match remote_pass(bloodk8s.store.read()?,now)?{.Idle=>return,.Retry=>{assert false;return},.Changed=>()}
+        match remote_pass(bloodk8s.store.read()?,now,bootstrap)?{.Idle=>return,.Retry=>{assert false;return},.Changed=>()}
     }
     assert false
 }
+fn test_remote_drain(now:u64) needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad}{test_remote_drain_mode(now,false)?}
 test "remote Node materialization requires fresh transport enrollment; monotonic allocation and fenced retirement never activate Ready"{
     provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed} {
         let epoch="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -529,5 +558,289 @@ test "remote Node materialization requires fresh transport enrollment; monotonic
         let .Some(next)=bloodk8s.store.get("nodes","","worker-c")? else{assert false;return}
         assert s(f(next,"spec"),"podCIDR")=="10.244.2.0/24"
         assert s(f(next,"metadata"),"uid")!=uid
+    }
+}
+
+// Internal execution-capability lease. A trusted enrolled worker reports
+// actual supervised owner/Service proof and complete runtime inventory;
+// the server binds those observations to its own current logical assignment
+// fingerprint, exact identity, guarded mesh ACK and reconstructed plan.
+// This is not a hardware attestation and does not activate scheduling.
+pub const CAPABILITY_KIND:str="nodecapabilities"
+const CAPABILITY_OBJECT:str="BloodNodeCapability"
+const CAPABILITY_LEASE:u64=10u64
+const CAPABILITY_MAX_SEQ:u64=9007199254740991u64
+pub struct CapabilityRoute {name:str,epoch:str,report:bool}
+pub fn capability_route(path:str,method:http.Method)->Option<CapabilityRoute>{
+    let p=std.text.split(path,"/")
+    if p.len()!=8u64 || p[0]!="" || p[1]!="internal" || p[2]!="v1" || p[3]!="nodes" ||
+      p[5]!="session" || p[7]!="execution-capability" || !bloodk8s.node_agent.node_name(p[4]) ||
+      !bloodk8s.etcd_store.valid_epoch(p[6]) || (method!=.Get && method!=.Post){return .None}
+    .Some(CapabilityRoute{name:p[4].clone(),epoch:p[6].clone(),report:method==.Post})
+}
+fn capability_hex(v:str)->bool{bloodk8s.etcd_store.valid_epoch(v)}
+fn capability_sequence(spec:std.json.Value)->u64{f(spec,"sequence").as_u64() ?? 0u64}
+fn service_proof_shape(v:std.json.Value)->bool{
+    bloodk8s.admission.only(v,["stateRevision","expiresAt","servicePlanDigest"]) && v.len()==3u64 &&
+      (f(v,"stateRevision").as_u64() ?? 0u64)>0u64 && (f(v,"expiresAt").as_u64() ?? 0u64)>0u64 && capability_hex(s(v,"servicePlanDigest"))
+}
+fn capability_report_shape(body:std.json.Value)->bool{
+    if !bloodk8s.admission.only(body,["sequence","meshGeneration","meshReceiptDigest","serviceProof","assignmentCount","assignmentDigest","sandboxCount","ownerGuard","runtimeInventoryVerified"]) ||
+        body.len()!=9u64 || !bloodk8s.ssa.duplicate_free(body){return false}
+    let seq=capability_sequence(body);let gen=f(body,"meshGeneration").as_u64() ?? 0u64
+    let .Some(count)=f(body,"assignmentCount").as_u64() else{return false}
+    let .Some(sandbox)=f(body,"sandboxCount").as_u64() else{return false}
+    seq>0u64 && seq<=CAPABILITY_MAX_SEQ && gen>0u64 && gen<=508u64 && capability_hex(s(body,"meshReceiptDigest")) &&
+      capability_hex(s(body,"assignmentDigest")) && count<=256u64 && sandbox<=count && service_proof_shape(f(body,"serviceProof")) &&
+      f(body,"ownerGuard").as_bool()==.Some(true) && f(body,"runtimeInventoryVerified").as_bool()==.Some(true)
+}
+fn report_fields(spec:std.json.Value)->std.json.Value{
+    let result=obj()
+    for k in ["sequence","meshGeneration","meshReceiptDigest","serviceProof","assignmentCount","assignmentDigest","sandboxCount","ownerGuard","runtimeInventoryVerified"]{result=set(result,k,f(spec,k))}
+    result
+}
+fn capability_spec_shape(spec:std.json.Value)->bool{
+    if !bloodk8s.admission.only(spec,["nodeUID","enrollmentUid","enrollmentGeneration","epoch","sequence","meshGeneration","meshReceiptDigest","serviceProof","assignmentCount","assignmentDigest","sandboxCount","ownerGuard","runtimeInventoryVerified","observedUnixSeconds","leaseUntilUnixSeconds"]) ||
+        spec.len()!=15u64 || !bloodk8s.ssa.duplicate_free(spec) || !capability_report_shape(report_fields(spec)){return false}
+    let .Some(gen)=f(spec,"enrollmentGeneration").as_u64() else{return false}
+    let .Some(observed)=f(spec,"observedUnixSeconds").as_u64() else{return false}
+    let .Some(until)=f(spec,"leaseUntilUnixSeconds").as_u64() else{return false}
+    bloodk8s.admission.qualified_part(s(spec,"nodeUID")) && bloodk8s.admission.qualified_part(s(spec,"enrollmentUid")) &&
+      gen>0u64 && gen<=CAPABILITY_MAX_SEQ && capability_hex(s(spec,"epoch")) && observed>0u64 &&
+      until>observed && until-observed<=CAPABILITY_LEASE && until<=(f(f(spec,"serviceProof"),"expiresAt").as_u64() ?? 0u64)
+}
+pub fn capability_record_valid(kind:str,ns:str,name:str,v:std.json.Value)->bool{
+    if kind!=CAPABILITY_KIND && s(v,"kind")!=CAPABILITY_OBJECT{return true}
+    kind==CAPABILITY_KIND && s(v,"kind")==CAPABILITY_OBJECT && ns=="" && bloodk8s.node_agent.node_name(name) &&
+      bloodk8s.admission.only(v,["kind","metadata","spec"]) && v.len()==3u64 && bloodk8s.ssa.duplicate_free(v) &&
+      bloodk8s.admission.only(f(v,"metadata"),["name","uid","resourceVersion"]) && s(f(v,"metadata"),"name")==name &&
+      capability_spec_shape(f(v,"spec"))
+}
+pub fn capability_record_initial(v:std.json.Value)->bool{
+    capability_spec_shape(f(v,"spec")) && capability_sequence(f(v,"spec"))==1u64
+}
+fn capability_identity(spec:std.json.Value)->Vec<std.json.Value>{[f(spec,"nodeUID"),f(spec,"enrollmentUid"),f(spec,"enrollmentGeneration"),f(spec,"epoch")]}
+pub fn capability_record_transition(old:std.json.Value,next:std.json.Value)->bool{
+    let a=f(old,"spec");let b=f(next,"spec")
+    if !capability_spec_shape(a) || !capability_spec_shape(b){return false}
+    let ag=f(a,"meshGeneration").as_u64() ?? 0u64;let bg=f(b,"meshGeneration").as_u64() ?? 0u64
+    if bg<ag || (f(b,"observedUnixSeconds").as_u64() ?? 0u64)<(f(a,"observedUnixSeconds").as_u64() ?? 0u64){return false}
+    if capability_identity(a)==capability_identity(b){
+        return capability_sequence(a)<CAPABILITY_MAX_SEQ && capability_sequence(b)==capability_sequence(a)+1u64 &&
+          (ag!=bg || s(a,"meshReceiptDigest")==s(b,"meshReceiptDigest"))
+    }
+    // Current lifecycle never silently replaces Node UID. For a future
+    // explicit fenced rejoin, enforce new UID/epoch and advanced generation.
+    bg>ag && capability_sequence(b)==1u64 && s(a,"nodeUID")!=s(b,"nodeUID") && s(a,"epoch")!=s(b,"epoch") &&
+      (s(a,"enrollmentUid")!=s(b,"enrollmentUid") || (f(b,"enrollmentGeneration").as_u64() ?? 0u64)>(f(a,"enrollmentGeneration").as_u64() ?? 0u64))
+}
+fn capability_matches_identity(spec:std.json.Value,node:std.json.Value,id:RemoteIdentity)->bool{
+    node_identity_exact(node,id) && s(spec,"nodeUID")==s(f(node,"metadata"),"uid") &&
+      s(spec,"enrollmentUid")==id.enrollment_uid && f(spec,"enrollmentGeneration").as_u64()==.Some(id.generation) && s(spec,"epoch")==id.epoch
+}
+// A health reservation can bootstrap Service/DNS, but capability requires
+// the actual restricted health container observed running, with fresh exact
+// sandbox proof. An ordinary user Pod, matching name alone, or Pending
+// reservation cannot become a worker readiness proof.
+fn health_observed(snapshot:bloodk8s.store.Snapshot,node:std.json.Value,id:RemoteIdentity,ack:std.json.Value,now:u64)->bool{
+    let uid=s(f(node,"metadata"),"uid")
+    let name=bloodk8s.node_scope.health_name(uid)
+    for r in snapshot.records{
+        if r.kind!="pods" || r.namespace_!="kube-system" || r.name!=name{continue}
+        let p=r.value
+        if !bloodk8s.node_scope.health_probe(p,id.name,uid,id.epoch) || !f(f(p,"metadata"),"deletionTimestamp").is_null(){return false}
+        let .Some(proof)=bloodk8s.mesh_services.proof_from_pod(p) else{return false}
+        return proof.ready && proof.node_uid==uid && proof.epoch==id.epoch &&
+          f(ack,"meshGeneration").as_u64()==.Some(proof.mesh_generation) &&
+          proof.observed>0u64 && proof.observed<=now && now-proof.observed<15u64 &&
+          proof.observed>=(f(ack,"observedUnixSeconds").as_u64() ?? std.u64.MAX)
+    }
+    false
+}
+// Store structural guard for server-created health Pod or exact status update.
+// Current identity must still match at creation; a fenced historical probe
+// remains valid data and is only updated by exact status invalidation.
+pub fn health_binding_current(snapshot:bloodk8s.store.Snapshot,p:std.json.Value)->bool{
+    let name=s(f(p,"spec"),"nodeName")
+    let .Some(node)=remote_lookup(snapshot,"nodes",name) else{return false}
+    let .Some(id)=remote_identity(snapshot,name,0u64,false) else{return false}
+    node_identity_exact(node,id) && bloodk8s.node_scope.health_probe(p,name,s(f(node,"metadata"),"uid"),id.epoch)
+}
+fn capability_live_valid(snapshot:bloodk8s.store.Snapshot,name:str,spec:std.json.Value,now:u64)->bool{
+    if !capability_spec_shape(spec){return false}
+    let observed=f(spec,"observedUnixSeconds").as_u64() ?? 0u64
+    let until=f(spec,"leaseUntilUnixSeconds").as_u64() ?? 0u64
+    if observed>now || until<=now{return false}
+    let .Some(node)=remote_lookup(snapshot,"nodes",name) else{return false}
+    let .Some(id)=remote_identity(snapshot,name,now,true) else{return false}
+    if !capability_matches_identity(spec,node,id) || !remote_host_prerequisites(snapshot,node,now){return false}
+    let .Some(ack)=bloodk8s.mesh_protocol.current_ack(snapshot,name,now) else{return false}
+    if !health_observed(snapshot,node,id,ack,now){return false}
+    if f(ack,"meshGeneration")!=f(spec,"meshGeneration") || s(ack,"receiptDigest")!=s(spec,"meshReceiptDigest") ||
+        until>(f(ack,"leaseUntilUnixSeconds").as_u64() ?? 0u64){return false}
+    let .Some(e)=remote_lookup(snapshot,"nodeenrollments",name) else{return false}
+    let actor=bloodk8s.node_agent.Identity{name:name.clone(),fingerprint:s(f(e,"spec"),"fingerprint"),generation:id.generation,enrollment_uid:id.enrollment_uid.clone()}
+    if !bloodk8s.mesh_service_protocol.verify_capability(snapshot,actor,id.epoch,now,f(spec,"serviceProof")){return false}
+    let .Some(assignment)=bloodk8s.node_workloads.current_assignment_fingerprint(snapshot,node,id.epoch) else{return false}
+    assignment.digest==s(spec,"assignmentDigest") && f(spec,"assignmentCount").as_u64()==.Some(assignment.count)
+}
+// Called by the conditional store write against its identical observed
+// snapshot. The API supplied server receipt time; no caller can write this
+// internal record via generic Kubernetes resources.
+pub fn capability_proposed_valid(snapshot:bloodk8s.store.Snapshot,name:str,value:std.json.Value)->bool{
+    let spec=f(value,"spec")
+    let now=f(spec,"observedUnixSeconds").as_u64() ?? 0u64
+    if !capability_record_valid(CAPABILITY_KIND,"",name,value) || !capability_live_valid(snapshot,name,spec,now){return false}
+    // The independently verified local inventory count must match every
+    // fresh local sandbox binding in the actual reconstructed Service plan.
+    // A trusted worker cannot claim an empty/partial inventory while the
+    // accepted health sandbox or another current binding exists.
+    let .Some(id)=remote_identity(snapshot,name,now,true) else{return false}
+    let .Some(e)=remote_lookup(snapshot,"nodeenrollments",name) else{return false}
+    let actor=bloodk8s.node_agent.Identity{name:name.clone(),fingerprint:s(f(e,"spec"),"fingerprint"),generation:id.generation,enrollment_uid:id.enrollment_uid.clone()}
+    let .Some(plan)=bloodk8s.mesh_service_protocol.plan(snapshot,actor,id.epoch,now) else{return false}
+    let local=0u64
+    for binding in bloodk8s.json.items(f(plan.transport,"podBindings")){
+        if s(binding,"nodeUID")==s(spec,"nodeUID") && s(binding,"epoch")==id.epoch{local+=1u64}
+    }
+    local>0u64 && f(spec,"sandboxCount").as_u64()==.Some(local)
+}
+// Future scheduler admission must use this SAME snapshot as the placement
+// CAS. It is deliberately not enabled merely by a heartbeat or mesh ACK.
+pub fn remote_execution_capable(snapshot:bloodk8s.store.Snapshot,node:std.json.Value,now:u64)->bool{
+    let name=s(f(node,"metadata"),"name")
+    let .Some(record)=remote_lookup(snapshot,CAPABILITY_KIND,name) else{return false}
+    let spec=f(record,"spec")
+    capability_record_valid(CAPABILITY_KIND,"",name,record) &&
+        s(spec,"nodeUID")==s(f(node,"metadata"),"uid") && capability_live_valid(snapshot,name,spec,now)
+}
+fn capability_reply(code:u16,value:std.json.Value)->http.Response{
+    http.Response.text(code,value.encode()).with_content_type("application/json").with_added_header("Cache-Control","no-store")
+}
+fn capability_error(code:u16,reason:str,message:str)->http.Response{
+    capability_reply(code,set(set(set(set(set(obj(),"kind",t("Status")),"status",t("Failure")),"reason",t(reason)),"message",t(message)),"code",rn(code.to_u64())))
+}
+fn capability_result(sequence:u64,until:u64,active:bool)->std.json.Value{
+    set(set(set(obj(),"sequence",rn(sequence)),"leaseUntilUnixSeconds",rn(until)),"active",.Bool{value:active})
+}
+pub fn capability_handle(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
+    let path=std.bytes.to_str(req.path()) ?? ""
+    let .Some(route)=capability_route(path,req.method()) else{return capability_error(404u16,"NotFound","Unknown worker capability route")}
+    if req.query().len()!=0u64{return capability_error(400u16,"BadRequest","Capability query unsupported")}
+    let .Some(actor)=bloodk8s.node_agent.authenticate(req) else{return capability_error(403u16,"Forbidden","Current enrolled session required")}
+    let .Some(configuration):Option<Option<bloodk8s.etcd_store.Config>>=try bloodk8s.etcd_store.config() else{return capability_error(503u16,"ServiceUnavailable","Current writer unavailable")}
+    if configuration is .Some(c){let owner:Option<()>=try bloodk8s.etcd_store.assert_current_owner(c);if owner.is_none(){return capability_error(503u16,"ServiceUnavailable","Current writer unavailable")}}
+    let wall=std.sys.Clock.wall().ns
+    if wall<=0i64{return capability_error(503u16,"ServiceUnavailable","Clock unavailable")}
+    let now=(wall/1000000000i64).to_u64()
+    let snapshot=bloodk8s.store.read()?
+    let .Some(node)=remote_lookup(snapshot,"nodes",route.name) else{return capability_error(403u16,"Forbidden","Current Node unavailable")}
+    let .Some(id)=remote_identity(snapshot,route.name,now,true) else{return capability_error(403u16,"Forbidden","Fresh worker session required")}
+    let .Some(e)=remote_lookup(snapshot,"nodeenrollments",route.name) else{return capability_error(403u16,"Forbidden","Current enrollment unavailable")}
+    if !node_identity_exact(node,id) || id.epoch!=route.epoch || actor.name!=route.name || actor.generation!=id.generation ||
+        actor.enrollment_uid!=id.enrollment_uid || actor.fingerprint!=s(f(e,"spec"),"fingerprint"){return capability_error(403u16,"Forbidden","Node identity fenced")}
+    let prior=remote_lookup(snapshot,CAPABILITY_KIND,id.name)
+    let prior_spec:std.json.Value=if prior.is_some(){f(prior ?? .Null,"spec")}else{.Null}
+    let same=capability_matches_identity(prior_spec,node,id)
+    let seq=if same{capability_sequence(prior_spec)}else{0u64}
+    if !route.report{
+        if req.body_bytes().len()!=0u64{return capability_error(400u16,"BadRequest","Capability GET body unsupported")}
+        return capability_reply(200u16,capability_result(seq,if same{f(prior_spec,"leaseUntilUnixSeconds").as_u64() ?? 0u64}else{0u64},remote_execution_capable(snapshot,node,now)))
+    }
+    let raw=req.body_bytes()
+    if raw.len()==0u64 || raw.len()>4096u64{return capability_error(400u16,"BadRequest","Capability report body size invalid")}
+    if req.header("Content-Type")!=.Some("application/json"){return capability_error(415u16,"UnsupportedMediaType","JSON capability report required")}
+    let .Some(body):Option<std.json.Value>=try std.json.Value.parse(std.bytes.to_str(raw) ?? "") else{return capability_error(400u16,"BadRequest","Malformed capability report")}
+    if !capability_report_shape(body){return capability_error(422u16,"Invalid","Invalid guarded capability observation")}
+    if seq>=CAPABILITY_MAX_SEQ || capability_sequence(body)!=seq+1u64{return capability_error(409u16,"Conflict","Capability sequence changed; fetch current")}
+    let .Some(ack)=bloodk8s.mesh_protocol.current_ack(snapshot,id.name,now) else{return capability_error(403u16,"Forbidden","Current mesh ACK unavailable")}
+    let until=std.num.min<u64>(std.u64.saturating_add(now,CAPABILITY_LEASE),std.num.min<u64>(f(ack,"leaseUntilUnixSeconds").as_u64() ?? 0u64,f(f(body,"serviceProof"),"expiresAt").as_u64() ?? 0u64))
+    let spec=set(set(set(set(set(set(body,"nodeUID",f(f(node,"metadata"),"uid")),"enrollmentUid",t(id.enrollment_uid)),"enrollmentGeneration",rn(id.generation)),"epoch",t(id.epoch)),"observedUnixSeconds",rn(now)),"leaseUntilUnixSeconds",rn(until))
+    let record=set(set(set(obj(),"kind",t(CAPABILITY_OBJECT)),"metadata",set(obj(),"name",t(id.name))),"spec",spec)
+    if !capability_proposed_valid(snapshot,id.name,record){return capability_error(409u16,"Conflict","Current mesh, Service or assignments differ from verified worker observation")}
+    let saved:Option<std.json.Value>=.None
+    if prior is .Some(old){
+        if !capability_record_transition(old,record){return capability_error(409u16,"Conflict","Capability identity or sequence fenced")}
+        let meta=f(old,"metadata")
+        saved=bloodk8s.store.put_if_version_at_revision(CAPABILITY_KIND,"",id.name,s(meta,"uid"),s(meta,"resourceVersion"),snapshot.revision,record)?
+    }else{saved=bloodk8s.store.put_if_absent_at_revision(CAPABILITY_KIND,"",id.name,snapshot.revision,record)?}
+    if saved.is_none(){return capability_error(409u16,"Conflict","Capability snapshot changed; fetch current")}
+    capability_reply(200u16,capability_result(capability_sequence(body),until,true))
+}
+
+test "execution capability uses exact current assignment and Service projection with bounded monotonic durable lease"{
+    // Pure authorization fixture: reported CRI/sandbox facts here drive
+    // protocol state only. No real Node Ready or runtime E2E is claimed.
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed} {
+        let epoch="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        let e=test_remote_enrollment("worker-a","192.168.1.2","AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",epoch,100u64)?
+        test_remote_drain(100u64)?
+        let snapshot=bloodk8s.store.read()?
+        let .Some(node)=remote_lookup(snapshot,"nodes","worker-a") else{assert false;return}
+        let .Some(record)=remote_lookup(snapshot,bloodk8s.mesh.RECORD_KIND,bloodk8s.mesh.RECORD_NAME) else{assert false;return}
+        let .Some(l)=bloodk8s.mesh.decode(f(record,"spec")) else{assert false;return}
+        let .Some(plan)=bloodk8s.mesh.plan(l,l.rows[0]) else{assert false;return}
+        let digest=std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(bloodk8s.mesh_protocol.canonical_plan(plan))))
+        let uid=s(f(node,"metadata"),"uid")
+        let ack_spec=set(set(set(set(set(set(set(set(set(set(obj(),"nodeUID",t(uid)),"enrollmentUid",f(f(e,"metadata"),"uid")),"enrollmentGeneration",rn(1u64)),"epoch",t(epoch)),"clusterID",t(l.cluster)),"meshGeneration",rn(1u64)),"receiptDigest",t(digest)),"sequence",rn(1u64)),"observedUnixSeconds",rn(100u64)),"leaseUntilUnixSeconds",rn(130u64))
+        let ack=set(set(set(obj(),"kind",t("BloodMeshAck")),"metadata",set(obj(),"name",t("worker-a"))),"spec",ack_spec)
+        assert bloodk8s.store.put_if_absent_at_revision("meshacks","","worker-a",snapshot.revision,ack)?.is_some()
+        let _=bloodk8s.store.put("namespaces","","kube-system",std.json.Value.parse(r#"{"kind":"Namespace","metadata":{"name":"kube-system"}}"#)?)?
+        let hname=bloodk8s.node_scope.health_name(uid)
+        // Default off, even with matching reported mesh ACK.
+        test_remote_drain(100u64)?
+        assert bloodk8s.store.get("pods","kube-system",hname)?.is_none()
+        // Existing unmarked collision must not be adopted or overwritten.
+        let collision=set(std.json.Value.parse(r#"{"kind":"Pod","metadata":{"namespace":"kube-system"},"spec":{"containers":[{"name":"user","image":"busybox"}]}}"#)?,"metadata",set(set(obj(),"namespace",t("kube-system")),"name",t(hname)))
+        let original=bloodk8s.store.put("pods","kube-system",hname,collision)?
+        test_remote_drain_mode(100u64,true)?
+        assert bloodk8s.store.get("pods","kube-system",hname)?==.Some(original)
+        assert bloodk8s.store.remove("pods","kube-system",hname)?
+        test_remote_drain_mode(100u64,true)?
+        let .Some(saved)=bloodk8s.store.get("pods","kube-system",hname)? else{assert false;return}
+        assert bloodk8s.node_scope.health_probe(saved,"worker-a",uid,epoch)
+        assert s(f(saved,"status"),"phase")=="Pending"
+        let refused:Option<bool>=try bloodk8s.store.remove("pods","kube-system",hname)
+        assert refused.is_none()
+        let meta=f(saved,"metadata")
+        let proof=set(set(set(set(set(set(set(set(set(obj(),"podUID",f(meta,"uid")),"nodeUID",t(uid)),"epoch",t(epoch)),"meshGeneration",rn(1u64)),"sandboxId",t("dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd")),"podIP",t("10.244.1.2")),"observedUnixSeconds",rn(100u64)),"sequence",rn(1u64)),"assignmentRV",f(meta,"resourceVersion"))
+        let annotations=set(set(f(meta,"annotations"),bloodk8s.node_scope.REPORT_SEQ,t("1")),bloodk8s.node_scope.SANDBOX_PROOF,t(proof.encode()))
+        let status=std.json.Value.parse(r#"{"phase":"Running","podIP":"10.244.1.2","conditions":[{"type":"Ready","status":"True"}],"containerStatuses":[{"name":"main","ready":true,"containerID":"containerd://eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","restartCount":0,"state":{"running":{}}}]}"#)?
+        let updated=set(set(saved,"status",status),"metadata",set(meta,"annotations",annotations))
+        assert bloodk8s.store.put_if_version_at_revision("pods","kube-system",hname,s(meta,"uid"),s(meta,"resourceVersion"),bloodk8s.store.revision()?,updated)?.is_some()
+        let snapshot=bloodk8s.store.read()?
+        let actor=bloodk8s.node_agent.Identity{name:"worker-a",fingerprint:s(f(e,"spec"),"fingerprint"),generation:1u64,enrollment_uid:s(f(e,"metadata"),"uid")}
+        let .Some(prepared)=bloodk8s.mesh_service_protocol.plan(snapshot,actor,epoch,100u64) else{assert false;return}
+        let service=set(set(set(obj(),"stateRevision",f(prepared.transport,"stateRevision")),"expiresAt",f(prepared.transport,"expiresAt")),"servicePlanDigest",t(std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(bloodk8s.mesh_service_protocol.canonical_transport(prepared.transport))))))
+        let .Some(assignment)=bloodk8s.node_workloads.current_assignment_fingerprint(snapshot,node,epoch) else{assert false;return}
+        let body=set(set(set(set(set(set(set(set(set(obj(),"sequence",rn(1u64)),"meshGeneration",rn(1u64)),"meshReceiptDigest",t(digest)),"serviceProof",service),"assignmentCount",rn(assignment.count)),"assignmentDigest",t(assignment.digest)),"sandboxCount",rn(1u64)),"ownerGuard",.Bool{value:true}),"runtimeInventoryVerified",.Bool{value:true})
+        assert capability_report_shape(body)
+        assert !capability_report_shape(set(body,"ready",.Bool{value:true}))
+        let spec=set(set(set(set(set(set(body,"nodeUID",t(uid)),"enrollmentUid",f(f(e,"metadata"),"uid")),"enrollmentGeneration",rn(1u64)),"epoch",t(epoch)),"observedUnixSeconds",rn(100u64)),"leaseUntilUnixSeconds",rn(110u64))
+        let record=set(set(set(obj(),"kind",t(CAPABILITY_OBJECT)),"metadata",set(obj(),"name",t("worker-a"))),"spec",spec)
+        assert capability_proposed_valid(snapshot,"worker-a",record)
+        assert !capability_proposed_valid(snapshot,"worker-a",set(record,"spec",set(spec,"assignmentDigest",t(epoch))))
+        assert !remote_execution_capable(snapshot,node,100u64)
+        let generic:Option<std.json.Value>=try bloodk8s.store.put(CAPABILITY_KIND,"","worker-a",record)
+        assert generic.is_none()
+        assert bloodk8s.store.put_if_absent_at_revision(CAPABILITY_KIND,"","worker-a",snapshot.revision-1u64,record)?.is_none()
+        let .Some(saved)=bloodk8s.store.put_if_absent_at_revision(CAPABILITY_KIND,"","worker-a",snapshot.revision,record)? else{assert false;return}
+        let current=bloodk8s.store.read()?
+        assert remote_execution_capable(current,node,100u64) && remote_execution_capable(current,node,109u64)
+        assert !remote_execution_capable(current,node,110u64)
+        assert !capability_record_transition(saved,saved)
+        let remove:Option<bool>=try bloodk8s.store.remove(CAPABILITY_KIND,"","worker-a")
+        assert remove.is_none()
+        // Unrelated global RV churn and the capability record's own write do
+        // not invalidate the exact unchanged semantic Service/assignment set.
+        let _=bloodk8s.store.put("configmaps","default","unrelated",std.json.Value.parse(r#"{"kind":"ConfigMap","metadata":{"name":"unrelated"}}"#)?)?
+        assert remote_execution_capable(bloodk8s.store.read()?,node,101u64)
+        test_remote_drain(101u64)?
+        let .Some(updated_node)=bloodk8s.store.get("nodes","","worker-a")? else{assert false;return}
+        assert s(bloodk8s.json.items(f(f(updated_node,"status"),"conditions"))[0],"status")=="False"
+        assert s(f(f(updated_node,"status"),"allocatable"),"pods")=="0"
+        // Real desired Service change must invalidate previously applied plan.
+        let _=bloodk8s.store.put("services","default","new",std.json.Value.parse(r#"{"kind":"Service","metadata":{"name":"new","namespace":"default"},"spec":{"type":"ClusterIP","clusterIP":"10.96.0.9","ports":[{"port":80,"protocol":"TCP"}]}}"#)?)?
+        assert !remote_execution_capable(bloodk8s.store.read()?,node,102u64)
     }
 }

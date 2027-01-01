@@ -104,6 +104,14 @@ pub fn prepare(ledger:bloodk8s.mesh.Ledger,local:bloodk8s.mesh.Attachment,revisi
         expires=std.num.min<u64>(expires,std.num.min<u64>(a.lease_until,std.u64.saturating_add(proof.observed,15u64)))
         let b=set(set(set(set(set(obj(),"nodeUID",t(row.uid)),"epoch",t(row.epoch)),"podUID",t(proof.pod_uid)),"sandboxID",t(proof.sandbox_id)),"ip",t(proof.ip))
         bindings.push(b)
+        // The reserved health sandbox is an actual bound runtime identity
+        // for DNS/bootstrap, never an application Service endpoint. A
+        // malformed protected marker invalidates the plan rather than
+        // being mistaken for an ordinary workload.
+        if bloodk8s.node_scope.health_marked(p){
+            if !bloodk8s.node_scope.health_probe(p,row.name,row.uid,row.epoch){return .None}
+            continue
+        }
         if !proof.ready{continue}
         let status=std.json.Value.parse(r#"{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}"#) ?? obj()
         projected.push(set(p,"status",set(status,"podIP",t(proof.ip))))
@@ -235,4 +243,24 @@ test "mesh protected sandbox proof must match exact binding, sequence, status an
     let no_ready=set(candidate,"status",set(f(candidate,"status"),"containerStatuses",arr([])))
     let .Some(waiting)=proof_from_pod(no_ready) else{assert false;return}
     assert !waiting.ready
+}
+
+test "mesh health sandbox is a binding but never a Service endpoint" {
+    let epoch="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let a=bloodk8s.mesh.Attachment{name:"node-a",uid:"bloodk8s-2",enrollment_uid:"enroll-a",enrollment_generation:1u64,epoch:epoch.clone(),ip:"192.168.1.2",port:51820u64,key:"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",slot:1u64}
+    let ledger=bloodk8s.mesh.Ledger{cluster:"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",generation:1u64,rows:[a.clone()]}
+    let ack=NodeAck{uid:a.uid.clone(),epoch:epoch.clone(),enrollment_uid:a.enrollment_uid.clone(),enrollment_generation:1u64,mesh_generation:1u64,receipt_digest:"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",observed:100u64,lease_until:130u64}
+    let node=std.json.Value.parse(r#"{"metadata":{"name":"node-a","uid":"bloodk8s-2"}}"#)?
+    let .Some(health)=bloodk8s.node_scope.new_health_probe(node,epoch.clone()) else{assert false;return}
+    let health=set(health,"metadata",set(set(f(health,"metadata"),"uid",t("bloodk8s-8")),"labels",set(obj(),"app",t("probe"))))
+    assert bloodk8s.node_scope.health_probe(health,a.name,a.uid,a.epoch)
+    let svc=std.json.Value.parse(r#"{"metadata":{"namespace":"kube-system","name":"probe"},"spec":{"clusterIP":"10.96.0.1","selector":{"app":"probe"},"ports":[{"port":80,"targetPort":8080}]}}"#)?
+    let proof=SandboxProof{node_uid:a.uid.clone(),epoch:epoch.clone(),mesh_generation:1u64,pod_uid:"bloodk8s-8",namespace_:"kube-system",pod_name:bloodk8s.node_scope.health_name(a.uid),sandbox_id:"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",ip:"10.244.1.2",ready:true,observed:101u64,sequence:1u64}
+    let .Some(projected)=prepare(ledger,a,5u64,102u64,[svc.clone()],[health.clone()],[],[ack.clone()],[proof.clone()]) else{assert false;return}
+    assert projected.verified_pods.len()==0u64
+    assert f(projected.transport,"podBindings").len()==1u64
+    assert f(projected.transport,"podBindings").encode().contains("10.244.1.2")
+    assert !f(projected.transport,"services").encode().contains("10.244.1.2")
+    let forged=set(health,"spec",set(f(health,"spec"),"hostname",t("forged")))
+    assert prepare(ledger,a,5u64,102u64,[svc],[forged],[],[ack],[proof]).is_none()
 }

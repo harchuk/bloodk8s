@@ -711,3 +711,109 @@ test "runtime report protocol requires current ledger ACK UID RV CIDR and expire
         assert s(f(expire_value(saved),"status"),"phase")=="Unknown"
     }
 }
+
+// Stable complete assignment commitment for execution-capability reporting.
+// This includes all assigned identities, desired state and normalized runtime
+// spec; deliberately excludes status/report sequence and object/global RV.
+pub struct AssignmentFingerprint {digest:str,count:u64}
+struct AssignmentEntry {uid:u64,value:std.json.Value}
+fn assignment_uid_number(v:str)->Option<u64>{
+    let .Some(raw):Option<str>=try v.strip_prefix("bloodk8s-") else{return .None}
+    let .Some(n)=bloodk8s.pagination.decimal(raw) else{return .None}
+    if n==0u64 || raw!="$n"{return .None}
+    .Some(n)
+}
+pub fn capability_assignment_digest(rows:std.json.Value,specs:Vec<std.json.Value>)->Option<AssignmentFingerprint>{
+    if !rows.is_array() || rows.len()>MAX_ASSIGNMENTS || specs.len()>rows.len(){return .None}
+    let entries:Vec<AssignmentEntry>=[]
+    let used=0u64
+    for row in items(rows){
+        let meta=f(row,"metadata");let b=f(row,"binding")
+        let uid=s(meta,"uid");let name=s(meta,"name");let ns=s(meta,"namespace")
+        let .Some(ordinal)=assignment_uid_number(uid) else{return .None}
+        if !bloodk8s.admission.resource_name("pods",name) || !bloodk8s.admission.resource_name("namespaces",ns) ||
+          !bloodk8s.node_agent.node_name(s(b,"nodeName")) || !runtime_uid_valid(s(b,"nodeUID")) || !epoch_valid(s(b,"epoch")){return .None}
+        for prior in entries{if prior.uid==ordinal{return .None}}
+        let desired=s(row,"desiredState")
+        let .Some(available)=f(row,"runtimeSpecAvailable").as_bool() else{return .None}
+        if desired!="Assigned" && desired!="Deleting"{return .None}
+        if available && desired!="Assigned"{return .None}
+        let hash=""
+        let matching=0u64
+        for work in specs{
+            let wm=f(work,"metadata")
+            if s(wm,"uid")!=uid{continue}
+            if !available || s(wm,"name")!=name || s(wm,"namespace")!=ns ||
+                // Exact LIST/runtime-spec GET binding must have been checked.
+                s(wm,"resourceVersion")!=s(meta,"resourceVersion") || f(work,"binding")!=b || !f(work,"spec").is_object(){return .None}
+            matching+=1u64
+            hash=std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(f(work,"spec").encode())))
+        }
+        if (available && matching!=1u64) || (!available && matching!=0u64){return .None}
+        used+=matching
+        let containers=f(row,"containers")
+        if !containers.is_array() || containers.len()==0u64 || containers.len()>32u64{return .None}
+        let value=set(set(set(set(set(set(set(obj(),"uid",t(uid)),"name",t(name)),"namespace",t(ns)),"binding",b),"containers",containers),"desiredState",t(desired)),"runtimeSpecDigest",t(hash))
+        entries.push(AssignmentEntry{uid:ordinal,value})
+    }
+    if used!=specs.len(){return .None}
+    // Canonical ascending server-generated numeric Pod UID. Worker and
+    // server do not depend on current etcd traversal or LIST order.
+    let ordered:Vec<std.json.Value>=[]
+    let last=0u64
+    for _ in 0u64..entries.len(){
+        let chosen:Option<AssignmentEntry>=.None
+        for item in entries{
+            if item.uid<=last{continue}
+            if chosen is .Some(previous){if item.uid>=previous.uid{continue}}
+            chosen=.Some(item.clone())
+        }
+        let .Some(next)=chosen else{return .None}
+        ordered.push(next.value.clone());last=next.uid
+    }
+    .Some(AssignmentFingerprint{digest:std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(arr(ordered).encode()))),count:rows.len()})
+}
+pub fn current_assignment_fingerprint(snapshot:bloodk8s.store.Snapshot,node:std.json.Value,epoch:str)->Option<AssignmentFingerprint>{
+    let rows:Vec<std.json.Value>=[]
+    let specs:Vec<std.json.Value>=[]
+    for r in snapshot.records{
+        if r.kind!="pods" || !bloodk8s.node_scope.exact(r.value,node,epoch){continue}
+        if rows.len()>=MAX_ASSIGNMENTS{return .None}
+        let .Some(row)=projected(r.value,node,epoch) else{return .None}
+        let phase=s(f(r.value,"status"),"phase")
+        let active=phase!="Succeeded" && phase!="Failed" && s(row,"desiredState")=="Assigned"
+        if active{
+            // A nonterminal unsupported assigned Pod cannot be treated as a
+            // complete executable read set. Terminal/Deleting rows still enter
+            // the assignment commitment and inventory/GC decision.
+            let .Some(spec)=runtime_payload(r.value,node,epoch) else{return .None}
+            specs.push(spec)
+        }
+        rows.push(row)
+    }
+    capability_assignment_digest(arr(rows),specs)
+}
+test "execution capability assignment commitment excludes only volatile RV and report sequence"{
+    let epoch="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let n=parse(r#"{"metadata":{"name":"worker-a","uid":"bloodk8s-2"}}"#)
+    let p=parse(r#"{"metadata":{"name":"p","namespace":"default","uid":"bloodk8s-3","resourceVersion":"10"},"spec":{"containers":[{"name":"main","image":"busybox:1.36"}]},"status":{"phase":"Pending"}}"#)
+    let .Some(bound)=bloodk8s.node_scope.bind(p,n,epoch) else{assert false;return}
+    let .Some(row)=projected(bound,n,epoch) else{assert false;return}
+    let .Some(spec)=runtime_payload(bound,n,epoch) else{assert false;return}
+    let .Some(first)=capability_assignment_digest(arr([row.clone()]),[spec.clone()]) else{assert false;return}
+    let updated=set(bound,"metadata",set(f(bound,"metadata"),"resourceVersion",t("11")))
+    let .Some(row2)=projected(updated,n,epoch) else{assert false;return}
+    let .Some(spec2)=runtime_payload(updated,n,epoch) else{assert false;return}
+    let .Some(next)=capability_assignment_digest(arr([row2.clone()]),[spec2.clone()]) else{assert false;return}
+    assert first.digest==next.digest && next.count==1u64
+    assert capability_assignment_digest(arr([row2.clone()]),[spec]).is_none()
+    assert capability_assignment_digest(arr([row2.clone(),row2.clone()]),[spec2.clone()]).is_none()
+    assert capability_assignment_digest(arr([row2.clone()]),[]).is_none()
+    let changed=set(updated,"spec",set(f(updated,"spec"),"containers",parse(r#"[{"name":"main","image":"alpine"}]"#)))
+    let .Some(row3)=projected(changed,n,epoch) else{assert false;return}
+    let .Some(spec3)=runtime_payload(changed,n,epoch) else{assert false;return}
+    let .Some(third)=capability_assignment_digest(arr([row3]),[spec3]) else{assert false;return}
+    assert third.digest!=next.digest
+    let .Some(empty)=capability_assignment_digest(arr([]),[]) else{assert false;return}
+    assert empty.count==0u64
+}
