@@ -35,6 +35,14 @@ c="$(bash "$root/scripts/auth-readers.sh" read casey)"
 [[ "$c" == -\ * ]]
 if bash "$root/scripts/auth-readers.sh" add accidental - >/dev/null 2>&1; then exit 1; fi
 bash "$root/scripts/auth-readers.sh" remove casey
+bash "$root/scripts/auth-readers.sh" add-metrics monitor
+m="$(bash "$root/scripts/auth-readers.sh" read monitor)"
+[[ "$m" == --\ * ]]
+[[ "${m#* }" == "$(bash "$root/scripts/auth-readers.sh" metrics-token monitor)" ]]
+if bash "$root/scripts/auth-readers.sh" metrics-token alice >/dev/null 2>&1; then exit 1; fi
+if bash "$root/scripts/auth-readers.sh" add accidental -- >/dev/null 2>&1; then exit 1; fi
+bash "$root/scripts/auth-readers.sh" remove monitor
+if bash "$root/scripts/auth-readers.sh" metrics-token monitor >/dev/null 2>&1; then exit 1; fi
 [[ "$(stat -c '%a' "$BLOODK8S_STATE_DIR/auth.readers")" == 600 ]]
 a="$(bash "$root/scripts/auth-readers.sh" read alice)"
 b="$(bash "$root/scripts/auth-readers.sh" read bob)"

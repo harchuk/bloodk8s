@@ -1,0 +1,25 @@
+[Unit]
+Description=Bloodk8s dedicated containerd CRI
+PartOf=bloodk8s.target
+Requires=bloodk8s-network.service
+After=bloodk8s-network.service
+StartLimitIntervalSec=300
+StartLimitBurst=6
+
+[Service]
+Type=exec
+User=root
+Group=root
+UMask=0022
+LimitCORE=0
+WorkingDirectory=/opt/bloodk8s/current
+ExecStart=/bin/bash /opt/bloodk8s/current/scripts/setup-runtime.sh containerd-foreground
+ExecStartPost=/bin/bash /opt/bloodk8s/current/scripts/setup-runtime.sh cri-ready
+Restart=always
+RestartSec=5
+TimeoutStartSec=240
+TimeoutStopSec=30
+# containerd owns workload cgroups; preserve shim-managed tasks rather than
+# indiscriminately killing their entire cgroup on daemon restart.
+Delegate=yes
+KillMode=process

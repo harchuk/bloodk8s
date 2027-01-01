@@ -54,7 +54,7 @@ pod_status = define("PodStatus", record({"phase":S,"podIP":S,"hostIP":S,"podIPs"
 template = define("PodTemplateSpec", record({"metadata":meta,"spec":pod_spec}, ["spec"]))
 selector = define("LabelSelector", record({"matchLabels":labelmap},["matchLabels"]))
 workload_spec = define("WorkloadSpec",record({"replicas":I,"selector":selector,"template":template},["selector","template"],"Replica count and Pod template; the selector must match template labels."))
-deployment_spec = define("DeploymentSpec",record({"replicas":I,"selector":selector,"template":template,"strategy":record({"type":S},description="Recreate is the supported strategy. RollingUpdate is not implemented.")},["selector","template"]))
+deployment_spec = define("DeploymentSpec",record({"replicas":I,"selector":selector,"template":template,"strategy":record({"type":S,"rollingUpdate":record({"maxSurge":I,"maxUnavailable":I},["maxSurge","maxUnavailable"])},description="Recreate by default; explicit RollingUpdate requires maxSurge=1 and maxUnavailable=0.")},["selector","template"]))
 workload_status = define("WorkloadStatus",record({"observedGeneration":I,"replicas":I,"fullyLabeledReplicas":I,"updatedReplicas":I,"readyReplicas":I,"availableReplicas":I,"unavailableReplicas":I,"conditions":array(condition)}))
 service_port = define("ServicePort",record({"name":S,"port":PORT,"targetPort":INT_OR_STRING,"protocol":S},["port"]))
 service_spec = define("ServiceSpec",record({"type":S,"selector":labelmap,"ports":array(service_port),"clusterIP":S,"clusterIPs":array(S),"ipFamilies":array(S),"ipFamilyPolicy":S},["selector","ports"],"ClusterIP Services; allocation is server-owned."))

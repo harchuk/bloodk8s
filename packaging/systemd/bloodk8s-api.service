@@ -1,0 +1,26 @@
+[Unit]
+Description=Bloodk8s native control plane and local HTTPS API
+PartOf=bloodk8s.target
+Requires=bloodk8s-network.service
+Wants=bloodk8s-containerd.service bloodk8s-dns.service
+After=bloodk8s-network.service bloodk8s-containerd.service bloodk8s-dns.service
+StartLimitIntervalSec=300
+StartLimitBurst=6
+
+[Service]
+Type=exec
+User=root
+Group=root
+UMask=0077
+LimitCORE=0
+WorkingDirectory=/opt/bloodk8s/current
+Environment=BLOODK8S_STATE_DIR=/var/lib/bloodk8s/control-plane
+Environment=BLOODK8S_CRI_ENDPOINT=unix:///run/bloodk8s/containerd.sock
+# run.sh retains its exclusive cluster.lock; never launch bloodk8s directly.
+ExecStart=/bin/bash /opt/bloodk8s/current/scripts/run.sh
+ExecStartPost=/bin/bash /opt/bloodk8s/current/scripts/systemd-health.sh wait-live
+Restart=always
+RestartSec=5
+TimeoutStartSec=300
+TimeoutStopSec=30
+KillMode=mixed

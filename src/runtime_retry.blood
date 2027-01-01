@@ -1,0 +1,101 @@
+namespace bloodk8s.runtime_retry
+
+// Transient creation errors must not immediately repeat expensive CRI calls.
+// This process-local table is keyed by durable Pod UID and container name;
+// an empty name is the sandbox. Deleted Pods are pruned every reconciliation.
+// Clearing or restarting the control plane permits an immediate fresh retry.
+struct RetryEntry {
+    uid:str,
+    name:str,
+    failures:u64,
+    retry_at:u64,
+}
+
+fn delay_ns(failures:u64)->u64 {
+    // 2, 4, 8, 16, 30 seconds, capped. No integer exponent overflow.
+    match failures {
+        0u64=>0u64,
+        1u64=>2000000000u64,
+        2u64=>4000000000u64,
+        3u64=>8000000000u64,
+        4u64=>16000000000u64,
+        _=>30000000000u64,
+    }
+}
+
+pub service Retry {
+    fn allowed(uid:str,name:str,now:u64)->bool;
+    fn failed(uid:str,name:str,now:u64);
+    fn clear(uid:str,name:str);
+    fn retain(active:Vec<str>);
+}
+
+pub layer Memory: Retry {
+    let entries:std.sync.Mutex<Vec<RetryEntry>>=std.sync.Mutex.new<Vec<RetryEntry>>([])
+    fn allowed(uid:str,name:str,now:u64)->bool {
+        std.sync.Mutex.with<Vec<RetryEntry>,bool>(entries,|mut rows:Vec<RetryEntry>|{
+            for row in rows {
+                if row.uid==uid && row.name==name {return now>=row.retry_at}
+            }
+            true
+        })
+    }
+    fn failed(uid:str,name:str,now:u64) {
+        std.sync.Mutex.with<Vec<RetryEntry>,()>(entries,|mut rows:Vec<RetryEntry>|{
+            for i in 0u64..rows.len() {
+                let row=rows[i].clone()
+                if row.uid==uid && row.name==name {
+                    let failures=std.num.min<u64>(5u64,row.failures+1u64)
+                    rows.replace(i,RetryEntry{uid:uid.clone(),name:name.clone(),failures:failures,retry_at:std.u64.saturating_add(now,delay_ns(failures))}) catch {std.NotFound{}=>return}
+                    return
+                }
+            }
+            rows.push(RetryEntry{uid:uid.clone(),name:name.clone(),failures:1u64,retry_at:std.u64.saturating_add(now,delay_ns(1u64))})
+        })
+    }
+    fn clear(uid:str,name:str) {
+        std.sync.Mutex.with<Vec<RetryEntry>,()>(entries,|mut rows:Vec<RetryEntry>|{
+            for i in 0u64..rows.len() {
+                let row=rows[i]
+                if row.uid==uid && row.name==name {
+                    rows.remove(i) catch {std.NotFound{}=>return}
+                    return
+                }
+            }
+        })
+    }
+    fn retain(active:Vec<str>) {
+        std.sync.Mutex.with<Vec<RetryEntry>,()>(entries,|mut rows:Vec<RetryEntry>|{
+            let i=0u64
+            while i<rows.len() {
+                let keep=false
+                for uid in active {if uid==rows[i].uid {keep=true}}
+                if keep {i+=1} else {rows.remove(i) catch {std.NotFound{}=>return}}
+            }
+        })
+    }
+}
+
+test "runtime retries are isolated bounded and cleared for deleted pods" {
+    provide {Memory} {
+        assert Retry.allowed("p1","web",0)
+        Retry.failed("p1","web",0)
+        assert !Retry.allowed("p1","web",1999999999)
+        assert Retry.allowed("p1","web",2000000000)
+        assert Retry.allowed("p1","other",0)
+        assert Retry.allowed("p2","web",0)
+        Retry.failed("p1","web",2000000000)
+        assert !Retry.allowed("p1","web",5999999999)
+        assert Retry.allowed("p1","web",6000000000)
+        for i in 0u64..8u64 {Retry.failed("p1","web",10000000000u64)}
+        assert !Retry.allowed("p1","web",39999999999)
+        assert Retry.allowed("p1","web",40000000000)
+        Retry.clear("p1","web")
+        assert Retry.allowed("p1","web",0)
+        Retry.failed("p1","",0)
+        Retry.failed("p2","",0)
+        Retry.retain(["p2"])
+        assert Retry.allowed("p1","",0)
+        assert !Retry.allowed("p2","",0)
+    }
+}

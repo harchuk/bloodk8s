@@ -1,6 +1,6 @@
 namespace bloodk8s
 
-fn stage_result(stage:reconcile_metrics.Stage)->reconcile_metrics.Outcome needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} {
+fn stage_result(stage:reconcile_metrics.Stage)->reconcile_metrics.Outcome needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock,runtime_retry.Retry} {
     try {
         match stage {
             .Node=>if node.reconcile()? {.Success} else {.NodeNotReady},
@@ -15,7 +15,7 @@ fn stage_result(stage:reconcile_metrics.Stage)->reconcile_metrics.Outcome needs 
         std.json.Bad {..}=>.Json,
     }
 }
-fn tick() needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock,reconcile_metrics.Stats} {
+fn tick() needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock,reconcile_metrics.Stats,runtime_retry.Retry} {
     let cycle_start=std.sys.Clock.now()
     let healthy=true
     for stage in [reconcile_metrics.Stage.Node,.Controller,.Kubelet,.Services] {
@@ -30,7 +30,7 @@ fn tick() needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock,reconcil
     reconcile_metrics.report(.Cycle,if healthy {.Success} else {.StageFailed},cycle_start,std.sys.Clock.now())
 }
 
-layer Reconcile: http.Ticker needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock,reconcile_metrics.Stats} {
+layer Reconcile: http.Ticker needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock,reconcile_metrics.Stats,runtime_retry.Retry} {
     fn on_tick(_now_ms:u64)->http.TickAction {
         tick()
         .Continue
@@ -38,8 +38,9 @@ layer Reconcile: http.Ticker needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std
 }
 
 pub fn main() fails {std.sys.IoError,std.Malformed,std.json.Bad,http.RouteConflict} {
-    provide {std.sys.Host,bloodk8s.reconcile_metrics.Memory,bloodk8s.api.Api,bloodk8s.watch.Watch,Reconcile,http.SseHub.None,http.WorkerLane.None,http.PipeLane.None} {
+    provide {std.sys.Host,bloodk8s.reconcile_metrics.Memory,bloodk8s.runtime_retry.Memory,bloodk8s.api.Api,bloodk8s.watch.Watch,Reconcile,http.SseHub.None,http.WorkerLane.None,http.PipeLane.None} {
         bloodk8s.auth.require_config()?
+        bloodk8s.store.migrate()?
         node.bootstrap()?
         let _=services.resync()?
         std.sys.Stdio.eprintln("bloodk8s API listening on 127.0.0.1:8080")

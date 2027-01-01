@@ -1,0 +1,19 @@
+[Unit]
+Description=Bloodk8s dedicated runtime and network preparation
+PartOf=bloodk8s.target
+Wants=network-online.target
+After=network-online.target
+Before=bloodk8s-containerd.service bloodk8s-dns.service
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+UMask=0077
+LimitCORE=0
+WorkingDirectory=/opt/bloodk8s/current
+ExecStart=/bin/bash /opt/bloodk8s/current/scripts/setup-runtime.sh prepare
+RemainAfterExit=yes
+TimeoutStartSec=180
+# Deliberately no ExecStop: never delete routes, workloads or durable state
+# merely because the target stopped. This is a dedicated host.

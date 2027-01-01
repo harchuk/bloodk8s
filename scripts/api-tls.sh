@@ -6,10 +6,12 @@ umask 077
 root="$(cd "$(dirname "$0")/.." && pwd)"
 state="${BLOODK8S_STATE_DIR:-/var/lib/bloodk8s/control-plane}"
 bash "$root/scripts/auth-token.sh" init
+[[ ! -L "$state/tls.lock" ]] || { echo "Unsafe TLS lock file" >&2; exit 1; }
 cert="$state/api.crt"
 key="$state/api.key"
 (
     flock -x 9
+    [[ ! -e "$state/.tls-rotation" && ! -L "$state/.tls-rotation" ]] || { echo "Pending TLS rotation; stop control plane and run scripts/api-tls-rotate.py resume" >&2; exit 1; }
     if [[ ! -e "$cert" && ! -L "$cert" && ! -e "$key" && ! -L "$key" ]]; then
         tmp="$(mktemp -d -- "$state/.tls.XXXXXX")"
         trap 'rm -rf -- "$tmp"' EXIT
@@ -28,6 +30,6 @@ key="$state/api.key"
         [[ -f "$f" && ! -L "$f" && "$(stat -c '%u:%a' -- "$f")" == "$EUID:600" ]] || { echo "Invalid TLS file ownership or mode" >&2; exit 1; }
     done
     openssl x509 -in "$cert" -noout -checkend 0 >/dev/null || { echo "API certificate has expired; rotate and regenerate kubeconfig" >&2; exit 1; }
-    openssl x509 -in "$cert" -noout -checkip 127.0.0.1 >/dev/null
+    openssl verify -purpose sslserver -verify_ip 127.0.0.1 -CAfile "$cert" "$cert" >/dev/null
     cmp -s <(openssl x509 -in "$cert" -pubkey -noout) <(openssl pkey -in "$key" -pubout) || { echo "API certificate/private key mismatch" >&2; exit 1; }
-) 9>"$state/tls.lock"
+) 9>>"$state/tls.lock"

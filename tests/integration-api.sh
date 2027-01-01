@@ -80,6 +80,17 @@ done
 [[ "$(curl --cacert "$work/api.crt" --max-time 5 -sS -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer invalid' https://127.0.0.1:6443/api)" == 401 ]]
 [[ "$(curl --cacert "$work/api.crt" --max-time 5 -sS -o /dev/null -w '%{http_code}' --header "@$work/auth-header" -H 'Authorization: Bearer invalid' https://127.0.0.1:6443/api)" == 401 ]]
 [[ "$(http_code https://127.0.0.1:6443/readyz)" == 503 ]]
+# The systemd helper must distinguish TLS liveness from actual readiness.
+bash "$root/scripts/systemd-health.sh" wait-live
+bash "$root/scripts/systemd-health.sh" live
+if BLOODK8S_STATE_DIR="$work/absent-ca" bash "$root/scripts/systemd-health.sh" live >/dev/null 2>&1; then
+    echo "Liveness accepted without the pinned API certificate" >&2; exit 1
+fi
+if bash "$root/scripts/systemd-health.sh" ready >"$work/systemd-ready" 2>&1; then
+    echo "Systemd readiness succeeded against an absent CRI runtime" >&2; exit 1
+fi
+grep -q '503' "$work/systemd-ready"
+
 kc get nodes
 kc get nodes -o json | python3 -c 'import sys,json; c=json.load(sys.stdin)["items"][0]["status"]["conditions"]; assert any(x["type"]=="Ready" and x["status"]=="False" for x in c)'
 kc get namespaces
@@ -98,10 +109,35 @@ if kc create -f "$work/bad-schema.json" >"$work/schema-error" 2>&1; then
 fi
 grep -F 'unknown field "unimplementedField"' "$work/schema-error"
 kc get pods -o json | python3 -c 'import json,sys; assert not json.load(sys.stdin)["items"]'
+# An explicit bounded RollingUpdate creates a distinct ReplicaSet and one
+# surged Pod, but cannot retire the prior revision without actual readiness.
+kc create namespace rollout-check
+kc -n rollout-check create deployment rollout --image=nginx --replicas=2
+for _ in $(seq 1 30); do
+    if [[ "$(kc -n rollout-check get pods -o json | python3 -c 'import json,sys;print(len(json.load(sys.stdin)["items"]))')" == 2 ]]; then break; fi
+    sleep 1
+done
+kc -n rollout-check patch deployment rollout --type=merge -p '{"spec":{"strategy":{"type":"RollingUpdate","rollingUpdate":{"maxSurge":1,"maxUnavailable":0}},"template":{"spec":{"containers":[{"name":"nginx","image":"nginx:1.28-alpine"}]}}}}'
+for _ in $(seq 1 30); do
+    if [[ "$(kc -n rollout-check get pods -o json | python3 -c 'import json,sys;print(len(json.load(sys.stdin)["items"]))')" == 3 ]]; then break; fi
+    sleep 1
+done
+sleep 2
+kc -n rollout-check get pods -o json | python3 -c 'import json,sys; p=json.load(sys.stdin)["items"]; assert len(p)==3 and all(x["status"]["phase"]=="Pending" for x in p); assert sorted(x["spec"]["containers"][0]["image"] for x in p)==["nginx","nginx","nginx:1.28-alpine"]'
+kc -n rollout-check get replicasets -o json | python3 -c 'import json,sys; r=json.load(sys.stdin)["items"]; assert len(r)==2 and len({x["metadata"]["annotations"]["bloodk8s.io/template-sha256"] for x in r})==2'
+kc -n rollout-check get deployment rollout -o json | python3 -c 'import json,sys; s=json.load(sys.stdin)["status"]; assert s["updatedReplicas"]==1 and s["replicas"]==3 and s["readyReplicas"]==0'
+if kc -n rollout-check patch deployment rollout --type=merge -p '{"spec":{"strategy":{"rollingUpdate":{"maxUnavailable":1}}}}' >/dev/null 2>&1; then echo 'Unsupported rollout budget accepted' >&2; exit 1; fi
+kc -n rollout-check delete deployment rollout
+for _ in $(seq 1 30); do
+    if kc -n rollout-check get pods,replicasets -o json | python3 -c 'import json,sys;assert not json.load(sys.stdin)["items"]' 2>/dev/null; then break; fi
+    sleep 1
+done
+kc delete namespace rollout-check
 kc create deployment nginx --image=nginx --replicas=2
 wait_pods 2
 bash "$root/tests/scoped-auth-live.sh" "$work"
 bash "$root/tests/rbac-live.sh" "$work"
+bash "$root/tests/metrics-auth-live.sh" "$work"
 kc get pods
 kc get pods --field-selector=status.phase=Pending -o json | python3 -c 'import json,sys; assert len(json.load(sys.stdin)["items"])==2'
 kc get pods -l app=wrong -o json | python3 -c 'import json,sys; assert not json.load(sys.stdin)["items"]'
@@ -169,8 +205,36 @@ kc get service nginx -o json | python3 -c 'import json,sys; s=json.load(sys.stdi
 kc get deployment nginx -o json >"$work/deployment-before.json"
 kc get pods -l app=nginx -o json >"$work/pods-before.json"
 kc get service nginx -o json >"$work/service-before.json"
+# Rotate the actual API TLS identity while stopped. Old trust must fail
+# despite unchanged bearer credentials; new trust accesses persisted state.
+cp "$KUBECONFIG" "$work/old-kubeconfig"
+cp "$work/api.crt" "$work/old-api.crt"
+bash "$root/scripts/auth-readers.sh" add tls-reader default
+bash "$root/scripts/kubeconfig.sh" tls-reader >"$work/old-reader-kubeconfig"
 stop
+python3 "$root/scripts/api-tls-rotate.py" rotate
+bash "$root/scripts/kubeconfig.sh" >"$KUBECONFIG"
+bash "$root/scripts/kubeconfig.sh" tls-reader >"$work/new-reader-kubeconfig"
+python3 - "$work" <<'PYVERIFY'
+import pathlib,re,sys
+p=pathlib.Path(sys.argv[1])
+def token(name):
+    return re.search(r'token: "([^"]+)"',(p/name).read_text()).group(1)
+assert token("old-kubeconfig")==token("kubeconfig")
+assert token("old-reader-kubeconfig")==token("new-reader-kubeconfig")
+assert (p/"old-api.crt").read_bytes()!=(p/"api.crt").read_bytes()
+PYVERIFY
 start
+if curl --cacert "$work/old-api.crt" -fsS --max-time 2 "$base/healthz" >/dev/null 2>&1; then
+    echo "Old pinned CA unexpectedly accepted rotated API" >&2; exit 1
+fi
+if "$k" --kubeconfig "$work/old-kubeconfig" --request-timeout=3s get --raw /api >"$work/old-trust-error" 2>&1; then
+    echo "Old kubeconfig unexpectedly accepted rotated TLS identity" >&2; exit 1
+fi
+grep -Eqi 'x509|certificate' "$work/old-trust-error"
+"$k" --kubeconfig "$work/new-reader-kubeconfig" --request-timeout=10s get deployment nginx -o name | grep -Fx deployment.apps/nginx
+bash "$root/scripts/auth-readers.sh" remove tls-reader
+echo "PASS: real TLS trust transition, stale kubeconfig rejected, reader/admin credentials preserved"
 wait_pods 3
 kc get deployment nginx -o json >"$work/deployment-after.json"
 kc get pods -l app=nginx -o json >"$work/pods-after.json"

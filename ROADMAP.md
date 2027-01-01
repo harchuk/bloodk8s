@@ -36,10 +36,11 @@ substitute for the actual acceptance run.
 
 - [x] Local TLS 1.3 transport with pinned certificate and private administrator token; real HTTPS kubectl, rejection of missing/wrong/duplicate auth and streaming watch tested locally.
 
-- [ ] HTTPS listener with explicit bind configuration, certificate lifecycle
-  and a kubeconfig that verifies the cluster CA; no insecure public listener.
+- [x] Offline pinned TLS certificate rotation, expiry check and crash-resume; real old/new kubeconfig trust transition.
+- [ ] HTTPS listener with explicit bind configuration, CA lifecycle and a kubeconfig that verifies cluster CA; no insecure public listener.
 - [ ] Authentication for users, automation and nodes; expiry and rotation,
   revocation, and explicit deny for missing or invalid credentials.
+- [x] Dedicated revocable metrics-only credential, no access to Kubernetes API resources.
 - [x] Local independently revocable namespace reader credentials; real TLS kubectl get/list/watch isolation and denied writes verified.
 - [x] Namespaced Roles and RoleBindings with exact group/resource/verb authorization; real kubectl grants, revocation and denial tested.
 - [ ] Complete Kubernetes RBAC: cluster roles/bindings, subjects, wildcards,
@@ -69,7 +70,8 @@ this gate passes.
   cancellation, 410 Gone/relist, optimistic conflicts and bounded replay.
 - [ ] Declarative apply, patch and ownership; finalizers/deletion propagation,
   multi-container/restart policies, probes and termination grace periods.
-- [ ] Workload controllers: Deployment rolling updates/rollback, Job,
+- [x] Explicit Deployment RollingUpdate subset (one surge, zero unavailable); native and real API tests, actual runtime rollout gate pending.
+- [ ] Complete Deployment rollout/rollback, Job,
   CronJob, DaemonSet and StatefulSet; ConfigMaps, Secrets, service accounts,
   volumes and supported storage lifecycle.
 - [ ] Define API compatibility matrix (kubectl, client libraries, Helm,
@@ -86,8 +88,9 @@ operations and versions; do not claim untested Kubernetes conformance.
 
 - [ ] Resource requests/limits, QoS, node capacity/reservations, placement
   constraints (labels, taints/tolerations), topology and bin-packing policies.
-- [ ] Native worker queues, retry/backoff, per-object coordination and
-  idempotent ownership; cancel obsolete tasks and bound concurrent work.
+- [x] Bounded CRI request deadlines and process-local sandbox/container creation backoff.
+- [ ] Native worker queues, per-object coordination and idempotent ownership;
+  cancel obsolete tasks and bound concurrent work.
 - [ ] Runtime lifecycle for all supported workload specifications, graceful
   shutdown, health probes, image caching/GC, eviction and disk pressure.
 - [ ] Formalize lifecycle, resource accounting and ownership invariants in
@@ -103,8 +106,8 @@ scale-down, eviction or deletion.
 
 - [x] Fail closed on missing initialized snapshots, malformed state and invalid watch revisions; native/API restart checks passed locally.
 
-- [ ] Define a versioned storage contract with atomic writes, consistency,
-  revisions, compaction, corruption detection and crash recovery.
+- [x] Versioned native SHA-256 snapshot format, atomic publication, legacy migration and crash/restart/corruption checks.
+- [ ] Quorum storage consistency, revisions, compaction and recovery contract.
 - [ ] Introduce a quorum-backed durable store or verified equivalent; retain
   a well-defined transaction boundary and watch history semantics.
 - [ ] Separate replicated API servers, control-plane leadership and node
@@ -147,8 +150,8 @@ orchestrator.
   actionable alerts for queue depth, latency, failures and resource pressure.
 - [ ] Reproducible pinned builds, signed release artifacts, checksums, SBOM,
   dependency scanning, compiler compatibility review and upgrade policy.
-- [ ] Supported Linux/runtime version matrix and documented system install,
-  service management, upgrades, rollback, migration and uninstall.
+- [x] Foreground supervised systemd units with runtime, DNS and API readiness; verified unit syntax and real API health checks.
+- [ ] Supported Linux/runtime version matrix and real clean-host systemd installation, upgrade, rollback and uninstall validation.
 - [ ] CI gates: unit/property tests, real protocol integration, privileged
   single- and multi-node E2E, failure/chaos suites, security checks and
   release regression tests; no test disabling to produce a green release.

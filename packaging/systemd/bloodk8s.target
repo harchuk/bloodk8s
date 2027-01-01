@@ -1,0 +1,8 @@
+[Unit]
+Description=Bloodk8s single-host cluster
+Documentation=https://github.com/harchuk/bloodk8s
+Wants=bloodk8s-network.service bloodk8s-containerd.service bloodk8s-dns.service bloodk8s-api.service
+After=bloodk8s-network.service bloodk8s-containerd.service bloodk8s-dns.service bloodk8s-api.service
+
+[Install]
+WantedBy=multi-user.target

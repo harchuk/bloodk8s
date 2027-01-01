@@ -5,7 +5,7 @@ umask 077
 root="$(cd "$(dirname "$0")/.." && pwd)"
 state="${BLOODK8S_STATE_DIR:-/var/lib/bloodk8s/control-plane}"
 die() { echo "$*" >&2; exit 1; }
-usage() { die "Usage: $0 check | add NAME NAMESPACE | add-rbac NAME | remove NAME | read NAME"; }
+usage() { die "Usage: $0 check | add NAME NAMESPACE | add-rbac NAME | add-metrics NAME | remove NAME | read NAME | metrics-token NAME"; }
 label() { [[ "$1" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]]; }
 admin="$(bash "$root/scripts/auth-token.sh" read)"
 file="$state/auth.readers"
@@ -23,7 +23,7 @@ if [[ -e "$file" || -L "$file" ]]; then
     while IFS= read -r line || [[ -n "$line" ]]; do
         [[ "$line" =~ ^([a-z0-9-]+)\ ([a-z0-9-]+)\ ([a-f0-9]{64})$ ]] || die "Malformed reader policy"
         name="${BASH_REMATCH[1]}" ns="${BASH_REMATCH[2]}" token="${BASH_REMATCH[3]}"
-        label "$name" && { label "$ns" || [[ "$ns" == - ]]; } || die "Invalid reader policy names"
+        label "$name" && { label "$ns" || [[ "$ns" == - || "$ns" == -- ]]; } || die "Invalid reader policy names"
         [[ "$name" != local && "$token" != "$admin" && ! -v grants[$name] && ! -v tokens[$token] && "${#ordered[@]}" -lt 64 ]] || die "Duplicate or reserved reader policy"
         grants[$name]="$token"; tokens[$token]=1; namespaces[$name]="$ns"; ordered+=("$name")
     done <"$file"
@@ -41,7 +41,7 @@ save() {
 }
 case "${1:-}" in
     check) [[ $# == 1 ]] || usage ;;
-    add|add-rbac)
+    add|add-rbac|add-metrics)
         if [[ "$1" == add ]]; then
             [[ $# == 3 ]] || usage
             label "$3" || die "Namespace must be a DNS label"
@@ -49,6 +49,7 @@ case "${1:-}" in
         else
             [[ $# == 2 ]] || usage
             scope=-
+            if [[ "$1" == add-metrics ]]; then scope=--; fi
         fi
         label "$2" || die "Name must be a DNS label"
         [[ "$2" != local && ! -v grants[$2] && "${#ordered[@]}" -lt 64 ]] || die "Reserved, duplicate, or too many readers"
@@ -67,6 +68,11 @@ case "${1:-}" in
         [[ $# == 2 ]] || usage
         label "$2" && [[ -v grants[$2] ]] || die "Unknown reader"
         printf '%s %s\n' "${namespaces[$2]}" "${grants[$2]}"
+        ;;
+    metrics-token)
+        [[ $# == 2 ]] || usage
+        label "$2" && [[ -v grants[$2] && "${namespaces[$2]}" == -- ]] || die "Unknown monitoring identity"
+        printf '%s\n' "${grants[$2]}"
         ;;
     *) usage ;;
 esac

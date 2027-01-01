@@ -8,9 +8,10 @@ of objects. Writes encode and atomically replace the entire object set and up
 to 2048 watch events, with stable file and parent-directory flush. This makes
 read cost O(snapshot bytes), write amplification O(snapshot bytes) per commit,
 and serial reconciliation loops multiply that cost by resource count. Journal
-length is bounded by events, not bytes. Current verification checks snapshot
-shape, revisions, journal continuity and resource identifiers; it does not
-authenticate arbitrary object changes or detect all bit corruption. A missing
+length is bounded by events, not bytes. Current verification checks snapshot shape, revisions, journal continuity,
+resource identifiers and SHA-256 of the versioned snapshot payload; it detects
+accidental payload corruption but does not authenticate arbitrary object
+changes against a writer with disk access. A missing
 initialized snapshot fails closed; loss of the entire state directory is not
 detectable by the marker. First initialization writes the snapshot and marker
 separately, so a crash between them can leave an unmarked snapshot. Offline
@@ -21,11 +22,9 @@ claimed.
 Before replacing the store, add reproducible native workload benchmarks with
 100/1,000/10,000 objects and different object sizes, record fsync latency and
 RSS, scale reconciliation and watch fan-out, and run kill/restart and disk-full
-injection at each commit boundary. Maintain the existing layout on disk until
-migration is tested; an optional checksum sidecar with independent atomic
-publication is not safe (two files can disagree after a crash). A future
-single-file checksum/versioned envelope must support validated legacy decode
-and atomic publication in one file.
+injection at each commit boundary. The v2 single-file checksum envelope uses stable atomic publication and
+validated legacy decoding; see [snapshot format](snapshot-format.md).
+Do not introduce a separately committed checksum sidecar.
 
 ## Quorum design (proposed; no backend is enabled)
 

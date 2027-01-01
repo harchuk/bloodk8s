@@ -13,15 +13,23 @@ are documented in [control-plane metrics](../docs/metrics.md).
   loopback TLS endpoint (TCP 6443). Copy the configuration and `alerts.yml`
   into your Prometheus configuration directory. Keep `job_name: bloodk8s` or
   adjust all rule selectors consistently.
-- The current API requires administrative authorization for aggregate metrics.
-  Namespace-reader credentials cannot read this endpoint. The monitoring
-  process must therefore be trusted at the same level as the control-plane
-  administrator until a dedicated scrape-only identity is implemented.
-  **Do not hand the administrator token to a shared/remote Prometheus, sidecar,
-  or third-party monitoring service.** Provision the local credential file
-  privately with mode 0600, owned by the trusted Prometheus process user.
-  Copy only the public `api.crt`, never `api.key`; keep certificate verification
-  enabled. Update these files privately if credentials or certificates rotate.
+- Provision a dedicated metrics-only credential. It permits only authenticated
+  `GET /metrics`, not discovery, readiness, API resources, watch or mutations.
+  **Never export the administrator token to Prometheus.** Use the state owner
+  to create the credential and install it privately as the Prometheus user.
+
+  ```sh
+  sudo bash scripts/auth-readers.sh add-metrics prometheus
+  sudo install -d -o root -g prometheus -m 0750 /etc/bloodk8s-monitoring
+  sudo sh -c 'umask 077; bash scripts/auth-readers.sh metrics-token prometheus > /etc/bloodk8s-monitoring/api.token'
+  sudo chown prometheus:prometheus /etc/bloodk8s-monitoring/api.token
+  sudo install -o root -g prometheus -m 0640 /var/lib/bloodk8s/control-plane/api.crt /etc/bloodk8s-monitoring/api.crt
+  ```
+
+  Adapt the owner/group and state directory to your installation. Copy only
+  the public certificate, never `api.key`. To revoke, use
+  `sudo bash scripts/auth-readers.sh remove prometheus`; generate a new
+  dedicated identity/credential file and reload Prometheus when rotating.
 - Validate before reloading. These checks do not start a server or require
   a running cluster. `promtool check config --syntax-only` checks the example
   without needing the private credential files. A full configuration check on

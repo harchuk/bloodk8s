@@ -1,0 +1,35 @@
+name: systemd packaging
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'packaging/systemd/**'
+      - 'scripts/setup-runtime.sh'
+      - 'scripts/systemd-health.sh'
+      - 'scripts/run.sh'
+      - 'scripts/serve-api.sh'
+      - 'tests/systemd-units.sh'
+      - '.github/workflows/systemd.yml'
+  pull_request:
+    paths:
+      - 'packaging/systemd/**'
+      - 'scripts/setup-runtime.sh'
+      - 'scripts/systemd-health.sh'
+      - 'scripts/run.sh'
+      - 'scripts/serve-api.sh'
+      - 'tests/systemd-units.sh'
+      - '.github/workflows/systemd.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-units:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify systemd units without starting host services
+        run: bash tests/systemd-units.sh

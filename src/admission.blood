@@ -167,7 +167,16 @@ fn workload(spec:std.json.Value,kind:str)->bool {
     let reps=f(spec,"replicas")
     if !reps.is_null() && (reps.as_u64() ?? 1025)>1024{return false}
     let strategy=f(spec,"strategy")
-    if !strategy.is_null() && !(only(strategy,["type"]) && (strategy.len()==0 || s(strategy,"type")=="Recreate")){return false}
+    if !strategy.is_null(){
+        if !only(strategy,["type","rollingUpdate"]){return false}
+        let mode=s(strategy,"type")
+        let budget=f(strategy,"rollingUpdate")
+        if mode=="RollingUpdate" {
+            // The currently implemented safe budget is explicit, not the
+            // upstream default 25%/25%. Never silently accept other budgets.
+            if !only(budget,["maxSurge","maxUnavailable"]) || f(budget,"maxSurge").as_u64()!=.Some(1u64) || f(budget,"maxUnavailable").as_u64()!=.Some(0u64){return false}
+        } else if !((mode=="Recreate" || strategy.len()==0) && budget.is_null()) {return false}
+    }
     let selector=f(spec,"selector")
     if !only(selector,["matchLabels"]){return false}
     let match_labels=f(selector,"matchLabels")

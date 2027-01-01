@@ -1,5 +1,17 @@
 namespace bloodk8s.kubelet
 
+// Queries and log requests should not pin the serial API reactor behind a
+// minutes-long runtime deadline. Mutating actions have longer bounded budgets;
+// the adapter cancels its actual gRPC context before the subprocess deadline.
+fn operation_deadline_seconds(op:str)->u64 {
+    match op {
+        "pull-image"=>165u64,
+        "run-sandbox"=>90u64,
+        "create-container"|"start-container"|"stop-container"|"remove-container"|"stop-sandbox"|"remove-sandbox"=>30u64,
+        _=>5u64,
+    }
+}
+
 pub fn call(op: str, input: std.json.Value) -> Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} {
     let payload = std.json.Value.encode(input)
     let written: Option<()> = try std.sys.write_text("cri-request.json", payload)
@@ -7,8 +19,11 @@ pub fn call(op: str, input: std.json.Value) -> Option<std.json.Value> needs {std
     let cmd = std.sys.command("blood-cri")
     std.sys.arg(mut cmd,"--request-file")
     std.sys.arg(mut cmd,"cri-request.json")
+    let seconds=operation_deadline_seconds(op)
+    std.sys.arg(mut cmd,"--timeout")
+    std.sys.arg(mut cmd,"${seconds}s")
     std.sys.arg(mut cmd,op)
-    std.sys.timeout(mut cmd,180000000000u64)
+    std.sys.timeout(mut cmd,(seconds+3u64)*1000000000u64)
     let result: Option<std.sys.Output> = try std.sys.Process.run_status(cmd)
     if result is .Some(out) {
         if out.status == (.Code {code:0u8}) { return try std.json.Value.parse(out.stdout) }
@@ -128,8 +143,11 @@ fn mark_unknown(p:std.json.Value) needs {std.sys.Fs} fails {std.sys.IoError,std.
     let meta=f(p,"metadata")
     let _=bloodk8s.store.put("pods",s(meta,"namespace"),s(meta,"name"),set(p,"status",unknown_status(f(p,"status"))))?
 }
-pub fn reconcile() -> bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+pub fn reconcile() -> bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock,bloodk8s.runtime_retry.Retry} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let pods=bloodk8s.store.list("pods","")?
+    let active:Vec<str>=[]
+    for p in pods {active.push(s(f(p,"metadata"),"uid"))}
+    bloodk8s.runtime_retry.Retry.retain(active)
     let healthy=true
     let .Some(sand_result)=call("list-sandboxes",owned_filter()) else {
         for p in pods {mark_unknown(p)?}
@@ -154,9 +172,16 @@ pub fn reconcile() -> bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} fail
             else {if !cleanup_sandbox(id) {healthy=false}}
         }}
         if sandbox=="" {
-            let .Some(created)=run_sandbox(p) else {healthy=false;mark_unknown(p)?;continue}
+            if !bloodk8s.runtime_retry.Retry.allowed(uid,"",std.sys.Clock.now()) {healthy=false;mark_unknown(p)?;continue}
+            let .Some(created)=run_sandbox(p) else {
+                healthy=false
+                bloodk8s.runtime_retry.Retry.failed(uid,"",std.sys.Clock.now())
+                mark_unknown(p)?
+                continue
+            }
             sandbox=s(created,"id")
         }
+        bloodk8s.runtime_retry.Retry.clear(uid,"")
         let .Some(sb_status)=call("sandbox-status",reqid("podSandboxId",sandbox)) else {healthy=false;mark_unknown(p)?;continue}
         let current=f(sb_status,"status")
         let ip=s(f(current,"network"),"ip")
@@ -195,18 +220,31 @@ pub fn reconcile() -> bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} fail
                     observed=obj()
                 } else {healthy=false}
             }
+            let waiting_retry=false
             if id=="" {
-                if create_container(p,c,sandbox,attempts) is .Some(new_id) {
+                if !bloodk8s.runtime_retry.Retry.allowed(uid,cname,std.sys.Clock.now()) {
+                    healthy=false;waiting_retry=true;observed=obj()
+                } else if create_container(p,c,sandbox,attempts) is .Some(new_id) {
                     id=new_id
+                    bloodk8s.runtime_retry.Retry.clear(uid,cname)
                     if call("container-status",reqid("containerId",id)) is .Some(r) {observed=f(r,"status")} else {healthy=false}
-                } else {healthy=false;observed=obj()}
-            } else if state=="CONTAINER_CREATED" {if call("start-container",reqid("containerId",id)).is_none() {healthy=false}}
+                } else {
+                    healthy=false;waiting_retry=true;observed=obj()
+                    bloodk8s.runtime_retry.Retry.failed(uid,cname,std.sys.Clock.now())
+                }
+            } else if state=="CONTAINER_CREATED" {
+                if !bloodk8s.runtime_retry.Retry.allowed(uid,cname,std.sys.Clock.now()) {healthy=false;waiting_retry=true}
+                else if call("start-container",reqid("containerId",id)).is_none() {
+                    healthy=false;waiting_retry=true
+                    bloodk8s.runtime_retry.Retry.failed(uid,cname,std.sys.Clock.now())
+                } else {bloodk8s.runtime_retry.Retry.clear(uid,cname)}
+            } else if state=="CONTAINER_RUNNING" {bloodk8s.runtime_retry.Retry.clear(uid,cname)}
             let running=s(observed,"state")=="CONTAINER_RUNNING"
             let terminated=s(observed,"state")=="CONTAINER_EXITED"
             if !running {all_running=false}
             if terminated && (f(observed,"exitCode").as_i64() ?? 0)!=0 {any_failed=true}
             if !running && !terminated {any_pending=true}
-            let detail=if running {set(obj(),"running",obj())} else if terminated {set(obj(),"terminated",set(obj(),"exitCode",f(observed,"exitCode")))} else {set(obj(),"waiting",reqid("reason","ContainerCreating"))}
+            let detail=if running {set(obj(),"running",obj())} else if terminated {set(obj(),"terminated",set(obj(),"exitCode",f(observed,"exitCode")))} else {set(obj(),"waiting",reqid("reason",if waiting_retry {"CreateBackOff"} else {"ContainerCreating"}))}
             let st=set(set(set(set(set(set(set(obj(),"name",t(cname)),"image",f(c,"image")),"imageID",f(observed,"imageRef")),"containerID",t(if id=="" {""} else {"containerd://$id"})),"ready",.Bool {value:running}),"restartCount",std.json.Value.from_u64(attempts)),"state",detail)
             statuses.push(st)
         }
@@ -248,4 +286,14 @@ test "runtime loss clears readiness without losing restart accounting" {
     assert s(c,"containerID")=="containerd://abc"
     assert f(f(c,"state"),"running").is_null()
     assert s(f(f(c,"state"),"waiting"),"reason")=="RuntimeStatusUnavailable"
+}
+
+
+test "CRI operation deadline limits stalled observation separately from image pull" {
+    assert operation_deadline_seconds("status")==5
+    assert operation_deadline_seconds("list-containers")==5
+    assert operation_deadline_seconds("logs")==5
+    assert operation_deadline_seconds("stop-container")==30
+    assert operation_deadline_seconds("run-sandbox")==90
+    assert operation_deadline_seconds("pull-image")==165
 }

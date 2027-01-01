@@ -145,13 +145,82 @@ operations via standard kubectl Role/RoleBinding commands, checks
 independent namespace and verb boundaries, rejects escalation attempts,
 and verifies policy change and revocation on subsequent requests.
 
-If a credential or certificate is compromised or expires, stop the control
-plane first, replace the affected private files as the state owner, restart,
-regenerate the kubeconfig, and verify old credentials are rejected. Existing
-watch connections remain authorized until closed (maximum 600-second timeout);
-stopping the control plane closes those connections. Do not delete cluster
-state files to rotate credentials. Never reuse the local administrator token
-across clusters.
+## Dedicated metrics credential
+
+The monitoring process should have no Kubernetes resource privileges:
+
+```sh
+sudo bash scripts/auth-readers.sh add-metrics prometheus
+umask 077
+sudo bash scripts/auth-readers.sh metrics-token prometheus > metrics.token
+```
+
+This principal grants only authenticated `GET /metrics` (no query mode except kubectl’s informational timeout). It cannot access discovery, readiness, API resources, watch
+or mutations, even if an administrator creates a matching RBAC User
+RoleBinding. Static health/liveness remain unauthenticated as for all
+clients; they are not an additional grant. Remove the credential with
+`auth-readers.sh remove prometheus`. The persisted row uses
+`NAME -- TOKEN` in the same private policy file. Configure private
+Prometheus credential-file access and pinned TLS trust using the
+[monitoring guide](../monitoring/README.md).
+
+## Rotate the pinned API certificate
+
+The supported local certificate is a self-signed server leaf pinned directly
+in kubeconfig and Prometheus. It is not a separately managed cluster CA.
+Check its expiry while serving (only the TLS lock is needed):
+
+```sh
+sudo python3 scripts/api-tls-rotate.py status --min-days 30
+```
+
+The check validates the private key match, certificate trust, loopback IP
+SAN, server purpose and expiry interval. It exits nonzero if any check fails.
+
+Rotate with an offline maintenance window. Stop the supported
+`scripts/run.sh` process before mutating its certificate; the cluster and TLS
+locks prevent live rotation through the supported launcher.
+
+```sh
+sudo python3 scripts/api-tls-rotate.py rotate
+# Restart the control plane using the normal run command.
+umask 077
+sudo bash scripts/kubeconfig.sh > kubeconfig
+kubectl --kubeconfig kubeconfig get nodes
+```
+
+The command creates a fresh RSA private key and 365-day self-signed leaf,
+validates them, durably stages the pair and installs them under exclusive
+locks. Administrator and reader bearer credentials, RBAC grants and cluster
+data are unchanged. Refresh **every** exported kubeconfig, including
+namespace-reader/RBAC credentials, and replace the public CA file in
+Prometheus with the new `api.crt`. An old pinned kubeconfig must fail TLS
+validation; never use insecure-skip-TLS-verify to work around this.
+
+If the process is killed while replacing the two active files, the private
+`.tls-rotation` intent remains. Startup and backup/restore must refuse an
+incomplete rotation rather than serve mismatched keys. While stopped, run:
+
+```sh
+sudo python3 scripts/api-tls-rotate.py resume
+```
+
+Resume installs the exact previously validated staged pair and removes the
+intent only after both active files are durable and revalidated. Do not delete
+the marker to bypass the safety check. A sudden outage during staging or final
+cleanup may leave an inactive private `.tls-stage-*`, `.tls-write-*` or
+`.tls-retired-*` file/directory. They are not used by the API; inspect and
+remove only after confirming successful rotation/status and no active intent.
+If the staged pair is corrupt, restore a verified offline backup to a new
+state directory rather than attempt to guess the missing credential.
+
+Take a fresh encrypted backup after rotation; in-place state restore
+intentionally requires matching TLS/credential identity, so a backup
+containing the previous certificate cannot restore into the rotated state.
+If the key was compromised, assess exposure and rotate susceptible bearer
+credentials separately. Existing watch connections close on shutdown. Never
+reuse an administrator token across clusters. External CA, zero-downtime
+leaf rotation, mTLS and production PKI remain separate requirements.
 
 Validation: real kubectl CRUD and persistence plus live HTTP watch through
 the TLS endpoint; tests reject missing/wrong/duplicate auth and untrusted TLS,
@@ -159,5 +228,9 @@ and verify a direct unauthenticated backend request fails. Native unit tests
 exercise fail-closed credential reads, exact reader scope, malformed policy
 and constant-time comparison helper. Tests use separate real kubectl
 identities to verify namespace isolation, watch isolation, deny writes and
-subresources, reject encoded traversal, and revoke individual credentials.
+subresources, reject encoded traversal, and revoke individual credentials. Real HTTPS integration rotates the API
+identity across restart, verifies old trust fails and unchanged reader/admin
+credentials work with refreshed pinned trust. Interruption tests stage a real
+new OpenSSL pair, model a crash between file replacements, verify startup
+refuses the pending intent, and resume safely.
 This does not establish full Kubernetes compatibility or production readiness.

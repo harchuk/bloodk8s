@@ -70,9 +70,11 @@ collect_http_diagnostics() {
         printf "\n=== Active nginx config ===\n"
         nginx -T
         printf "\n=== Marker and paths ===\n"
-        ls -ld /usr /usr/share /usr/share/nginx /usr/share/nginx/html /usr/share/nginx/html/bloodk8s-probe.txt
+        ls -ld / /usr /usr/share /usr/share/nginx /usr/share/nginx/html /usr/share/nginx/html/bloodk8s-probe.txt
         stat /usr/share/nginx/html/bloodk8s-probe.txt
         cat /usr/share/nginx/html/bloodk8s-probe.txt
+        printf "\n=== Non-root read check ===\n"
+        if command -v su >/dev/null; then su -s /bin/sh nginx -c "id; cat /usr/share/nginx/html/bloodk8s-probe.txt"; fi
         printf "\n=== Listening sockets ===\n"
         cat /proc/net/tcp /proc/net/tcp6
         printf "\n=== HTTP from target netns ===\n"
@@ -242,6 +244,35 @@ logs_match() {
 }
 wait_for 30 'kubectl logs overlap real CRI log lines' logs_match
 
+check 'Real CRI absent-image error and bounded retry without false Running'
+# Never-pull makes the failure deterministic and independent of registry
+# availability. The random tag cannot already exist in this dedicated runtime.
+missing_tag="bloodk8s-absent-$(cat /proc/sys/kernel/random/uuid)"
+kubec create -f - <<EOF
+apiVersion: v1
+kind: Pod
+metadata:
+  name: missing-image
+spec:
+  containers:
+  - name: missing
+    image: localhost/bloodk8s-test:$missing_tag
+    imagePullPolicy: Never
+EOF
+image_failure() {
+  kubec get pod missing-image -o json |
+    jq -e '.status.phase=="Pending" and any(.status.containerStatuses[]; .ready==false and .state.waiting.reason=="CreateBackOff")' &&
+  runtime_containers | jq -e '[.containers[]? | select(.labels["io.kubernetes.pod.name"]=="missing-image")]|length==0' &&
+  kubec get --raw /metrics | grep -Eq '^bloodk8s_reconcile_errors_total\{component="kubelet",reason="stage_failed"\} [1-9][0-9]*$'
+}
+wait_for 30 'unavailable image stays Pending, no actual container, failure metric reported' image_failure
+wait_for 30 'healthy nginx Pods remain Running while failed image backs off' real_nginx 2
+kubec delete pod missing-image --wait=false
+missing_cleanup() {
+  runtime_pods | jq -e '[.items[]? | select(.metadata.name=="missing-image")]|length==0'
+}
+wait_for 60 'failed-image sandbox reclaimed' missing_cleanup
+
 check 'Deletion and watch: controller restores deleted Pod'
 old_name="$(api_pods | jq -er '.items[0].metadata.name')"
 old_uid="$(kubec get pod "$old_name" -o json | jq -er '.metadata.uid')"
@@ -288,6 +319,34 @@ check 'Scale to three actual containers'
 kubec scale deployment nginx --replicas=3
 wait_for 180 'three actual Running Pods' real_nginx 3
 kubec get --raw /metrics | python3 tests/metrics-check.py --pods 3 --running 3 --ready-nodes 1 --replicas 3
+
+check 'RollingUpdate with one surge slot and no planned unavailability'
+old_rollout_ids="$(saved_ids)"
+kubec patch deployment nginx --type=merge -p '{"spec":{"strategy":{"type":"RollingUpdate","rollingUpdate":{"maxSurge":1,"maxUnavailable":0}},"template":{"spec":{"containers":[{"name":"nginx","image":"nginx:1.28-alpine"}]}}}}'
+rollout_complete() {
+  api_pods | jq -e '.items | length==3 and all(.[]; .spec.containers[0].image=="nginx:1.28-alpine")' &&
+    kubec get deployment nginx -o json | jq -e '.status.updatedReplicas==3 and .status.readyReplicas==3 and .status.replicas==3' &&
+    real_nginx 3
+}
+rollout_deadline=$((SECONDS+240))
+while ! rollout_complete >/dev/null 2>&1; do
+  # During the planned update, at most one additional Pod is desired and the
+  # previous observed Running/Ready capacity must be maintained.
+  api_pods | jq -e '.items | length<=4 and ([.[] | select(.status.phase=="Running" and any(.status.conditions[]?; .type=="Ready" and .status=="True"))]|length)>=3' >/dev/null ||
+    die 'RollingUpdate breached the surge/readiness invariant'
+  (( SECONDS < rollout_deadline )) || die 'Real container rollout did not finish'
+  sleep 1
+done
+kubec rollout status deployment/nginx --timeout=30s
+# Every old Pod UID and old actual container must have been replaced.
+new_rollout_ids="$(saved_ids)"
+if comm -12 <(cut -f2 <<<"$old_rollout_ids" | sort) <(cut -f2 <<<"$new_rollout_ids" | sort) | grep .; then
+  die 'Old Pod UID survived a completed rollout'
+fi
+for pod in $(api_pods | jq -r '.items[].metadata.name'); do
+  cri inspect "$(container_id "$pod")" | jq -e '.status.state=="CONTAINER_RUNNING" and (.status.image.image | contains("nginx:1.28-alpine"))'
+done
+echo 'PASS: actual containerd rolling image replacement with bounded surge'
 
 check 'Service, Pod-to-Pod, ClusterIP, and DNS through real busybox container'
 kubec expose deployment nginx --port=80

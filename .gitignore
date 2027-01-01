@@ -44,3 +44,12 @@ tls.lock
 auth.readers
 auth-readers.lock
 .auth-readers.*
+
+# Exported monitoring-only credential
+metrics.token
+
+# Private TLS rotation data
+.tls-rotation/
+.tls-stage-*/
+.tls-retired-*/
+.tls-write-*

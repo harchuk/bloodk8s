@@ -7,7 +7,7 @@ All claims below distinguish native/protocol tests from real container execution
 | --- | --- |
 | Native Blood compiler, dependencies locked to release | Pass |
 | Native Blood control-plane build | Pass |
-| Blood unit tests, including scheduler resource-fit property, store/controller, node/Service and watch suites | Pass (43 local native tests including scheduler, snapshot integrity, scoped auth, RBAC, admission, selectors, metrics and runtime status) |
+| Blood unit tests, including scheduler resource-fit property, store/controller, node/Service and watch suites | Pass (51 local native tests including scheduler, snapshot integrity, scoped auth, RBAC, admission, selectors, metrics and runtime status) |
 | Go CRI transport compilation and protocol tests | 7 passed; Unix socket integration skipped in restricted executor (EPERM) |
 | Network Python unit tests | 6 passed |
 | Official checksum-verified CoreDNS 1.12.4 actual UDP DNS query and zone reload/deletion | Pass |
@@ -22,9 +22,15 @@ All claims below distinguish native/protocol tests from real container execution
 | Real containerd sandbox/image/container execution, IPs and logs; replacement, restart after process kill, 3 replicas and CPU/RAM rejection | Pass in [CI 53124934901](https://github.com/harchuk/bloodk8s/actions/runs/53124934901); the later HTTP probe failed, full suite pending |
 | Native Roles/RoleBindings, grants, revocation and namespace isolation | Pass via real TLS kubectl; cluster-wide RBAC remains unsupported |
 | Native label selectors and LIST/WATCH entry/exit transitions | Pass via actual TLS kubectl integration and streaming watch |
-| Offline authenticated encryption and recovery | 18 Python tests, including independent OpenSSL decryption, tamper and wrong-key rejection |
+| Offline authenticated encryption and recovery | 22 Python tests, including independent OpenSSL decryption, tamper and wrong-key rejection, pending TLS rotation refusal |
+| Native SHA-256 snapshot migration and corruption protection | Actual SIGKILL/restart and backup/restore preserve UID and revision; reject altered payload and legacy downgrade |
+| TLS rotation | 5 real OpenSSL tests plus TLS kubectl trust transition; old pin rejected, UID and tokens preserved |
+| CRI retry/deadline | Native retry/backoff tests and gRPC deadline cancellation pass; actual absent-image E2E pending |
+| Dedicated monitoring credential | Real TLS kubectl and HTTP, scope denial and revocation passed |
+| Systemd service templates | Unit syntax and real API-only readiness/liveness verified; privileged installation pending |
+| Explicit RollingUpdate 1/0 | Native controller and real API stalled-rollout tests passed; real CRI rollout gate pending |
 | Prometheus operator alert rules | Upstream promtool 3.5.0; 8 alert rules and 10 simulated PromQL scenarios passed |
-| Pod-to-Pod traffic, ClusterIP, DNS and workload recovery | Full acceptance pending |
+| Pod-to-Pod and ClusterIP routing | CI 53126422596 actual nginx access/error logs confirm requests arrive; nginx worker filesystem EACCES returns 403 even on loopback. Containerd v2.4.2 [overlay snapshotter](https://github.com/containerd/containerd/blob/v2.4.2/plugins/snapshots/overlay/overlay.go) creates its active fs with mode 0755 subject to inherited umask; prior 0077 could make rootfs inaccessible to non-root. Corrective containerd-only 0022 umask needs validation. DNS and full restart/cleanup gates pending |
 | Full privileged single-node E2E on fresh Ubuntu Linux amd64 runner | **Pending** |
 
 The development executor has no containerd socket, CAP_NET_ADMIN or permission

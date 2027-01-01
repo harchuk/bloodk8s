@@ -178,8 +178,9 @@ stop_daemon() {
   rm -f "$pidfile"
 }
 
-start_runtime() {
-  local new_runtime=0 new_dns=0
+# Shared runtime preparation for foreground systemd units and the existing
+# manual setup. Foreground mode checks legacy PID ownership before calling it.
+prepare_runtime() {
   runtime_config
   ensure_bridge
   # Do not clear existing state on restart; reconciliation updates the snapshot.
@@ -188,9 +189,69 @@ start_runtime() {
   elif [[ ! -f $HOME_DIR/db.cluster.local ]]; then
     printf '{"services":[]}\n' | python3 "$REPO/network/service-sync.py" -
   fi
+}
+
+refuse_legacy_runtime() {
+  if owns_pid "$RUN/containerd.pid" "$HOME_DIR/containerd.toml" ||
+     owns_pid "$RUN/coredns.pid" "$HOME_DIR/Corefile"; then
+    echo "A PID-file-managed Bloodk8s runtime is active; stop it before starting systemd units" >&2
+    return 1
+  fi
+}
+
+cri_check() {
+  [[ -S "$RUN/containerd.sock" && ! -L "$RUN/containerd.sock" ]] &&
+    crictl --timeout 2s --runtime-endpoint "unix://$RUN/containerd.sock" info |
+    jq -e '[.status.conditions[] | select(.type == "RuntimeReady" or .type == "NetworkReady")] | length == 2 and all(.[]; .status == true)' >/dev/null
+}
+
+cri_ready() {
+  for _ in {1..60}; do
+    if cri_check 2>/dev/null; then
+      chmod 0600 "$RUN/containerd.sock"
+      return 0
+    fi
+    sleep 1
+  done
+  echo "Dedicated CRI did not become ready; inspect bloodk8s-containerd.service logs" >&2
+  return 1
+}
+
+dns_check() {
+python3 - <<'PY'
+import secrets, socket, struct
+query_id = secrets.randbits(16)
+hdr = struct.pack("!6H", query_id, 0x0100, 1, 0, 0, 0)
+question = b"\x02ns\x07cluster\x05local\x00" + struct.pack("!2H", 1, 1)
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+    sock.settimeout(5)
+    sock.connect(("10.244.0.1", 53))
+    sock.send(hdr + question)
+    resp = sock.recv(4096)
+response_id, flags, qd, an, *_ = struct.unpack("!6H", resp[:12])
+assert response_id == query_id and flags & 0x8000 and flags & 0xf == 0 and qd == 1 and an >= 1, "CoreDNS did not resolve cluster DNS"
+PY
+}
+
+dns_ready() {
+  for _ in {1..10}; do
+    if dns_check 2>/dev/null; then return 0; fi
+    sleep 1
+  done
+  echo "CoreDNS did not answer cluster DNS; inspect bloodk8s-dns.service logs" >&2
+  return 1
+}
+
+start_runtime() {
+  local new_runtime=0 new_dns=0
+  prepare_runtime
   owns_pid "$RUN/containerd.pid" "$HOME_DIR/containerd.toml" || new_runtime=1
+  # Runtime unpack/mount operations must preserve traversable container
+  # root filesystems for ordinary (non-root) workload users. Keep host state
+  # private via explicit directory/socket modes, not a restrictive inherited
+  # process umask. Only the dedicated containerd child gets the standard mask.
   start_daemon "$RUN/containerd.pid" "$HOME_DIR/containerd.toml" "$HOME_DIR/containerd.log" \
-    containerd --config "$HOME_DIR/containerd.toml"
+    bash -c 'umask 022; exec "$@"' _ containerd --config "$HOME_DIR/containerd.toml"
   for _ in {1..60}; do
     if owns_pid "$RUN/containerd.pid" "$HOME_DIR/containerd.toml" &&
        crictl --timeout 2s --runtime-endpoint "unix://$RUN/containerd.sock" info 2>/dev/null |
@@ -219,17 +280,7 @@ start_runtime() {
     return 1
   fi
   # DNS check directly on the actual UDP listener (not a process-only check).
-  if ! python3 - <<'PY'
-import socket, struct
-hdr = struct.pack("!6H", 0x1234, 0x0100, 1, 0, 0, 0)
-question = b"\x02ns\x07cluster\x05local\x00" + struct.pack("!2H", 1, 1)
-sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-sock.settimeout(5); sock.sendto(hdr + question, ("10.244.0.1", 53))
-resp = sock.recv(4096)
-id, flags, qd, an, *_ = struct.unpack("!6H", resp[:12])
-assert id == 0x1234 and flags & 0xf == 0 and an >= 1, "CoreDNS did not resolve cluster DNS"
-PY
-  then
+  if ! dns_check; then
     echo "DNS readiness check failed" >&2
     if (( new_dns )); then stop_daemon "$RUN/coredns.pid" "$HOME_DIR/Corefile"; fi
     if (( new_runtime )); then stop_daemon "$RUN/containerd.pid" "$HOME_DIR/containerd.toml"; fi
@@ -242,9 +293,28 @@ case "${1:-setup}" in
   install) install_deps ;;
   setup) install_deps; start_runtime ;;
   start) start_runtime ;;
+  # Foreground systemd mode: install dependencies ahead of time. The unit
+  # manager supervises the executable and never relies on PID files.
+  prepare)
+    refuse_legacy_runtime
+    prepare_runtime
+    ;;
+  containerd-foreground)
+    refuse_legacy_runtime
+    umask 022
+    exec containerd --config "$HOME_DIR/containerd.toml"
+    ;;
+  dns-foreground)
+    refuse_legacy_runtime
+    exec "$LIB/bin/coredns" -conf "$HOME_DIR/Corefile"
+    ;;
+  cri-check) cri_check ;;
+  cri-ready) cri_ready ;;
+  dns-check) dns_check ;;
+  dns-ready) dns_ready ;;
   stop)
     stop_daemon "$RUN/coredns.pid" "$HOME_DIR/Corefile"
     stop_daemon "$RUN/containerd.pid" "$HOME_DIR/containerd.toml"
     ;;
-  *) echo "Usage: $0 [setup|install|start|stop]" >&2; exit 2 ;;
+  *) echo "Usage: $0 [setup|install|start|stop|prepare|containerd-foreground|dns-foreground|cri-check|cri-ready|dns-check|dns-ready]" >&2; exit 2 ;;
 esac

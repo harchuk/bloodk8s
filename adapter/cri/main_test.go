@@ -215,3 +215,38 @@ func TestRequestFile(t *testing.T) {
 		t.Fatalf("malformed request file accepted: %s %v", out.String(), err)
 	}
 }
+
+// A test-only server deliberately stalls; verify the real gRPC transport
+// reports a deadline instead of claiming a successful empty response.
+type stalledRuntime struct {
+	cri.UnimplementedRuntimeServiceServer
+	cancelled chan struct{}
+}
+
+func (s *stalledRuntime) Status(ctx context.Context, _ *cri.StatusRequest) (*cri.StatusResponse, error) {
+	<-ctx.Done()
+	close(s.cancelled)
+	return nil, ctx.Err()
+}
+
+func TestRequestDeadlineCancelsStalledRuntime(t *testing.T) {
+	l := bufconn.Listen(1 << 20)
+	g := grpc.NewServer()
+	s := &stalledRuntime{cancelled: make(chan struct{})}
+	cri.RegisterRuntimeServiceServer(g, s)
+	go g.Serve(l)
+	defer func() { g.Stop(); l.Close() }()
+	var out bytes.Buffer
+	err := runWithDialer(context.Background(), []string{"--timeout", "200ms", "status"},
+		strings.NewReader("{}"), &out, func(ctx context.Context, _ string) (net.Conn, error) {
+			return l.DialContext(ctx)
+		})
+	if status.Code(err) != codes.DeadlineExceeded || out.Len() != 0 {
+		t.Fatalf("stalled runtime did not report deadline: %v, %q", err, out.String())
+	}
+	select {
+	case <-s.cancelled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("runtime context was not cancelled")
+	}
+}

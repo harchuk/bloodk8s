@@ -1,0 +1,21 @@
+[Unit]
+Description=Bloodk8s dedicated CoreDNS
+PartOf=bloodk8s.target
+Requires=bloodk8s-network.service
+After=bloodk8s-network.service
+StartLimitIntervalSec=300
+StartLimitBurst=6
+
+[Service]
+Type=exec
+User=root
+Group=root
+UMask=0077
+LimitCORE=0
+WorkingDirectory=/opt/bloodk8s/current
+ExecStart=/bin/bash /opt/bloodk8s/current/scripts/setup-runtime.sh dns-foreground
+ExecStartPost=/bin/bash /opt/bloodk8s/current/scripts/setup-runtime.sh dns-ready
+Restart=always
+RestartSec=5
+TimeoutStartSec=90
+TimeoutStopSec=30

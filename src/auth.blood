@@ -89,7 +89,7 @@ fn parse_readers(raw:str)->Option<Vec<Reader>> {
         let name=parts[0]
         let ns=parts[1]
         let token=parts[2]
-        if !label(name) || name=="local" || (ns!="-" && !label(ns)) || !valid_token(token) {return .None}
+        if !label(name) || name=="local" || (ns!="-" && ns!="--" && !label(ns)) || !valid_token(token) {return .None}
         for row in rows {
             if row.name==name || matches(row.token,token) {return .None}
         }
@@ -119,6 +119,16 @@ fn reader_scope(path:str,ns:str)->bool {
     parts.len()==base+3u64 || object_name(parts[base+3u64])
 }
 
+fn metrics_query(req:http.Request)->bool {
+    // kubectl sends an informational timeout query; /metrics does not act on
+    // it. Do not accept watch or other query modes.
+    let raw=std.bytes.to_str(req.query()) ?? ""
+    let .Ok(q)=try http.parse_query_pairs(raw) else{return false}
+    if q.len()==0u64{return true}
+    if q.len()!=1u64{return false}
+    let (key,value)=q[0u64]
+    key=="timeout" && value!=""
+}
 pub fn authorize(req: http.Request)->Decision needs {std.sys.Fs} {
     let path=std.bytes.to_str(req.path()) ?? ""
     if req.method()==.Get && (path=="/healthz" || path=="/livez") {return .Allow}
@@ -135,6 +145,11 @@ pub fn authorize(req: http.Request)->Decision needs {std.sys.Fs} {
         if matches(reader.token,candidate) {ns=reader.ns.clone();user=reader.name.clone()}
     }
     if ns=="" {return .Unauthorized}
+    if ns=="--" {
+        // Monitoring-only credential: no discovery, readiness, resource reads,
+        // watches or mutations. Static health/liveness are public independently.
+        return if req.method()==.Get && req.route_id!=http.NO_ROUTE && path=="/metrics" && metrics_query(req) {.Allow}else{.Forbidden}
+    }
     if ns=="-" {
         if req.route_id==http.NO_ROUTE{return .Forbidden}
         if req.method()==.Get && discovery(path){return .Allow}
@@ -201,6 +216,8 @@ test "reader table validates names, token, duplicates, and reserved admin" {
     let token="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
     let other="1123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
     assert parse_readers("").is_some()
+    assert parse_readers("monitor -- ${token}\n").is_some()
+    assert parse_readers("monitor --- ${token}\n").is_none()
     assert parse_readers("alice default ${token}\nbob other ${other}\n").is_some()
     assert parse_readers("alice default ${token}\nbob other ${token}\n").is_none()
     assert parse_readers("alice default ${token}\nalice other ${other}\n").is_none()

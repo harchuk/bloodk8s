@@ -111,8 +111,11 @@ Review and revoke obsolete credentials before operating a fresh restored
 cluster (including credentials from the checkpoint that were later revoked). The operation never overwrites an existing backup file.
 Derived service state is rebuilt by native startup reconciliation.
 
-The versioned backup format checks hashes and journal/record shape before
-writing. Hashes detect accidental corruption, not a malicious modification
+The versioned backup format checks hashes, the native v2 snapshot digest,
+and journal/record shape before writing. The legacy v1 initialization marker
+remains readable, including a committed v2 snapshot interrupted before marker
+upgrade. In-place restore requires exact marker identity (restore old v1
+backups to a fresh directory when upgrading). See [snapshot format](snapshot-format.md). Hashes detect accidental corruption, not a malicious modification
 by someone with write access. Snapshot size is limited to 128 MiB and a bundle
 to 180 MiB. TLS expiry remains governed by normal startup checks. Before
 starting the recovered cluster, inspect the clean runtime setup, point

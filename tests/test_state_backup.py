@@ -331,6 +331,52 @@ class StateBackupTests(unittest.TestCase):
         self.call("restore", "--input", self.output, state=self.restored)
         self.assertEqual((self.restored / "auth.readers").read_bytes(), reader)
 
+    def test_metrics_only_reader_marker(self):
+        reader = b"metrics-agent -- " + b"2" * 64 + b"\n"
+        self.write(self.state / "auth.readers", reader)
+        self.export()
+        self.call("restore", "--input", self.output, state=self.restored)
+        self.assertEqual((self.restored / "auth.readers").read_bytes(), reader)
+
+    def test_v2_snapshot_roundtrip_and_digest_corruption(self):
+        raw = snapshot("unicode-☃").decode()
+        envelope = {"format": "bloodk8s-snapshot-v2",
+                    "sha256": hashlib.sha256(raw.encode()).hexdigest(), "payload": raw}
+        expected = json.dumps(envelope).encode()
+        self.write(self.state / "cluster.json", expected)
+        self.write(self.state / "cluster.initialized", b"bloodk8s-state-v2")
+        self.encrypted_export()
+        self.encrypted_restore()
+        self.assertEqual((self.restored / "cluster.json").read_bytes(), expected)
+        self.assertEqual((self.restored / "cluster.initialized").read_bytes(), b"bloodk8s-state-v2")
+        self.output.unlink()
+        envelope["payload"] = raw.replace("unicode", "altered")
+        self.write(self.state / "cluster.json", json.dumps(envelope).encode())
+        self.call("backup", "--output", self.output, ok=False)
+        self.assertFalse(self.output.exists())
+        # Marker forbids a downgrade even if structurally valid legacy JSON.
+        self.write(self.state / "cluster.json", snapshot())
+        self.call("backup", "--output", self.output, ok=False)
+        self.assertFalse(self.output.exists())
+
+    def test_v2_snapshot_legacy_marker_migration_window(self):
+        raw = snapshot().decode()
+        envelope = {"format": "bloodk8s-snapshot-v2",
+                    "sha256": hashlib.sha256(raw.encode()).hexdigest(), "payload": raw}
+        self.write(self.state / "cluster.json", json.dumps(envelope).encode())
+        self.export()
+        self.call("restore", "--input", self.output, state=self.restored)
+        self.assertEqual((self.restored / "cluster.initialized").read_bytes(), b"bloodk8s-state-v1")
+
+    def test_pending_tls_rotation_refused(self):
+        self.export()
+        pending = self.state / ".tls-rotation"
+        pending.mkdir(mode=0o700)
+        self.call("backup", "--output", self.root / "pending.json", ok=False)
+        self.call("restore", "--input", self.output, "--replace", ok=False)
+        self.assertFalse((self.root / "pending.json").exists())
+        self.assertEqual((self.state / "cluster.json").read_bytes(), snapshot())
+
     def test_symlink_lock_and_missing_initialized_snapshot(self):
         self.export()
         (self.state / "cluster.json").unlink()

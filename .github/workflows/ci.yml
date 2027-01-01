@@ -62,6 +62,7 @@ jobs:
           bash tests/integration-api.sh
           bash tests/watch-live.sh
           bash tests/backup-live.sh
+          bash tests/snapshot-live.sh
 
       - name: Prepare dedicated containerd, CNI and DNS
         run: sudo bash scripts/setup-runtime.sh

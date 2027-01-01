@@ -18,12 +18,14 @@ import sys
 
 FORMAT = "bloodk8s-backup-v2"
 LEGACY_FORMAT = "bloodk8s-backup-v1"
-MARKER = b"bloodk8s-state-v1"
+MARKER_V1 = b"bloodk8s-state-v1"
+MARKER_V2 = b"bloodk8s-state-v2"
+SNAPSHOT_FORMAT = "bloodk8s-snapshot-v2"
 FILES = ("cluster.json", "cluster.initialized", "auth.token", "api.crt", "api.key")
 IDENTITY = FILES[1:]
 READERS = "auth.readers"
 LABEL = rb"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
-READER_ROW = re.compile(rb"(" + LABEL + rb") (" + LABEL + rb"|-) ([0-9a-f]{64})")
+READER_ROW = re.compile(rb"(" + LABEL + rb") (" + LABEL + rb"|--|-) ([0-9a-f]{64})")
 MAX_SNAPSHOT = 128 * 1024 * 1024
 MAX_BUNDLE = 180 * 1024 * 1024
 MAX_CMS = MAX_BUNDLE + 64 * 1024
@@ -268,8 +270,20 @@ def record_revision(record):
     return int(rev)
 
 
-def validate_snapshot(raw):
+def validate_snapshot(raw, marker):
     data = decode_json(raw)
+    if isinstance(data, dict) and data.get("format") == SNAPSHOT_FORMAT:
+        require(set(data) == {"format", "sha256", "payload"} and
+                isinstance(data["sha256"], str) and isinstance(data["payload"], str),
+                "Invalid snapshot envelope")
+        payload = data["payload"].encode("utf-8")
+        require(hashlib.sha256(payload).hexdigest() == data["sha256"],
+                "Snapshot checksum mismatch")
+        data = decode_json(payload)
+    else:
+        require(marker == MARKER_V1, "Checksummed snapshot required by initialization marker")
+        require(isinstance(data, dict) and set(data) == {"revision", "records", "events"},
+                "Invalid legacy snapshot")
     require(isinstance(data, dict) and type(data.get("revision")) is int and
             0 <= data["revision"] <= MAX_REV and isinstance(data.get("records"), list) and
             isinstance(data.get("events"), list), "Invalid snapshot shape")
@@ -322,7 +336,8 @@ def validate_files(files):
     require(len(files["cluster.json"]) <= MAX_SNAPSHOT, "Snapshot exceeds backup size limit")
     require(all(len(files[name]) <= MAX_CREDENTIAL for name in IDENTITY),
             "Credential exceeds backup size limit")
-    require(files["cluster.initialized"] == MARKER, "Invalid initialization marker")
+    marker = files["cluster.initialized"]
+    require(marker in (MARKER_V1, MARKER_V2), "Invalid initialization marker")
     require(re.fullmatch(rb"[0-9a-f]{64}\n", files["auth.token"]), "Invalid administrator credential")
     if READERS in files:
         validate_readers(files[READERS], files["auth.token"])
@@ -334,7 +349,7 @@ def validate_files(files):
     # Expiration is an operational recovery issue, not backup damage.
     check = quiet_openssl(["x509", "-noout", "-checkip", "127.0.0.1"], cert)
     require(b"does match certificate" in check, "TLS certificate does not cover loopback")
-    return validate_snapshot(files["cluster.json"])
+    return validate_snapshot(files["cluster.json"], marker)
 
 
 def package(files):
@@ -367,6 +382,7 @@ def backup(state, output, encrypt_to=None):
     require(state not in output.parents and output != state, "Backup must live outside the state directory")
     separate_credentials(state, output, encrypt_to)
     with directory(output.parent) as target, directory(state, private=True) as source, locks(source):
+        require(not exists(source, ".tls-rotation"), "Pending TLS rotation; complete recovery first")
         require(not exists(target, output.name), "Backup destination already exists")
         files = {name: read_file(source, name, MAX_SNAPSHOT if name == "cluster.json" else MAX_CREDENTIAL)
                  for name in FILES}
@@ -432,6 +448,7 @@ def restore(state, input_file, replace, decrypt_cert=None, decrypt_key=None, pas
     # Never replace a live or partially initialized directory.
     if state.exists():
         with directory(state, private=True) as dest, locks(dest):
+            require(not exists(dest, ".tls-rotation"), "Pending TLS rotation; complete recovery first")
             require(replace, "Destination exists; --replace is required")
             require(all(read_file(dest, name, MAX_CREDENTIAL) == files[name] for name in IDENTITY),
                     "Existing state identity differs; restore to a new directory instead")

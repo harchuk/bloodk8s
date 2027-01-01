@@ -6,7 +6,12 @@ statistics snapshot. Scrapes do not launch CRI
 subprocesses, mutate state, or manufacture readiness. A failed store read
 returns an HTTP error instead of a misleading empty scrape.
 
-Access uses the same authentication boundary as other cluster API requests.
+Access uses native bearer authentication. For scraping, provision a dedicated
+metrics-only identity with `scripts/auth-readers.sh add-metrics NAME` and
+export its token privately with `metrics-token NAME` as described in the
+[monitoring guide](../monitoring/README.md). It cannot read workloads, discover
+APIs, watch resources, mutate state, or access readiness. Do not supply the
+bootstrap administrator credential to Prometheus.
 For local debugging after configuring kubeconfig:
 
 ```sh
@@ -74,8 +79,9 @@ Kubelet reports a failed pass on observed CRI list, observation, creation,
 restart or cleanup errors. Runtime observation loss clears stale container
 readiness while retaining identity and restart accounting. Pass success
 still does **not** assert workload convergence: monitor real Node and Pod
-status alongside these counters. Per-operation CRI failure and retry
-metrics remain future work.
+status alongside these counters. CRI observation requests have five-second deadlines and creation retries
+use a bounded 2–30 second per-Pod/container backoff. Per-operation CRI
+failure and retry metrics remain future work.
 
 The Blood clock's monotonic nanoseconds measure durations and elapsed
 ages, so wall-clock/NTP changes do not affect them; subtraction is checked

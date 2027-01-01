@@ -1,0 +1,292 @@
+# Single-host systemd operations
+
+These units define the intended operational layout for the Linux amd64
+single-node target. The current release's verified compatibility, runtime
+and production gates remain in [validation evidence](validation.md) and
+[ROADMAP](../ROADMAP.md). Static unit validation is available below; a
+clean privileged systemd installation and restart/upgrade exercise still
+requires a dedicated VM acceptance test.
+
+## Host boundary
+
+Use an isolated Linux amd64 VM with systemd, root access, cgroups, internet
+access to dependency/image registries, and a dedicated network. The
+control plane binds the loopback ports 8080 (native API) and 6443 (TLS).
+Pod CIDR `10.244.0.0/24`, Service CIDR `10.96.0.0/24`, bridge `blood0`,
+DNS bind address `10.244.0.1:53` and dedicated CRI socket must not conflict
+with existing infrastructure. The installer and runtime preparation
+modify host forwarding, interfaces and iptables; do not run on a general
+workload host or a shared Kubernetes node.
+
+The systemd units use root because of the current CRI/CNI and iptables
+integration. This is an explicit host privilege boundary, not a hardened
+multi-tenant deployment. Keep the API loopback-only and use authenticated
+TLS; never open port 8080 or 6443 externally. Unprivileged node agents,
+certificate lifecycle, and supported on-host security policies remain
+separate release gates.
+
+## Layout and supervision
+
+| Unit | Purpose |
+| --- | --- |
+| `bloodk8s.target` | Start/stop all cluster units together |
+| `bloodk8s-network.service` | One-time dedicated runtime configuration, bridge, DNS zone and Service dataplane preparation |
+| `bloodk8s-containerd.service` | Foreground dedicated containerd, actual CRI readiness check |
+| `bloodk8s-dns.service` | Foreground CoreDNS, actual cluster DNS UDP response check |
+| `bloodk8s-api.service` | Single-writer native control-plane supervisor plus TLS proxy, pinned HTTPS liveness check |
+
+Containerd and CoreDNS run as real foreground systemd services, rather than
+background processes left behind by a oneshot setup script. All three
+daemons restart on unexpected exit; their start limits bound repeated
+failures. The control-plane supervisor keeps the existing state lock and
+terminates its API/proxy children when stopped. The service can remain
+live in a degraded runtime state to expose diagnostics and reconcile when
+dependencies recover. An active target or API unit is therefore **not**
+proof of cluster readiness.
+
+Containerd uses its dedicated root and state under `/var/lib/bloodk8s/containerd`
+and `/run/bloodk8s/containerd-state`, not the default system containerd.
+`Delegate=yes` preserves containerd's workload cgroup management.
+`KillMode=process` deliberately stops the daemon rather than killing every
+shim-managed process. This also means that stopping containerd is **not**
+equivalent to stopping/deleting Pods. Do not infer runtime workload
+quiescence from systemd service status.
+
+## Install from a verified build
+
+1. Start with a dedicated VM, review the current release and pin an exact
+   commit. Follow compiler prerequisites in the [Quick start](../README.md)
+   to build and test as an ordinary user. Use the pinned Blood compiler
+   and Go version described in CI. Use a fresh checkout; do not install
+   an unreviewed dirty working tree.
+2. Install the release into a root-owned, immutable revision directory.
+   Keep build artifacts separate from state and do not compile or download
+   dependencies on every service restart.
+
+Example commands from the verified checkout (set `release` to your actual
+reviewed commit):
+
+```sh
+git diff --quiet && git diff --cached --quiet
+commit="$(git rev-parse --verify HEAD)"
+release="/opt/bloodk8s/releases/$commit"
+
+sudo install -d -m 0755 /opt/bloodk8s/releases
+sudo test ! -e "$release"
+sudo test ! -L "$release"
+sudo install -d -m 0755 "$release/bin" "$release/scripts" "$release/network"
+sudo install -m 0755 bin/bloodk8s bin/blood-cri bin/blood-tls "$release/bin/"
+sudo install -m 0755 scripts/run.sh scripts/serve-api.sh scripts/setup-runtime.sh \
+    scripts/systemd-health.sh scripts/api-tls.sh scripts/auth-token.sh \
+    scripts/auth-readers.sh scripts/kubeconfig.sh scripts/state-backup.py "$release/scripts/"
+sudo install -m 0755 network/service-sync.py "$release/network/"
+sudo install -m 0644 network/10-bloodk8s.conflist network/Corefile "$release/network/"
+sudo install -d -m 0755 "$release/systemd"
+sudo install -m 0644 packaging/systemd/*.service packaging/systemd/bloodk8s.target "$release/systemd/"
+
+# Record the exact local build's installed binary hashes for later comparison.
+(cd bin && sha256sum bloodk8s blood-cri blood-tls) |
+    sudo tee "$release/bin.sha256" >/dev/null
+sudo bash -c 'cd "$1/bin"; sha256sum --check ../bin.sha256' _ "$release"
+```
+
+Use only root-owned, non-world-writable release directories and unit files.
+The hash manifest detects accidental changes; it is not a signed upstream
+release. Signed distribution and dependency provenance remain separate gates.
+
+3. On the dedicated host, explicitly install dependencies once. Stop any
+   existing manual Bloodk8s runtime with its original release's
+   `setup-runtime.sh stop` after stopping its foreground control plane.
+   Check the dedicated CRI socket and workload state before switching
+   managers. Do not mix PID-file-managed manual start/stop and systemd
+   mode; the foreground commands refuse to adopt the known manual daemons.
+
+```sh
+sudo bash "$release/scripts/setup-runtime.sh" install
+
+# First install only. Refuse clobbering an active installation pointer.
+sudo test ! -e /opt/bloodk8s/current
+sudo test ! -L /opt/bloodk8s/current
+for unit in "$release/systemd/"*; do
+    sudo test ! -e "/etc/systemd/system/${unit##*/}"
+    sudo test ! -L "/etc/systemd/system/${unit##*/}"
+done
+sudo ln -s "$release" /opt/bloodk8s/current
+sudo install -m 0644 "$release/systemd/"*.service "$release/systemd/bloodk8s.target" /etc/systemd/system/
+sudo systemd-analyze verify /etc/systemd/system/bloodk8s-*.service /etc/systemd/system/bloodk8s.target
+sudo systemctl daemon-reload
+sudo systemctl enable --now bloodk8s.target
+```
+
+Run the installation blocks in a shell with `set -e` so a failed guard,
+copy or verification stops the sequence. Inspect failures rather than
+adding an unconditional force flag. `setup-runtime.sh install` installs
+dependencies and pinned supported CNI/CoreDNS tools without starting
+Bloodk8s daemons; existing distribution packages and system services must
+still be reviewed on the dedicated host. It does not pin the distribution's
+containerd package; check the supported runtime version evidence before
+installing or upgrading the host.
+
+## Verify, status and logs
+
+The control-plane state remains under
+`/var/lib/bloodk8s/control-plane` (mode 0700), with private credentials and
+TLS files (0600). Systemd templates intentionally use this standard path.
+Use a private kubeconfig, not the user's existing default configuration.
+
+```sh
+systemctl status bloodk8s.target bloodk8s-network.service \
+    bloodk8s-containerd.service bloodk8s-dns.service bloodk8s-api.service
+
+# API liveness with pinned TLS only:
+sudo bash /opt/bloodk8s/current/scripts/systemd-health.sh live
+# Full local readiness = authenticated /readyz + actual CRI + actual DNS query:
+sudo bash /opt/bloodk8s/current/scripts/systemd-health.sh ready
+
+umask 077
+kubeconfig="$(mktemp "$HOME/bloodk8s-kubeconfig.XXXXXX")"
+sudo bash /opt/bloodk8s/current/scripts/kubeconfig.sh > "$kubeconfig"
+export KUBECONFIG="$kubeconfig"
+kubectl get --raw /readyz
+kubectl get nodes
+kubectl get pods -A
+kubectl get --raw /metrics
+sudo crictl --runtime-endpoint unix:///run/bloodk8s/containerd.sock ps -a
+
+sudo journalctl -u bloodk8s-api.service -u bloodk8s-containerd.service \
+    -u bloodk8s-dns.service -b --no-pager
+```
+
+Only use administrative credentials in the private local context. The health
+script does not expose them in command-line arguments or logs. A DNS/CRI
+probe failure is an operator-visible failure even if API liveness succeeds.
+Review [monitoring and alerting](../monitoring/README.md) and
+[local API authentication](local-auth.md). Redact logs for external sharing;
+runtime error details can include workload names, image references or paths.
+
+A failed systemd start limit will not retry forever. After resolving the
+underlying failure, use `sudo systemctl reset-failed bloodk8s-api.service`
+(or the exact failed unit), then start that unit. Inspect dependency
+failures first. Starting individual components is useful for recovery;
+do not also start the manual runtime scripts.
+
+## Stop and maintain
+
+A control-plane-only restart is different from a whole-host restart. With
+the release pointer fixed, use `sudo systemctl restart bloodk8s-api.service`
+if only the API/proxy needs a restart. The runtime and DNS remain managed
+separately.
+
+For a planned full maintenance window:
+
+```sh
+sudo systemctl stop bloodk8s.target
+systemctl is-active bloodk8s-api.service bloodk8s-dns.service \
+    bloodk8s-containerd.service bloodk8s-network.service
+# Each must be inactive before proceeding. Investigate failed stop jobs.
+```
+
+No cluster files, bridge, firewall rules, container images, or workloads
+are deleted by this operation. Pod processes may continue through
+containerd shim management. If workload downtime/quiescence is required,
+coordinate application shutdown and resource deletion **while the control
+plane and runtime are still available**, then verify actual workload
+termination through the dedicated CRI socket before stopping. Do not use a
+generic `killall containerd`, `crictl rm --all`, flush iptables, or remove
+runtime directories as a shortcut.
+
+## Upgrade and rollback
+
+There is no HA or guaranteed zero-downtime upgrade. Plan a maintenance
+window and use an isolated acceptance VM with a representative state
+backup before updating the production deployment target.
+
+- Build the candidate in a new immutable revision directory using the
+  installation steps above (without switching `current` or copying unit
+  files). Compare its storage/runtime compatibility and release notes.
+- Quiesce writes as appropriate, stop the entire target, verify the four
+  units are inactive and the old API's lock is released. Take a verified
+  [offline state backup](state-recovery.md). Back up runtime, application
+  data and any volumes separately. Control-plane backup alone is **not**
+  a full cluster backup.
+- Record the old release using `readlink -f /opt/bloodk8s/current`. Preserve
+  both old and candidate directories, old unit files, configuration and
+  runtime data. Never modify installed files in place.
+- Switch the release pointer atomically only while the target is stopped.
+  Use an adjacent temporary symlink; do not overwrite a non-symlink path
+  or an existing staging link.
+
+```sh
+# In a root-owned directory, after all maintenance checks above.
+candidate="/opt/bloodk8s/releases/REVIEWED_COMMIT"
+sudo test -d "$candidate"
+sudo test -L /opt/bloodk8s/current
+sudo test ! -e /opt/bloodk8s/current.next
+sudo test ! -L /opt/bloodk8s/current.next
+sudo ln -s "$candidate" /opt/bloodk8s/current.next
+sudo mv -T /opt/bloodk8s/current.next /opt/bloodk8s/current
+sudo install -m 0644 "$candidate/systemd/"*.service "$candidate/systemd/bloodk8s.target" /etc/systemd/system/
+sudo systemd-analyze verify /etc/systemd/system/bloodk8s-*.service /etc/systemd/system/bloodk8s.target
+sudo systemctl daemon-reload
+sudo systemctl start bloodk8s.target
+sudo bash /opt/bloodk8s/current/scripts/systemd-health.sh ready
+```
+
+Check real Pods and Services, container identities, state revisions,
+resource counts and logs before accepting the change. Version-specific
+migration procedures, if required, must precede starting the new API.
+No backwards-compatible storage migration is assumed.
+
+If rollback is needed, stop and verify the entire target again. Restore
+the old immutable pointer and old unit files using the same guarded
+procedure. A binary rollback is safe **only after confirming** the old
+binary can read the current state and runtime format. Otherwise use the
+offline recovery procedure into a clean dedicated runtime, restoring the
+approved checkpoint and application data as separate steps. Keep the
+failed/new state for investigation; do not silently discard acknowledged
+writes or restore a stale snapshot against live runtime objects. Recreate
+client watches/informer caches if revisions rewind.
+
+## Disable and uninstall
+
+Stop the cluster as described above and disable the target:
+
+```sh
+sudo systemctl disable --now bloodk8s.target
+sudo rm -f /etc/systemd/system/bloodk8s.target \
+    /etc/systemd/system/bloodk8s-network.service \
+    /etc/systemd/system/bloodk8s-containerd.service \
+    /etc/systemd/system/bloodk8s-dns.service \
+    /etc/systemd/system/bloodk8s-api.service
+sudo systemctl daemon-reload
+```
+
+Retain versioned binaries, credentials and backups until the operator
+explicitly decides what to archive or destroy. Uninstalling units does not
+uninstall containerd/CNI, terminate shim workloads, or remove bridge and
+iptables configuration. No automatic broad cleanup is supplied: destroy
+the dedicated VM after authorized workload shutdown and data preservation,
+or review each owned network/runtime resource individually. Never use
+host-wide cleanup on a shared system.
+
+## Validate packaging without changing the host
+
+```sh
+bash tests/systemd-units.sh
+```
+
+This uses `systemd-analyze verify`, Bash syntax checks and static assertions
+for foreground supervision, readiness commands, state-lock entrypoint and
+non-destructive stopping. The standalone systemd packaging CI workflow
+runs the same checks without enabling, installing or starting units.
+It does not substitute for a privileged clean-VM boot/restart/upgrade test.
+
+
+### Container filesystem permissions
+
+The dedicated containerd process uses umask 0022 so the overlay snapshotter
+can create traversable workload root filesystems, including for non-root
+processes. Control-plane files, runtime directory and CRI socket retain their
+explicit private modes. Existing snapshots created with an earlier restrictive
+runtime umask may require maintenance and workload recreation; do not
+recursively chmod runtime state or snapshot directories.

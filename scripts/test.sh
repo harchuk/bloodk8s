@@ -9,3 +9,5 @@ blood test
 python3 -m unittest discover -s network -p "test_*.py"
 bash tests/auth-files.sh
 python3 -m unittest discover -s tests -p test_state_backup.py
+
+python3 -m unittest discover -s tests -p test_tls_rotation.py
