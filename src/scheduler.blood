@@ -346,30 +346,76 @@ test "scheduler records an idempotent failed binding decision" {
     assert bloodk8s.json.string(after.get(1)?,"status") == "True"
 }
 
-pub fn bind_pending() needs { std.sys.Fs,std.sys.Process,std.sys.Random} fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+// Bind against one exact durable reservation snapshot. Global revision CAS
+// carries the Node identity/capacity, Pod UID/RV and all existing reservations
+// through commit. A concurrent controller/lease transition never overwrites
+// newer Pod status or schedules against stale capacity.
+fn snapshot_pods(snapshot:bloodk8s.store.Snapshot)->Vec<std.json.Value>{
+    let pods:Vec<std.json.Value>=[]
+    for row in snapshot.records{if row.kind=="pods"{pods.push(row.value.clone())}}
+    pods
+}
+fn snapshot_nodes(snapshot:bloodk8s.store.Snapshot)->Vec<std.json.Value>{
     let nodes:Vec<std.json.Value>=[]
-    for node in bloodk8s.store.list("nodes","")?{if bloodk8s.node_scope.node_name(node)==bloodk8s.node_scope.LOCAL{nodes.push(node.clone())}}
-    let pending = bloodk8s.store.list("pods", "")?
-    for pod in pending {
-        let spec = bloodk8s.json.field(pod, "spec")
-        if bloodk8s.json.string(spec, "nodeName") != "" || terminal(pod) { continue }
-        let meta = bloodk8s.json.field(pod, "metadata")
-        if !bloodk8s.json.field(meta, "deletionTimestamp").is_null() { continue }
-        // Reload the reservations after each successful binding, so the next Pod sees
-        // all of the CPU/RAM consumed by Pods assigned during this scheduler pass.
-        let live = bloodk8s.store.list("pods", "")?
-        let choice:Option<str>=if bloodk8s.localvolume.claims_bound(pod)? {choose_node(pod,live,nodes)}else{.None}
-        if choice is .Some(chosen) {
-            let .Some(node)=bloodk8s.store.get("nodes","",chosen)? else{continue}
-            let .Some(binding)=bloodk8s.node_scope.bind(pod,node,"") else{continue}
-            let bound=scheduling_status(binding,true)
-            let _ = bloodk8s.store.put("pods", bloodk8s.json.string(meta, "namespace"), bloodk8s.json.string(meta, "name"), bound)?
-        } else {
-            let rejected = scheduling_status(pod.clone(), false)
-            if rejected != pod {
-                let _ = bloodk8s.store.put("pods", bloodk8s.json.string(meta, "namespace"), bloodk8s.json.string(meta, "name"), rejected)?
-            }
+    for row in snapshot.records{if row.kind=="nodes" && bloodk8s.node_scope.node_name(row.value)==bloodk8s.node_scope.LOCAL{nodes.push(row.value.clone())}}
+    nodes
+}
+fn pending(pod:std.json.Value)->bool{
+    bloodk8s.json.string(bloodk8s.json.field(pod,"spec"),"nodeName")=="" && !terminal(pod) &&
+      bloodk8s.json.field(bloodk8s.json.field(pod,"metadata"),"deletionTimestamp").is_null()
+}
+pub fn bind_pending() needs { std.sys.Fs,std.sys.Process,std.sys.Random} fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let initial=snapshot_pods(bloodk8s.store.read()?)
+    for previous in initial{
+        if !pending(previous){continue}
+        let prior_meta=bloodk8s.json.field(previous,"metadata")
+        let old_uid=bloodk8s.json.string(prior_meta,"uid")
+        let namespace_=bloodk8s.json.string(prior_meta,"namespace")
+        let name=bloodk8s.json.string(prior_meta,"name")
+        if old_uid=="" || name=="" || namespace_==""{continue}
+        let snapshot=bloodk8s.store.read()?
+        let pods=snapshot_pods(snapshot)
+        let nodes=snapshot_nodes(snapshot)
+        let pod:std.json.Value=.Null
+        for row in pods{
+            let meta=bloodk8s.json.field(row,"metadata")
+            if bloodk8s.json.string(meta,"uid")==old_uid && bloodk8s.json.string(meta,"name")==name && bloodk8s.json.string(meta,"namespace")==namespace_ {pod=row.clone()}
         }
+        if pod.is_null() || !pending(pod){continue}
+        let rv=bloodk8s.json.string(bloodk8s.json.field(pod,"metadata"),"resourceVersion")
+        if rv==""{continue}
+        let choice:Option<str>=if bloodk8s.localvolume.claims_bound(pod)?{choose_node(pod,pods,nodes.clone())}else{.None}
+        let next:std.json.Value=.Null
+        if choice is .Some(chosen){
+            for node in nodes {
+                if bloodk8s.node_scope.node_name(node)==chosen{
+                    if bloodk8s.node_scope.bind(pod,node,"") is .Some(bound){next=scheduling_status(bound,true)}
+                }
+            }
+        }else{
+            next=scheduling_status(pod,false)
+        }
+        if !next.is_null() && next!=pod {
+            let _=bloodk8s.store.put_if_version_at_revision("pods",namespace_,name,old_uid,rv,snapshot.revision,next)?
+        }
+    }
+}
+test "scheduler binding consumes one current reservation snapshot and never overcommits"{
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed}{
+        let node=std.json.Value.parse(r#"{"kind":"Node","metadata":{"name":"bloodk8s"},"status":{"allocatable":{"cpu":"1","memory":"1Gi","pods":"10"},"conditions":[{"type":"Ready","status":"True"}]}}"#)?
+        let _=bloodk8s.store.put("nodes","","bloodk8s",node)?
+        let a=std.json.Value.parse(r#"{"kind":"Pod","metadata":{"name":"a","namespace":"default"},"spec":{"containers":[{"name":"app","image":"nginx","resources":{"requests":{"cpu":"700m"}}}]},"status":{"phase":"Pending"}}"#)?
+        let b=bloodk8s.json.set(a,"metadata",std.json.Value.parse(r#"{"name":"b","namespace":"default"}"#)?)
+        let _=bloodk8s.store.put("pods","default","a",a)?
+        let _=bloodk8s.store.put("pods","default","b",b)?
+        bind_pending()?
+        let pods=bloodk8s.store.list("pods","default")?
+        let assigned=0u64
+        for pod in pods{if bloodk8s.node_scope.assigned(pod,"bloodk8s"){assigned+=1u64};assert !pending(pod) || bloodk8s.json.field(bloodk8s.json.field(pod,"status"),"conditions").len()>0u64}
+        assert assigned==1u64
+        let before=bloodk8s.store.revision()?
+        bind_pending()?
+        assert bloodk8s.store.revision()?==before
     }
 }
 
