@@ -72,12 +72,21 @@ verify_guard() {
   ip=$(kubec get pod "$pod" -o jsonpath='{.status.podIP}')
   python3 "$verifier" --verify-receipt "$receipt_dir" "$sid" "$ip"
 }
+# kubectl run injects unsupported generic Pod defaults (e.g. dnsPolicy).
+# Use the exact admitted Kubernetes manifest, as the compatibility E2E does.
+create_pod() {
+  local name=$1
+  shift
+  jq -n --arg name "$name" --argjson command "$(jq -cn --args '$ARGS.positional' -- "$@")" \
+    '{apiVersion:"v1",kind:"Pod",metadata:{name:$name,labels:{app:$name}},spec:{restartPolicy:"Never",containers:[{name:"main",image:"busybox:1.36",command:$command}]}}' |
+    kubec create -f -
+}
 echo 'Starting actual native API and dedicated runtime gate'
 bash scripts/run.sh > "$artifacts/guarded-server.log" 2>&1 &
 pid=$!
 wait_for 90 'API and initially quarantined runtime become ready' ready
-kubec run guarded-server --image=busybox:1.36 --restart=Never --labels=app=guarded-server --command -- sh -c 'mkdir -p /tmp/web; echo bloodk8s-guarded > /tmp/web/index.html; exec httpd -f -p 8080 -h /tmp/web'
-kubec run guarded-client --image=busybox:1.36 --restart=Never --command -- sleep 3600
+create_pod guarded-server sh -c 'mkdir -p /tmp/web; echo bloodk8s-guarded > /tmp/web/index.html; exec httpd -f -p 8080 -h /tmp/web'
+create_pod guarded-client sleep 3600
 wait_for 180 'guarded HTTP server actually Running' pod_ready guarded-server
 wait_for 120 'guarded client actually Running' pod_ready guarded-client
 verify_guard guarded-server
@@ -98,7 +107,7 @@ wait_for 60 'guarded Pod-IP, ClusterIP and DNS HTTP' network
 missing_receipt="$receipt_dir/$(sandbox_id guarded-server).json"
 mv "$missing_receipt" "$state/held-receipt.json"
 wait_for 60 'missing live guard receipt yields readiness 503' unready
-kubec run guarded-blocked --image=busybox:1.36 --restart=Never --command -- sleep 3600
+create_pod guarded-blocked sleep 3600
 wait_for 90 'new sandbox allocated without workload admission' sandbox_exists guarded-blocked
 no_container guarded-blocked
 sleep 3
@@ -112,7 +121,7 @@ wait_for 60 'network recovers after quarantine' network
 # Actual adapter failure on the dedicated bridge; no mocked applied status.
 ip link set dev blood0 type bridge nf_call_iptables 0
 wait_for 60 'adapter failure yields readiness 503' unready
-kubec run guarded-no-ack --image=busybox:1.36 --restart=Never --command -- sleep 3600
+create_pod guarded-no-ack sleep 3600
 wait_for 90 'sandbox allocated while publication fails' sandbox_exists guarded-no-ack
 no_container guarded-no-ack
 sleep 3

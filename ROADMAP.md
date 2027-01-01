@@ -85,12 +85,12 @@ this gate passes.
 - [x] Namespaced text ConfigMaps CRUD/watch, immutable and RBAC; native required/optional env key resolution.
 - [x] Native batch/v1 Jobs with bounded completion/parallelism, retries and durable terminal accounting; real kubectl API tests.
 - [x] Native batch/v1 CronJobs, bounded numeric UTC schedules and actual wall-clock launch/restart/RBAC tests.
-- [x] Native single-node DaemonSets, strict placement and recreate update, real TLS kubectl CRUD/watch/RBAC/UID persistence. Privileged runtime acceptance pending.
+- [x] Native single-node DaemonSets, strict placement and recreate update, real TLS kubectl CRUD/watch/RBAC/UID persistence. Privileged runtime acceptance passed CI 53132639082.
 - [x] Headless Service selection, IPv4 A/SRV and stable explicit peer DNS, actual CoreDNS wire/reload tested; runtime hostname/traffic acceptance pending.
 - [ ] Complete Deployment rollout/rollback and StatefulSet; Secrets, service accounts,
   volumes and supported storage lifecycle.
 - [x] Strict Kubernetes protobuf request transport via official pinned API serializers; real TLS native admission remains authoritative.
-- [x] Actual checksum-pinned kubectl matrix: 1.30/1.36/1.37/1.38 each 20/20; CI requires full profile.
+- [x] Actual checksum-pinned kubectl matrix: 1.30/1.36/1.37/1.38 each 20/20; full strict CI matrix passed 53133341046.
 - [ ] Helm/GitOps and wider client library compatibility.
 - [ ] Evaluate CRDs and admission extension mechanisms after the core API
   and security invariants are stable.
@@ -136,7 +136,7 @@ scale-down, eviction or deletion.
 - [ ] Separate replicated API servers, node agents, runtime fencing, authenticated registration and heartbeat; no automatic takeover yet.
 - [x] Offline local control-plane backup/restore, verified native API object recovery.
 - [x] Authenticated encrypted offline backup with independent OpenSSL recovery and tamper rejection.
-- [x] Dedicated host runtime ownership lock and fresh per-mutation lease fence, verified lock and etcd tests; privileged competing-runtime acceptance pending.
+- [x] Dedicated host runtime ownership lock and fresh per-mutation lease fence, verified lock and etcd tests; privileged competing-runtime refusal verified CI 53132639082.
 - [ ] Write-fenced point-in-time restore, remote backup/recovery across etcd cluster identities and storage schema migrations.
 - [ ] Add safe rolling updates and mixed-version compatibility policy;
   preserve workload identity during member and leader replacement.
