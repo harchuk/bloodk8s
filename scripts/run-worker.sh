@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 077
 root="$(cd "$(dirname "$0")/.." && pwd)"
-config="${1:?usage: run-worker.sh /absolute/config.json [--once] [--replace-session]}"
+config="${1:?usage: run-worker.sh /absolute/config.json [--once] [--replace-session] [--inspect-assignments]}"
 shift
 [[ "$config" == /* && -f "$config" && ! -L "$config" ]] || { echo 'Worker configuration must be an absolute regular owned file' >&2; exit 1; }
 state="${BLOODK8S_WORKER_STATE_DIR:-/var/lib/bloodk8s/worker}"

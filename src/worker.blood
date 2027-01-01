@@ -74,7 +74,7 @@ fn invoke(cmd:std.sys.Command,raw:str)->std.sys.Output needs {std.sys.Process} f
     try {child.write_all(std.bytes.of_str(raw))?} catch {e=>{child.abort();fail e}}
     child.close()?
 }
-fn request(config:str,op:str,body:std.json.Value)->Option<std.json.Value> needs {std.sys.Process}{
+pub fn request(config:str,op:str,body:std.json.Value)->Option<std.json.Value> needs {std.sys.Process}{
     let helper=env("BLOODK8S_WORKER_TRANSPORT")
     if helper==""{return .None}
     let cmd=std.sys.command("python3")
@@ -85,7 +85,7 @@ fn request(config:str,op:str,body:std.json.Value)->Option<std.json.Value> needs 
     let raw=if op=="session"{""}else{body.encode()}
     if raw.len()>4096u64{return .None}
     let .Some(out):Option<std.sys.Output>=try invoke(cmd,raw) else{return .None}
-    if out.status!=(.Code{code:0u8}) || out.stdout.len()>65536u64{return .None}
+    if out.status!=(.Code{code:0u8}) || out.stdout.len()>135168u64{return .None}
     let .Some(envelope):Option<std.json.Value>=try std.json.Value.parse(out.stdout) else{return .None}
     if !bloodk8s.admission.only(envelope,["status","body"]){return .None}
     .Some(envelope)
@@ -169,7 +169,7 @@ fn heartbeat(config:str,state:Session,obs:std.json.Value)->Heartbeat needs {std.
 pub fn main() fails {std.sys.IoError,std.Malformed,std.json.Bad}{
     provide {std.sys.Host}{
         let args=std.os.args()
-        if args.len()<1u64 || args.len()>3u64{fail bad("worker config path required")}
+        if args.len()<1u64 || args.len()>4u64{fail bad("worker config path required")}
         let config=args[0]
         if !config.starts_with("/"){fail bad("worker config path must be absolute")}
         let info=std.sys.Fs.stat(config)?
@@ -178,13 +178,21 @@ pub fn main() fails {std.sys.IoError,std.Malformed,std.json.Bad}{
         let name=s(cfg,"nodeName")
         let count=f(cfg,"maxPods").as_u64() ?? 0u64
         if !bloodk8s.admission.resource_name("namespaces",name) || name=="bloodk8s" || count==0u64 || count>250u64{fail bad("invalid worker identity or pod capacity")}
-        let once=false;let replace=false
-        for i in 1u64..args.len(){match args[i]{"--once"=>once=true,"--replace-session"=>replace=true,_=>fail bad("unknown worker option")}}
+        let once=false;let replace=false;let inspect=false
+        for i in 1u64..args.len(){match args[i]{"--once"=>once=true,"--replace-session"=>replace=true,"--inspect-assignments"=>inspect=true,_=>fail bad("unknown worker option")}}
+        if inspect && !once{fail bad("assignment inspection must use --once")}
         let state=initialize(config,name,replace)?
         while true{
             let result=heartbeat(config,state,actual(count))
             match result{
-                .Ack(ack)=>{save(ack)?;state=ack.clone();std.sys.Stdio.eprintln("Worker heartbeat acknowledged");if once{return}},
+                .Ack(ack)=>{save(ack)?;state=ack.clone();std.sys.Stdio.eprintln("Worker heartbeat acknowledged");if once{
+                    if inspect {
+                        let .Some(view)=bloodk8s.worker_runtime.inspect(config,state) else{fail bad("assigned runtime specification inspection refused or unavailable")}
+                        let count=view.specs.len()
+                        std.sys.Stdio.eprintln("Verified $count assigned runtime specifications; no runtime mutations")
+                    }
+                    return
+                }},
                 .Retry=>{std.sys.Stdio.eprintln("Worker heartbeat unavailable; retry after checking current session");if once{fail bad("heartbeat not confirmed")}},
                 .Fenced=>fail bad("worker session fenced"),
             }

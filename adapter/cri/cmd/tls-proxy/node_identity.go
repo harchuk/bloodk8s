@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 )
@@ -81,8 +82,16 @@ func nodeMeshRoute(parts []string, method string) bool {
 	}
 	return (len(parts) == 4 && method == http.MethodGet) || (len(parts) == 5 && parts[4] == "ack" && method == http.MethodPost)
 }
+func nodeRuntimeUID(s string) bool {
+	if !strings.HasPrefix(s, "bloodk8s-") {
+		return false
+	}
+	raw := strings.TrimPrefix(s, "bloodk8s-")
+	v, err := strconv.ParseUint(raw, 10, 64)
+	return err == nil && v > 0 && strconv.FormatUint(v, 10) == raw
+}
 func nodeWorkloadRoute(parts []string, method string) bool {
-	if len(parts) != 4 && len(parts) != 6 && len(parts) != 7 {
+	if len(parts) != 4 && len(parts) != 6 && len(parts) != 7 && len(parts) != 9 {
 		return false
 	}
 	if parts[1] != "session" || !hex64(parts[2]) || parts[3] != "workloads" {
@@ -93,6 +102,10 @@ func nodeWorkloadRoute(parts []string, method string) bool {
 	}
 	if !dnsLabel(parts[4]) || !podName(parts[5]) {
 		return false
+	}
+	if len(parts) == 9 && method == http.MethodGet && parts[6] == "runtime-spec" && nodeRuntimeUID(parts[7]) {
+		v, err := strconv.ParseUint(parts[8], 10, 64)
+		return err == nil && v > 0 && strconv.FormatUint(v, 10) == parts[8]
 	}
 	return (len(parts) == 6 && method == http.MethodGet) || (len(parts) == 7 && method == http.MethodPost && parts[6] == "status")
 }

@@ -28,6 +28,7 @@ merely an etcd quorum. Workstreams proceed in parallel with strict gates:
 - [ ] Multi-node scheduling with real registered node capacity, taints,
   selectors, reservations, deterministic placement and isolated binding/status.
 - [x] Native monotonic node CIDR ledger and WireGuard mesh transport isolated; real encrypted cross-node private namespace traffic, anti-spoof, retirement, and dynamic CNI guard CI 53137107419 / 53137107379. Durable ledger CAS against exact node identity and global revision; not whole-cluster activation.
+- [x] Actual isolated cross-node ClusterIP with preserved source address and pinned CoreDNS A/SRV, stale generation/expiry quarantine and deletion (CI 53138416207); independent mesh authorization/ACK protocol with native two-cert TLS. No workload activation.
 - [ ] Actual separate node agents and multi-node CNI/Service/DNS, partition
   and IP ownership/fencing safety; workload recovery after node loss.
 - [ ] Real multi-machine end-to-end, repeated leader/etcd/node failures under
@@ -195,7 +196,8 @@ and measure recovery-time and recovery-point objectives.
 - [x] Guarded runtime connects quarantine to native Pod create/start in explicitly enabled fresh installation; actual guarded CRI, receipt loss, bridge publication failure and recovery passed CI 53133812439.
 - [x] Guarded ingress-only NetworkPolicy API with admission, RBAC/watch and hidden unguarded discovery; actual unguarded refusal verified.
 - [x] Actual guarded ingress NetworkPolicy API and dataplane E2E (CI 53137440772, guarded-runtime): default deny, additive/cross-namespace, direct/ClusterIP and exact watch.
-- [ ] Egress policies, additional selectors, multi-node networking and scale.
+- [x] Actual dual-direction NetworkPolicy transport (CI 53138416190): ingress/egress, direct/post-DNAT, conntrack identity, external wildcard.
+- [ ] Full privileged guarded egress API/guard-loss acceptance, additional selectors, multi-node policy and scale.
 - [ ] Service types, ingress/gateway integration, external load balancing,
   secure node-to-node communication and egress controls.
 - [ ] PersistentVolume, PersistentVolumeClaim, StorageClass and a narrow CSI

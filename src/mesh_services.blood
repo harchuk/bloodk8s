@@ -79,9 +79,10 @@ pub fn prepare(ledger:bloodk8s.mesh.Ledger,local:bloodk8s.mesh.Attachment,revisi
     for proof in proofs {
         let .Some(row)=owner(ledger,proof.node_uid) else{continue}
         let .Some(a)=matching_ack(acks,row,ledger.generation,now) else{continue}
-        if proof.epoch!=row.epoch || proof.mesh_generation!=ledger.generation || proof.observed>now ||
-            proof.observed<a.observed || now-proof.observed>=15u64 ||
-            proof.sequence==0u64 || !valid_ip(proof.ip,row.slot) ||
+        if proof.epoch!=row.epoch || proof.mesh_generation!=ledger.generation || proof.observed<a.observed{continue}
+        if proof.observed>now{return .None}
+        if now-proof.observed>=15u64{continue}
+        if proof.sequence==0u64 || !valid_ip(proof.ip,row.slot) ||
             !bloodk8s.admission.qualified_part(proof.pod_uid) ||
             !bloodk8s.etcd_store.valid_epoch(proof.sandbox_id){return .None}
         let selected:Option<std.json.Value>=.None
@@ -110,6 +111,79 @@ pub fn prepare(ledger:bloodk8s.mesh.Ledger,local:bloodk8s.mesh.Attachment,revisi
     .Some(Prepared{transport,verified_pods:projected})
 }
 
+// This protected annotation is written atomically by the future actual
+// authenticated CRI report path, together with status and report sequence.
+// A client cannot inject/alter it through generic Pod CRUD. No route is
+// exposed until that runtime report path is implemented and tested.
+fn positive_decimal(raw:str)->Option<u64> {
+    let .Some(v):Option<u64>=try std.num.parse_u64(raw) else{return .None}
+    if v==0u64 || raw!="$v"{return .None}
+    .Some(v)
+}
+fn actual_ready(pod:std.json.Value)->bool {
+    let status=f(pod,"status")
+    if s(status,"phase")!="Running"{return false}
+    let ready_count=0u64
+    for condition in bloodk8s.json.items(f(status,"conditions")){
+        if s(condition,"type")=="Ready" {
+            if s(condition,"status")!="True"{return false}
+            ready_count+=1u64
+        }
+    }
+    if ready_count!=1u64{return false}
+    let desired=bloodk8s.json.items(f(f(pod,"spec"),"containers"))
+    let observed=bloodk8s.json.items(f(status,"containerStatuses"))
+    if desired.len()==0u64 || desired.len()!=observed.len(){return false}
+    for c in desired {
+        let matched=0u64
+        for real in observed {
+            if s(c,"name")!=s(real,"name"){continue}
+            let id=s(real,"containerID").strip_prefix("containerd://") ?? ""
+            if f(real,"ready").as_bool()!=.Some(true) || !f(f(real,"state"),"running").is_object() ||
+                !bloodk8s.etcd_store.valid_epoch(id){return false}
+            matched+=1u64
+        }
+        if matched!=1u64{return false}
+    }
+    true
+}
+pub fn proof_from_pod(pod:std.json.Value)->Option<SandboxProof> {
+    let meta=f(pod,"metadata");let a=f(meta,"annotations")
+    let .Some(raw)=f(a,bloodk8s.node_scope.SANDBOX_PROOF).as_str() else{return .None}
+    if raw.len()>2048u64 || raw==""{return .None}
+    let .Some(proof):Option<std.json.Value>=try std.json.Value.parse(raw) else{return .None}
+    if !bloodk8s.networkpolicy.unique(proof) ||
+        !bloodk8s.admission.only(proof,["podUID","nodeUID","epoch","meshGeneration","sandboxId","podIP","observedUnixSeconds","sequence","assignmentRV"]) ||
+        proof.len()!=9u64{return .None}
+    let uid=s(proof,"podUID");let node=s(proof,"nodeUID");let epoch=s(proof,"epoch")
+    let .Some(generation)=f(proof,"meshGeneration").as_u64() else{return .None}
+    let .Some(observed)=f(proof,"observedUnixSeconds").as_u64() else{return .None}
+    let .Some(seq)=f(proof,"sequence").as_u64() else{return .None}
+    let .Some(latest)=positive_decimal(s(a,bloodk8s.node_scope.REPORT_SEQ)) else{return .None}
+    let .Some(assigned)=positive_decimal(s(proof,"assignmentRV")) else{return .None}
+    let .Some(current)=positive_decimal(s(meta,"resourceVersion")) else{return .None}
+    let sandbox=s(proof,"sandboxId");let ip=s(proof,"podIP")
+    if uid=="" || uid!=s(meta,"uid") || node=="" || node!=bloodk8s.node_scope.binding_uid(pod) ||
+        epoch!=bloodk8s.node_scope.binding_epoch(pod) || !bloodk8s.etcd_store.valid_epoch(epoch) ||
+        !bloodk8s.etcd_store.valid_epoch(sandbox) || seq!=latest || seq==0u64 || assigned>=current ||
+        generation==0u64 || generation>508u64 || observed==0u64 || ip=="" || ip!=s(f(pod,"status"),"podIP"){return .None}
+    .Some(SandboxProof{node_uid:node,epoch,mesh_generation:generation,pod_uid:uid,namespace_:s(meta,"namespace"),
+        pod_name:s(meta,"name"),sandbox_id:sandbox,ip,ready:actual_ready(pod),observed,sequence:seq})
+}
+// Adapter from the *validated* mesh_protocol.current_ack record only; the
+// caller must use a single snapshot and not pass unverified incoming JSON.
+pub fn ack_from_verified(value:std.json.Value)->Option<NodeAck> {
+    let uid=s(value,"nodeUID");let epoch=s(value,"epoch");let enrolled=s(value,"enrollmentUid")
+    let .Some(eg)=f(value,"enrollmentGeneration").as_u64() else{return .None}
+    let .Some(mg)=f(value,"meshGeneration").as_u64() else{return .None}
+    let digest=s(value,"receiptDigest")
+    let .Some(observed)=f(value,"observedUnixSeconds").as_u64() else{return .None}
+    let .Some(until)=f(value,"leaseUntilUnixSeconds").as_u64() else{return .None}
+    if uid=="" || enrolled=="" || eg==0u64 || mg==0u64 || !bloodk8s.etcd_store.valid_epoch(epoch) ||
+        !bloodk8s.etcd_store.valid_epoch(digest) || observed==0u64 || until<=observed || until-observed>30u64{return .None}
+    .Some(NodeAck{uid,epoch,enrollment_uid:enrolled,enrollment_generation:eg,mesh_generation:mg,receipt_digest:digest,observed,lease_until:until})
+}
+
 test "mesh service endpoints require exact active runtime proof and fenced lease" {
     let a=bloodk8s.mesh.Attachment{name:"node-a",uid:"uid-a",enrollment_uid:"enroll-a",enrollment_generation:1u64,epoch:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",ip:"192.168.1.2",port:51820u64,key:"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",slot:1u64}
     let b=bloodk8s.mesh.Attachment{name:"node-b",uid:"uid-b",enrollment_uid:"enroll-b",enrollment_generation:1u64,epoch:"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",ip:"192.168.1.3",port:51820u64,key:"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",slot:2u64}
@@ -133,4 +207,24 @@ test "mesh service endpoints require exact active runtime proof and fenced lease
     assert prepare(ledger,a,5u64,102u64,[svc.clone()],pods,[],[ack_a.clone(),ack_b.clone()],[wrong]).is_none()
     assert prepare(ledger,a,5u64,102u64,[svc.clone()],pods,[obj()],[ack_a.clone(),ack_b.clone()],[proof.clone()]).is_none()
     assert prepare(ledger,a,5u64,130u64,[svc],pods,[],[ack_a,ack_b],[proof]).is_none()
+}
+
+test "mesh protected sandbox proof must match exact binding, sequence, status and revision" {
+    let epoch="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let hash="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    let p=std.json.Value.parse(r#"{"metadata":{"name":"p","namespace":"default","uid":"pod-a","resourceVersion":"9","annotations":{"bloodk8s.io/binding-node-uid":"uid-a","bloodk8s.io/binding-node-epoch":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","bloodk8s.io/node-report-sequence":"2"}},"spec":{"nodeName":"node-a","containers":[{"name":"main"}]},"status":{"phase":"Running","podIP":"10.244.1.2","conditions":[{"type":"Ready","status":"True"}],"containerStatuses":[{"name":"main","ready":true,"containerID":"containerd://bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","state":{"running":{}}}]}}"#)?
+    assert proof_from_pod(p).is_none()
+    let proof=std.json.Value.parse(r#"{"podUID":"pod-a","nodeUID":"uid-a","epoch":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","meshGeneration":2,"sandboxId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","podIP":"10.244.1.2","observedUnixSeconds":100,"sequence":2,"assignmentRV":"8"}"#)?
+    let meta=f(p,"metadata")
+    let candidate=set(p,"metadata",set(meta,"annotations",set(f(meta,"annotations"),bloodk8s.node_scope.SANDBOX_PROOF,t(proof.encode()))))
+    let .Some(verified)=proof_from_pod(candidate) else{assert false;return}
+    assert verified.ready && verified.epoch==epoch && verified.sandbox_id==hash
+    assert bloodk8s.node_scope.reserved(candidate) && !bloodk8s.node_scope.protected(p,candidate)
+    let wrong_status=set(candidate,"status",set(f(candidate,"status"),"podIP",t("10.244.1.3")))
+    assert proof_from_pod(wrong_status).is_none()
+    let wrong=set(candidate,"metadata",set(meta,"annotations",set(f(meta,"annotations"),bloodk8s.node_scope.SANDBOX_PROOF,t(set(proof,"assignmentRV",t("9")).encode()))))
+    assert proof_from_pod(wrong).is_none()
+    let no_ready=set(candidate,"status",set(f(candidate,"status"),"containerStatuses",arr([])))
+    let .Some(waiting)=proof_from_pod(no_ready) else{assert false;return}
+    assert !waiting.ready
 }

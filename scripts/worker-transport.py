@@ -12,9 +12,27 @@ from urllib.parse import urlsplit
 
 MAX_CONFIG = 16384
 MAX_BODY = 4096
-MAX_REPLY = 65536
+MAX_REPLY = 131072
 NODE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
-OPERATIONS = {"session": "GET", "register": "POST", "heartbeat": "POST"}
+OPERATIONS = {"session": "GET", "register": "POST", "heartbeat": "POST", "workloads": "GET", "runtime-spec": "GET"}
+EPOCH = re.compile(r"[0-9a-f]{64}")
+SUBDOMAIN = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*")
+UID = re.compile(r"bloodk8s-[1-9][0-9]{0,19}")
+RV = re.compile(r"[1-9][0-9]{0,19}")
+
+def path_for(name,op,body):
+    base=f"/internal/v1/nodes/{name}"
+    if op in ("session","register","heartbeat"):
+        return f"{base}/{op}"
+    require(isinstance(body,dict) and isinstance(body.get("epoch"),str) and EPOCH.fullmatch(body["epoch"]))
+    suffix=f"/session/{body['epoch']}/workloads"
+    if op=="workloads":
+        require(set(body)=={"epoch"})
+        return base+suffix
+    require(op=="runtime-spec" and set(body)=={"epoch","namespace","pod","uid","rv"})
+    ns,pod,uid,rv=[body[k] for k in ("namespace","pod","uid","rv")]
+    require(all(isinstance(v,str) for v in (ns,pod,uid,rv)) and NODE.fullmatch(ns) and len(pod)<=253 and SUBDOMAIN.fullmatch(pod) and UID.fullmatch(uid) and RV.fullmatch(rv))
+    return f"{base}{suffix}/{ns}/{pod}/runtime-spec/{uid}/{rv}"
 
 def require(value):
     if not value:
@@ -71,21 +89,29 @@ def request(config,op,raw):
     cfg,url,port,ctx=load_config(config)
     method=OPERATIONS[op]
     if method=="GET":
-        require(raw==b"")
+        if op=="session":
+            require(raw==b"")
+            params={}
+        else:
+            require(0<len(raw)<=MAX_BODY)
+            params=json.loads(raw,object_pairs_hook=unique)
         body=None
         headers={}
     else:
         require(0<len(raw)<=MAX_BODY)
         require(isinstance(json.loads(raw,object_pairs_hook=unique),dict))
+        params={}
         body=raw
         headers={"Content-Type":"application/json"}
+    path=path_for(cfg["nodeName"],op,params)
     # Direct pinned TLS. http.client neither reads proxy env nor follows redirects.
     conn=http.client.HTTPSConnection(url.hostname,port,timeout=5,context=ctx)
     try:
-        conn.request(method,f"/internal/v1/nodes/{cfg['nodeName']}/{op}",body=body,headers=headers)
+        conn.request(method,path,body=body,headers=headers)
         reply=conn.getresponse()
-        data=reply.read(MAX_REPLY+1)
-        require(len(data)<=MAX_REPLY)
+        limit=MAX_REPLY if op=="workloads" else (65536 if op=="runtime-spec" else 4096)
+        data=reply.read(limit+1)
+        require(len(data)<=limit)
         # Raw error bodies/credentials never cross into worker logs/state.
         result=json.loads(data,object_pairs_hook=unique) if reply.status==200 else None
         require(result is None or isinstance(result,dict))
@@ -97,6 +123,8 @@ if __name__=="__main__":
     try:
         require(len(sys.argv)==3)
         body=sys.stdin.buffer.read(MAX_BODY+1)
-        print(json.dumps(request(sys.argv[1],sys.argv[2],body),separators=(",",":")))
+        envelope=json.dumps(request(sys.argv[1],sys.argv[2],body),separators=(",",":"),ensure_ascii=False)
+        require(len(envelope.encode("utf-8"))<=135168)
+        print(envelope)
     except (OSError,ssl.SSLError,http.client.HTTPException,ValueError,TypeError,RecursionError,OverflowError):
         print('{"status":0,"body":null}')

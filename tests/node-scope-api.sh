@@ -11,7 +11,7 @@ kc create namespace "$ns"
 kc create -n "$ns" -f - <<'JSON'
 {"apiVersion":"v1","kind":"Pod","metadata":{"name":"pending"},"spec":{"containers":[{"name":"app","image":"busybox"}]}}
 JSON
-for annotation in binding-node-uid binding-node-epoch node-report-sequence; do
+for annotation in binding-node-uid binding-node-epoch node-report-sequence node-sandbox-proof; do
   reject kc patch pod pending -n "$ns" --type=merge -p "{\"metadata\":{\"annotations\":{\"bloodk8s.io/$annotation\":\"forged\"}}}"
   reject kc create --validate=false -n "$ns" -f - <<JSON
 {"apiVersion":"v1","kind":"Pod","metadata":{"name":"forged","annotations":{"bloodk8s.io/$annotation":"forged"}},"spec":{"containers":[{"name":"app","image":"busybox"}]}}

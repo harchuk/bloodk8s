@@ -187,6 +187,20 @@ fn dispatch(meta:http.RequestMeta,mut req:http.Request,states:std.sync.Mutex<Vec
         },
         .Allow=>(),
     }
+    // A runtime spec may contain workload arguments or resource values.
+    // Audit metadata before disclosure, never body/arguments or epoch.
+    if bloodk8s.node_workloads.route(path,method) is .Some(workload){
+        if workload.action=="runtime"{
+            let target=bloodk8s.audit.target(path,true)
+            if !bloodk8s.audit.record(meta.request_id,access.actor,access.mode,method,target.clone(),"request",0u16){
+                std.sys.Stdio.eprintln("audit write failed; node runtime spec refused")
+                return .Reply(bloodk8s.audit.unavailable())
+            }
+            let response=http.App.handle(mut req)
+            if !bloodk8s.audit.record(meta.request_id,access.actor,access.mode,method,target,"response",response.status){std.sys.Stdio.eprintln("audit completion write failed")}
+            return .Reply(response)
+        }
+    }
     // Credential-bearing Secret reads/watches also receive a metadata-only
     // pre-access event. Never write bodies, query, values or annotation data.
     if method==.Get && bloodk8s.secret.path_is_secret(path) && req.route_id!=http.NO_ROUTE {

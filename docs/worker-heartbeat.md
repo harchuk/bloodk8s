@@ -87,3 +87,12 @@ dedicated containerd socket and compares observed conditions and host
 capacity. Tests prove persistent session/sequence recovery, lost ACK,
 idempotent registration, explicit replacement fencing and no synthetic Nodes;
 they are not a multi-node runtime or routing acceptance test.
+
+To validate an already assigned workload's executable projection without any
+CRI mutations, use `--once --inspect-assignments` after the authenticated
+workload API is installed. The worker validates the complete assignment list
+and exact Pod UID/resourceVersion/node UID/epoch for every available runtime
+spec. It does not log images, commands or payload contents. A missing, stale,
+oversized or partially unavailable response is refused, never interpreted as
+an empty desired set. The native request planners and conservative GC
+candidate selection are deliberately not activated by inspection.

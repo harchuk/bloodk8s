@@ -1,0 +1,261 @@
+// Remote workload client and CRI request planning. No CRI mutation is
+// activated without a separate real current mesh lease/host-owner gate.
+namespace bloodk8s.worker_runtime
+fn f(v:std.json.Value,k:str)->std.json.Value{bloodk8s.json.field(v,k)}
+fn s(v:std.json.Value,k:str)->str{bloodk8s.json.string(v,k)}
+fn t(v:str)->std.json.Value{bloodk8s.json.text(v)}
+fn n(v:u64)->std.json.Value{std.json.Value.from_u64(v)}
+fn obj()->std.json.Value{bloodk8s.json.empty()}
+fn set(v:std.json.Value,k:str,x:std.json.Value)->std.json.Value{bloodk8s.json.set(v,k,x)}
+fn arr(v:Vec<std.json.Value>)->std.json.Value{bloodk8s.json.array(v)}
+fn items(v:std.json.Value)->Vec<std.json.Value>{bloodk8s.json.items(v)}
+fn parse(v:str)->std.json.Value{std.json.Value.parse(v) ?? .Null}
+fn only(v:std.json.Value,fields:Vec<str>)->bool{bloodk8s.admission.only(v,fields)}
+fn meta(v:std.json.Value)->std.json.Value{f(v,"metadata")}
+fn binding(v:std.json.Value)->std.json.Value{f(v,"binding")}
+fn uid(v:std.json.Value)->str{s(meta(v),"uid")}
+fn nodeuid(v:std.json.Value)->str{s(binding(v),"nodeUID")}
+fn epoch(v:std.json.Value)->str{s(binding(v),"epoch")}
+fn name(v:std.json.Value)->str{s(meta(v),"name")}
+fn ns(v:std.json.Value)->str{s(meta(v),"namespace")}
+fn rv(v:std.json.Value)->str{s(meta(v),"resourceVersion")}
+fn uid_valid(v:str)->bool{
+    let .Some(raw):Option<str>=try v.strip_prefix("bloodk8s-") else{return false}
+    let number=std.num.parse_u64(raw) ?? 0u64
+    number>0u64 && raw=="$number"
+}
+fn rv_valid(v:str)->bool{
+    let number=std.num.parse_u64(v) ?? 0u64
+    number>0u64 && v=="$number"
+}
+fn metadata_valid(v:std.json.Value)->bool{
+    only(meta(v),["name","namespace","uid","resourceVersion"]) && bloodk8s.admission.resource_name("pods",name(v)) &&
+        bloodk8s.admission.resource_name("namespaces",ns(v)) && uid_valid(uid(v)) && rv_valid(rv(v))
+}
+fn exact_binding(v:std.json.Value,session:bloodk8s.worker.Session)->bool{
+    only(binding(v),["nodeName","nodeUID","epoch"]) && s(binding(v),"nodeName")==session.node &&
+        epoch(v)==session.epoch && bloodk8s.etcd_store.valid_epoch(epoch(v)) && uid_valid(nodeuid(v))
+}
+fn names_valid(v:std.json.Value)->bool{
+    if !v.is_array() || v.len()==0u64 || v.len()>32u64{return false}
+    let seen:Vec<str>=[]
+    for c in items(v){
+        let name_=s(c,"name")
+        if !bloodk8s.admission.resource_name("namespaces",name_){return false}
+        for old in seen{if old==name_{return false}}
+        seen.push(name_)
+    }
+    true
+}
+pub fn assignment_list(v:std.json.Value,session:bloodk8s.worker.Session)->bool{
+    if !only(v,["apiVersion","kind","metadata","items"]) || s(v,"apiVersion")!="internal.bloodk8s.io/v1" || s(v,"kind")!="AssignedWorkloadList"{return false}
+    if !only(meta(v),["resourceVersion"]) || !rv_valid(rv(v)){return false}
+    let rows=f(v,"items")
+    if !rows.is_array() || rows.len()>256u64{return false}
+    let seen:Vec<str>=[]
+    let identities:Vec<str>=[]
+    let expected_node=""
+    for row in items(rows){
+        if !only(row,["apiVersion","kind","metadata","binding","containers","reportSequence","runtimeSpecAvailable","desiredState"]) || s(row,"kind")!="AssignedWorkload" || s(row,"apiVersion")!="internal.bloodk8s.io/v1" || !metadata_valid(row) || !exact_binding(row,session){return false}
+        if !f(row,"runtimeSpecAvailable").as_bool().is_some() || f(row,"reportSequence").as_u64().is_none() || !names_valid(f(row,"containers")){return false}
+        if s(row,"desiredState")!="Assigned" && s(row,"desiredState")!="Deleting"{return false}
+        for c in items(f(row,"containers")){if !only(c,["name"]){return false}}
+        if expected_node==""{expected_node=nodeuid(row)}else if expected_node!=nodeuid(row){return false}
+        let key="${ns(row)}/${name(row)}"
+        for old in seen{if old==uid(row){return false}}
+        for old in identities{if old==key{return false}}
+        seen.push(uid(row));identities.push(key)
+    }
+    true
+}
+pub fn valid(work:std.json.Value,assignment:std.json.Value,session:bloodk8s.worker.Session)->bool{
+    if !only(work,["apiVersion","kind","metadata","binding","spec"]) || s(work,"apiVersion")!="internal.bloodk8s.io/v1" || s(work,"kind")!="RuntimeWorkload"{return false}
+    if !metadata_valid(work) || !exact_binding(work,session) || f(assignment,"runtimeSpecAvailable").as_bool()!=.Some(true) || s(assignment,"desiredState")!="Assigned"{return false}
+    if name(work)!=name(assignment) || ns(work)!=ns(assignment) || uid(work)!=uid(assignment) || rv(work)!=rv(assignment) ||
+        nodeuid(work)!=nodeuid(assignment) || epoch(work)!=epoch(assignment) || s(binding(work),"nodeName")!=s(binding(assignment),"nodeName"){return false}
+    let spec=f(work,"spec")
+    if !only(spec,["containers","restartPolicy","hostname","nodeName"]) || s(spec,"nodeName")!=session.node || !bloodk8s.admission.pod(spec){return false}
+    let policy=s(spec,"restartPolicy")
+    if policy!="Always" && policy!="OnFailure" && policy!="Never"{return false}
+    if !bloodk8s.admission.resource_name("namespaces",s(spec,"hostname")){return false}
+    let containers=f(spec,"containers")
+    if !names_valid(containers) || containers.len()!=f(assignment,"containers").len(){return false}
+    for c in items(containers){
+        if !only(c,["name","image","imagePullPolicy","command","args","workingDir","ports","resources"]){return false}
+        let pull=s(c,"imagePullPolicy")
+        if pull!="Always" && pull!="IfNotPresent" && pull!="Never"{return false}
+        let found=false
+        for a in items(f(assignment,"containers")){if s(a,"name")==s(c,"name"){found=true}}
+        if !found{return false}
+    }
+    true
+}
+fn labels(work:std.json.Value)->std.json.Value{
+    let hash=std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(f(work,"spec").encode())))
+    let out=set(set(set(set(set(set(set(obj(),"bloodk8s.io/managed",t("true")),"bloodk8s.io/worker-managed",t("true")),"bloodk8s.io/worker-node-uid",t(nodeuid(work))),"bloodk8s.io/worker-epoch",t(epoch(work))),"io.kubernetes.pod.name",t(name(work))),"io.kubernetes.pod.namespace",t(ns(work))),"io.kubernetes.pod.uid",t(uid(work)))
+    set(out,"bloodk8s.io/worker-spec-hash",t(hash))
+}
+pub fn slot(cidr:str)->Option<u64>{
+    let parts=std.text.split(cidr,".")
+    if parts.len()!=4u64 || parts[0]!="10" || parts[1]!="244" || parts[3]!="0/24"{return .None}
+    let number=std.num.parse_u64(parts[2]) ?? 0u64
+    if number==0u64 || number>=255u64 || parts[2]!="$number"{return .None}
+    .Some(number)
+}
+pub fn in_cidr(cidr:str,ip:str)->bool{
+    let .Some(number)=slot(cidr) else{return false}
+    let parts=std.text.split(ip,".")
+    if parts.len()!=4u64 || parts[0]!="10" || parts[1]!="244" || parts[2]!="$number"{return false}
+    let last=std.num.parse_u64(parts[3]) ?? 0u64
+    last>=2u64 && last<255u64 && parts[3]=="$last"
+}
+// Inputs have passed valid() and come from an authenticated current mesh
+// attachment. Builders return JSON only; they do not authorize host effects.
+pub fn sandbox_config(work:std.json.Value,cidr:str)->Option<std.json.Value>{
+    let .Some(number)=slot(cidr) else{return .None}
+    if !metadata_valid(work) || !uid_valid(nodeuid(work)) || !bloodk8s.etcd_store.valid_epoch(epoch(work)) || !bloodk8s.admission.resource_name("namespaces",s(f(work,"spec"),"hostname")){return .None}
+    let namespace_=ns(work)
+    let dns=set(set(parse(r#"{"options":["ndots:5"]}"#),"servers",arr([t("10.244.$number.1")])),"searches",arr([t("$namespace_.svc.cluster.local"),t("svc.cluster.local"),t("cluster.local")]))
+    let m=set(set(set(set(obj(),"name",t(name(work))),"namespace",t(namespace_)),"uid",t(uid(work))),"attempt",n(0u64))
+    let linux=parse(r#"{"securityContext":{"namespaceOptions":{"network":"POD","pid":"CONTAINER","ipc":"POD"}}}"#)
+    .Some(set(set(set(set(set(set(obj(),"metadata",m),"hostname",f(f(work,"spec"),"hostname")),"labels",labels(work)),"logDirectory",t("/var/log/bloodk8s/worker/${uid(work)}")),"dnsConfig",dns),"linux",linux))
+}
+pub fn container_config(work:std.json.Value,c:std.json.Value,attempt:u64)->Option<std.json.Value>{
+    if !metadata_valid(work) || !bloodk8s.etcd_store.valid_epoch(epoch(work)) || !only(c,["name","image","imagePullPolicy","command","args","workingDir","resources","ports"]){return .None}
+    let found=false
+    for expected in items(f(f(work,"spec"),"containers")){if expected==c{found=true}}
+    if !found{return .None}
+    let cname=s(c,"name")
+    if !bloodk8s.admission.resource_name("namespaces",cname) || s(c,"image")==""{return .None}
+    let .Some(security)=bloodk8s.security.container_context(.Null,.Null) else{return .None}
+    // No privilege escalation; the server has rejected custom security
+    // contexts. Default runtime seccomp; otherwise same CRI namespace mapping.
+    security=set(set(set(security,"privileged",.Bool{value:false}),"noNewPrivs",.Bool{value:true}),"seccomp",parse(r#"{"profileType":"RuntimeDefault"}"#))
+    let metadata=set(set(obj(),"name",t(cname)),"attempt",n(attempt))
+    let linux=set(set(obj(),"securityContext",security),"resources",bloodk8s.kubelet.linux_resources(c))
+    let cfg=set(set(set(set(set(obj(),"metadata",metadata),"image",set(obj(),"image",f(c,"image"))),"labels",set(labels(work),"io.kubernetes.container.name",t(cname))),"logPath",t("$cname-$attempt.log")),"linux",linux)
+    for key in ["command","args","workingDir"]{if !f(c,key).is_null(){cfg=set(cfg,key,f(c,key))}}
+    .Some(cfg)
+}
+fn own(work:std.json.Value,actual:std.json.Value)->bool{
+    let l=f(actual,"labels");let expected=labels(work)
+    for k in ["bloodk8s.io/managed","bloodk8s.io/worker-managed","bloodk8s.io/worker-node-uid","bloodk8s.io/worker-epoch","bloodk8s.io/worker-spec-hash","io.kubernetes.pod.name","io.kubernetes.pod.namespace","io.kubernetes.pod.uid"]{
+        if f(l,k)!=f(expected,k){return false}
+    }
+    true
+}
+pub fn sandbox_observed(work:std.json.Value,actual:std.json.Value,cidr:str)->bool{
+    let m=meta(actual)
+    own(work,actual) && bloodk8s.etcd_store.valid_epoch(s(actual,"id")) && s(actual,"state")=="SANDBOX_READY" &&
+        s(m,"name")==name(work) && s(m,"namespace")==ns(work) && s(m,"uid")==uid(work) &&
+        in_cidr(cidr,s(f(actual,"network"),"ip"))
+}
+pub enum Action { Create, Start, Running, Restart, Completed, Failed, Refuse }
+pub fn container_action(work:std.json.Value,c:std.json.Value,actual:std.json.Value)->Action{
+    if actual.is_null(){return .Create}
+    if !own(work,actual) || s(f(actual,"labels"),"io.kubernetes.container.name")!=s(c,"name") ||
+        s(meta(actual),"name")!=s(c,"name") || !bloodk8s.etcd_store.valid_epoch(s(actual,"id")){return .Refuse}
+    let policy=s(f(work,"spec"),"restartPolicy")
+    match s(actual,"state"){
+        "CONTAINER_CREATED"=>.Start,
+        "CONTAINER_RUNNING"=>.Running,
+        "CONTAINER_EXITED"=>{
+            let .Some(code)=f(actual,"exitCode").as_i64() else{return .Refuse}
+            if policy=="Always" || (policy=="OnFailure" && code!=0i64){.Restart}
+            else if code==0i64{.Completed}else{.Failed}
+        },
+        _=>.Refuse
+    }
+}
+test "runtime request rejects spoofed CNI identity, remote UID and unsupported sources"{
+    let hex="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let session=bloodk8s.worker.Session{node:"worker-a",uid:"bloodk8s-1",generation:1u64,epoch:hex.clone(),seq:1u64}
+    let b=set(set(set(obj(),"nodeName",t("worker-a")),"nodeUID",t("bloodk8s-2")),"epoch",t(hex))
+    let m=parse(r#"{"name":"pod","namespace":"default","uid":"bloodk8s-3","resourceVersion":"4"}"#)
+    let work=set(set(set(parse(r#"{"apiVersion":"internal.bloodk8s.io/v1","kind":"RuntimeWorkload","spec":{"nodeName":"worker-a","restartPolicy":"Never","hostname":"pod","containers":[{"name":"app","image":"busybox","imagePullPolicy":"IfNotPresent","command":["echo","hi"]}]}}"#),"metadata",m),"binding",b),"spec",parse(r#"{"nodeName":"worker-a","restartPolicy":"Never","hostname":"pod","containers":[{"name":"app","image":"busybox","imagePullPolicy":"IfNotPresent","command":["echo","hi"]}]}"#))
+    let a=set(set(parse(r#"{"runtimeSpecAvailable":true,"desiredState":"Assigned","containers":[{"name":"app"}]}"#),"metadata",m),"binding",b)
+    assert valid(work,a,session)
+    assert !valid(set(work,"spec",set(f(work,"spec"),"volumes",arr([]))),a,session)
+    assert !valid(set(work,"binding",set(b,"nodeUID",t("bloodk8s-999"))),a,session)
+    let sandbox=sandbox_config(work,"10.244.7.0/24") ?? .Null
+    assert f(f(sandbox,"dnsConfig"),"servers")==arr([t("10.244.7.1")])
+    assert sandbox_config(work,"10.244.0.0/24").is_none()
+    let c=items(f(f(work,"spec"),"containers"))[0]
+    let cfg=container_config(work,c,0u64) ?? .Null
+    assert f(cfg,"command")==arr([t("echo"),t("hi")])
+    assert f(f(f(cfg,"linux"),"securityContext"),"noNewPrivs").as_bool()==.Some(true)
+    assert in_cidr("10.244.7.0/24","10.244.7.25") && !in_cidr("10.244.7.0/24","10.244.8.25")
+    let actual=set(set(set(parse(r#"{"id":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","state":"SANDBOX_READY","metadata":{"name":"pod","namespace":"default","uid":"bloodk8s-3"}}"#),"labels",labels(work)),"network",set(obj(),"ip",t("10.244.7.25"))),"state",t("SANDBOX_READY"))
+    assert sandbox_observed(work,actual,"10.244.7.0/24")
+    assert !sandbox_observed(work,set(actual,"labels",set(labels(work),"bloodk8s.io/worker-epoch",t("old"))),"10.244.7.0/24")
+    assert container_action(work,c,.Null) is .Create
+    let cont=set(set(parse(r#"{"id":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd","metadata":{"name":"app"},"state":"CONTAINER_EXITED","exitCode":0}"#),"labels",set(labels(work),"io.kubernetes.container.name",t("app"))),"state",t("CONTAINER_EXITED"))
+    assert container_action(work,c,cont) is .Completed
+    assert container_action(work,c,set(cont,"labels",obj())) is .Refuse
+}
+
+// A complete authenticated list must validate before any removal decision.
+// The nodeUID argument must originate in the separate current mesh lease.
+// Stale/foreign agent epochs are deliberately NOT garbage-collected here.
+pub fn gc_candidates(list:std.json.Value,session:bloodk8s.worker.Session,node_uid:str,observed:Vec<std.json.Value>)->Option<Vec<str>>{
+    if !assignment_list(list,session) || !uid_valid(node_uid){return .None}
+    let desired=items(f(list,"items"))
+    for row in desired{if nodeuid(row)!=node_uid{return .None}}
+    let ids:Vec<str>=[]
+    let poduids:Vec<str>=[]
+    let remove:Vec<str>=[]
+    for sb in observed{
+        let l=f(sb,"labels");let m=meta(sb)
+        if s(l,"bloodk8s.io/worker-managed")!="true" || s(l,"bloodk8s.io/worker-node-uid")!=node_uid || s(l,"bloodk8s.io/worker-epoch")!=session.epoch{continue}
+        let id=s(sb,"id")
+        let pod_uid=s(l,"io.kubernetes.pod.uid")
+        let namespace_=s(l,"io.kubernetes.pod.namespace");let name_=s(l,"io.kubernetes.pod.name")
+        if !bloodk8s.etcd_store.valid_epoch(id) || s(l,"bloodk8s.io/managed")!="true" || !uid_valid(pod_uid) || s(m,"uid")!=pod_uid || s(m,"namespace")!=namespace_ || s(m,"name")!=name_ ||
+            !bloodk8s.admission.resource_name("pods",name_) || !bloodk8s.admission.resource_name("namespaces",namespace_){return .None}
+        for prior in ids{if prior==id{return .None}}
+        for prior in poduids{if prior==pod_uid{return .None}}
+        ids.push(id.clone());poduids.push(pod_uid.clone())
+        let current=false
+        for row in desired{
+            if uid(row)==pod_uid{
+                if ns(row)!=namespace_ || name(row)!=name_{return .None}
+                current=s(row,"desiredState")=="Assigned"
+            }
+        }
+        if !current{remove.push(id)}
+    }
+    .Some(move remove)
+}
+pub struct ReadSet {revision:str,assignments:std.json.Value,specs:Vec<std.json.Value>}
+fn success(v:Option<std.json.Value>)->Option<std.json.Value>{
+    let .Some(out)=v else{return .None}
+    if f(out,"status").as_u64()!=.Some(200u64){return .None}
+    .Some(f(out,"body"))
+}
+// Authenticated read-only diagnostic useful before runtime activation.
+// Invalid/missing/stale results never become an empty desired set.
+pub fn inspect(config:str,session:bloodk8s.worker.Session)->Option<ReadSet> needs {std.sys.Process}{
+    let .Some(list)=success(bloodk8s.worker.request(config,"workloads",set(obj(),"epoch",t(session.epoch)))) else{return .None}
+    if !assignment_list(list,session){return .None}
+    let specs:Vec<std.json.Value>=[]
+    for row in items(f(list,"items")){
+        if s(row,"desiredState")!="Assigned" || f(row,"runtimeSpecAvailable").as_bool()!=.Some(true){continue}
+        let path=set(set(set(set(set(obj(),"epoch",t(session.epoch)),"namespace",t(ns(row))),"pod",t(name(row))),"uid",t(uid(row))),"rv",t(rv(row)))
+        let .Some(runtime)=success(bloodk8s.worker.request(config,"runtime-spec",path)) else{return .None}
+        if !valid(runtime,row,session){return .None}
+        specs.push(runtime)
+    }
+    .Some(ReadSet{revision:rv(list),assignments:list,specs})
+}
+test "GC requires complete identity-scoped list, never removes an old epoch or foreign node"{
+    let hex="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let session=bloodk8s.worker.Session{node:"worker-a",uid:"bloodk8s-1",generation:1u64,epoch:hex.clone(),seq:1u64}
+    let empty=parse(r#"{"apiVersion":"internal.bloodk8s.io/v1","kind":"AssignedWorkloadList","metadata":{"resourceVersion":"100"},"items":[]}"#)
+    let l=set(parse(r#"{"bloodk8s.io/managed":"true","bloodk8s.io/worker-managed":"true","bloodk8s.io/worker-node-uid":"bloodk8s-2","io.kubernetes.pod.name":"removed","io.kubernetes.pod.namespace":"default","io.kubernetes.pod.uid":"bloodk8s-3"}"#),"bloodk8s.io/worker-epoch",t(hex))
+    let own_=set(parse(r#"{"id":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","metadata":{"uid":"bloodk8s-3","name":"removed","namespace":"default"}}"#),"labels",l)
+    let stale=set(set(own_,"id",t("dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd")),"labels",set(l,"bloodk8s.io/worker-epoch",t("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")))
+    let foreign=set(set(own_,"id",t("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee")),"labels",set(l,"bloodk8s.io/worker-node-uid",t("bloodk8s-4")))
+    assert gc_candidates(empty,session,"bloodk8s-2",[own_.clone(),stale,foreign])==.Some(["cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"])
+    assert gc_candidates(.Null,session,"bloodk8s-2",[own_.clone()]).is_none()
+    assert gc_candidates(empty,session,"bloodk8s-2",[own_.clone(),own_]).is_none()
+}

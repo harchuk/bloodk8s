@@ -8,11 +8,11 @@ An independent Kubernetes-compatible container orchestrator written in [Blood](h
 
 ## Scope
 
-The current single-node implementation includes the Kubernetes core/v1 and apps/v1 JSON API subset exercised by kubectl v1.30, durable local state, replica reconciliation, CPU/RAM-aware scheduling, CRI lifecycle management, CNI networking and basic ClusterIP/DNS. The target is reliable operation across multiple production nodes, with secure access, durable state and Kubernetes interoperability. Compatibility is currently limited to the documented and tested API operations; no Kubernetes conformance certification is claimed.
+The tested single-node implementation includes Kubernetes core, apps and batch API subsets, durable local and authenticated etcd storage, replica reconciliation, CPU/RAM-aware scheduling, CRI lifecycle management, CNI networking and ClusterIP/DNS. The separately packaged native worker now authenticates with per-node mTLS and inspects scoped runtime assignments; real multi-node transport and service/DNS prerequisites are tested independently, with remote container execution and scheduling still gated. The target is reliable operation across multiple production nodes, with secure access, durable state and Kubernetes interoperability. Compatibility is currently limited to the documented and tested API operations; no Kubernetes conformance certification is claimed.
 
 ## Quick start
 
-Use a **disposable Linux amd64 VM** with root access, cgroups, internet access, an unused loopback ports 8080 and 6443, and no conflicting routes for `10.244.0.0/24` and `10.96.0.0/24`. Do not run this on a production machine or a shared Kubernetes node: the runtime setup changes networking and starts privileged daemons.
+Use a **disposable Linux amd64 VM** with root access, cgroups, internet access, unused loopback ports 8080 and 6443, and no conflicting routes for `10.244.0.0/24` and `10.96.0.0/24`. Do not run this on a production machine or a shared Kubernetes node: the runtime setup changes networking and starts privileged daemons.
 
 Install prerequisites (Ubuntu 24.04 is the CI target; Go 1.26.12 must be available on PATH):
 
@@ -57,7 +57,7 @@ kubectl get services
 kubectl delete deployment nginx
 ```
 
-Use kubectl v1.30.0 as the compatibility baseline. OpenAPI v2 JSON/protobuf and v3 JSON schemas describe supported resources; standard kubectl manifest creation and explain use them. Server admission remains authoritative; bounded Server-Side Apply and managed fields are supported for text ConfigMaps and a bounded Deployment subset; other workload SSA remains pending. The client API uses TLS 1.3 at `https://127.0.0.1:6443` with a pinned certificate and private administrator/namespace-reader bearer credentials. The native Blood backend on loopback port 8080 also requires the token. Full Kubernetes RBAC API and production PKI remain release gates; keep both ports isolated. See [local API authentication](docs/local-auth.md).
+Use kubectl v1.30.0 as the compatibility baseline; maintained clients v1.36.8, v1.37.4 and v1.38.0 also pass the documented strict API subset. OpenAPI v2 JSON/protobuf and v3 JSON schemas describe supported resources; standard kubectl manifest creation and explain use them. Server admission remains authoritative; bounded Server-Side Apply and managed fields are supported for text ConfigMaps and a bounded Deployment subset; other workload SSA remains pending. The client API uses TLS 1.3 at `https://127.0.0.1:6443` with a pinned certificate and private administrator/namespace-reader bearer credentials. The native Blood backend on loopback port 8080 also requires the token. Full Kubernetes RBAC API and production PKI remain release gates; keep both ports isolated. See [local API authentication](docs/local-auth.md).
 
 Stop the foreground control plane with Ctrl-C, then run:
 

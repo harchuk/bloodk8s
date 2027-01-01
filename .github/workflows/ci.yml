@@ -76,7 +76,7 @@ jobs:
           bash tests/secret-api-live.sh
           bash tests/secret-env-api-live.sh
           python3 tests/node-identity-live.py
-          python3 tests/node-workloads-live.py
+          BLOODK8S_TEST_WORKER_BIN="$PWD/bin/bloodk8s-worker" BLOODK8S_TEST_WORKER_TRANSPORT="$PWD/scripts/worker-transport.py" python3 tests/node-workloads-live.py
           python3 tests/mesh-protocol-live.py
           python3 tests/worker-heartbeat-live.py
 

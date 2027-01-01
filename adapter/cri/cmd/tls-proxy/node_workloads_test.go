@@ -15,6 +15,7 @@ func TestNodeWorkloadRouteScope(t *testing.T) {
 		{[]string{"worker-a", "session", epoch, "workloads"}, http.MethodGet},
 		{[]string{"worker-a", "session", epoch, "workloads", "default", "pod.a"}, http.MethodGet},
 		{[]string{"worker-a", "session", epoch, "workloads", "default", "pod.a", "status"}, http.MethodPost},
+		{[]string{"worker-a", "session", epoch, "workloads", "default", "pod.a", "runtime-spec", "bloodk8s-9", "9"}, http.MethodGet},
 	}
 	for _, v := range valid {
 		if !nodeWorkloadRoute(v.parts, v.method) {
@@ -31,6 +32,8 @@ func TestNodeWorkloadRouteScope(t *testing.T) {
 		{[]string{"worker-a", "session", epoch, "workloads", "default", "../pod"}, http.MethodGet},
 		{[]string{"worker-a", "session", epoch, "workloads", "bad.ns", "pod"}, http.MethodGet},
 		{[]string{"worker-a", "session", epoch, "workloads", "default", "pod", "status", "extra"}, http.MethodPost},
+		{[]string{"worker-a", "session", epoch, "workloads", "default", "pod", "runtime-spec", "bloodk8s-9", "09"}, http.MethodGet},
+		{[]string{"worker-a", "session", epoch, "workloads", "default", "pod", "runtime-spec", "bloodk8s-9", "9"}, http.MethodPost},
 	}
 	for _, v := range invalid {
 		if nodeWorkloadRoute(v.parts, v.method) {

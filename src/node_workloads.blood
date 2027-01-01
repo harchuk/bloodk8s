@@ -1,6 +1,6 @@
 // Narrow node-authenticated work assignment protocol. The remote runtime
-// worker is not implemented yet: this API reveals only assignment identities
-// and accepts Pending/Unknown observations (never Running, Ready or PodIPs).
+// worker receives an exact separately audited runtime spec only for a bounded
+// compatible assignment. Reports still cannot assert Running/Ready/PodIP.
 namespace bloodk8s.node_workloads
 const MAX_ASSIGNMENTS:u64=256u64
 const MAX_RESPONSE:u64=131072u64
@@ -27,7 +27,7 @@ fn failure(code:u16,reason:str,message:str)->http.Response{
 fn not_found()->http.Response{failure(404u16,"NotFound","Assigned workload not found")}
 fn forbidden()->http.Response{failure(403u16,"Forbidden","Node session or assignment not authorized")}
 fn conflict()->http.Response{failure(409u16,"Conflict","Stale workload UID, resourceVersion or report sequence")}
-pub struct Route {name:str,epoch:str,ns:str="",pod:str="",action:str}
+pub struct Route {name:str,epoch:str,ns:str="",pod:str="",action:str,uid:str="",rv:str=""}
 fn epoch_valid(v:str)->bool{
     if v.len()!=64u64{return false}
     let bytes:[u8]=v
@@ -38,7 +38,7 @@ fn epoch_valid(v:str)->bool{
 // Do not accept alternative methods, encodings, paths, or query strings.
 pub fn route(path:str,method:http.Method)->Option<Route>{
     let p=std.text.split(path,"/")
-    if p.len()!=8u64 && p.len()!=10u64 && p.len()!=11u64{return .None}
+    if p.len()!=8u64 && p.len()!=10u64 && p.len()!=11u64 && p.len()!=13u64{return .None}
     if p[0u64]!="" || p[1u64]!="internal" || p[2u64]!="v1" || p[3u64]!="nodes" ||
        p[5u64]!="session" || p[7u64]!="workloads"{return .None}
     let name=p[4u64];let epoch=p[6u64]
@@ -51,6 +51,12 @@ pub fn route(path:str,method:http.Method)->Option<Route>{
     if !bloodk8s.admission.resource_name("namespaces",ns) || !bloodk8s.admission.resource_name("pods",pod){return .None}
     if p.len()==10u64 && method==.Get{return .Some(Route{name:name.clone(),epoch:epoch.clone(),ns:ns.clone(),pod:pod.clone(),action:"get"})}
     if p.len()==11u64 && p[10u64]=="status" && method==.Post{return .Some(Route{name:name.clone(),epoch:epoch.clone(),ns:ns.clone(),pod:pod.clone(),action:"report"})}
+    if p.len()==13u64 && p[10u64]=="runtime-spec" && method==.Get{
+        let uid=p[11u64];let rv=p[12u64]
+        let .Some(n)=bloodk8s.pagination.decimal(rv) else{return .None}
+        if n==0u64 || rv!="$n" || !runtime_uid_valid(uid){return .None}
+        return .Some(Route{name:name.clone(),epoch:epoch.clone(),ns:ns.clone(),pod:pod.clone(),action:"runtime",uid:uid.clone(),rv:rv.clone()})
+    }
     .None
 }
 pub fn fresh(session:std.json.Value,now:u64)->bool{
@@ -95,7 +101,7 @@ fn projected(p:std.json.Value,node:std.json.Value,epoch:str)->Option<std.json.Va
     let binding=set(set(set(obj(),"nodeName",t(s(node_meta,"name"))),"nodeUID",t(s(node_meta,"uid"))),"epoch",t(epoch))
     let containers:Vec<std.json.Value>=[]
     for name in names{containers.push(set(obj(),"name",t(name)))}
-    .Some(set(set(set(set(set(set(parse(r#"{"apiVersion":"internal.bloodk8s.io/v1","kind":"AssignedWorkload"}"#),"metadata",id),"binding",binding),"containers",arr(containers)),"reportSequence",num(seq)),"runtimeSpecAvailable",.Bool{value:false}),"desiredState",t(if f(meta,"deletionTimestamp").is_null(){"Assigned"}else{"Deleting"})))
+    .Some(set(set(set(set(set(set(parse(r#"{"apiVersion":"internal.bloodk8s.io/v1","kind":"AssignedWorkload"}"#),"metadata",id),"binding",binding),"containers",arr(containers)),"reportSequence",num(seq)),"runtimeSpecAvailable",.Bool{value:runtime_payload(p,node,epoch).is_some()}),"desiredState",t(if f(meta,"deletionTimestamp").is_null(){"Assigned"}else{"Deleting"})))
 }
 fn node_in(snapshot:bloodk8s.store.Snapshot,name:str)->Option<std.json.Value>{
     for record in snapshot.records{if record.kind=="nodes" && record.namespace_=="" && record.name==name{return .Some(record.value.clone())}}
@@ -192,6 +198,13 @@ pub fn handle(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Process
         let .Some(row)=projected(p,node,route_.epoch) else{return failure(503u16,"ServiceUnavailable","Assigned workload state invalid")}
         return reply(200u16,row)
     }
+    if route_.action=="runtime"{
+        if req.body_bytes().len()>0u64{return failure(400u16,"BadRequest","GET body unsupported")}
+        let meta=f(p,"metadata")
+        if route_.uid!=s(meta,"uid") || route_.rv!=s(meta,"resourceVersion"){return conflict()}
+        let .Some(spec)=runtime_payload(p,node,route_.epoch) else{return failure(422u16,"Invalid","Workload outside the executable remote runtime profile")}
+        return reply(200u16,spec)
+    }
     let raw=req.body_bytes()
     if raw.len()==0u64 || raw.len()>MAX_REPORT{return failure(400u16,"BadRequest","Node workload report size invalid")}
     if (req.header("Content-Type") ?? "")!="application/json"{return failure(415u16,"UnsupportedMediaType","JSON node workload report required")}
@@ -214,6 +227,9 @@ test "node workload routes exact scope, methods and canonical epochs"{
     assert route("$base/default/pod-a",.Get).is_some()
     assert route("$base/default/pod-a/status",.Post).is_some()
     assert route("$base/default/pod-a/status",.Get).is_none()
+    assert route("$base/default/pod-a/runtime-spec/bloodk8s-9/9",.Get).is_some()
+    assert route("$base/default/pod-a/runtime-spec/bloodk8s-9/09",.Get).is_none()
+    assert route("$base/default/pod-a/runtime-spec/bloodk8s-9/9",.Post).is_none()
     assert route("$base/default/pod-a",.Post).is_none()
     assert route("$base/default/../status",.Post).is_none()
     assert route("/internal/v1/nodes/bloodk8s/session/$epoch/workloads",.Get).is_none()
@@ -254,4 +270,136 @@ test "projection is assignment-bound and cannot disclose PodSpec, env or annotat
     assert f(f(view,"metadata"),"uid")==t("uid-1")
     assert projected(bound,other,epoch).is_none()
     assert projected(bound,node,"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb").is_none()
+}
+
+// Explicit, bounded executable specification for an exactly assigned remote
+// worker. No Secret/ConfigMap values, user metadata, or host paths are sent.
+// Being eligible to receive this spec is not proof of runtime/network Ready.
+fn runtime_uid_valid(v:str)->bool{
+    let .Some(raw):Option<str>=try v.strip_prefix("bloodk8s-") else{return false}
+    let n=bloodk8s.pagination.decimal(raw) ?? 0u64
+    n>0u64 && raw=="$n"
+}
+const MAX_SPEC:u64=61440u64
+const MAX_PAYLOAD:u64=65536u64
+const MAX_ARG:u64=4096u64
+const MAX_ARGS:u64=64u64
+const MAX_ARG_BYTES:u64=16384u64
+fn no_nul(v:str)->bool{
+    let bytes:[u8]=v
+    for c in bytes{if c==0u8{return false}}
+    true
+}
+// Narrow OCI reference representation: no embedded registry userinfo, URL,
+// whitespace or arbitrary digest algorithm. Actual CRI validates image pull.
+fn image_ok(image:str)->bool{
+    if image.len()==0u64 || image.len()>512u64 || image.contains("://"){return false}
+    let bytes:[u8]=image
+    for b in bytes{
+        if !(b>=48u8 && b<=57u8) && !(b>=65u8 && b<=90u8) && !(b>=97u8 && b<=122u8) &&
+           b!=45u8 && b!=46u8 && b!=47u8 && b!=58u8 && b!=64u8 && b!=95u8{return false}
+    }
+    let parts=std.text.split(image,"@")
+    if parts.len()==1u64{return parts[0u64]!=""}
+    if parts.len()!=2u64 || parts[0u64]=="" {return false}
+    let digest=parts[1u64]
+    let raw=digest.strip_prefix("sha256:") ?? ""
+    raw.len()==64u64 && std.enc.is_lower_hex(raw)
+}
+fn argv_bytes(v:std.json.Value)->Option<u64>{
+    if v.is_null(){return .Some(0u64)}
+    if !v.is_array() || v.len()>MAX_ARGS{return .None}
+    let total=0u64
+    for item in items(v){
+        let .Some(arg)=item.as_str() else{return .None}
+        if arg.len()>MAX_ARG || !no_nul(arg){return .None}
+        total=std.u64.saturating_add(total,arg.len())
+        if total>MAX_ARG_BYTES{return .None}
+    }
+    .Some(total)
+}
+fn container_ok(c:std.json.Value)->bool{
+    // No list/object is silently dropped. Even an explicitly empty unknown
+    // field is outside this first worker contract.
+    if !bloodk8s.admission.only(c,["name","image","imagePullPolicy","command","args","workingDir","ports","resources"]){return false}
+    if !image_ok(s(c,"image")){return false}
+    let .Some(command)=argv_bytes(f(c,"command")) else{return false}
+    let .Some(args)=argv_bytes(f(c,"args")) else{return false}
+    if command+args>MAX_ARG_BYTES{return false}
+    let dir=s(c,"workingDir")
+    if dir.len()>1024u64 || !no_nul(dir){return false}
+    let ports=f(c,"ports")
+    if !ports.is_null() && (!ports.is_array() || ports.len()>64u64){return false}
+    true
+}
+// Used by worker delivery and remote scheduler eligibility. Placement fields
+// (nodeSelector/tolerations) are validated by normal admission but evaluated
+// by the controller, not a container runtime. No unsupported runtime field
+// may cross this boundary merely by being empty or null.
+pub fn runtime_supported(p:std.json.Value)->bool{
+    let spec=f(p,"spec")
+    if spec.encode().len()>MAX_SPEC || !bloodk8s.admission.only(spec,["containers","restartPolicy","hostname","nodeName","nodeSelector","tolerations"]){return false}
+    if !bloodk8s.admission.pod(spec) || !bloodk8s.ssa.duplicate_free(spec){return false}
+    let hostname=s(spec,"hostname")
+    if hostname!="" && !bloodk8s.admission.resource_name("namespaces",hostname){return false}
+    if hostname=="" && !bloodk8s.admission.resource_name("namespaces",s(f(p,"metadata"),"name")){return false}
+    for c in items(f(spec,"containers")){if !container_ok(c){return false}}
+    true
+}
+pub fn runtime_available(p:std.json.Value)->bool{
+    let phase=s(f(p,"status"),"phase")
+    f(f(p,"metadata"),"deletionTimestamp").is_null() && phase!="Succeeded" && phase!="Failed" && runtime_supported(p)
+}
+fn normalized_container(c:std.json.Value)->std.json.Value{
+    let out=set(set(obj(),"name",f(c,"name")),"image",f(c,"image"))
+    let policy=s(c,"imagePullPolicy")
+    out=set(out,"imagePullPolicy",t(if policy==""{"IfNotPresent"}else{policy}))
+    for key in ["command","args","workingDir","ports","resources"]{if !f(c,key).is_null(){out=set(out,key,f(c,key))}}
+    out
+}
+pub fn runtime_payload(p:std.json.Value,node:std.json.Value,epoch:str)->Option<std.json.Value>{
+    if !bloodk8s.node_scope.exact(p,node,epoch) || !runtime_available(p){return .None}
+    let meta=f(p,"metadata");let ns=s(meta,"namespace");let name=s(meta,"name");let uid=s(meta,"uid");let rv=s(meta,"resourceVersion")
+    if !bloodk8s.admission.resource_name("namespaces",ns) || !bloodk8s.admission.resource_name("pods",name) || !runtime_uid_valid(uid) || !runtime_uid_valid(bloodk8s.node_scope.node_uid(node)) || rv==""{return .None}
+    let identity=set(set(set(set(obj(),"name",t(name)),"namespace",t(ns)),"uid",t(uid)),"resourceVersion",t(rv))
+    let binding=set(set(set(obj(),"nodeName",t(bloodk8s.node_scope.node_name(node))),"nodeUID",t(bloodk8s.node_scope.node_uid(node))),"epoch",t(epoch))
+    let spec=f(p,"spec")
+    let policy=s(spec,"restartPolicy");let hostname=s(spec,"hostname")
+    let containers:Vec<std.json.Value>=[]
+    for c in items(f(spec,"containers")){containers.push(normalized_container(c))}
+    let run=set(set(set(set(obj(),"containers",arr(containers)),"restartPolicy",t(if policy==""{"Always"}else{policy})),"hostname",t(if hostname==""{name}else{hostname})),"nodeName",f(binding,"nodeName"))
+    let result=set(set(set(set(set(obj(),"apiVersion",t("internal.bloodk8s.io/v1")),"kind",t("RuntimeWorkload")),"metadata",identity),"binding",binding),"spec",run)
+    if result.encode().len()>MAX_PAYLOAD{return .None}
+    .Some(result)
+}
+test "remote executable subset keeps explicit runtime fields and rejects every unsupported path"{
+    let p=parse(r#"{"metadata":{"name":"demo"},"spec":{"restartPolicy":"Never","containers":[{"name":"main","image":"registry.local:5000/repo/img:tag","command":["sh","-c"],"args":["printf hi"],"workingDir":"/work","ports":[{"name":"web","containerPort":8080,"protocol":"TCP"}],"resources":{"requests":{"cpu":"100m","memory":"16Mi"},"limits":{"cpu":"200m","memory":"32Mi"}}}],"nodeSelector":{"worker":"remote"},"tolerations":[{"key":"dedicated","operator":"Exists","effect":"NoSchedule"}]}}"#)
+    assert runtime_supported(p)
+    for unsupported in ["env","securityContext","livenessProbe","readinessProbe","volumeMounts"]{
+        let spec=f(p,"spec");let c=items(f(spec,"containers"))[0]
+        let bad=set(p,"spec",set(spec,"containers",arr([set(c,unsupported,.Null)])))
+        assert !runtime_supported(bad)
+    }
+    for unsupported in ["volumes","securityContext","subdomain","initContainers","hostNetwork"]{assert !runtime_supported(set(p,"spec",set(f(p,"spec"),unsupported,.Null)))}
+    assert !image_ok("user:password@registry/image")
+    assert !image_ok("https://registry/image")
+    assert image_ok("nginx:1.28-alpine")
+    assert image_ok("nginx@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+}
+test "runtime payload binds exact assignment, strips metadata and scheduler-only placement without secret resolution"{
+    let epoch="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let node=parse(r#"{"metadata":{"name":"worker-a","uid":"bloodk8s-1"}}"#)
+    let p=parse(r#"{"metadata":{"name":"demo","namespace":"default","uid":"bloodk8s-2","resourceVersion":"5","annotations":{"private":"never-send"},"labels":{"secret":"never-send"}},"spec":{"containers":[{"name":"main","image":"nginx","args":["-g","daemon off;"]}],"nodeSelector":{"team":"never-send"},"tolerations":[]},"status":{"phase":"Pending"}}"#)
+    let .Some(bound)=bloodk8s.node_scope.bind(p,node,epoch) else{assert false;return}
+    assert runtime_available(bound)
+    let .Some(result)=runtime_payload(bound,node,epoch) else{assert false;return}
+    assert !result.encode().contains("never-send")
+    assert f(f(result,"spec"),"nodeSelector").is_null()
+    assert f(f(result,"spec"),"tolerations").is_null()
+    assert s(f(result,"spec"),"restartPolicy")=="Always"
+    assert s(items(f(f(result,"spec"),"containers"))[0],"imagePullPolicy")=="IfNotPresent"
+    assert runtime_payload(bound,node,"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb").is_none()
+    let denied=set(bound,"status",parse(r#"{"phase":"Succeeded"}"#))
+    assert !runtime_available(denied)
+    assert runtime_payload(denied,node,epoch).is_none()
 }

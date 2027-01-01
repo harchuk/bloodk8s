@@ -1,8 +1,8 @@
 # Node-scoped workload assignment protocol
 
-The private, authenticated node protocol exposes only the identities of
-already-assigned Pods. It does **not** currently distribute executable
-runtime specifications or establish remote container/network readiness.
+The private, authenticated node protocol exposes the identities of
+already-assigned Pods and a separate audited, bounded executable specification
+for compatible assignments. It does **not** establish remote container/network readiness.
 See [node identity](node-identity.md) for the dedicated mTLS enrollment and
 heartbeat protocol.
 
@@ -27,11 +27,56 @@ command, arguments, annotations, environment variables, Secret references
 or values, volumes or other workload data are returned. A different
 node's Pod and an absent Pod have the same 404 response. The list has an
 explicit 256-item/128-KiB response bound and never silently truncates.
-The response marks `runtimeSpecAvailable: false`.
+The response marks `runtimeSpecAvailable` true only for a nonterminal,
+non-deleting assignment in the executable profile below. This is
+compatibility information, not a claim of runtime or network readiness.
 
 Re-registration creates a new epoch. Existing old-epoch Pods are **not**
 silently transferred. A future safe reassignment protocol must explicitly
 fence the previous runtime before transferring ownership.
+
+## Fetch the executable specification
+
+```
+GET /internal/v1/nodes/{node}/session/{epoch}/workloads/{namespace}/{pod}/runtime-spec/{uid}/{resourceVersion}
+```
+
+The exact current Pod UID and resourceVersion appear in the path, which
+the TLS gateway signs with the certified node identity and request bytes.
+The native endpoint rechecks the active enrollment, fresh heartbeat,
+current session, Node UID and exact binding epoch. Stale UID/RV returns
+409; another node's or absent object returns 404. An unsupported or terminal
+workload returns 422 with no partial runtime specification.
+
+The response is a `RuntimeWorkload` containing only identity, binding and
+the executable subset: image and pull policy, command/args, working
+directory, CPU/RAM requests and limits, declared TCP/UDP container ports,
+restart policy and hostname. Missing pull policy uses IfNotPresent and
+missing restart policy uses Always, matching the existing local worker.
+Node selector and tolerations are controller-only placement constraints;
+they have already been evaluated and do not enter the runtime payload.
+
+Admission rejects every unsupported runtime field, even when empty:
+environment variables (literal or referenced), Secret/ConfigMap references,
+volumes and mounts, user security contexts, probes, subdomain, init/sidecar
+or host-network features are not in this protocol. No metadata annotations,
+labels, owner references, user status or other credentials/values are
+returned. Image references and command/args are necessary for actual
+execution and are delivered exactly to the assigned node; do not embed
+credentials in those fields. Requests and payloads are bounded (64-KiB
+response; container first-profile limits; bounded argv). No secret lookup
+or local path access happens in the API.
+
+Every successful/attempted payload disclosure requires a metadata-only
+audit request event, followed by its response status when the journal is
+available. The audit contains node actor and Pod namespace/name, not
+epoch, resourceVersion, image, command, args, or response body. If
+pre-access audit cannot be written, the server refuses disclosure.
+
+The node must still verify its exact current binding and actual mesh/CNI
+receipt before any runtime mutation. A previous UID/RV payload cannot
+authorize a new assignment after a session change or status update. This
+endpoint alone does not authorize remote scheduling or assert Ready.
 
 ## Report observations
 
