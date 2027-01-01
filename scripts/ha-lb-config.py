@@ -38,11 +38,12 @@ def file_bytes(path, limit, private=False):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
     with os.fdopen(fd, 'rb') as f:
         before = os.fstat(f.fileno())
-        require(stat.S_ISREG(before.st_mode) and 0 < before.st_size <= limit,
-                "unsafe or oversized input file")
+        require(stat.S_ISREG(before.st_mode) and 0 < before.st_size <= limit and
+                before.st_uid == os.geteuid() and before.st_nlink == 1 and not (before.st_mode & 0o022),
+                "unsafe, writable, foreign-owned or oversized input file")
         if private:
-            require(before.st_uid == os.geteuid() and stat.S_IMODE(before.st_mode) == 0o600,
-                    "private input must be owner-only 0600")
+            require(before.st_uid == os.geteuid() and stat.S_IMODE(before.st_mode) == 0o600 and before.st_nlink == 1,
+                    "private input must be owner-only single-link 0600")
         raw = f.read(limit + 1)
         after = os.fstat(f.fileno())
         require(len(raw) == before.st_size and before.st_mtime_ns == after.st_mtime_ns
@@ -151,6 +152,10 @@ def generate(config, out):
     out = out.absolute()
     require(re.fullmatch(r'/[A-Za-z0-9/_.-]+', str(out)) and '..' not in out.parts,
             "output directory path must be canonical and safe for HAProxy config")
+    require(out.parent.resolve(strict=True) == out.parent, "output parent cannot contain symlinks")
+    parent=out.parent.lstat()
+    require(stat.S_ISDIR(parent.st_mode) and parent.st_uid==os.geteuid() and not (parent.st_mode & 0o022),
+            "output parent must be caller-owned and not group/world writable")
     require(not out.exists() and not out.is_symlink(), "output directory must not exist")
     out.mkdir(mode=0o700)
     try:
@@ -165,7 +170,7 @@ def generate(config, out):
             require(fp not in fingerprints and pk not in public_keys and sans.intersection(health_sans)=={'DNS:'+c['healthName']},
                     "candidate must have independent key, certificate and health SAN")
             fingerprints.add(fp); public_keys.add(pk); written.append(pem.rstrip()+b'\n')
-            server_lines.append(f"    server {c['name']} {c['address']} check check-ssl check-sni {c['healthName']} verify required ca-file {p} verifyhost {c['healthName']} ssl-min-ver TLSv1.3 init-state fully-down inter 1s fall 1 rise 1 on-marked-down shutdown-sessions")
+            server_lines.append(f"    server {c['name']} {c['address']} check check-ssl check-sni {c['healthName']} verify required ca-file {p} verifyhost {c['healthName']} ssl-min-ver TLSv1.3 init-state fully-down inter 3s fall 1 rise 1 on-marked-down shutdown-sessions")
         fallback_cert = out/'fallback.crt'; fallback_key = out/'fallback.key'
         pem = file_bytes(config['fallbackCert'], 65536); key = file_bytes(config['fallbackKey'], 65536, private=True)
         write(fallback_cert,pem); write(fallback_key,key)
@@ -192,7 +197,7 @@ defaults
     timeout connect 2s
     timeout client 620s
     timeout server 620s
-    timeout check 3s
+    timeout check 5s
     timeout queue 1s
     retries 0
 

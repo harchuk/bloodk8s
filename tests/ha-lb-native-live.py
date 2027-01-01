@@ -1,0 +1,279 @@
+#!/usr/bin/env python3
+"""Actual HAProxy + two native Blood HA APIs + 3 real encrypted etcd members.
+
+Uses disposable scoped accounts, ports and independently provisioned TLS
+identities. No synthetic leader/readiness. Requires verified HAProxy, built
+Bloodk8s, stock kubectl, pinned etcd and explicit disposable consent.
+"""
+import argparse
+import base64
+import hashlib
+import http.client
+import hmac
+import json
+import os
+from pathlib import Path
+import runpy
+import secrets
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT=Path(__file__).resolve().parents[1]
+H=runpy.run_path(str(ROOT/'tests/ha-api-failover-live.py'))
+L=runpy.run_path(str(ROOT/'tests/ha-lb-live.py'))
+Instance,Cluster,rbac=H['Instance'],H['Cluster'],H['rbac']
+require,owner,durable_mode,await_leader,native_fenced=H['require'],H['owner'],H['durable_mode'],H['await_leader'],H['native_fenced']
+create,get,verify_acks=H['create'],H['get'],H['verified_acknowledgements']
+private,Gate,PREFIX,free_ports=H['private'],H['Gate'],H['PREFIX'],H['E']['free_ports']
+cert_server,make_ca,cert,run,COMMON=L['cert_server'],L['make_ca'],L['cert'],L['run'],L['COMMON']
+
+
+def cert_hash(path):return hashlib.sha256(run('openssl','x509','-in',path,'-outform','DER')).hexdigest()
+
+
+def provision_candidate(instance,work,tag,ca):
+    # Disposable instance never started: replace automatically generated
+    # loopback cert with dedicated test leaf, distinct shared+health SAN.
+    pair=cert_server(work,tag,tag+'.bloodk8s.internal')
+    private(instance.state/'api.crt',pair[0].read_bytes());private(instance.state/'api.key',pair[1].read_bytes())
+    instance.context=ssl.create_default_context(cafile=str(instance.state/'api.crt'))
+    with (instance.work/'kubeconfig').open('wb') as target:
+        subprocess.run(['bash',str(ROOT/'scripts/kubeconfig.sh')],env=instance.env,stdout=target,stderr=subprocess.DEVNULL,check=True,timeout=15)
+    run(sys.executable,ROOT/'scripts/node-transport.py','--state-dir',instance.state,'--ca',ca,env=instance.env)
+    return instance.state/'api.crt'
+
+
+def exact_leader_probe(instance):
+    conn=http.client.HTTPSConnection('127.0.0.1',instance.tls_port,context=instance.context,timeout=8)
+    try:
+        conn.request('GET','/leaderz',headers={'Authorization':'Bearer '+instance.leader_token})
+        res=conn.getresponse();raw=res.read(1024)
+        require(res.status==200 and raw==b'ok' and res.getheader('Content-Length')=='2' and 'no-store' in (res.getheader('Cache-Control') or ''),'native leader health response is not precise HAProxy contract')
+    finally:conn.close()
+
+
+class LBClient:
+    def __init__(self,work,port,bundle,admin,node_pair,kubeconfig):
+        self.work=work;self.port=port;self.admin=admin;self.kubeconfig=kubeconfig
+        self.context=ssl.create_default_context(cafile=str(bundle));self.context.minimum_version=ssl.TLSVersion.TLSv1_3
+        self.node_context=ssl.create_default_context(cafile=str(bundle));self.node_context.minimum_version=ssl.TLSVersion.TLSv1_3
+        self.node_context.load_cert_chain(str(node_pair[0]),str(node_pair[1]))
+    def detail(self,method,path,obj=None,*,authenticated=True,node=False,timeout=10):
+        headers={'Accept':'application/json'};body=None
+        if authenticated and not node:headers['Authorization']='Bearer '+self.admin
+        if obj is not None:body=json.dumps(obj).encode();headers['Content-Type']='application/json'
+        conn=http.client.HTTPConnection(COMMON,self.port,timeout=timeout)
+        try:
+            tcp=socket.create_connection(('127.0.0.1',self.port),timeout=timeout)
+            try:conn.sock=(self.node_context if node else self.context).wrap_socket(tcp,server_hostname=COMMON)
+            except BaseException:tcp.close();raise
+            peer=hashlib.sha256(conn.sock.getpeercert(binary_form=True)).hexdigest()
+            conn.request(method,path,body,headers);response=conn.getresponse();raw=response.read(4*1024*1024+1)
+            require(len(raw)<=4*1024*1024,'oversized LB response')
+            return response.status,raw,peer,response.getheader('Cache-Control') or ''
+        except (OSError,http.client.HTTPException):return 0,b'','',''
+        finally:conn.close()
+    def req(self,method,path,obj=None,*,authenticated=True,timeout=10):
+        code,raw,_,_=self.detail(method,path,obj,authenticated=authenticated,timeout=timeout)
+        return code,raw
+    def kc(self,*args):
+        cmd=[os.environ.get('KUBECTL','kubectl'),'--kubeconfig',str(self.kubeconfig),'--request-timeout=20s',f'--cache-dir={self.work/"lb-cache"}',*args]
+        try:
+            result=subprocess.run(cmd,capture_output=True,timeout=50)
+        except subprocess.TimeoutExpired as exc:
+            detail=(exc.stderr or b'').decode(errors='replace').replace(self.admin,'[redacted]')[-1200:]
+            print('kubectl LB timeout diagnostic: '+detail,file=sys.stderr,flush=True)
+            raise
+        if result.returncode:
+            detail=result.stderr.decode(errors='replace').replace(self.admin,'[redacted]')[-1200:]
+            print('kubectl LB diagnostic: '+detail,file=sys.stderr,flush=True)
+            raise AssertionError('stock kubectl via LB failed')
+        return result.stdout
+
+
+def fallback_response(detail,fp):
+    code,raw,peer,cache=detail
+    if code!=503 or peer!=fp or 'no-store' not in cache:return False
+    try:v=json.loads(raw)
+    except (UnicodeError,ValueError):return False
+    return v.get('kind')=='Status' and v.get('reason')=='ServiceUnavailable' and v.get('message')=='No unique healthy control-plane leader'
+
+
+def wait_detail(client,path,predicate,label,*,node=False,deadline=60):
+    until=time.monotonic()+deadline
+    while time.monotonic()<until:
+        response=client.detail('GET',path,node=node,timeout=3)
+        if predicate(response):return response
+        time.sleep(.15)
+    raise AssertionError(label+' not observed before deadline')
+
+
+def exercise(work,cluster,layout,haproxy,mode):
+    ports=free_ports(6);gate=Gate(cluster.endpoints[0]);primary=standby=proxy=None;proxylog=None
+    try:
+        primary=Instance(work/'primary',cluster,ports[:2],initialize=True,layout=layout,endpoint=gate.endpoint,account='ha-primary')
+        standby=Instance(work/'standby',cluster,ports[2:4],initialize=False,layout=layout,endpoint=cluster.endpoints[0],account='ha-standby',keyring=(primary.state/'storage.keys').read_bytes(),auth_source=primary.state)
+        require(hmac.compare_digest(primary.token,standby.token) and hmac.compare_digest(primary.leader_token,standby.leader_token),'shared API identity not preserved')
+        ca=work/'nodeca';make_ca(ca);worker=cert(ca,work,'worker-a','worker-a')
+        ca_file=ca.with_suffix('.crt')
+        p_cert=provision_candidate(primary,work,'primary',ca_file);s_cert=provision_candidate(standby,work,'standby',ca_file)
+        require((primary.state/'node-bridge.token').read_bytes()!=(standby.state/'node-bridge.token').read_bytes(),'per-replica node bridge was copied')
+        fallback=cert_server(work,'fallback');p_fp,s_fp,f_fp=(cert_hash(p_cert),cert_hash(s_cert),cert_hash(fallback[0]))
+        require(len({p_fp,s_fp,f_fp})==3,'distinct candidate/fallback TLS leaf required')
+        grant=work/'leader.grant';private(grant,run('bash',ROOT/'scripts/auth-readers.sh','read','ha-probe',env=primary.env))
+        require(grant.read_bytes().startswith(b'--- '),'least-privilege leader grant export missing')
+        cfg={'bind':f'127.0.0.1:{ports[4]}','serverName':COMMON,'fallbackPort':ports[5],'leaderGrantFile':str(grant),'fallbackCert':str(fallback[0]),'fallbackKey':str(fallback[1]),
+             'candidates':[{'name':'primary','address':f'127.0.0.1:{primary.tls_port}','healthName':'primary.bloodk8s.internal','certificate':str(p_cert)},{'name':'standby','address':f'127.0.0.1:{standby.tls_port}','healthName':'standby.bloodk8s.internal','certificate':str(s_cert)}]}
+        config=work/'lb.json';private(config,json.dumps(cfg).encode());out=work/'lb'
+        run(sys.executable,ROOT/'scripts/ha-lb-config.py','--config',config,'--output-dir',out)
+        require(primary.token not in (out/'haproxy.cfg').read_text(),'administrator credential leaked into LB config')
+        # Fixture-only diagnostics: health state transitions without any
+        # request/header capture or credential logging.
+        cfg_path=out/'haproxy.cfg';cfg_text=cfg_path.read_text().replace('global\n','global\n    log stdout format raw local0\n',1).replace('defaults\n','defaults\n    log global\n',1).replace('    option httpchk\n','    option httpchk\n    option log-health-checks\n',1)
+        cfg_path.write_text(cfg_text)
+        check=subprocess.run([str(haproxy),'-c','-q','-f',str(out/'haproxy.cfg')],capture_output=True,timeout=15)
+        require(check.returncode==0,'HAProxy generated config failed actual binary verification')
+        proxylog=work/'haproxy.log';f=proxylog.open('wb');proxy=subprocess.Popen([str(haproxy),'-db','-f',str(out/'haproxy.cfg')],stdout=f,stderr=f,start_new_session=True);f.close()
+        kube=work/'lb-kubeconfig';private(kube,(primary.work/'kubeconfig').read_bytes())
+        run(os.environ.get('KUBECTL','kubectl'),'--kubeconfig',kube,'config','set-cluster','bloodk8s',f'--server=https://127.0.0.1:{ports[4]}',f'--tls-server-name={COMMON}',f'--certificate-authority={out/"client-ca.pem"}','--embed-certs=true')
+        client=LBClient(work,ports[4],out/'client-ca.pem',primary.token,worker,kube)
+        wait_detail(client,'/api/v1/namespaces',lambda r:fallback_response(r,f_fp),'initial actual HTTPS no-leader fallback',deadline=10)
+        require(proxy.poll() is None,'HAProxy not running')
+        # Real active then real standby on encrypted/authenticated remote state.
+        primary.start();await_leader(primary,200);first_owner=owner(cluster);require(first_owner is not None,'no actual primary writer lease')
+        marker=durable_mode(cluster);standby.start();await_leader(standby,503)
+        require(owner(cluster)==first_owner,'actual standby preempted primary')
+        exact_leader_probe(primary)
+        for instance in (primary,standby):
+            require(instance.req('GET','/api/v1/namespaces',leader_probe=True)[0]==403,'leader health credential has resource permission')
+            require(instance.req('POST','/api/v1/namespaces',{'apiVersion':'v1','kind':'Namespace','metadata':{'name':'ha-lb-probe-must-not-write'}},leader_probe=True)[0]==403,'leader health credential has write permission')
+        require(native_fenced(standby.req('GET','/api/v1/namespaces')),'native standby was not fenced independently')
+        wait_detail(client,'/api/v1/namespaces',lambda r:r[0]==200 and r[2]==p_fp,'actual primary TLS leaf via LB')
+        kc_start=time.monotonic()
+        require(json.loads(client.kc('get','--raw','/api/v1/nodes'))['items']==[],'stock raw LB kubeconfig failed before discovery')
+        raw_kc_ms=(time.monotonic()-kc_start)*1000
+        kc_start=time.monotonic()
+        require(json.loads(client.kc('get','nodes','-o','json'))['items']==[],'HA API-only synthesized Node')
+        discovery_kc_ms=(time.monotonic()-kc_start)*1000
+        print(json.dumps({'phase':'pre-fault-stock-client','raw_kubectl_ms':round(raw_kc_ms,3),'discovery_kubectl_ms':round(discovery_kc_ms,3)}),file=sys.stderr,flush=True)
+        code,anchor=create(client,'ha-lb-anchor');require(code==201,'LB primary anchor mutation failed')
+        pre=[]
+        for i in range(3):
+            code,ack=create(client,f'ha-lb-before-{i}');require(code==201,'LB primary mutation failed');pre.append(ack)
+        require(json.loads(client.kc('get','namespace',anchor['name'],'-o','json'))['metadata']['uid']==anchor['uid'],'stable stock kubectl before failover failed')
+        # Actual native mTLS authentication survives passthrough and active
+        # replica change; both gateways have independent private bridge keys.
+        enroll=client.detail('POST','/internal/v1/node-enrollments/worker-a',{'fingerprint':cert_hash(worker[0])})
+        require(enroll[0]==201 and enroll[2]==p_fp,'actual LB admin enrollment failed')
+        generation=json.loads(enroll[1])['spec']['generation'];np='/internal/v1/nodes/worker-a'
+        reg=client.detail('POST',np+'/register',{'previousEpoch':'','nonce':secrets.token_hex(32),'enrollmentGeneration':generation},node=True)
+        require(reg[0]==200 and reg[2]==p_fp,'actual node mTLS registration via primary LB failed')
+        session=json.loads(reg[1]);epoch=session['epoch']
+        # The fixture is API only, so report false runtime/network and zero
+        # capacity honestly; no Node readiness or workloads are manufactured.
+        observation={'runtimeReady':False,'networkReady':False,'cpuMilli':0,'memoryBytes':0,'pods':0}
+        hb=client.detail('POST',np+'/heartbeat',{'epoch':epoch,'sequence':1,'observed':observation},node=True)
+        require(hb[0]==200 and json.loads(hb[1])['sequence']==1 and hb[2]==p_fp,'actual node heartbeat via primary LB failed')
+        # A fallback 503 is fail-closed, not evidence of native node role
+        # denial. Count any pre-fault health gap and require a real 403 from
+        # the actual primary TLS leaf before inducing the fault.
+        pre_fault_fallback=0;pre_fault_transports=0;until=time.monotonic()+45
+        while time.monotonic()<until:
+            denial=client.detail('GET','/api/v1/namespaces',node=True,timeout=3)
+            if denial[0]==403 and denial[2]==p_fp:break
+            if fallback_response(denial,f_fp):pre_fault_fallback+=1
+            elif denial[0]==0:pre_fault_transports+=1
+            else:raise AssertionError('node ordinary API request was not denied by actual candidate')
+            time.sleep(.15)
+        else:raise AssertionError('actual node client denial unavailable before fault')
+        require(owner(cluster)==first_owner,'owner changed before intended fault')
+        print(json.dumps({'phase':'pre-fault-node-role','fallback_503_samples':pre_fault_fallback,'transport_errors':pre_fault_transports}),file=sys.stderr,flush=True)
+        # During actual owner lease loss, observe authentic HTTPS 503 (not a
+        # mocked response or merely native process liveness). No write replay.
+        fault=time.monotonic()
+        if mode=='sigkill':primary.kill()
+        else:gate.cut()
+        gap=0;transport_errors=0;native_denials=0;first_fallback_ms=None;first_new_ms=None
+        deadline=fault+120;resource='/api/v1/namespaces/'+anchor['name']
+        while time.monotonic()<deadline:
+            r=client.detail('GET',resource,timeout=3)
+            if fallback_response(r,f_fp):
+                gap+=1
+                if first_fallback_ms is None:first_fallback_ms=(time.monotonic()-fault)*1000
+            elif r[0]==0:transport_errors+=1
+            elif r[0]==503 and r[2] in (p_fp,s_fp):
+                require(native_fenced(r[:2],during_transition=True),'unexpected nonfallback 503 during transition');native_denials+=1
+            elif r[0]==200:
+                m=json.loads(r[1])['metadata'];require(m['uid']==anchor['uid'] and m['resourceVersion']==anchor['rv'],'LB acknowledged anchor changed')
+                if r[2]==s_fp:first_new_ms=(time.monotonic()-fault)*1000;break
+                # Partition mode may briefly retain the still-current writer;
+                # transport health sampling is not a synchronous fence.
+                require(mode=='transport-partition' and r[2]==p_fp,'LB routed after SIGKILL to former candidate')
+            else:raise AssertionError('unexpected LB failover response')
+            time.sleep(.15)
+        require(first_new_ms is not None and gap>0,'LB did not observe fallback503 and promoted standby within deadline')
+        new_owner=owner(cluster);require(new_owner is not None and new_owner!=first_owner and durable_mode(cluster)==marker,'native owner epoch did not change or HA mode marker changed')
+        exact_leader_probe(standby)
+        code,new_ack=create(client,'ha-lb-after');require(code==201,'promoted LB first mutation failed');write_ms=(time.monotonic()-fault)*1000
+        post=[new_ack]
+        for i in range(2):
+            code,ack=create(client,f'ha-lb-after-{i}');require(code==201,'promoted LB mutation failed');post.append(ack)
+        require(get(client,anchor['name'])==(200,anchor),'exact anchor UID/RV lost through stable LB')
+        lost,duplicates=verify_acks(client,anchor,pre+post);require(lost==0 and duplicates==0,'acknowledged LB UID/RV or watch journal lost/duplicated')
+        require(json.loads(client.kc('get','namespace',new_ack['name'],'-o','json'))['metadata']['uid']==new_ack['uid'],'stock kubectl through unchanged LB identity failed')
+        resumed=client.detail('GET',np+'/session',node=True)
+        require(resumed[0]==200 and resumed[2]==s_fp and json.loads(resumed[1])['epoch']==epoch and json.loads(resumed[1])['sequence']==1,'native node identity/session not durable through active LB transition')
+        hb=client.detail('POST',np+'/heartbeat',{'epoch':epoch,'sequence':2,'observed':observation},node=True)
+        require(hb[0]==200 and hb[2]==s_fp and json.loads(hb[1])['sequence']==2,'native node heartbeat failed via promoted LB')
+        require(client.detail('POST',np+'/heartbeat',{'epoch':epoch,'sequence':2,'observed':observation},node=True)[0]==409,'old node heartbeat replay accepted after HA transition')
+        if mode=='transport-partition':
+            gate.heal();require(native_fenced(primary.req('POST','/api/v1/namespaces',{'apiVersion':'v1','kind':'Namespace','metadata':{'name':'ha-lb-healed-must-not-write'}}),during_transition=True),'healed stale writer not fenced');primary.stop()
+        primary.start();await_leader(primary,503)
+        require(native_fenced(primary.req('POST','/api/v1/namespaces',{'apiVersion':'v1','kind':'Namespace','metadata':{'name':'ha-lb-stale-must-not-write'}})),'restarted former primary not native fenced')
+        require(get(client,'ha-lb-stale-must-not-write')[0]==404 and owner(cluster)==new_owner,'stale candidate changed actual store')
+        require(client.detail('GET',resource)[2]==s_fp,'LB selected former candidate after restart')
+        nodes=json.loads(client.kc('get','nodes','-o','json'))['items']
+        require(all(n.get('metadata',{}).get('name')!='bloodk8s' and not any(c.get('type')=='Ready' and c.get('status')=='True' for c in n.get('status',{}).get('conditions',[])) for n in nodes),'API-only HA LB synthesized local runtime or Ready Node')
+        require(proxy.poll() is None,'HAProxy exited during native transition')
+        return {'status':'passed','layout':layout,'fault':mode,'leader_lease_ttl_s':H['LEASE_TTL'],'fallback_503_count':gap,'first_fallback_ms':round(first_fallback_ms,3),'first_new_leader_read_ms':round(first_new_ms,3),'first_acknowledged_replacement_write_ms':round(write_ms,3),'transport_errors_during_transition':transport_errors,'native_fenced_responses':native_denials,'acknowledged_uid_rv_verified':len(pre)+len(post)+1,'acknowledged_writes_lost':lost,'duplicate_watch_events':duplicates,'real_owner_changed':True,'unchanged_kubeconfig_verified':True,'distinct_tls_leaf_verified':True,'native_mtls_node_session_verified':True,'stale_replica_restarted_fenced':True,'raw_kubectl_ms':round(raw_kc_ms,3),'discovery_kubectl_ms':round(discovery_kc_ms,3),'pre_fault_fallback_503_samples':pre_fault_fallback,'pre_fault_transport_errors':pre_fault_transports,'runtime_ha_verified':False}
+    finally:
+        # Exact owned processes only. Keep logs private and never report raw
+        # bearer/cert/session content. Ephemeral paths/ports are not published.
+        if proxy is not None and proxy.poll() is None:
+            proxy.terminate()
+            try:proxy.wait(timeout=20)
+            except subprocess.TimeoutExpired:proxy.kill();proxy.wait(timeout=5)
+        if primary:primary.stop()
+        if standby:standby.stop()
+        gate.heal();gate.close()
+        if proxylog and proxylog.exists() and primary:
+            raw=proxylog.read_bytes();require(primary.token.encode() not in raw and primary.leader_token.encode() not in raw,'LB diagnostic credential leak')
+            if sys.exc_info()[0] is not None:print('HAProxy health diagnostic: '+raw.decode(errors='replace')[-2200:],file=sys.stderr,flush=True)
+        for port in ports:
+            with socket.socket() as probe:probe.settimeout(.2);require(probe.connect_ex(('127.0.0.1',port))!=0,'owned API/LB listener survived cleanup')
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--layout',choices=('records-v1','snapshot-v2'),default='records-v1')
+    parser.add_argument('--mode',choices=('sigkill','transport-partition'),default='sigkill')
+    args=parser.parse_args();require(os.environ.get('BLOODK8S_HA_TEST_DISPOSABLE')=='1','explicit disposable fixture required')
+    runtime=Path('/run/bloodk8s/containerd.sock');require(not runtime.exists() and not runtime.is_symlink(),'refuse existing runtime')
+    haproxy=Path(os.environ.get('HAPROXY_BIN',str(ROOT/'.deps/haproxy-3.2.31/haproxy')))
+    require(haproxy.is_file() and b'HAProxy version 3.2.31' in run(haproxy,'-v'),'verified HAProxy 3.2.31 required')
+    os.umask(0o077);base=Path(os.environ.get('BLOODK8S_ETCD_TEST_TMPDIR',ROOT/'.deps/ha-lb-native-tmp'));base.mkdir(mode=0o700,parents=True,exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='ha-lb-native-',dir=base) as tmp:
+        work=Path(tmp);cluster=Cluster(work)
+        try:
+            for i in range(3):cluster.start(i)
+            cluster.healthy([0,1,2]);rbac['gateway_client_certificate'](cluster);cluster.accounts=rbac['provision'](cluster,{'native-writer':PREFIX,'ha-primary':PREFIX,'ha-standby':PREFIX})
+            print(json.dumps(exercise(work,cluster,args.layout,haproxy,args.mode),sort_keys=True),flush=True)
+        except Exception as exc:
+            print(json.dumps({'status':'failed','layout':args.layout,'fault':args.mode,'failure_type':type(exc).__name__},sort_keys=True),flush=True);raise
+        finally:cluster.cleanup()
+
+if __name__=='__main__':main()

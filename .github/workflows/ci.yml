@@ -289,6 +289,49 @@ jobs:
           sudo journalctl -u bloodk8s-worker-mesh-ci --no-pager -n 300 || true
           sudo systemctl stop bloodk8s-worker-mesh-ci || true
 
+  ha-lb-native:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        layout: [records-v1, snapshot-v2]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bloodk8s-tested-binaries-${{ github.sha }}
+          path: bin/
+      - name: Verify exact native binaries
+        run: |
+          (cd bin && sha256sum -c SHA256SUMS)
+          chmod 0755 bin/bloodk8s bin/bloodk8s-worker bin/blood-cri bin/blood-tls
+      - uses: ./.github/actions/pinned-kubectl
+      - name: Install verified etcd and standard HAProxy prerequisites
+        run: |
+          bash scripts/install-etcd-test.sh
+          sudo apt-get update
+          sudo apt-get install -y build-essential libssl-dev libpcre2-dev zlib1g-dev
+      - name: Build checksum-pinned HAProxy
+        env:
+          BLOODK8S_HAPROXY_BUILD_JOBS: '2'
+        run: bash scripts/install-haproxy-test.sh
+      - name: Actual native HAProxy failover and stable client identity
+        env:
+          BLOODK8S_HA_TEST_DISPOSABLE: "1"
+        run: |
+          set -o pipefail
+          mkdir -p build/ha-lb-evidence
+          python3 tests/ha-lb-native-live.py --layout "${{ matrix.layout }}" --mode sigkill | tee "build/ha-lb-evidence/${{ matrix.layout }}.jsonl"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ha-lb-native-${{ matrix.layout }}-${{ github.sha }}
+          path: build/ha-lb-evidence/
+          if-no-files-found: warn
+          retention-days: 14
+
   ha-api:
     needs: build
     runs-on: ubuntu-24.04

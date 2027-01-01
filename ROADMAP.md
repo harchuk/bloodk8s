@@ -23,8 +23,11 @@ merely an etcd quorum. Workstreams proceed in parallel with strict gates:
 - [x] Durable shared-auth policy digest, atomic fresh initialization and
   offline migration of both encrypted formats: actual mismatch refusal,
   complete prior vector unchanged, exact-policy replica takeover.
-- [ ] Independently verified native TLS load-balancer endpoint, coordinated
-  shared-auth policy rotation, snapshot-v2 ambiguous ACK, repeated multi-host load tests.
+- [x] Real combined HAProxy plus two native Blood control planes with three
+  authenticated encrypted records-v1 etcd members: stable kubeconfig, actual
+  mTLS session continuity, SIGKILL, native stale fencing, no acknowledged loss.
+- [ ] Combined snapshot-v2 LB CI, coordinated shared-auth policy rotation,
+  snapshot-v2 ambiguous ACK, repeated multi-host load tests.
   No standby or stale runtime mutations; no same-node runtime takeover claim.
 - [x] Dedicated node-agent CA, enrollment and scoped mTLS identity, durable
   registration/session epoch and heartbeat sequence, replay and cross-node

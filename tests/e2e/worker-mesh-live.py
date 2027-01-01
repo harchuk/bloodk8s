@@ -126,12 +126,15 @@ def main():
             for _ in range(80):
                 assert worker.poll() is None,(work/"worker.log").read_text()[-2000:]
                 code,plan=request("GET",url,who="worker")
-                if code==200 and plan.get("ackSequence",0)>=2:break
+                if code==200 and plan.get("ackSequence",0)>=2:
+                    try:
+                        clock=json.loads((workerstate/"mesh-lease-clock.json").read_text())
+                        if clock.get("phase")=="active" and clock.get("sequence",0)>=2 and clock.get("digest")==plan["receiptDigest"]:break
+                    except (OSError,ValueError):pass
                 time.sleep(.5)
             else:raise AssertionError("actual native worker ACK renewal unavailable")
             receipt=json.loads((runtime/"mesh/receipt.json").read_text())
             assert receipt["applied"] is True and receipt["digest"]==plan["receiptDigest"] and receipt["clusterID"]==cluster
-            assert json.loads((workerstate/"mesh-lease-clock.json").read_text())["phase"]=="active"
             node=request("GET","/api/v1/nodes/worker-live")[1]
             assert not any(c.get("type")=="Ready" and c.get("status")=="True" for c in node["status"]["conditions"])
             if not execute:
@@ -158,7 +161,12 @@ def main():
                 sid=next(s["id"] for s in cri_json("pods","-o","json").get("items",[]) if s["metadata"]["uid"]==uid)
                 assert cri_json("inspect",cid)["status"]["state"]=="CONTAINER_RUNNING"
                 assert cri_json("inspectp",sid)["status"]["network"]["ip"]==ip
-                assert "blood-worker-actual-log" in cli("logs",cid)
+                for _ in range(20):
+                    try:
+                        if "blood-worker-actual-log" in cli("logs",cid):break
+                    except subprocess.CalledProcessError:pass
+                    time.sleep(.5)
+                else:raise AssertionError("real application log marker unavailable")
                 # Current server-issued lease must include the exact actual
                 # containerd sandbox/IP, not a fabricated workload status.
                 for _ in range(50):
@@ -197,7 +205,12 @@ def main():
                 assert not (runtime/"ipam/bloodk8s"/ip).exists()
                 # No remaining reserved sandbox: the same mTLS identity
                 # with fresh mesh ACK must no longer receive Service lease.
-                assert request("GET",service_url,who="worker")[0]==503
+                for _ in range(40):
+                    code,_=request("GET",service_url,who="worker")
+                    if code==503:break
+                    assert code==409
+                    time.sleep(.2)
+                else:raise AssertionError("deleted Pod still has a Service plan")
                 code,_=request("DELETE","/api/v1/namespaces/default/services/worker-web");assert code==200
                 print("PASS: native assigned worker actual CRI Running/Ready, logs, Pod IP, Service DNS/HTTP, API deletion and exact CRI/IPAM cleanup")
             stop(p);p=None
@@ -206,7 +219,7 @@ def main():
             assert not (workerstate/"mesh-lease-clock.json").exists()
             links=json.loads(subprocess.check_output(["ip","-j","link","show","dev","bloodwg0"]))
             assert "UP" not in links[0]["flags"]
-            print("PASS: actual native worker mTLS automatic Node/mesh allocation, actual mesh apply, receipt ACK renewal, control-plane-loss quarantine, no remote Ready or workload start")
+            print("PASS: actual native worker mTLS automatic Node/mesh allocation, actual mesh apply, receipt ACK renewal, control-plane-loss quarantine; "+("controlled assigned workload tested, scheduler still cordoned" if execute else "no remote Ready or workload start"))
         finally:
             if worker is not None and worker.poll() is None:worker.terminate();worker.wait(timeout=60)
             stop(p)

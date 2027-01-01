@@ -115,7 +115,12 @@ def main():
         refused(lambda c:c.update(leaderGrantFile=str(raw_admin)))
         refused(lambda c:c.update(leaderGrantFile=str(wrong_scope)))
         refused(lambda c:c.update(leaderGrantFile=str(unsafe)))
+        linked=work/'linked.grant';os.link(grant,linked)
+        refused(lambda c:c.update(leaderGrantFile=str(linked)))
+        linked.unlink()
         refused(lambda c:c.update(bind='8.8.8.8:6443'))
+        writable_cert=work/'writable.crt';writable_cert.write_bytes(a_pair[0].read_bytes());writable_cert.chmod(0o666)
+        refused(lambda c:c['candidates'][0].update(certificate=str(writable_cert)))
         refused(lambda c:c.update(fallbackKey=str(a_pair[1])))
         refused(lambda c:c['candidates'][1].update(certificate=str(a_pair[0])))
         refused(lambda c:c['candidates'][1].update(certificate=str(same_key[0])))
@@ -147,8 +152,8 @@ def main():
             wait(fallback_response,'initial fail closed')
             assert a.data_hits==b.data_hits==0
             # Generic 200 is insufficient: wrong 2-byte body, wrong status.
-            a.health=(200,b'no');time.sleep(2.5);assert fallback_response(once())
-            a.health=(201,b'ok');time.sleep(2.5);assert fallback_response(once())
+            a.health=(200,b'no');time.sleep(6.5);assert fallback_response(once())
+            a.health=(201,b'ok');time.sleep(6.5);assert fallback_response(once())
             assert a.data_hits==b.data_hits==0
             a.health=(200,b'ok');wait(lambda v:v[:2]==(200,b'a'),'active A')
             assert b.data_hits==0
