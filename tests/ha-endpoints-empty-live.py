@@ -7,7 +7,6 @@ empty discovery objects, never derive backends from a Pending Pod.
 import json
 import os
 import runpy
-import socket
 import subprocess
 import tempfile
 import time
@@ -37,14 +36,18 @@ def main():
     base=Path(os.environ.get("BLOODK8S_ETCD_TEST_TMPDIR",ROOT/".deps/ha-test-tmp"))
     base.mkdir(mode=0o700,parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="ha-endpoints-empty-",dir=base) as tmp:
-        work=Path(tmp);cluster=Cluster(work);primary=None
+        work=Path(tmp);cluster=Cluster(work);primary=standby=None
         try:
             for i in range(3):cluster.start(i)
             cluster.healthy([0,1,2]);rbac["gateway_client_certificate"](cluster)
-            cluster.accounts=rbac["provision"](cluster,{"native-writer":PREFIX,"ha-primary":PREFIX})
-            ports=E["free_ports"](2)
-            primary=Instance(work/"primary",cluster,ports,initialize=True,layout="records-v1",endpoint=cluster.endpoints[0],account="ha-primary")
+            cluster.accounts=rbac["provision"](cluster,{"native-writer":PREFIX,"ha-primary":PREFIX,"ha-standby":PREFIX})
+            ports=E["free_ports"](4)
+            primary=Instance(work/"primary",cluster,ports[:2],initialize=True,layout="records-v1",endpoint=cluster.endpoints[0],account="ha-primary")
+            # Production HA requires the durable shared policy marker on
+            # both state directories before either candidate starts.
+            standby=Instance(work/"standby",cluster,ports[2:],initialize=False,layout="records-v1",endpoint=cluster.endpoints[0],account="ha-standby",keyring=(primary.state/"storage.keys").read_bytes(),auth_source=primary.state)
             primary.start();await_leader(primary,200)
+            standby.start();await_leader(standby,503)
             def kubejson(*args):return json.loads(primary.kc(*args,"-o","json"))
             require(kubejson("get","nodes")["items"]==[],"HA synthesized local Node")
             primary.kc("create","deployment","empty-web","--image=nginx","--replicas=1")
@@ -84,6 +87,7 @@ def main():
             require(not runtime.exists() and not runtime.is_symlink(),"HA endpoint projection created local CRI socket")
             print(json.dumps({"status":"passed","real_etcd_members":3,"encrypted_records":True,"actual_stock_kubectl":True,"no_worker_no_backend":True,"actual_endpoint_slice_created_and_deleted":True,"new_service_owner_uid":True,"local_runtime_mutated":False},sort_keys=True),flush=True)
         finally:
+            if standby:standby.stop()
             if primary:primary.stop()
             cluster.cleanup()
 

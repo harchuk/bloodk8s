@@ -9,6 +9,7 @@ RUN=/run/bloodk8s
 LIB=/usr/local/lib/bloodk8s
 BRIDGE=blood0
 DNS=10.244.0.1
+COREDNS_SHA=90893844a663693ab3bd7406fafe4e574137ed58845e0299c0b2aebf76172d9a
 PATH="$LIB/bin:$PATH"
 export PATH
 if [[ $(uname -s):$(uname -m) != Linux:x86_64 ]]; then
@@ -23,6 +24,16 @@ download() {
   local url=$1 sha=$2 file=$3
   curl --fail --silent --show-error --location --retry 3 "$url" -o "$file"
   printf '%s  %s\n' "$sha" "$file" | sha256sum -c -
+}
+
+# The pinned upstream archive contains uid 1001/gid 118. Never let a
+# privileged tar extraction preserve that ownership on the dedicated
+# executable subsequently launched as root.
+coredns_ok() {
+  local binary="$LIB/bin/coredns"
+  [[ -f "$binary" && ! -L "$binary" && "$(realpath -- "$binary")" == "$binary" &&
+     "$(stat -c '%u:%g:%a:%h' -- "$binary")" == 0:0:755:1 ]] &&
+    printf '%s  %s\n' "$COREDNS_SHA" "$binary" | sha256sum -c --status -
 }
 
 install_deps() (
@@ -46,19 +57,35 @@ install_deps() (
     DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates "${pkgs[@]}"
   fi
   install -d -m 0755 "$LIB/bin" "$LIB/cni"
-  local tmp
+  local tmp dns_tmp=""
   tmp=$(mktemp -d)
-  trap 'rm -rf "$tmp"' EXIT
+  trap 'rm -rf "$tmp"; if [[ -n "$dns_tmp" ]]; then rm -f -- "$dns_tmp"; fi' EXIT
   if [[ ! -x $LIB/cni/bridge || ! -x $LIB/cni/host-local || ! -x $LIB/cni/loopback ]]; then
     download "https://github.com/containernetworking/plugins/releases/download/v1.7.1/cni-plugins-linux-amd64-v1.7.1.tgz" \
       1a28a0506bfe5bcdc981caf1a49eeab7e72da8321f1119b7be85f22621013098 "$tmp/cni.tgz"
     tar -xzf "$tmp/cni.tgz" -C "$LIB/cni"
   fi
-  if [[ ! -x $LIB/bin/coredns ]]; then
+  if ! coredns_ok; then
+    # Repair only our fixed dedicated binary from the independently verified
+    # release; never chown or execute an arbitrary existing non-root file.
+    [[ "$(realpath -- "$LIB/bin")" == "$LIB/bin" && "$(stat -c '%u:%g:%a' -- "$LIB/bin")" == 0:0:755 &&
+       ! -L "$LIB/bin/coredns" && ( ! -e "$LIB/bin/coredns" || -f "$LIB/bin/coredns" ) ]] || {
+      echo "Unsafe dedicated CoreDNS destination" >&2; exit 1;
+    }
     download "https://github.com/coredns/coredns/releases/download/v1.12.4/coredns_1.12.4_linux_amd64.tgz" \
       46dcee6d9b406310a2dbf793e414c4a999317ddacbdfc307215a006144592f8f "$tmp/coredns.tgz"
-    tar -xzf "$tmp/coredns.tgz" -C "$LIB/bin" coredns
+    tar --no-same-owner --no-same-permissions -xzf "$tmp/coredns.tgz" -C "$tmp" coredns
+    [[ -f "$tmp/coredns" && ! -L "$tmp/coredns" ]] || { echo "Pinned CoreDNS archive member invalid" >&2;exit 1; }
+    printf '%s  %s\n' "$COREDNS_SHA" "$tmp/coredns" | sha256sum -c -
+    dns_tmp=$(mktemp "$LIB/bin/.coredns.XXXXXX")
+    install -o root -g root -m 0755 "$tmp/coredns" "$dns_tmp"
+    printf '%s  %s\n' "$COREDNS_SHA" "$dns_tmp" | sha256sum -c -
+    mv -fT -- "$dns_tmp" "$LIB/bin/coredns"
+    dns_tmp=""
+    sync -f "$LIB/bin/coredns"
+    sync -f "$LIB/bin"
   fi
+  coredns_ok || { echo "Pinned root-owned CoreDNS installation verification failed" >&2;exit 1; }
   if ! command -v kubectl >/dev/null; then
     download "https://dl.k8s.io/release/v1.30.0/bin/linux/amd64/kubectl" \
       7c3807c0f5c1b30110a2ff1e55da1d112a6d0096201f1beb81b269f582b5d1c5 "$tmp/kubectl"
@@ -343,6 +370,9 @@ start_runtime() {
 
 case "${1:-setup}" in
   install) install_deps ;;
+  verify-coredns)
+    coredns_ok || { echo "Pinned root-owned CoreDNS required; run setup-runtime.sh install on the dedicated host" >&2;exit 1; }
+    ;;
   setup) install_deps; start_runtime ;;
   start) start_runtime ;;
   # Foreground systemd mode: install dependencies ahead of time. The unit
@@ -368,5 +398,5 @@ case "${1:-setup}" in
     stop_daemon "$RUN/coredns.pid" "$HOME_DIR/Corefile"
     stop_daemon "$RUN/containerd.pid" "$HOME_DIR/containerd.toml"
     ;;
-  *) echo "Usage: $0 [setup|install|start|stop|prepare|containerd-foreground|dns-foreground|cri-check|cri-ready|dns-check|dns-ready]" >&2; exit 2 ;;
+  *) echo "Usage: $0 [setup|install|verify-coredns|start|stop|prepare|containerd-foreground|dns-foreground|cri-check|cri-ready|dns-check|dns-ready]" >&2; exit 2 ;;
 esac

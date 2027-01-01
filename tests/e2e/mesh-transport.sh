@@ -250,3 +250,36 @@ plan "$one" "[$reused]" 4 > "$tmp/a-reuse"
 if apply "$a" a "$tmp/a-reuse";then echo 'retired CIDR/key reused';exit 1;fi
 jq -e '.applied and .generation==3 and (.peers|length)==0' "$tmp/state-a/receipt.json"
 echo 'PASS: real per-node routed encrypted Pod traffic, spoof denial, peer retirement and durable anti-rollback'
+
+# Real single-worker/no-peer bootstrap shape used by native reserve-before-
+# start. A verified reserved local binding with no Ready endpoint must still
+# obtain exact DNS/Service proof (VIP resolves but cannot forward). Ready
+# update then enables actual same-bridge hairpin HTTP. No fake CRI status is
+# injected: this is privileged dataplane mechanism acceptance only.
+ip -n "$a" link set dev vp-1 type bridge_slave hairpin on
+echo 'node-a local HTTP' > "$tmp/web/index.html"
+local_digest=$(jq -er .digest "$tmp/state-a/receipt.json")
+local_plan(){
+  local revision=$1 ready=$2 deadline=$(( $(date +%s)+15 ))
+  jq -n --arg digest "$local_digest" --argjson revision "$revision" --argjson ready "$ready" --argjson expires "$deadline"     '{clusterID:("c"*64),meshGeneration:3,stateRevision:$revision,expiresAt:$expires,
+     local:{nodeUID:"uid-a",epoch:("a"*64),podCIDR:"10.244.1.0/24"},meshReceiptDigest:$digest,
+     podBindings:[{nodeUID:"uid-a",epoch:("a"*64),podUID:"pod-a",sandboxID:("e"*64),ip:"10.244.1.2"}],
+     services:[{name:"web",namespace:"default",clusterIP:"10.96.0.2",ports:[{protocol:"TCP",port:80,endpoints:(if $ready then [{ip:"10.244.1.2",port:8080}] else [] end)}]}],headlessServices:[]}' > "$tmp/worker-a/next"
+  chmod 600 "$tmp/worker-a/next"
+}
+ip netns exec "$a" python3 "$REPO/tests/e2e/worker-services-fixture.py" watch "$tmp/state-a" "$tmp/service-a" "$spool" "$tmp/worker-coredns" >> "$tmp/worker-watch.log" 2>&1 & watch_pid=$!;pids+=("$watch_pid")
+for _ in {1..30};do [[ -f "$tmp/service-a/watcher.json" ]] && break;sleep .1;done
+local_plan 10 false
+fixture apply < "$tmp/worker-a/next" | jq -e '.applied and .dnsReady and .stateRevision==10 and .meshGeneration==3 and .podBindings==[{nodeUID:"uid-a",epoch:("a"*64),podUID:"pod-a",sandboxID:("e"*64),ip:"10.244.1.2"}]'
+wait_worker 10
+dns web.default.svc.cluster.local A | grep -Fxq 10.96.0.2
+if vip >/dev/null 2>&1;then echo 'reserved-only Service unexpectedly forwards';exit 1;fi
+local_plan 11 true
+fixture apply < "$tmp/worker-a/next" | jq -e '.applied and .dnsReady and .stateRevision==11 and .meshGeneration==3'
+wait_worker 11
+vip | grep -Fxq 'node-a local HTTP'
+dns web.default.svc.cluster.local A | grep -Fxq 10.96.0.2
+fixture quarantine
+wait "$watch_pid"
+if vip >/dev/null 2>&1;then echo 'single-worker quarantined Service still accessible';exit 1;fi
+echo 'PASS: real no-peer reserve-before-start Service/DNS proof, no Ready endpoint denied, actual same-worker hairpin ClusterIP and quarantine'

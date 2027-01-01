@@ -8,6 +8,9 @@ cd "$(dirname "$0")/../.."
 python3 scripts/runtime-guard.py verify
 state="/var/lib/bloodk8s/network"
 [[ "$(cat "$state/worker-runtime")" == bloodk8s-dedicated-worker-v1 ]]
+dns=/usr/local/lib/bloodk8s/bin/coredns
+[[ -f "$dns" && ! -L "$dns" && "$(stat -c '%u:%g:%a:%h' -- "$dns")" == 0:0:755:1 ]]
+printf '%s  %s\n' 90893844a663693ab3bd7406fafe4e574137ed58845e0299c0b2aebf76172d9a "$dns" | sha256sum -c -
 work="$(mktemp -d /tmp/bloodk8s-worker-network-e2e.XXXXXX)"
 sandbox="";container=""
 cri(){ crictl --runtime-endpoint unix:///run/bloodk8s/containerd.sock --image-endpoint unix:///run/bloodk8s/containerd.sock "$@"; }

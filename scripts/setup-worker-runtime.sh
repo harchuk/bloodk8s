@@ -116,6 +116,9 @@ EOF
 }
 prepare(){
   require_fresh_host
+  # Fail early with a repair instruction rather than reserving a sandbox
+  # whose Service/DNS gate can never pass executable ownership validation.
+  bash scripts/setup-runtime.sh verify-coredns
   if owned_marker; then
     [[ -f "$HOME_DIR/containerd.toml" && ! -L "$HOME_DIR/containerd.toml" ]] || { echo 'Worker runtime configuration missing; inspect manually' >&2; return 1; }
     echo 'Dedicated worker configuration already provisioned'

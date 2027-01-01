@@ -149,7 +149,7 @@ def corefile(state,gateway):
 
 def owned_binary(binary):
     st=binary.lstat()
-    require(binary.resolve()==binary and stat.S_ISREG(st.st_mode) and st.st_uid==0 and st.st_nlink==1 and stat.S_IMODE(st.st_mode)==0o755,"unsafe CoreDNS executable")
+    require(binary.resolve()==binary and stat.S_ISREG(st.st_mode) and st.st_uid==0 and st.st_gid==0 and st.st_nlink==1 and stat.S_IMODE(st.st_mode)==0o755,"unsafe CoreDNS executable")
 
 class Supervisor:
     def __init__(self,mesh_state,state,plan,binary,owner_check,argv):

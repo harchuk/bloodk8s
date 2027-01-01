@@ -9,6 +9,7 @@ import runpy
 import secrets
 import socket
 import ssl
+import stat
 import subprocess
 import tempfile
 import time
@@ -25,6 +26,11 @@ def main():
     assert not (execute and health), "separate controlled assigned and health bootstrap modes"
     runtime=Path("/var/lib/bloodk8s/network")
     assert (runtime/"worker-runtime").read_text()=="bloodk8s-dedicated-worker-v1\n"
+    dns_binary=Path("/usr/local/lib/bloodk8s/bin/coredns")
+    info=dns_binary.lstat()
+    assert stat.S_ISREG(info.st_mode) and info.st_uid==0 and info.st_gid==0 and stat.S_IMODE(info.st_mode)==0o755 and info.st_nlink==1
+    with dns_binary.open("rb") as source:
+        assert hashlib.file_digest(source,"sha256").hexdigest()=="90893844a663693ab3bd7406fafe4e574137ed58845e0299c0b2aebf76172d9a"
     assert not (runtime/"mesh/receipt.json").exists()
     workerstate=Path("/var/lib/bloodk8s/worker")
     assert not workerstate.exists()
@@ -163,6 +169,10 @@ def main():
                     local_path=runtime/"mesh-services/worker-services.json"
                     local=json.loads(local_path.read_text()) if local_path.exists() else {}
                     diagnostic={"podHTTP":status_code,"phase":last.get("status",{}).get("phase"),"conditions":last.get("status",{}).get("conditions",[]),"hasSandboxProof":"bloodk8s.io/node-sandbox-proof" in last.get("metadata",{}).get("annotations",{}),"reportSequence":last.get("metadata",{}).get("annotations",{}).get("bloodk8s.io/node-report-sequence"),"serviceHTTP":plan_code,"serviceBindings":len(last_plan.get("podBindings",[])) if isinstance(last_plan,dict) else 0,"localServiceApplied":local.get("applied"),"localDNSReady":local.get("dnsReady"),"localStateRevision":local.get("stateRevision"),"localBindings":len(local.get("podBindings",[])),"actualSandboxes":len(cri_json("pods","-o","json").get("items",[])),"actualContainers":len(cri_json("ps","-a","-o","json").get("containers",[]))}
+                    error_path=runtime/"mesh-services/worker-services-error.json"
+                    if error_path.exists():
+                        error=json.loads(error_path.read_text())
+                        diagnostic["localServiceError"]={k:error.get(k) for k in ("stage","category","stateRevision","observedUnixSeconds")}
                     raise AssertionError("actual worker workload never Running/Ready: "+json.dumps(diagnostic)+"\n"+(work/"worker.log").read_text()[-6000:])
                 ip=pod["status"]["podIP"];uid=pod["metadata"]["uid"]
                 containers=cri_json("ps","-o","json").get("containers",[])
@@ -235,7 +245,13 @@ def main():
                         ncode,node=request("GET","/api/v1/nodes/worker-live")
                         if ccode==200 and cap.get("active") is True and ncode==200 and any(c.get("type")=="Bloodk8sExecutionCapability" and c.get("status")=="True" for c in node["status"]["conditions"]):break
                     time.sleep(.5)
-                else:raise AssertionError("actual protected health Pod and capability unavailable: "+(work/"worker.log").read_text()[-2000:])
+                else:
+                    _,last=request("GET",probe)
+                    state=runtime/"mesh-services"
+                    error_path=state/"worker-services-error.json"
+                    error=json.loads(error_path.read_text()) if error_path.exists() else {}
+                    diagnostic={"phase":last.get("status",{}).get("phase"),"conditions":last.get("status",{}).get("conditions",[]),"actualSandboxes":len(cri_json("pods","-o","json").get("items",[])),"actualContainers":len(cri_json("ps","-a","-o","json").get("containers",[])),"localServiceError":{k:error.get(k) for k in ("stage","category","stateRevision","observedUnixSeconds")}}
+                    raise AssertionError("actual protected health Pod and capability unavailable: "+json.dumps(diagnostic)+"\n"+(work/"worker.log").read_text()[-6000:])
                 assert pod["metadata"]["annotations"]["bloodk8s.io/worker-health-probe"]==node_uid+"/"+epoch
                 assert any(ref["uid"]==node_uid and ref["kind"]=="Node" and ref.get("controller") is True for ref in pod["metadata"]["ownerReferences"])
                 assert pod["spec"]["nodeName"]=="worker-live" and pod["spec"]["containers"][0]["image"].startswith("docker.io/library/busybox@sha256:")
