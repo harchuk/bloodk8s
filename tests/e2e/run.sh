@@ -233,10 +233,22 @@ probe_running() {
 wait_for 180 'actual network-probe container running' probe_running
 probe_id="$(container_id dns-probe)"
 nginx_ip="$(api_pods | jq -er '.items[0].status.podIP')"
+# Serve a known, unique test payload from every real nginx container. Do not
+# depend on the default image's welcome page (latest image returned HTTP 403).
+# A request must reach nginx and return our exact bytes, not merely TCP/HTTP.
+probe_marker="bloodk8s-e2e-$(cat /proc/sys/kernel/random/uuid)"
+for nginx_pod in $(api_pods | jq -r '.items[].metadata.name'); do
+  nginx_id="$(container_id "$nginx_pod")"
+  cri exec --sync --timeout 10 "$nginx_id" sh -c '
+    test -d /usr/share/nginx/html
+    printf "%s\n" "$1" >/usr/share/nginx/html/bloodk8s-probe.txt
+    chmod 644 /usr/share/nginx/html/bloodk8s-probe.txt
+  ' _ "$probe_marker"
+done
 probe_http() {
   local body
-  body="$(cri exec --sync --timeout 10 "$probe_id" wget -O- -T 5 "$1")" || return 1
-  if ! grep -qi 'Welcome to nginx' <<<"$body"; then
+  body="$(cri exec --sync --timeout 10 "$probe_id" wget -Y off -O- -T 5 "${1%/}/bloodk8s-probe.txt")" || return 1
+  if [[ "$body" != "$probe_marker" ]]; then
     printf '%s
 ' "$body" >&2
     return 1
