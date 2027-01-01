@@ -2,7 +2,9 @@
 
 ## Boundary and execution model
 
-bloodk8s targets one Linux amd64 machine. The primary process is a native
+The current implementation runs on one Linux amd64 machine. The production architecture will retain Blood-owned control-plane semantics while separating and replicating the API, durable state, reconciliation and node agents.
+
+The intended production control plane authenticates requests at the API boundary, authorizes every operation, commits desired state through a revisioned durable store, and publishes committed changes through ordered watches. Controllers and schedulers coordinate through leases and idempotent queues. Node agents own local runtime and CNI interactions and report observed state. The production topology is a roadmap, not an implemented distributed deployment; each transition must preserve the state and ownership invariants below. The primary process is a native
 Blood executable; it owns API semantics, the desired and observed state,
 workload relationships, resource allocation, placement policies, and
 reconciliation. Mechanism adapters delegate to existing operating-system
@@ -77,7 +79,7 @@ release E2E gate:
 
 Blood's typed `needs` and `fails` services express host capabilities and
 failure boundaries. Concurrency and formal state-model verification are
-useful next steps, but the language's availability does not itself establish
+required for validating production concurrency boundaries; the language's features alone do not establish
 the invariants above.
 
 ## Network and persistence
@@ -92,8 +94,7 @@ State is local to `BLOODK8S_STATE_DIR` (default
 `/var/lib/bloodk8s/control-plane`); containerd has its own dedicated
 state and socket. API, runtime and network recovery cannot be one atomic
 transaction, so process restart reconciliation must repair intermediate
-states. No HA, distributed storage, multi-node overlay or migration
-compatibility is promised.
+states. HA, distributed durable storage, multi-node networking and versioned migrations are required production release gates and are not implemented yet.
 
 ## Standards and explicit limits
 
@@ -105,6 +106,5 @@ compatibility is promised.
 Compatibility is scoped to a JSON subset and tested kubectl commands,
 not full Kubernetes semantics, protobuf negotiation, the entire OpenAPI
 surface, CRDs, admission webhooks, Helm, server-side apply, advanced
-controllers, multi-tenancy or network policies. Security is not suitable
-for production. See [SECURITY.md](SECURITY.md) and
+controllers, multi-tenancy or network policies. The current loopback API has no TLS or authentication; production deployment is gated on the security controls and tests in [SECURITY.md](SECURITY.md) and
 [ROADMAP.md](ROADMAP.md).

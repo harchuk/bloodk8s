@@ -1,47 +1,153 @@
-# Roadmap
+# Production readiness roadmap
 
-This is an experimental project. A checkbox records verified evidence,
-not simply the presence of code.
+Goal: a secure, reliable, independently implemented Kubernetes-compatible
+orchestrator in Blood, with reproducible release evidence. The release gates
+below are ordered by dependencies and risk; independent work can proceed in
+parallel. A checkbox denotes verified evidence, not simply merged code.
 
-## Initial single-node release gate
+## P0 — Reliable single-node cluster
 
-- [x] Pin and install the Blood v0.0.29 native compiler with SHA-256 validation.
-- [x] Verify native compilation and execution, file/process capabilities,
-  JSON, narrow FFI, real TCP sockets.
-- [x] Build the native control plane and CRI transport; pass the local unit/protocol suite.
-- [x] Exercise real kubectl JSON CRUD/discovery, scaling and Service allocation with a NotReady node; verify live HTTP watch.
-- [ ] Repeat the unprivileged integration suite in CI.
-- [ ] Standard kubectl v1.30 client discovery, Node/Namespace listing, real
-  Deployment create, Pods and logs, scale, Service create/list, delete.
-- [ ] Confirm containers really execute in containerd and Pods become Running
-  from CRI-observed state.
-- [ ] Verify deleted Pods are replaced, crashed containers restart correctly,
-  CPU/RAM admission and replica scaling change actual runtime objects.
-- [ ] Verify Pod-to-Pod traffic, ClusterIP forwarding and Service DNS.
-- [ ] Restart the control plane, verify durable state and runtime identity,
-  and reconcile without orphan or duplicate workloads.
-- [ ] Verify Deployment deletion frees owned sandboxes, containers and
-  Service endpoints, with no unrelated workload removal.
-- [ ] Repeat the full suite in a clean disposable Linux amd64 VM; publish
-  the successful CI evidence.
+- [x] Pin and checksum Blood v0.0.29; verify native execution and the required
+  filesystem, process, JSON and TCP capabilities.
+- [x] Build the Blood control plane and narrow CRI transport; pass the unit
+  and protocol suite and real kubectl API/watch/persistence integration.
+- [x] Verify dedicated containerd 2.4.2 CRI v1 readiness, CNI preparation,
+  actual CoreDNS and Node Ready on Ubuntu CI.
+- [ ] Complete the full privileged E2E suite on clean Linux amd64: create a
+  Deployment with two real nginx containers; Pod IPs and Running status
+  must match CRI; kubectl logs must read actual output.
+- [ ] Verify deleted Pod replacement, restartPolicy behavior, CPU/RAM
+  admission and replica scale-up/down against the actual runtime.
+- [ ] Verify Pod-to-Pod connectivity, ClusterIP traffic and Service DNS,
+  including endpoint updates and service removal.
+- [ ] Kill/restart the control plane; preserve resource UIDs and runtime
+  ownership, reconcile without duplicate or orphan containers and IPs.
+- [ ] Verify deletion of Deployment-owned resources without touching
+  unrelated objects; add an E2E resource-leak assertion.
+- [ ] Add automated failure injection for inaccessible CRI, image pull
+  errors, unavailable DNS, network application errors and process crashes.
 
-Do not call the MVP complete until every applicable gate above passes
-against real infrastructure. A unit test, a mock CRI server, or an API
-object alone is not a substitute for an executing container.
+**Gate:** all required E2E steps run and pass on an unmodified kubectl client
+and real CRI/CNI infrastructure. Link logs and the tested commit in
+[validation evidence](docs/validation.md). No mocks or skipped runtime checks
+substitute for the actual acceptance run.
 
-## Subsequent milestones
+## P1 — Secure API and host boundary
 
-1. **Correctness:** improve list/watch semantics, cancellation, backpressure,
-   validation, resourceVersion conflicts, retry/adoption guarantees, and
-   restart recovery. Add additional finite-state verification of lifecycle and
-   resource-accounting invariants.
-2. **Workload fidelity:** improve multi-container support, rollout strategies,
-   probes, image policy, resource quantities, Service types and endpoints.
-3. **Operations:** metrics, structured logs, health checks, deterministic
-   diagnostics, repeatable failure-injection tests and state migrations.
-4. **Security before exposure:** authenticated TLS, authorization, admission,
-   secret handling, service isolation and threat-model review.
-5. **Future:** evaluate multi-node operation and interoperability using
-   published compatibility matrices; no commitment to full conformance.
+- [ ] HTTPS listener with explicit bind configuration, certificate lifecycle
+  and a kubeconfig that verifies the cluster CA; no insecure public listener.
+- [ ] Authentication for users, automation and nodes; expiry and rotation,
+  revocation, and explicit deny for missing or invalid credentials.
+- [ ] Namespace-scoped RBAC: roles/bindings, cluster roles/bindings, verb and
+  resource checks including watch, logs, exec and subresources; deny by default.
+- [ ] Admission and workload security checks: privileged/container capability
+  requests, host namespaces/paths/devices, service account token scope,
+  image trust, non-root defaults and resource limits; constrain explicitly
+  unsupported features rather than silently accepting them.
+- [ ] Secret encryption at rest and redaction; audit events for privileged
+  actions; least-privilege node process, restricted CRI and storage sockets.
+- [ ] Bound request size, API concurrency and watch queues; deadlines,
+  rate limits and protection from expensive untrusted inputs.
 
-Maintain the pinned compiler version until a deliberate and tested upgrade.
+**Gate:** negative E2E tests prove authentication/authorization isolation,
+including namespaced resources, logs and watches; certificate rotation and
+expiry are tested; secret and token values never appear in diagnostics.
+Publish threat model and remediation process. No external API exposure before
+this gate passes.
+
+## P2 — API and workload interoperability
+
+- [ ] Versioned OpenAPI schemas, status/error contracts, defaulting and
+  validation; support Kubernetes quantity and selector semantics.
+- [ ] Correct list/watch resourceVersion, filtering, pagination, bookmark,
+  cancellation, 410 Gone/relist, optimistic conflicts and bounded replay.
+- [ ] Declarative apply, patch and ownership; finalizers/deletion propagation,
+  multi-container/restart policies, probes and termination grace periods.
+- [ ] Workload controllers: Deployment rolling updates/rollback, Job,
+  CronJob, DaemonSet and StatefulSet; ConfigMaps, Secrets, service accounts,
+  volumes and supported storage lifecycle.
+- [ ] Define API compatibility matrix (kubectl, client libraries, Helm,
+  GitOps clients); add compatibility suites and expand support incrementally.
+- [ ] Evaluate CRDs and admission extension mechanisms after the core API
+  and security invariants are stable.
+
+**Gate:** execute documented create/apply/patch/get/watch/delete workflows
+and rolling updates with supported clients; test conflicts and invalid
+inputs against the declared contract. Publish the supported objects,
+operations and versions; do not claim untested Kubernetes conformance.
+
+## P2 — Scheduling, reconciliation and runtime fidelity
+
+- [ ] Resource requests/limits, QoS, node capacity/reservations, placement
+  constraints (labels, taints/tolerations), topology and bin-packing policies.
+- [ ] Native worker queues, retry/backoff, per-object coordination and
+  idempotent ownership; cancel obsolete tasks and bound concurrent work.
+- [ ] Runtime lifecycle for all supported workload specifications, graceful
+  shutdown, health probes, image caching/GC, eviction and disk pressure.
+- [ ] Formalize lifecycle, resource accounting and ownership invariants in
+  executable property and state-transition tests; verify crash windows and
+  stale/duplicate events rather than assuming typed effects prove correctness.
+
+**Gate:** workload identity and capacity accounting remain correct through
+concurrent scheduling, repeated failures and reconciliation; actual status
+must be derived from runtime observations. No resource leaks on replacement,
+scale-down, eviction or deletion.
+
+## P3 — Durable cluster state and HA
+
+- [ ] Define a versioned storage contract with atomic writes, consistency,
+  revisions, compaction, corruption detection and crash recovery.
+- [ ] Introduce a quorum-backed durable store or verified equivalent; retain
+  a well-defined transaction boundary and watch history semantics.
+- [ ] Separate replicated API servers, control-plane leadership and node
+  agents; authenticated registration, node heartbeat and fencing.
+- [ ] Backups, point-in-time/read-consistent restore, encrypted storage,
+  documented recovery and storage schema migrations.
+- [ ] Add safe rolling updates and mixed-version compatibility policy;
+  preserve workload identity during member and leader replacement.
+
+**Gate:** demonstrate at least a three-member control plane; one member or
+leader can fail without losing acknowledged writes or allowing two active
+leaders. Exercise backup/restore, power loss and network partitions. Define
+and measure recovery-time and recovery-point objectives.
+
+## P3 — Multi-node networking and storage
+
+- [ ] Node network allocation, interoperable CNI lifecycle and safe IPAM
+  across nodes; validate address conflicts and reclaim allocations on failure.
+- [ ] EndpointSlice-compatible discovery and reliable Service forwarding,
+  DNS across nodes, readiness-based endpoint updates, network policies.
+- [ ] Service types, ingress/gateway integration, external load balancing,
+  secure node-to-node communication and egress controls.
+- [ ] PersistentVolume, PersistentVolumeClaim, StorageClass and a narrow CSI
+  integration; test attach/detach, data persistence and reclaim semantics.
+
+**Gate:** multi-node cross-network traffic, failover, address reuse, policy
+isolation and persistent storage survive node and network faults. Test
+multiple supported CNI/storage integrations without embedding another
+orchestrator.
+
+## P4 — Operations, release engineering and performance
+
+- [ ] Health/readiness endpoints with component state; structured logs,
+  Prometheus-compatible metrics and trace context; component dashboards and
+  actionable alerts for queue depth, latency, failures and resource pressure.
+- [ ] Reproducible pinned builds, signed release artifacts, checksums, SBOM,
+  dependency scanning, compiler compatibility review and upgrade policy.
+- [ ] Supported Linux/runtime version matrix and documented system install,
+  service management, upgrades, rollback, migration and uninstall.
+- [ ] CI gates: unit/property tests, real protocol integration, privileged
+  single- and multi-node E2E, failure/chaos suites, security checks and
+  release regression tests; no test disabling to produce a green release.
+- [ ] Define and measure workload scale, scheduling latency, API throughput,
+  watch fan-out, reconciliation latency and memory use; soak-test with
+  simultaneous deployments, failures and upgrades.
+- [ ] Publish operator runbooks, known limitations, support matrix,
+  vulnerability disclosure rules and reproducible release evidence.
+
+**Production release gate:** all applicable gates above are green on a
+supported clean environment, the threat model and operational recovery
+procedures have been reviewed, and the compatibility and performance claims
+are backed by reproducible results. Maintain the pinned Blood compiler until
+an intentional, tested upgrade; do not claim formal verification or security
+properties beyond demonstrated evidence.

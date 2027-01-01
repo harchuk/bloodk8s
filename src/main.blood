@@ -22,7 +22,7 @@ pub fn main() fails {std.sys.IoError,std.Malformed,std.json.Bad,http.RouteConfli
     provide {std.sys.Host,bloodk8s.api.Api,bloodk8s.watch.Watch,Reconcile,http.SseHub.None,http.WorkerLane.None,http.PipeLane.None} {
         node.bootstrap()?
         let _=services.resync()?
-        std.sys.Stdio.eprintln("bloodk8s experimental API listening on 127.0.0.1:8080")
+        std.sys.Stdio.eprintln("bloodk8s API listening on 127.0.0.1:8080")
         http.serve_exchange(8080,http.ServeOptions {tick_ms:.Some(1000u64)})?
     }
 }

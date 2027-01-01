@@ -1,7 +1,6 @@
 # Contributing
 
-Contributions that advance real, reproducible Kubernetes compatibility are
-welcome. Open an issue for design changes or substantial new functionality.
+Contributions that advance real, reproducible Kubernetes compatibility and production reliability are welcome. Check the prioritized [production release gates](ROADMAP.md) before opening a change. Open an issue for design changes or substantial new functionality.
 
 ## Development
 

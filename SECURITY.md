@@ -2,14 +2,14 @@
 
 ## Status and deployment
 
-bloodk8s is early experimental software, not a supported production
-Kubernetes distribution. There are no supported production releases.
+bloodk8s is developed toward a production-ready Kubernetes-compatible platform.
+The supported security boundary for the current release is an isolated, dedicated host; network exposure and untrusted multi-tenant workloads are blocked pending the security gates in [ROADMAP.md](ROADMAP.md).
 
 **Do not expose its API.** It uses plaintext HTTP on loopback and has no
-production-ready authentication, authorization, tenant isolation or
+authentication, authorization, tenant isolation or
 admission control. Access to the API or the containerd socket can grant
 powerful control over a host. Containers may execute untrusted code;
-the lab setup is not a hardened sandbox.
+the current configuration is not a hardened sandbox.
 
 Run only on disposable, isolated Linux VMs. Use a dedicated containerd
 instance, restrictive state and socket permissions, and non-conflicting

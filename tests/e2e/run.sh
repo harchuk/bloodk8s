@@ -132,7 +132,7 @@ kubec get namespaces -o json | jq -e 'any(.items[]; .metadata.name=="default")'
 kubec get pods -A -o json | jq -e '.items|length==0' || die 'API state is not fresh'
 
 check 'Scheduler rejects an impossible CPU/RAM request without starting a real container'
-# The MVP does not publish OpenAPI schemas yet. Skip client-side schema
+# The API does not publish OpenAPI schemas yet. Skip client-side schema
 # download only; the server still validates objects and the real runtime is
 # checked below. All imperative acceptance commands remain unmodified.
 kubec create --validate=false -f tests/e2e/oversized.yaml

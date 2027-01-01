@@ -1,12 +1,12 @@
 # bloodk8s
 
-An experimental, independent Kubernetes-compatible single-node orchestrator written in [Blood](https://github.com/anomalyco/blood). The control plane is built from scratch; it does not embed Kubernetes, K3s or another orchestrator.
+An independent Kubernetes-compatible container orchestrator written in [Blood](https://github.com/anomalyco/blood). The control plane is built from scratch; it does not embed Kubernetes, K3s or another orchestrator.
 
-**Development status: experimental, not a verified MVP.** The pinned native compiler, native control plane, real kubectl discovery/CRUD/scale/Service API and live HTTP watch have been verified on Linux amd64 with the runtime intentionally unavailable. The API correctly reports NotReady/Pending in that environment. A genuine containerd-backed end-to-end test run is required before claiming the cluster works.
+**Release status:** development is progressing toward a hardened, production-ready Kubernetes-compatible platform. The current single-node implementation has verified native compilation, kubectl discovery/CRUD/scale, live watch, and persistent API state on Linux amd64. CI has also verified actual containerd CRI readiness and CoreDNS on a dedicated runner. Full container lifecycle and networking acceptance results are tracked in [validation evidence](docs/validation.md). The production release gates are in [ROADMAP.md](ROADMAP.md).
 
 ## Scope
 
-The initial target is a local lab cluster with the Kubernetes core/v1 and apps/v1 JSON API subset exercised by kubectl v1.30, durable local state, replica reconciliation, CPU/RAM-aware scheduling, CRI lifecycle management, CNI networking and basic ClusterIP/DNS. The project is not Kubernetes-conformant. No compatibility is promised beyond tested operations. Production use is out of scope.
+The current single-node implementation includes the Kubernetes core/v1 and apps/v1 JSON API subset exercised by kubectl v1.30, durable local state, replica reconciliation, CPU/RAM-aware scheduling, CRI lifecycle management, CNI networking and basic ClusterIP/DNS. The target is reliable operation across multiple production nodes, with secure access, durable state and Kubernetes interoperability. Compatibility is currently limited to the documented and tested API operations; no Kubernetes conformance certification is claimed.
 
 ## Quick start
 
@@ -26,13 +26,13 @@ bash scripts/test.sh
 sudo bash scripts/setup-runtime.sh
 ```
 
-In one terminal, start the experimental control plane:
+In one terminal, start the control plane:
 
 ```sh
 sudo bash scripts/run.sh
 ```
 
-In a second terminal, create a dedicated kubeconfig. Never use this kubeconfig for a real Kubernetes cluster.
+In a second terminal, create a dedicated kubeconfig. Use this kubeconfig only for the dedicated bloodk8s instance.
 
 ```sh
 umask 077

@@ -83,7 +83,7 @@ pub fn requests(pod: std.json.Value) -> Option<Resources> {
         requested = add(requested, req)
     }
     // Init containers are sequential. Restartable init containers and application-level init
-    // sidecars are intentionally excluded from this MVP; reject rather than undercount.
+    // sidecars are intentionally excluded from the current workload contract; reject rather than undercount.
     for c in bloodk8s.json.items(bloodk8s.json.field(spec, "initContainers")) {
         if bloodk8s.json.string(c, "restartPolicy") == "Always" { return .None }
         let .Some(req) = container_requests(c) else { return .None }

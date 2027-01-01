@@ -7,18 +7,19 @@ All claims below distinguish native/protocol tests from real container execution
 | --- | --- |
 | Native Blood compiler, dependencies locked to release | Pass |
 | Native Blood control-plane build | Pass |
-| Blood unit tests, including scheduler resource-fit property, store/controller, node/Service and watch suites | Pass (25 passed, including API and watch) |
+| Blood unit tests, including scheduler resource-fit property, store/controller, node/Service and watch suites | Pass (26 passed at f63b8ee, including API, watch and the scheduler condition regression) |
 | Go CRI transport compilation and protocol tests | 7 passed; Unix socket integration skipped in restricted executor (EPERM) |
 | Network Python unit tests | 5 passed |
 | Official checksum-verified CoreDNS 1.12.4 actual UDP DNS query and zone reload/deletion | Pass |
 | Unmodified checksum-verified kubectl v1.30.0, actual loopback Blood HTTP server: nodes/namespaces, Deployment create (2 Pending Pods), scale (3 Pending Pods), Service expose/list, cascade delete; UID, replica count and ClusterIP continuity across API restart | Pass with runtime absent; no claim that Pods ran |
 | Live HTTP watch from a persisted resourceVersion, concurrent namespace create/patch/delete while stream is open | Pass; ADDED/MODIFIED/DELETED with increasing revisions |
-| Real containerd sandbox/image/container execution, restarts, CNI and iptables forwarding | **Not executed: restricted development environment** |
+| Dedicated containerd 2.4.2 CRI RuntimeReady/NetworkReady, Node Ready, CNI setup and CoreDNS smoke | Pass on Ubuntu runner; [CI 53123484887](https://github.com/harchuk/bloodk8s/actions/runs/53123484887) |
+| Real containerd sandbox/image/container execution, restarts, Pod-to-Pod and ClusterIP forwarding | Full acceptance pending; no passing end-to-end run recorded in this evidence snapshot |
 | Full privileged single-node E2E on fresh Ubuntu Linux amd64 runner | **Pending** |
 
 The development executor has no containerd socket, CAP_NET_ADMIN or permission
 for Unix-socket/netlink operations needed by containerd/CNI. Do not interpret
-the successful API smoke, unit tests or DNS-only demonstration as a ready MVP.
+the successful API smoke, unit tests or DNS-only demonstration as a completed release gate.
 
 Run `scripts/test.sh`, the unprivileged integration scripts and
 `tests/e2e/run.sh` on the dedicated fresh CI runner. The E2E must pass real

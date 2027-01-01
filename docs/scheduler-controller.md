@@ -23,7 +23,7 @@ state, and cleans up runtime resources when their managed Pod UID disappears.
 The store assigns identity and resource versions. The scheduler's pure resource
 admission rule has a Blood postcondition and property-based tests.
 
-## MVP boundaries
+## Current boundaries
 
 - Single-node capacity accounting and nodeSelector, not Kubernetes scheduler plugin parity.
   No affinities, taints/tolerations, priority/preemption, topology spreading,
