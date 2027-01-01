@@ -19,10 +19,10 @@ fn missing(kind:str,name:str)->http.Response {failure(404,"NotFound","$kind/$nam
 fn path_seg(parts:Vec<str>,i:u64)->str {if i<parts.len() {parts[i].clone()} else {""}}
 fn namespaced(kind:str)->bool {kind=="configmaps" || kind=="pods" || kind=="services" || kind=="deployments" || kind=="replicasets" || kind=="roles" || kind=="rolebindings" || kind=="endpoints" || kind=="endpointslices"}
 fn read_only(kind:str)->bool {kind=="nodes" || kind=="endpoints" || kind=="endpointslices"}
-fn singular(kind:str)->str {
+pub fn singular(kind:str)->str {
     match kind { "pods"=>"Pod", "services"=>"Service", "configmaps"=>"ConfigMap", "deployments"=>"Deployment", "replicasets"=>"ReplicaSet", "namespaces"=>"Namespace", "nodes"=>"Node", "roles"=>"Role", "rolebindings"=>"RoleBinding", "endpoints"=>"Endpoints", "endpointslices"=>"EndpointSlice", _=>"" }
 }
-fn version(kind:str)->str {if kind=="deployments" || kind=="replicasets" {"apps/v1"} else if kind=="roles" || kind=="rolebindings" {bloodk8s.rbac.VERSION} else if kind=="endpointslices" {bloodk8s.endpoints.VERSION} else {"v1"}}
+pub fn version(kind:str)->str {if kind=="deployments" || kind=="replicasets" {"apps/v1"} else if kind=="roles" || kind=="rolebindings" {bloodk8s.rbac.VERSION} else if kind=="endpointslices" {bloodk8s.endpoints.VERSION} else {"v1"}}
 fn resource(kind:str,short:str)->std.json.Value {
     let verbs=if read_only(kind) {arr([t("get"),t("list"),t("watch")])} else {arr([t("get"),t("list"),t("watch"),t("create"),t("update"),t("patch"),t("delete")])}
     let out=set(set(set(set(set(obj(),"name",t(kind)),"singularName",t(if kind=="endpoints"{kind}else{kind.strip_suffix("s") ?? kind})),"kind",t(singular(kind))),"shortNames",if short==""{arr([])}else{arr([t(short)])}),"verbs",verbs)

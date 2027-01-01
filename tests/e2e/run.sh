@@ -255,6 +255,8 @@ logs_match() {
   return 1
 }
 wait_for 30 'kubectl logs overlap real CRI log lines' logs_match
+source tests/e2e/runtime-outage.sh
+runtime_outage_e2e
 
 check 'Default nginx worker can serve a world-readable marker from its root filesystem'
 local_marker="bloodk8s-original-image-$(cat /proc/sys/kernel/random/uuid)"
@@ -534,7 +536,12 @@ all_runtime_reclaimed() {
   runtime_containers | jq -e '(.containers // [])|length==0' &&
   # host-local stores one file named by allocated IP, plus lock/reservation
   # metadata. Never delete these files here; require CNI DEL to reclaim them.
-  [[ -d /var/lib/cni/networks/bloodk8s ]] &&
-  [[ -z "$(find /var/lib/cni/networks/bloodk8s -maxdepth 1 -type f -name '10.244.0.*' -print)" ]]
+  local ipam_base network_name allocations
+  ipam_base="$(jq -er '.plugins[] | select(.type=="bridge").ipam.dataDir' /var/lib/bloodk8s/network/cni/10-bloodk8s.conflist)" || return 1
+  network_name="$(jq -er '.name' /var/lib/bloodk8s/network/cni/10-bloodk8s.conflist)" || return 1
+  [[ "$ipam_base" == /var/lib/bloodk8s/network/ipam && "$network_name" == bloodk8s ]] || die 'unexpected CNI state path'
+  [[ -d "$ipam_base/$network_name" ]] || { echo "CNI allocation directory missing: $ipam_base/$network_name" >&2; return 1; }
+  allocations="$(find "$ipam_base/$network_name" -maxdepth 1 -type f -name '10.244.0.*' -print)" || return 1
+  if [[ -n "$allocations" ]]; then printf '%s\n' "$allocations" >&2; return 1; fi
 }
 wait_for 60 'all runtime sandboxes, containers and CNI IP allocations reclaimed' all_runtime_reclaimed

@@ -279,16 +279,19 @@ def convert_operation(operation):
             parameters.append({"name":p["name"],"in":p["in"],"required":p["required"],"schema":{"type":p["type"]}})
     response_ref=operation["responses"].get("200",{}).get("schema",{}).get("$ref","")
     if response_ref.endswith("List"):
-        # Only options genuinely supported by collection LIST admission.
-        # WATCH uses the same endpoint but a distinct streaming representation;
-        # don't declare unsupported query flags or server-side fieldValidation.
+        # Only options genuinely supported by collection LIST/WATCH admission.
+        # WATCH shares this endpoint and returns a streaming representation.
+        # WatchList sendInitialEvents and server-side fieldValidation remain unsupported.
         for name, schema_, description in [
             ("limit", {"type":"integer","format":"int64","minimum":0}, "Maximum matching items in a page."),
             ("continue", {"type":"string"}, "Opaque continuation for the same exact snapshot and query."),
             ("labelSelector", {"type":"string"}, "Filter by labels."),
             ("fieldSelector", {"type":"string"}, "Filter by supported object fields."),
             ("resourceVersion", {"type":"string"}, "Requested durable resource version."),
-            ("resourceVersionMatch", {"type":"string","enum":["Exact","NotOlderThan"]}, "Version consistency requirement.")
+            ("resourceVersionMatch", {"type":"string","enum":["Exact","NotOlderThan"]}, "Version consistency requirement for LIST only."),
+            ("watch", {"type":"boolean"}, "Stream resource changes instead of returning a list."),
+            ("allowWatchBookmarks", {"type":"boolean"}, "Request progress bookmarks on WATCH."),
+            ("timeoutSeconds", {"type":"integer","format":"int64","minimum":0}, "Watch deadline in seconds; capped at 600.")
         ]:
             parameters.append({"name":name,"in":"query","required":False,"schema":schema_,"description":description})
     if parameters:

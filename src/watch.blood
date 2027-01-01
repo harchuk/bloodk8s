@@ -7,6 +7,7 @@ const MAX_WATCHES:u64=32u64
 const MAX_TIMEOUT:u64=600u64
 const MAX_BATCH:u64=32u64
 const MAX_BATCH_BYTES:u64=65536u64
+const BOOKMARK_INTERVAL:u64=1000000000u64
 
 struct Scope {
     kind:str,
@@ -21,6 +22,9 @@ struct WatchState {
     initial:Vec<bloodk8s.store.Record> = [],
     initial_index:u64 = 0u64,
     credential:Option<bloodk8s.auth.Access> = .None,
+    bookmarks:bool = false,
+    last_bookmark:Option<u64> = .None,
+    bookmark_at:u64 = 0u64,
 }
 struct Batch {
     text:str = "",
@@ -46,6 +50,25 @@ fn line(action:str,value:std.json.Value)->str {
 fn query(q:Vec<(str,str)>,key:str)->str {
     for pair in q {let (k,v)=pair; if k==key{return v.clone()}}
     ""
+}
+fn occurrences(q:Vec<(str,str)>,key:str)->u64 {
+    let count=0u64
+    for pair in q{let (k,_)=pair;if k==key{count+=1u64}}
+    count
+}
+fn bookmark_query(q:Vec<(str,str)>)->Option<bool>{
+    if occurrences(q,"allowWatchBookmarks")==0u64{return .Some(false)}
+    match query(q,"allowWatchBookmarks"){
+        "true"|"1"=>.Some(true),
+        "false"|"0"=>.Some(false),
+        _=>.None,
+    }
+}
+fn bookmark(w:WatchState)->str {
+    // GVK is taken from the validated resource collection, not from data.
+    let kind=bloodk8s.api.singular(w.scope.kind)
+    let version=bloodk8s.api.version(w.scope.kind)
+    line("BOOKMARK",set(set(set(obj(),"apiVersion",t(version)),"kind",t(kind)),"metadata",set(obj(),"resourceVersion",t("${w.cursor}"))))
 }
 fn parse_scope(path:str)->Option<Scope> {
     let parts=std.text.split(path,"/")
@@ -77,7 +100,7 @@ fn expired(s:bloodk8s.store.Snapshot,cursor:u64)->bool {
 }
 fn initial_state(id:u64,sc:Scope,q:Vec<(str,str)>,s:bloodk8s.store.Snapshot,rv:u64,timeout:u64,now:u64)->WatchState {
     let cursor=if rv==0u64 {s.revision} else {rv}
-    let w=WatchState{id,scope:sc.clone(),query:q.clone(),cursor,deadline:std.u64.saturating_add(now,timeout*1000000000u64)}
+    let w=WatchState{id,scope:sc.clone(),query:q.clone(),cursor,deadline:std.u64.saturating_add(now,timeout*1000000000u64),bookmarks:bookmark_query(q) ?? false}
     if rv==0u64 {
         for r in s.records {
             if matches(r,w) {w.initial.push(r.clone())}
@@ -126,6 +149,15 @@ fn advance(mut w:WatchState,s:bloodk8s.store.Snapshot,now:u64)->Batch {
             if count>=MAX_BATCH || output.len>=MAX_BATCH_BYTES{return Batch{text:move output,step:.More}}
         }
     }
+    // Only after delivering the complete initial snapshot and all journal
+    // events through the current cursor can a bookmark attest that revision.
+    // Coalesce ongoing churn; never manufacture a bookmark for a future RV.
+    if w.bookmarks && w.cursor<=s.revision && w.last_bookmark!=.Some(w.cursor) &&
+        (w.last_bookmark.is_none() || now>=std.u64.saturating_add(w.bookmark_at,BOOKMARK_INTERVAL)) {
+        output.push(bookmark(w))
+        w.last_bookmark=.Some(w.cursor)
+        w.bookmark_at=now
+    }
     // If no relevant events exist the cursor still advances over the whole
     // global journal; this prevents unnecessary expiry on unrelated churn.
     if output!="" {Batch{text:move output,step:.More}} else {Batch{step:.Wait}}
@@ -173,17 +205,25 @@ pub layer Watch: http.Exchange needs {http.App,std.sys.Fs,std.sys.Clock,std.sys.
         if watch!="true" && watch!="1" {return .Reply(http.App.handle(mut req))}
         let .Some(sc)=parse_scope(path) else{return failure(400u16,"BadRequest","Watch requires a resource collection")}
         if bloodk8s.api.selector(query(q,"labelSelector"),obj(),false).is_none() || bloodk8s.api.selector(query(q,"fieldSelector"),obj(),true).is_none(){return failure(400u16,"BadRequest","Unsupported selector")}
-        if query(q,"continue")!="" || query(q,"sendInitialEvents")!="" || query(q,"resourceVersionMatch")!="" {return failure(400u16,"BadRequest","Unsupported watch query")}
+        for key in ["watch","resourceVersion","timeoutSeconds","allowWatchBookmarks","labelSelector","fieldSelector"] {
+            if occurrences(q,key)>1u64{return failure(400u16,"BadRequest","Duplicate watch parameter: $key")}
+        }
+        for key in ["continue","sendInitialEvents","resourceVersionMatch","limit"] {
+            if occurrences(q,key)>0u64{return failure(400u16,"BadRequest","Unsupported watch query: $key")}
+        }
+        if bookmark_query(q).is_none(){return failure(400u16,"BadRequest","Invalid allowWatchBookmarks")}
         let rvstr=query(q,"resourceVersion")
         let rv=0u64
         if rvstr!="" {
-            let .Some(parsed):Option<u64>=try std.num.parse_u64(rvstr) else{return failure(400u16,"BadRequest","Invalid resourceVersion")}
+            let .Some(parsed)=bloodk8s.pagination.decimal(rvstr) else{return failure(400u16,"BadRequest","Invalid resourceVersion")}
             rv=parsed
         }
         let timeoutstr=query(q,"timeoutSeconds")
         let timeout=300u64
-        if timeoutstr!="" {
-            let .Some(parsed):Option<u64>=try std.num.parse_u64(timeoutstr) else{return failure(400u16,"BadRequest","Invalid timeoutSeconds")}
+        if occurrences(q,"timeoutSeconds")>0u64 {
+            let .Some(parsed)=bloodk8s.pagination.decimal(timeoutstr) else{return failure(400u16,"BadRequest","Invalid timeoutSeconds")}
+            // Zero is the Kubernetes server-selected default. Positive
+            // requests are absolute deadlines, not inactivity timeouts.
             if parsed>0u64 {timeout=std.num.min<u64>(MAX_TIMEOUT,parsed)}
         }
         let .Some(s)=read_store() else{return failure(503u16,"ServiceUnavailable","Cluster state unavailable")}
@@ -304,4 +344,40 @@ test "watch reports expired gaps rather than silently skipping events" {
     assert b.step==.Done
     assert b.text.contains("\"type\":\"ERROR\"")
     assert b.text.contains("\"code\":410")
+}
+
+test "bookmark acknowledges drained matching initial snapshot and global changes" {
+    provide {std.sys.MemFs,std.sys.Process.Test} {
+        let p=std.json.Value.parse(r#"{"apiVersion":"v1","kind":"Pod","metadata":{"labels":{"app":"x"}}}"#)?
+        for i in 0u64..33u64{let _=bloodk8s.store.put("pods","default","p-${i}",p)?}
+        let start=bloodk8s.store.read()?
+        let sc=Scope{kind:"pods",ns:"default"}
+        let q:Vec<(str,str)>=[("labelSelector","app=x"),("allowWatchBookmarks","true")]
+        let w=initial_state(4u64,sc,q,start,0u64,300u64,0u64)
+        let first=advance(mut w,start,1u64)
+        assert first.step==.More
+        assert !first.text.contains("BOOKMARK")
+        let last=advance(mut w,start,2u64)
+        assert last.text.contains("BOOKMARK")
+        assert last.text.contains("\"resourceVersion\":\"33\"")
+        assert w.last_bookmark==.Some(33u64)
+        assert advance(mut w,start,3u64).step==.Wait
+        let _=bloodk8s.store.put("pods","other","unmatched",p)?
+        let progress=advance(mut w,bloodk8s.store.read()?,1000000002u64)
+        assert !progress.text.contains("ADDED")
+        assert progress.text.contains("BOOKMARK")
+        assert progress.text.contains("\"resourceVersion\":\"34\"")
+    }
+}
+test "future revision and expired revision never emit a false bookmark" {
+    let q:Vec<(str,str)>=[("allowWatchBookmarks","true")]
+    let sc=Scope{kind:"pods",ns:"default"}
+    let s=bloodk8s.store.Snapshot{revision:5u64}
+    let future=initial_state(5u64,sc,q,s,8u64,300u64,0u64)
+    assert advance(mut future,s,1u64).step==.Wait
+    assert future.last_bookmark.is_none()
+    let past=initial_state(6u64,sc,q,s,1u64,300u64,0u64)
+    let b=advance(mut past,s,1u64)
+    assert b.text.contains("ERROR")
+    assert !b.text.contains("BOOKMARK")
 }

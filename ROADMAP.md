@@ -18,15 +18,17 @@ parallel. A checkbox denotes verified evidence, not simply merged code.
 - [x] Verify deleted Pod replacement, restartPolicy behavior, CPU/RAM
   admission and replica scale-up against the actual runtime.
 - [x] Verify actual replica scale-down, removed Service DNAT endpoint and Deployment runtime cleanup.
-- [ ] Verify final probe sandbox and IPAM allocation reclamation.
+- [x] Verify final probe sandbox/container reclamation.
+- [ ] Verify dedicated CNI IPAM allocation files reclaimed.
 - [x] Actual Pod-to-Pod and ClusterIP HTTP, Service DNS and host-rule drift repair passed.
-- [ ] Verify negative DNS after Service removal.
+- [x] Actual negative DNS after Service removal (authoritative NXDOMAIN), probe cleanup.
 - [x] Restart the control plane with real workloads; preserve resource UIDs and Service/DNS functionality.
 - [ ] Actual runtime recovery through forced process kill and orphan/IP leak checks.
 - [x] Verify deletion of Deployment-owned real sandboxes, containers, Pods and ReplicaSets; unrelated probe survives.
 - [ ] Final CNI allocation leak assertion and failure cases.
 - [x] Actual absent-image failure preserves Pending, backs off, reports error and reclaims sandbox; healthy Pods remain Running.
-- [ ] Add automated failure injection for inaccessible CRI, unavailable DNS, network application errors and process crashes.
+- [x] Actual CoreDNS outage/recovery and owned DNAT drift failure injection.
+- [ ] Actual inaccessible CRI scenario, network application failures and process crashes.
 
 **Gate:** all required E2E steps run and pass on an unmodified kubectl client
 and real CRI/CNI infrastructure. Link logs and the tested commit in
@@ -48,7 +50,8 @@ substitute for the actual acceptance run.
   scoped logs, exec and subresources; deny by default.
 - [x] Strict server-side admission for supported fields, immutable fields, resource quantities and ports; negative API tests pass even with client validation disabled.
 - [x] Native restrictive securityContext mapping: explicit nonroot UID/GID, noNewPrivs, read-only rootfs, drop ALL and RuntimeDefault seccomp; actual API/wire tests.
-- [ ] Actual kernel security enforcement, nonroot defaults, service-account tokens, image trust, expanded constrained workload policies.
+- [x] Actual kernel UID/GID, noNewPrivs, all capabilities dropped, seccomp filter and read-only root filesystem.
+- [ ] Nonroot defaults, service-account tokens, image trust and expanded constrained workload policies.
 - [x] Bounded durable structured mutation and denial audit with redaction, mode validation and fail-closed mutation guard.
 - [ ] Secret encryption at rest, least-privilege node process and restricted CRI/storage sockets.
 - [x] Bounded TLS/native request size, active connections, body and watch limits; real 24-stream saturation and recovery.
@@ -67,7 +70,8 @@ this gate passes.
 - [ ] Comprehensive status/error contracts, defaulting, expanded quantities and OpenAPI v3 protobuf.
 - [x] Native LIST/WATCH label and field filtering with selector transitions and malformed input rejection.
 - [x] Consistent current-revision pagination with signed continuation, expiration and real kubectl 409 conflict checks.
-- [ ] Watch bookmarks, cancellation and expanded historical revision/bounded replay semantics.
+- [x] Truthful watch bookmarks, explicit timeout, cancellation and 410/relist behavior through actual TLS streaming.
+- [ ] Expanded historical revision replay and scalable watch fan-out.
 - [x] Real kubectl client-side apply with supported keyed strategic merge patch, stable generation and explicit directive rejection.
 - [ ] Server-side apply, field ownership, finalizers/deletion propagation,
   multi-container/restart policies, probes and termination grace periods.
