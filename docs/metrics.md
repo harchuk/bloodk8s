@@ -102,3 +102,9 @@ requirements.
 See the [local monitoring guide](../monitoring/README.md) for a secure
 scrape example, initial alert rules with PromQL unit tests, dashboard
 queries, and action-oriented troubleshooting.
+
+
+The service dataplane cache is not treated as permanent evidence: a
+15-second forced synchronization repairs externally removed owned
+iptables rules even if the API desired objects have not changed.
+Actual firewall-drift recovery is asserted in the privileged suite.

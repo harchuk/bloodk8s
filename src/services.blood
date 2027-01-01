@@ -179,8 +179,43 @@ fn sync(force:bool)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} fails
     false
 }
 
-pub fn reconcile()->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} fails {std.sys.IoError,std.Malformed,std.json.Bad} {sync(false)?}
-pub fn resync()->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} fails {std.sys.IoError,std.Malformed,std.json.Bad} {sync(true)?}
+// The desired snapshot cache is an optimization, not proof that host
+// rules remain installed. Force periodic repair of the dedicated dataplane
+// even if API objects have not changed (for example after a host firewall reload).
+const RESYNC_INTERVAL_NS:u64=15000000000u64
+pub service SyncClock {
+    fn last_forced()->Option<u64>;
+    fn record(now:u64);
+}
+pub layer SyncMemory: SyncClock {
+    let last:std.sync.Mutex<Option<u64>>=std.sync.Mutex.new<Option<u64>>(.None)
+    fn last_forced()->Option<u64> {std.sync.Mutex.with<Option<u64>,Option<u64>>(last,|mut value:Option<u64>|{value})}
+    fn record(now:u64) {std.sync.Mutex.with<Option<u64>,()>(last,|mut value:Option<u64>|{value=.Some(now);()})}
+}
+fn due(last:Option<u64>,now:u64)->bool {
+    if last is .Some(previous) {now<previous || now-previous>=RESYNC_INTERVAL_NS} else {true}
+}
+pub fn reconcile()->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock,SyncClock} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let now=std.sys.Clock.now()
+    let force=due(SyncClock.last_forced(),now)
+    let result=sync(force)?
+    if result && force {SyncClock.record(std.sys.Clock.now())}
+    result
+}
+pub fn resync()->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock,SyncClock} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let result=sync(true)?
+    if result {SyncClock.record(std.sys.Clock.now())}
+    result
+}
+test "dataplane drift is periodically repaired, with no timestamp before success" {
+    provide {SyncMemory} {
+        assert due(SyncClock.last_forced(),0)
+        SyncClock.record(1000000000)
+        assert !due(SyncClock.last_forced(),15999999999)
+        assert due(SyncClock.last_forced(),16000000000)
+        assert due(SyncClock.last_forced(),0)
+    }
+}
 
 test "service endpoints only include same-namespace ready selector matches and resolve named ports" {
     let svc=std.json.Value.parse(r#"{"metadata":{"name":"web","namespace":"default"},"spec":{"clusterIP":"10.96.0.2","selector":{"app":"web"},"ports":[{"port":80,"targetPort":"http"}]}}"#)?

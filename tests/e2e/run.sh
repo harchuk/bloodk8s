@@ -244,6 +244,23 @@ logs_match() {
 }
 wait_for 30 'kubectl logs overlap real CRI log lines' logs_match
 
+check 'Default nginx worker can serve a world-readable marker from its root filesystem'
+local_marker="bloodk8s-original-image-$(cat /proc/sys/kernel/random/uuid)"
+first_nginx_id="$(container_id "$(api_pods | jq -er '.items[0].metadata.name')")"
+cri exec --sync --timeout 10 "$first_nginx_id" sh -c '
+  ls -ld /
+  printf "%s\n" "$1" >/usr/share/nginx/html/bloodk8s-original.txt
+  chmod 644 /usr/share/nginx/html/bloodk8s-original.txt
+  if command -v curl >/dev/null 2>&1; then
+    body="$(curl --noproxy "*" --fail --silent --show-error --max-time 5 http://127.0.0.1/bloodk8s-original.txt)"
+  elif command -v wget >/dev/null 2>&1; then
+    body="$(wget -Y off -qO- -T 5 http://127.0.0.1/bloodk8s-original.txt)"
+  else
+    echo "No HTTP client in nginx test image" >&2; exit 1
+  fi
+  test "$body" = "$1"
+' _ "$local_marker"
+
 check 'Real CRI absent-image error and bounded retry without false Running'
 # Never-pull makes the failure deterministic and independent of registry
 # availability. The random tag cannot already exist in this dedicated runtime.
@@ -388,6 +405,13 @@ wait_for 60 'ClusterIP HTTP from Pod' probe_http "http://$cluster_ip/"
 wait_for 60 'Service DNS resolves allocated ClusterIP' probe_dns
 wait_for 60 'Service DNS name routes to working Pod' probe_http http://nginx.default.svc.cluster.local/
 
+check 'Repair owned Service rules after simulated host firewall reload'
+# Test-only: this script is refused outside a dedicated disposable cluster.
+# Flush only the orchestrator-owned Service chain, not the host's firewall.
+iptables -w 10 -t nat -F BLOODK8S-SVC
+[[ "$(iptables -t nat -S BLOODK8S-SVC | grep -c -- '-j DNAT' || true)" == 0 ]] || die 'failed to inject rule drift'
+wait_for 45 'periodic reconciliation repairs real Service DNAT and HTTP' probe_http "http://$cluster_ip/"
+
 check 'Persist state and reconcile after cold process restart'
 before_ids="$(saved_ids)"
 before_deploy_uid="$(kubec get deployment nginx -o json | jq -er '.metadata.uid')"
@@ -401,6 +425,22 @@ kubec get service nginx -o json | jq -e --arg uid "$before_service_uid" --arg ip
 probe_id="$(container_id dns-probe)"
 wait_for 60 'Service DNS still routes after state recovery' probe_http http://nginx.default.svc.cluster.local/
 
+check 'Scale down and verify actual Service endpoint reconciliation'
+before_scale_ips="$(api_pods | jq -r '.items[].status.podIP' | sort)"
+kubec scale deployment nginx --replicas=2
+wait_for 120 'two real Running Pods after scale-down' real_nginx 2
+after_scale_ips="$(api_pods | jq -r '.items[].status.podIP' | sort)"
+retired_ip="$(comm -23 <(printf '%s\n' "$before_scale_ips") <(printf '%s\n' "$after_scale_ips"))"
+[[ "$retired_ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || die 'expected exactly one retired Pod IP'
+endpoints_updated() {
+  local rules
+  rules="$(iptables -t nat -S BLOODK8S-SVC)" || return 1
+  ! grep -Fq -- "--to-destination $retired_ip:80" <<<"$rules" &&
+  [[ "$(grep -Fc -- "-d $cluster_ip/32 " <<<"$rules")" == 2 ]] &&
+  probe_http "http://$cluster_ip/"
+}
+wait_for 60 'removed Pod is absent from real DNAT and remaining endpoints serve' endpoints_updated
+
 check 'Deployment deletion cleans API and actual runtime resources'
 kubec delete deployment nginx
 wait_for 180 'all nginx runtime containers and sandboxes removed' no_runtime_nginx
@@ -408,6 +448,14 @@ wait_for 120 'Pods and ReplicaSets removed' bash -c '
  kubectl get pods,replicasets -l app=nginx -o json | jq -e ".items|length==0"
 '
 kubec delete service nginx --wait=false
+service_removed() {
+  local rules answer
+  rules="$(iptables -t nat -S BLOODK8S-SVC)" || return 1
+  if grep -Fq -- "-d $cluster_ip/32 " <<<"$rules"; then return 1; fi
+  answer="$(cri exec --sync --timeout 10 "$probe_id" nslookup nginx.default.svc.cluster.local. 2>&1 || true)"
+  grep -Fq 'NXDOMAIN' <<<"$answer" && ! grep -Fq "$cluster_ip" <<<"$answer"
+}
+wait_for 60 'deleted Service removed from actual DNAT and DNS returns NXDOMAIN' service_removed
 kubec delete pod dns-probe --wait=false
 probe_gone() {
   runtime_pods | jq -e '[(.items // [])[] | select(.metadata.name=="dns-probe" and .metadata.namespace=="default")]|length==0' &&

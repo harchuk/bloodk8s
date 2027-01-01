@@ -103,3 +103,10 @@ stale leaders and runtime side effects before enabling multiple control planes.
 No distributed backend, migration code, live-store encryption, or HA capability
 is claimed by this design. Encryption of offline backups is a separate
 implemented improvement.
+
+
+The independent [etcd transport feasibility suite](../adapter/etcd/README.md)
+now exercises a real three-member quorum, mTLS client transport, CAS,
+watch compaction and verified recovery after leader and quorum failure.
+This is a transport prerequisite, not a completed distributed Blood
+storage backend or production HA claim.

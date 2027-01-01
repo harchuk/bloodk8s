@@ -93,6 +93,7 @@ successful cluster operation.
 - [Offline state backup and recovery](docs/state-recovery.md)
 - [Checksummed snapshot format](docs/snapshot-format.md)
 - [Storage and HA design](docs/storage-design.md)
+- [Verified etcd transport](adapter/etcd/README.md)
 - [Metrics](docs/metrics.md)
 - [Monitoring and alerting](monitoring/README.md)
 - [Systemd installation and operations](docs/systemd-operations.md)

@@ -19,7 +19,7 @@ parallel. A checkbox denotes verified evidence, not simply merged code.
   admission and replica scale-up against the actual runtime.
 - [ ] Verify actual replica scale-down and final resource reclamation.
 - [ ] Verify Pod-to-Pod connectivity, ClusterIP traffic and Service DNS,
-  including endpoint updates and service removal.
+  including endpoint updates, service removal and recovery from host-rule drift.
 - [ ] Kill/restart the control plane; preserve resource UIDs and runtime
   ownership, reconcile without duplicate or orphan containers and IPs.
 - [ ] Verify deletion of Deployment-owned resources without touching
@@ -108,6 +108,7 @@ scale-down, eviction or deletion.
 
 - [x] Versioned native SHA-256 snapshot format, atomic publication, legacy migration and crash/restart/corruption checks.
 - [ ] Quorum storage consistency, revisions, compaction and recovery contract.
+- [x] Real three-member etcd transport feasibility: mTLS, transactional CAS, watch/compaction, leader failure and quorum recovery.
 - [ ] Introduce a quorum-backed durable store or verified equivalent; retain
   a well-defined transaction boundary and watch history semantics.
 - [ ] Separate replicated API servers, control-plane leadership and node

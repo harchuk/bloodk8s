@@ -1,0 +1,18 @@
+name: Real etcd transport quorum
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  quorum-transport:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install verified pinned etcd
+        run: bash scripts/install-etcd-test.sh
+      - name: Real three-member CAS, watch, failover and quorum loss
+        run: python3 tests/etcd-live.py
