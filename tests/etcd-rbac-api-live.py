@@ -25,7 +25,8 @@ def main():
     assert not runtime.exists() and not runtime.is_symlink(), "Refuse real runtime"
     for port in (8080, 6443):
         with socket.socket() as s:
-            s.bind(("127.0.0.1", port))
+            s.settimeout(0.5)
+            assert s.connect_ex(("127.0.0.1", port)) != 0, f"API port {port} already in use"
     with tempfile.TemporaryDirectory(prefix="blood-authenticated-api-") as tmp:
         work = Path(tmp)
         cluster = ScopedCluster(work)

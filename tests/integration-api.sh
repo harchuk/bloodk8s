@@ -15,8 +15,9 @@ python3 - <<'PY'
 import socket
 for port in (8080,6443):
     with socket.socket() as s:
-        try: s.bind(("127.0.0.1",port))
-        except OSError: raise SystemExit(f"Refusing test: localhost:{port} already in use")
+        s.settimeout(0.5)
+        if s.connect_ex(("127.0.0.1",port)) == 0:
+            raise SystemExit(f"Refusing test: localhost:{port} already in use")
 PY
 work="$(mktemp -d)"
 pid=""
