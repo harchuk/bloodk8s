@@ -53,3 +53,7 @@ metrics.token
 .tls-stage-*/
 .tls-retired-*/
 .tls-write-*
+
+# Private local audit segments
+audit.jsonl
+audit.previous.jsonl

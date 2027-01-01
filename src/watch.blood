@@ -131,23 +131,43 @@ fn read_store()->Option<bloodk8s.store.Snapshot> needs {std.sys.Fs} {
     (try bloodk8s.store.read()).ok()
 }
 
-pub layer Watch: http.Exchange needs {http.App,std.sys.Fs,std.sys.Clock} {
+pub layer Watch: http.Exchange needs {http.App,std.sys.Fs,std.sys.Clock,std.sys.Stdio} {
     let states:std.sync.Mutex<Vec<WatchState>>=std.sync.Mutex.new<Vec<WatchState>>([])
     fn routes(mut b:http.RouterBuilder) fails {http.RouteConflict} {
         http.App.routes(mut b)?
     }
     fn handle(meta:http.RequestMeta, mut req:http.Request, _body:http.CompletedBody)->http.Outcome {
-        match bloodk8s.auth.authorize(req) {
-            .Unauthorized=>return .Reply(bloodk8s.auth.unauthorized()),
-            .Forbidden=>return .Reply(bloodk8s.auth.forbidden()),
+        let access=bloodk8s.auth.authorize(req)
+        let method=req.method()
+        let path=std.bytes.to_str(req.path()) ?? ""
+        match access.decision {
+            .Unauthorized=>{
+                if !bloodk8s.audit.record(meta.request_id,access.actor,access.mode,method,bloodk8s.audit.target(path,false),"denied",401u16){std.sys.Stdio.eprintln("audit write failed; request denied")}
+                return .Reply(bloodk8s.auth.unauthorized())
+            },
+            .Forbidden=>{
+                if !bloodk8s.audit.record(meta.request_id,access.actor,access.mode,method,bloodk8s.audit.target(path,false),"denied",403u16){std.sys.Stdio.eprintln("audit write failed; request denied")}
+                return .Reply(bloodk8s.auth.forbidden())
+            },
             .Allow=>(),
+        }
+        if bloodk8s.audit.mutation(method) {
+            let target=bloodk8s.audit.target(path,req.route_id!=http.NO_ROUTE)
+            if !bloodk8s.audit.record(meta.request_id,access.actor,access.mode,method,target.clone(),"request",0u16){
+                std.sys.Stdio.eprintln("audit write failed; mutation refused")
+                return .Reply(bloodk8s.audit.unavailable())
+            }
+            let response=http.App.handle(mut req)
+            if !bloodk8s.audit.record(meta.request_id,access.actor,access.mode,method,target,"response",response.status){
+                std.sys.Stdio.eprintln("audit completion write failed")
+            }
+            return .Reply(response)
         }
         if req.method()!=.Get || req.route_id==http.NO_ROUTE {return .Reply(http.App.handle(mut req))}
         let raw=std.bytes.to_str(req.query()) ?? ""
         let .Ok(q)=try http.parse_query_pairs(raw) else{return .Reply(http.App.handle(mut req))}
         let watch=query(q,"watch")
         if watch!="true" && watch!="1" {return .Reply(http.App.handle(mut req))}
-        let path=std.bytes.to_str(req.path()) ?? ""
         let .Some(sc)=parse_scope(path) else{return failure(400u16,"BadRequest","Watch requires a resource collection")}
         if bloodk8s.api.selector(query(q,"labelSelector"),obj(),false).is_none() || bloodk8s.api.selector(query(q,"fieldSelector"),obj(),true).is_none(){return failure(400u16,"BadRequest","Unsupported selector")}
         if query(q,"continue")!="" || query(q,"sendInitialEvents")!="" || query(q,"resourceVersionMatch")!="" {return failure(400u16,"BadRequest","Unsupported watch query")}

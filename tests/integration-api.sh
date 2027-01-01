@@ -80,6 +80,7 @@ done
 [[ "$(curl --cacert "$work/api.crt" --max-time 5 -sS -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer invalid' https://127.0.0.1:6443/api)" == 401 ]]
 [[ "$(curl --cacert "$work/api.crt" --max-time 5 -sS -o /dev/null -w '%{http_code}' --header "@$work/auth-header" -H 'Authorization: Bearer invalid' https://127.0.0.1:6443/api)" == 401 ]]
 [[ "$(http_code https://127.0.0.1:6443/readyz)" == 503 ]]
+bash "$root/tests/audit-live.sh" "$work"
 # The systemd helper must distinguish TLS liveness from actual readiness.
 bash "$root/scripts/systemd-health.sh" wait-live
 bash "$root/scripts/systemd-health.sh" live
@@ -260,4 +261,5 @@ wait_pods 0
 kc get replicasets -l app=nginx -o json | python3 -c 'import json,sys; assert not json.load(sys.stdin)["items"]'
 kc delete service nginx
 kc get --raw /metrics | python3 "$root/tests/metrics-check.py" --pods 0 --replicas 0 --ready-nodes 0 --deployments 0 --services 0
+bash "$root/tests/pagination-live.sh" "$work"
 echo "PASS: real kubectl API/reconciliation/persistence test (no runtime; NotReady/Pending; not E2E)"

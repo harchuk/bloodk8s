@@ -7,7 +7,11 @@ const TOKEN_FILE: str = "auth.token"
 const READER_FILE: str = "auth.readers"
 const MAX_READERS:u64=64u64
 
+@derive(Copy, Eq)
 pub enum Decision { Allow, Unauthorized, Forbidden }
+pub struct Access { decision:Decision, actor:str, mode:str }
+fn access(decision:Decision,actor:str,mode:str)->Access {Access{decision,actor:actor.clone(),mode:mode.clone()}}
+fn anonymous()->Access {access(.Unauthorized,"anonymous","anonymous")}
 
 struct Reader { name:str, ns:str, token:str }
 
@@ -129,33 +133,34 @@ fn metrics_query(req:http.Request)->bool {
     let (key,value)=q[0u64]
     key=="timeout" && value!=""
 }
-pub fn authorize(req: http.Request)->Decision needs {std.sys.Fs} {
+pub fn authorize(req: http.Request)->Access needs {std.sys.Fs} {
     let path=std.bytes.to_str(req.path()) ?? ""
-    if req.method()==.Get && (path=="/healthz" || path=="/livez") {return .Allow}
-    if !single_authorization(req) {return .Unauthorized}
-    let .Some(candidate)=req.bearer() else {return .Unauthorized}
-    if !valid_token(candidate) {return .Unauthorized}
-    let .Some(expected)=load() else {return .Unauthorized}
-    if matches(expected,candidate) {return .Allow}
-    let .Some(raw):Option<str>=try std.sys.Fs.read_text(READER_FILE) else {return .Unauthorized}
-    let .Some(rows)=parse_readers(raw) else {return .Unauthorized}
+    if req.method()==.Get && (path=="/healthz" || path=="/livez") {return access(.Allow,"public","public")}
+    if !single_authorization(req) {return anonymous()}
+    let .Some(candidate)=req.bearer() else {return anonymous()}
+    if !valid_token(candidate) {return anonymous()}
+    let .Some(expected)=load() else {return anonymous()}
+    if matches(expected,candidate) {return access(.Allow,"local","admin")}
+    let .Some(raw):Option<str>=try std.sys.Fs.read_text(READER_FILE) else {return anonymous()}
+    let .Some(rows)=parse_readers(raw) else {return anonymous()}
     let ns=""
     let user=""
     for reader in rows {
         if matches(reader.token,candidate) {ns=reader.ns.clone();user=reader.name.clone()}
     }
-    if ns=="" {return .Unauthorized}
+    if ns=="" {return anonymous()}
     if ns=="--" {
-        // Monitoring-only credential: no discovery, readiness, resource reads,
-        // watches or mutations. Static health/liveness are public independently.
-        return if req.method()==.Get && req.route_id!=http.NO_ROUTE && path=="/metrics" && metrics_query(req) {.Allow}else{.Forbidden}
+        let decision:Decision=if req.method()==.Get && req.route_id!=http.NO_ROUTE && path=="/metrics" && metrics_query(req) {.Allow}else{.Forbidden}
+        return access(decision,user,"metrics")
     }
     if ns=="-" {
-        if req.route_id==http.NO_ROUTE{return .Forbidden}
-        if req.method()==.Get && discovery(path){return .Allow}
-        return if bloodk8s.rbac.permitted(user,req){.Allow}else{.Forbidden}
+        if req.route_id==http.NO_ROUTE{return access(.Forbidden,user,"rbac")}
+        if req.method()==.Get && discovery(path){return access(.Allow,user,"rbac")}
+        let decision:Decision=if bloodk8s.rbac.permitted(user,req){.Allow}else{.Forbidden}
+        return access(decision,user,"rbac")
     }
-    if req.method()==.Get && req.route_id!=http.NO_ROUTE && reader_scope(path,ns) {.Allow} else {.Forbidden}
+    let decision:Decision=if req.method()==.Get && req.route_id!=http.NO_ROUTE && reader_scope(path,ns) {.Allow} else {.Forbidden}
+    access(decision,user,"reader")
 }
 
 pub fn forbidden()->http.Response {

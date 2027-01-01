@@ -93,7 +93,7 @@ fn age(v:std.json.Value)->str needs {std.sys.Clock} {
     let days=hours/24
     "${days}d"
 }
-fn table(kind:str,values:Vec<std.json.Value>,revision:str)->http.Response needs {std.sys.Clock} {
+fn table(kind:str,values:Vec<std.json.Value>,listmeta:std.json.Value)->http.Response needs {std.sys.Clock} {
     let columns:Vec<std.json.Value>=[column("Name","string")]
     if kind=="nodes" || kind=="namespaces" {columns.push(column("Status","string"))}
     if kind=="pods"{columns.push(column("Ready","string"));columns.push(column("Status","string"));columns.push(column("Restarts","integer"))}
@@ -137,25 +137,76 @@ fn table(kind:str,values:Vec<std.json.Value>,revision:str)->http.Response needs 
         cells.push(t(age(v)))
         rows.push(set(set(obj(),"cells",arr(cells)),"object",v))
     }
-    let answer=set(set(set(parse(r#"{"apiVersion":"meta.k8s.io/v1","kind":"Table"}"#),"metadata",set(obj(),"resourceVersion",t(revision))),"columnDefinitions",arr(columns)),"rows",arr(rows))
+    let answer=set(set(set(parse(r#"{"apiVersion":"meta.k8s.io/v1","kind":"Table"}"#),"metadata",listmeta),"columnDefinitions",arr(columns)),"rows",arr(rows))
     http.Response.text(200,answer.encode()).with_content_type("application/json;as=Table;g=meta.k8s.io;v=v1")
 }
-fn list_response(kind:str,ns:str,q:Vec<(str,str)>,as_table:bool)->http.Response needs {std.sys.Fs,std.sys.Clock} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
-    if selector(query(q,"labelSelector"),obj(),false).is_none() || selector(query(q,"fieldSelector"),obj(),true).is_none(){return failure(400,"BadRequest","Unsupported selector")}
-    if query(q,"continue")!=""{return failure(400,"BadRequest","Pagination continuation unsupported")}
-    let snap=bloodk8s.store.read()?
-    // Streaming is a transport-level feature of bloodk8s.watch.Watch.
-    // An unwrapped App cannot sustain a watch, so it must fail rather than fake it.
-    if query(q,"watch")=="true" || query(q,"watch")=="1" {
-        return failure(501,"NotImplemented","Watch requires the streaming Exchange layer")
+fn duplicate_list_options(q:Vec<(str,str)>)->bool{
+    for key in ["limit","continue","resourceVersion","resourceVersionMatch","labelSelector","fieldSelector"] {
+        let n=0u64
+        for pair in q{let (k,_v)=pair;if k==key{n+=1}}
+        if n>1{return true}
     }
+    false
+}
+fn list_response(kind:str,ns:str,q:Vec<(str,str)>,as_table:bool)->http.Response needs {std.sys.Fs,std.sys.Clock} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    if duplicate_list_options(q){return failure(400,"BadRequest","Duplicate list options")}
+    let labels=query(q,"labelSelector")
+    let fields=query(q,"fieldSelector")
+    if selector(labels,obj(),false).is_none() || selector(fields,obj(),true).is_none(){return failure(400,"BadRequest","Unsupported selector")}
+    let limit_raw=query(q,"limit")
+    let limit=0u64
+    if limit_raw!=""{
+        let .Some(n)=bloodk8s.pagination.decimal(limit_raw) else{return failure(400,"BadRequest","Invalid list limit")}
+        if n>9223372036854775807u64{return failure(400,"BadRequest","Invalid list limit")}
+        limit=n
+    }
+    let rv_raw=query(q,"resourceVersion")
+    let rv=0u64
+    if rv_raw!="" {
+        let .Some(n)=bloodk8s.pagination.decimal(rv_raw) else{return failure(400,"BadRequest","Invalid resourceVersion")}
+        rv=n
+    }
+    let version_match=query(q,"resourceVersionMatch")
+    if version_match!="" && (rv_raw=="" || (version_match!="Exact" && version_match!="NotOlderThan") || (version_match=="Exact" && rv==0u64)){return failure(400,"BadRequest","Invalid resourceVersionMatch")}
+    let continuation=query(q,"continue")
+    if continuation!="" && (limit==0u64 || rv>0u64 || version_match!=""){return failure(400,"BadRequest","Continuation requires limit and no explicit resourceVersionMatch")}
+    let snap=bloodk8s.store.read()?
+    // Streaming is handled by bloodk8s.watch.Watch, never faked here.
+    if query(q,"watch")=="true" || query(q,"watch")=="1"{return failure(501,"NotImplemented","Watch requires the streaming Exchange layer")}
+    if rv>snap.revision{return failure(504,"Timeout","Requested resourceVersion is not yet available")}
+    if continuation=="" && rv>0u64 && (version_match=="Exact" || (version_match=="" && limit>0u64)) && rv!=snap.revision{return failure(410,"Expired","Exact resourceVersion no longer available; restart LIST")}
     let values:Vec<std.json.Value>=[]
     for r in snap.records {if r.kind==kind && (ns=="" || r.namespace_==ns) && selected(r.value,q){values.push(r.value.clone())}}
+    let start=0u64
+    let scope=bloodk8s.pagination.hash(arr([t(kind),t(ns),t(labels),t(fields),t("$limit"),t(if as_table{"Table"}else{"List"})]).encode())
+    let key=""
+    let snapshot_hash=""
+    if continuation!="" || (limit>0u64 && values.len()>limit){
+        // The administrator signing key already exists in the private state
+        // directory. Readers never receive it; the HMAC is domain-separated.
+        let raw=std.sys.Fs.read_text("auth.token")?
+        key=(raw.strip_suffix("\n") ?? raw).clone()
+        if key.len!=64u64 || !std.enc.is_lower_hex(key){return failure(503,"ServiceUnavailable","Continuation signing key unavailable")}
+        snapshot_hash=bloodk8s.pagination.hash(arr(values).encode())
+    }
+    if continuation!="" {
+        let .Some(cursor)=bloodk8s.pagination.verify(key,scope,continuation) else{return failure(400,"BadRequest","Invalid continuation token or changed query")}
+        if cursor.revision!=snap.revision || cursor.snapshot_hash!=snapshot_hash{return failure(410,"Expired","Continuation snapshot no longer available; restart LIST")}
+        if cursor.offset>=values.len(){return failure(400,"BadRequest","Continuation offset out of range")}
+        start=cursor.offset
+    }
+    let end=if limit==0u64 {values.len()} else {start+std.num.min<u64>(limit,values.len()-start)}
+    let meta=set(obj(),"resourceVersion",t("${snap.revision}"))
+    if end<values.len(){
+        let token=bloodk8s.pagination.issue(key,scope,bloodk8s.pagination.Cursor {revision:snap.revision,offset:end,snapshot_hash})
+        meta=set(meta,"continue",t(token))
+        if labels=="" && fields==""{meta=set(meta,"remainingItemCount",num(values.len()-end))}
+    }
+    let page=values.slice(start,end)
+    if as_table{return table(kind,page,meta)}
     let listkind=singular(kind);listkind.push("List")
-    let revision=snap.revision
-    if as_table{return table(kind,values,"$revision")}
-    let out=set(set(set(obj(),"apiVersion",t(version(kind))),"kind",t(listkind)),"metadata",set(obj(),"resourceVersion",t("$revision")))
-    json(200,set(out,"items",arr(values)))
+    let out=set(set(set(obj(),"apiVersion",t(version(kind))),"kind",t(listkind)),"metadata",meta)
+    json(200,set(out,"items",arr(page)))
 }
 fn defaults(kind:str,v:std.json.Value)->std.json.Value {
     let spec=f(v,"spec")
@@ -210,16 +261,18 @@ fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->h
     if creating && old.is_some(){return failure(409,"AlreadyExists","$kind/$actual already exists")}
     if !creating && old.is_none(){return missing(kind,actual)}
     let previous=old ?? obj()
+    let supplied_rv:Option<std.json.Value>=try f(body,"metadata").get("resourceVersion")
+    let rv=s(f(body,"metadata"),"resourceVersion")
+    if supplied_rv.is_some() && !(creating && supplied_rv==.Some(.Null)) && (rv=="" || bloodk8s.pagination.decimal(rv).is_none()){return invalid("Invalid resourceVersion precondition")}
+    if creating && rv!=""{return invalid("resourceVersion is server-owned")}
+    if !creating && rv!="" && rv!=s(f(previous,"metadata"),"resourceVersion"){return failure(409,"Conflict","Stale resourceVersion")}
+    if method==.Put && rv==""{return invalid("Update requires resourceVersion")}
     let value=if method==.Patch {bloodk8s.json.merge(previous,body)} else {body.clone()}
     if s(value,"kind")!=singular(kind) || s(value,"apiVersion")!=version(kind){return invalid("Unexpected apiVersion or kind")}
     if !bloodk8s.admission.object(kind,value){return invalid("Unsupported or invalid field in object")}
     let meta=f(value,"metadata")
     if s(meta,"name")!=actual{return invalid("Metadata.name is required and immutable")}
     if s(meta,"namespace")!="" && s(meta,"namespace")!=ns{return invalid("Namespace mismatch")}
-    let rv=s(f(body,"metadata"),"resourceVersion")
-    if creating && rv!=""{return invalid("resourceVersion is server-owned")}
-    if !creating && rv!="" && rv!=s(f(previous,"metadata"),"resourceVersion"){return failure(409,"Conflict","Stale resourceVersion")}
-    if method==.Put && rv==""{return invalid("Update requires resourceVersion")}
     let oldmeta=f(previous,"metadata")
     let state=f(value,"status")
     let default_service=kind=="services" && state==parse(r#"{"loadBalancer":{}}"#)
@@ -269,13 +322,15 @@ fn scale(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->http.Respo
     if reps>1024{return invalid("Replica limit: 1024")}
     let meta=f(old,"metadata")
     let incoming=f(body,"metadata")
+    let rv=s(incoming,"resourceVersion")
+    let supplied_rv:Option<std.json.Value>=try incoming.get("resourceVersion")
+    if supplied_rv.is_some() && (rv=="" || bloodk8s.pagination.decimal(rv).is_none()){return invalid("Invalid resourceVersion precondition")}
+    if rv!="" && rv!=s(meta,"resourceVersion"){return failure(409,"Conflict","Stale resourceVersion")}
+    if req.method()==.Put && rv==""{return invalid("Update requires resourceVersion")}
     // Scale may round-trip metadata returned by GET, but cannot mutate it.
     if incoming is .Object {keys,values}{
         for i in 0..keys.len(){let key=keys.get(i);if key!="resourceVersion" && !values.get(i).is_null() && values.get(i)!=f(meta,key){return invalid("Scale metadata is immutable")}}
     }
-    let rv=s(f(body,"metadata"),"resourceVersion")
-    if rv!="" && rv!=s(meta,"resourceVersion"){return failure(409,"Conflict","Stale resourceVersion")}
-    if req.method()==.Put && rv==""{return invalid("Update requires resourceVersion")}
     if !f(body,"status").is_null() && f(body,"status")!=f(scale_view(old),"status"){return invalid("Scale status is server-owned")}
     if query(q,"dryRun")!=""{return failure(400,"BadRequest","Dry run unsupported")}
     let g=f(meta,"generation").as_u64() ?? 1
@@ -336,7 +391,7 @@ fn dispatch(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Clock,std
     if req.method()==.Get {
         if name==""{return list_response(kind,ns,q,wants_table(req))?}
         let .Some(v)=bloodk8s.store.get(kind,ns,name)? else{return missing(kind,name)}
-        if wants_table(req){return table(kind,[v.clone()],s(f(v,"metadata"),"resourceVersion"))}
+        if wants_table(req){return table(kind,[v.clone()],set(obj(),"resourceVersion",f(f(v,"metadata"),"resourceVersion")))}
         return json(200,v)
     }
     if req.method()==.Delete {

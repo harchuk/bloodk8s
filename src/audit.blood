@@ -1,0 +1,151 @@
+namespace bloodk8s.audit
+
+// Bounded, private JSON-lines audit journal. No raw request, response, query,
+// body, headers, credentials, labels or arbitrary error strings enter it.
+// The local state owner is trusted; this is not a tamper-proof remote sink.
+const CURRENT:str="audit.jsonl"
+const PREVIOUS:str="audit.previous.jsonl"
+const MAX_SEGMENT:u64=262144u64
+const MAX_EVENT:u64=1024u64
+
+pub struct Target {
+    group:str="",
+    resource:str="unknown",
+    ns:str="",
+    name:str="",
+}
+fn target_kind(group:str,kind:str)->bool {
+    if group=="core" {return kind=="pods" || kind=="services" || kind=="namespaces" || kind=="nodes"}
+    if group=="apps" {return kind=="deployments" || kind=="replicasets"}
+    if group=="rbac" {return kind=="roles" || kind=="rolebindings"}
+    false
+}
+pub fn target(path:str,details:bool)->Target {
+    let group=""
+    let base=0u64
+    if path.starts_with("/api/v1/"){group="core";base=3u64}
+    else if path.starts_with("/apis/apps/v1/"){group="apps";base=4u64}
+    else if path.starts_with("/apis/rbac.authorization.k8s.io/v1/"){group="rbac";base=4u64}
+    else {
+        let resource=match path {
+            "/metrics"=>"metrics",
+            "/readyz"|"/healthz"|"/livez"=>"health",
+            "/api"|"/apis"|"/api/v1"|"/apis/apps"|"/apis/apps/v1"|"/apis/rbac.authorization.k8s.io"|"/apis/rbac.authorization.k8s.io/v1"|"/version"|"/openapi/v2"=>"discovery",
+            _=>"unknown",
+        }
+        return Target{group:"nonresource",resource}
+    }
+    let parts=std.text.split(path,"/")
+    let kind=parts.get(base) ?? ""
+    let ns=""
+    let name=parts.get(base+1u64) ?? ""
+    if kind=="namespaces" && parts.len()>base+2u64{
+        ns=name
+        kind=parts.get(base+2u64) ?? ""
+        name=parts.get(base+3u64) ?? ""
+    }
+    if !target_kind(group,kind){return Target{group:group.clone()}}
+    // Never include arbitrary path identifiers for denied requests. Authorized
+    // mutation names are bounded DNS segments only; create targets a collection.
+    if !details || !bloodk8s.admission.resource_name("namespaces",ns){ns=""}
+    if !details || !bloodk8s.admission.resource_name(kind,name){name=""}
+    Target{group:group.clone(),resource:kind.clone(),ns:ns.clone(),name:name.clone()}
+}
+pub fn mutation(method:http.Method)->bool {
+    method==.Post || method==.Put || method==.Patch || method==.Delete
+}
+fn method_name(method:http.Method)->str {
+    match method {
+        .Get=>"GET",.Post=>"POST",.Put=>"PUT",.Patch=>"PATCH",.Delete=>"DELETE",
+        _=>"OTHER",
+    }
+}
+fn text(v:str)->std.json.Value {bloodk8s.json.text(v)}
+fn set(v:std.json.Value,k:str,x:std.json.Value)->std.json.Value {bloodk8s.json.set(v,k,x)}
+fn event(id:u64,actor:str,mode:str,method:http.Method,t:Target,stage:str,code:u16,stamp:str)->str {
+    let v=bloodk8s.json.empty()
+    v=set(v,"timestamp",text(stamp))
+    v=set(v,"requestId",std.json.Value.from_u64(id))
+    v=set(v,"stage",text(stage))
+    v=set(v,"actor",text(actor))
+    v=set(v,"identityMode",text(mode))
+    v=set(v,"method",text(method_name(method)))
+    v=set(v,"group",text(t.group))
+    v=set(v,"resource",text(t.resource))
+    if t.ns!="" {v=set(v,"namespace",text(t.ns))}
+    if t.name!="" {v=set(v,"name",text(t.name))}
+    if code>0u16{v=set(v,"status",std.json.Value.from_u64(code.to_u64()))}
+    "${v.encode()}\n"
+}
+fn invalid_file(path:str)->std.sys.IoError {
+    std.sys.IoError{kind:.Invalid,path:path.clone()}
+}
+fn read_segment(path:str,limit:u64)->str needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed} {
+    if !std.sys.Fs.exists(path)?{return ""}
+    let info=std.sys.Fs.stat(path)?
+    if info.kind!=.File || info.len>limit || (info.mode!=0u16 && (info.mode & 511u16)!=384u16) || info.nlink>1u64{
+        fail invalid_file(path)
+    }
+    let raw=std.sys.Fs.read_text(path)?
+    if raw.len()>limit || (raw!="" && !raw.ends_with("\n")) {fail invalid_file(path)}
+    raw
+}
+fn write_segment(path:str,data:str) needs {std.sys.Fs} fails {std.sys.IoError} {
+    std.sys.Fs.write_durable(path,std.bytes.of_str(data),.Stable)?
+}
+fn append(line:str,limit:u64) needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed} {
+    if line.len()>MAX_EVENT || line.len()>limit || !line.ends_with("\n"){fail invalid_file(CURRENT)}
+    let current=read_segment(CURRENT,limit)?
+    // Validate prior archive too; don't replace symlinks or insecure files.
+    let _=read_segment(PREVIOUS,limit)?
+    if current.len()+line.len()>limit {
+        // Publish intact old segment first. A crash before current replacement
+        // can duplicate events, but does not silently lose the just-rotated set.
+        write_segment(PREVIOUS,current)?
+        write_segment(CURRENT,line)?
+    } else {
+        let data=current.clone()
+        data.push(line)
+        write_segment(CURRENT,data)?
+    }
+}
+pub fn record(id:u64,actor:str,mode:str,method:http.Method,t:Target,stage:str,code:u16)->bool needs {std.sys.Fs,std.sys.Clock} {
+    let line=event(id,actor,mode,method,t,stage,code,std.time.format_rfc3339(std.sys.Clock.wall()))
+    let result:Option<()>=try append(line,MAX_SEGMENT)
+    result.is_some()
+}
+pub fn unavailable()->http.Response {
+    http.Response.text(503u16,r#"{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"ServiceUnavailable","message":"Audit journal unavailable; mutation not attempted","code":503}"#)
+        .with_content_type("application/json")
+        .with_added_header("Cache-Control","no-store")
+}
+
+test "bounded audit segment rotates preserving complete records" {
+    provide {std.sys.MemFs} {
+        append("{\"first\":1}\n",32u64)?
+        append("{\"second\":2}\n",32u64)?
+        append("{\"third\":3}\n",32u64)?
+        assert std.sys.Fs.read_text(PREVIOUS)?=="{\"first\":1}\n{\"second\":2}\n"
+        assert std.sys.Fs.read_text(CURRENT)?=="{\"third\":3}\n"
+        assert std.sys.Fs.stat(CURRENT)?.len<=32u64
+        assert std.sys.Fs.stat(PREVIOUS)?.len<=32u64
+    }
+}
+test "audit denied requests omit path identifiers and unknown categories" {
+    let t=target("/api/v1/namespaces/private/pods/sensitive",false)
+    assert t.resource=="pods" && t.ns=="" && t.name==""
+    let e=event(1u64,"anonymous","anonymous",.Get,t,"denied",401u16,"time")
+    assert !e.contains("private") && !e.contains("sensitive")
+    let safe=target("/apis/apps/v1/namespaces/default/deployments/nginx",true)
+    assert safe.group=="apps" && safe.resource=="deployments" && safe.ns=="default" && safe.name=="nginx"
+    let bad=target("/api/v1/namespaces/default/secret-supplied-name",true)
+    assert bad.resource=="unknown" && bad.ns==""
+}
+test "audit rejects incomplete or oversized segments rather than truncating evidence" {
+    provide {std.sys.MemFs} {
+        std.sys.Fs.write_durable(CURRENT,std.bytes.of_str("truncated"),.Stable)?
+        let bad:Option<()>=try append("{}\n",16u64)
+        assert bad.is_none()
+        assert std.sys.Fs.read_text(CURRENT)?=="truncated"
+    }
+}

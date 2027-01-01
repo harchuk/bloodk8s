@@ -24,8 +24,8 @@ parallel. A checkbox denotes verified evidence, not simply merged code.
   ownership, reconcile without duplicate or orphan containers and IPs.
 - [ ] Verify deletion of Deployment-owned resources without touching
   unrelated objects; add an E2E resource-leak assertion.
-- [ ] Add automated failure injection for inaccessible CRI, image pull
-  errors, unavailable DNS, network application errors and process crashes.
+- [x] Actual absent-image failure preserves Pending, backs off, reports error and reclaims sandbox; healthy Pods remain Running.
+- [ ] Add automated failure injection for inaccessible CRI, unavailable DNS, network application errors and process crashes.
 
 **Gate:** all required E2E steps run and pass on an unmodified kubectl client
 and real CRI/CNI infrastructure. Link logs and the tested commit in
@@ -50,8 +50,8 @@ substitute for the actual acceptance run.
   requests, host namespaces/paths/devices, service account token scope,
   image trust, non-root defaults and resource limits; constrain explicitly
   unsupported features rather than silently accepting them.
-- [ ] Secret encryption at rest and redaction; audit events for privileged
-  actions; least-privilege node process, restricted CRI and storage sockets.
+- [x] Bounded durable structured mutation and denial audit with redaction, mode validation and fail-closed mutation guard.
+- [ ] Secret encryption at rest, least-privilege node process and restricted CRI/storage sockets.
 - [ ] Bound request size, API concurrency and watch queues; deadlines,
   rate limits and protection from expensive untrusted inputs.
 
@@ -66,11 +66,11 @@ this gate passes.
 - [x] OpenAPI v2 JSON and protobuf for the supported subset; standard kubectl manifest creation and explain validated locally.
 - [ ] OpenAPI v3, comprehensive status/error contracts, defaulting and validation; Kubernetes quantity and selector semantics.
 - [x] Native LIST/WATCH label and field filtering with selector transitions and malformed input rejection.
-- [ ] Correct list/watch resourceVersion, pagination, bookmark,
-  cancellation, 410 Gone/relist, optimistic conflicts and bounded replay.
+- [x] Consistent current-revision pagination with signed continuation, expiration and real kubectl 409 conflict checks.
+- [ ] Watch bookmarks, cancellation and expanded historical revision/bounded replay semantics.
 - [ ] Declarative apply, patch and ownership; finalizers/deletion propagation,
   multi-container/restart policies, probes and termination grace periods.
-- [x] Explicit Deployment RollingUpdate subset (one surge, zero unavailable); native and real API tests, actual runtime rollout gate pending.
+- [x] Explicit Deployment RollingUpdate subset (one surge, zero unavailable); native, real API and actual containerd rollout tests passed.
 - [ ] Complete Deployment rollout/rollback, Job,
   CronJob, DaemonSet and StatefulSet; ConfigMaps, Secrets, service accounts,
   volumes and supported storage lifecycle.

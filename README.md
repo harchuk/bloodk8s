@@ -98,6 +98,8 @@ successful cluster operation.
 - [Monitoring and alerting](monitoring/README.md)
 - [Systemd installation and operations](docs/systemd-operations.md)
 - [Local TLS and authentication](docs/local-auth.md)
+- [Bounded API audit trail](docs/audit.md)
+- [Pagination and optimistic updates](docs/pagination.md)
 - [Contributing](CONTRIBUTING.md)
 - [Security](SECURITY.md)
 

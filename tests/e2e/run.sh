@@ -392,7 +392,14 @@ for nginx_pod in $(api_pods | jq -r '.items[].metadata.name'); do
 done
 probe_http() {
   local body
-  body="$(cri exec --sync --timeout 10 "$probe_id" wget -S -Y off -O- -T 5 "${1%/}/bloodk8s-probe.txt")" || return 1
+  # crictl exec --sync merges the command's stderr into its output.
+  # Compare the body in the container without wget's status/progress chatter;
+  # wget still fails on non-2xx. Separate failure diagnostics retain headers.
+  body="$(cri exec --sync --timeout 10 "$probe_id" sh -ec '
+    body="$(wget -q -Y off -O- -T 5 "$1")"
+    test "$body" = "$2"
+    printf "%s" "$body"
+  ' _ "${1%/}/bloodk8s-probe.txt" "$probe_marker")" || return 1
   if [[ "$body" != "$probe_marker" ]]; then
     printf '%s
 ' "$body" >&2
