@@ -100,7 +100,11 @@ def invoke_native(state, binary, action="--encrypt-local-state"):
     result = subprocess.run([str(binary), action], cwd=state,
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL, timeout=180)
-    private.require(result.returncode == 0, "Native encryption activation failed; preserve files and resume offline")
+    private.require(result.returncode == 0, {
+        "--check-local-encryption-source": "Native local encryption preflight rejected",
+        "--encrypt-local-state": "Native local encryption activation failed",
+        "--verify-encrypted-remote": "Native encrypted remote verification failed",
+    }[action])
 
 
 def operate(state, action, binary):
@@ -212,9 +216,26 @@ def main():
     try:
         operate(Path(args.state_dir), args.action, args.binary.resolve())
         return 0
-    except (private.BackupError, OSError, ValueError, subprocess.TimeoutExpired):
-        # Generic failure rather than including raw input, key or content.
-        print("Storage key operation failed (state/lock/permissions/key format or keyring capacity)", file=sys.stderr)
+    except private.BackupError as exc:
+        # Only stable, source-defined reasons may be logged. Never print raw
+        # paths, values, exception causes or decoded storage contents.
+        known = {
+            "Control plane or TLS provisioning is active; stop it first": "state-lock-busy",
+            "Expected an owner-only regular file (0600, no hard links)": "file-ownership-mode",
+            "State directory must be owned by caller and mode 0700": "directory-ownership-mode",
+            "Native local encryption preflight rejected": "native-local-preflight",
+            "Native local encryption activation failed": "native-local-activation",
+            "Native encrypted remote verification failed": "native-remote-verification",
+            "Input exceeds backup size limit": "size-limit",
+            "Input changed while reading": "concurrent-file-change",
+        }
+        print("Storage key operation failed: " + known.get(str(exc), "storage-policy"), file=sys.stderr)
+        return 1
+    except OSError as exc:
+        print(f"Storage key operation failed: os-error-{exc.errno if isinstance(exc.errno, int) else 0}", file=sys.stderr)
+        return 1
+    except (ValueError, subprocess.TimeoutExpired):
+        print("Storage key operation failed: invalid-input-or-timeout", file=sys.stderr)
         return 1
 
 

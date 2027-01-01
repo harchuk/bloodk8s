@@ -330,7 +330,7 @@ bash "$root/tests/apply-live.sh" "$work"
 bash "$root/tests/delete-options-live.sh" "$work"
 bash "$root/tests/log-options-live.sh" "$work"
 bash "$root/tests/probes-api.sh" "$work"
-for mode in secret-plain network-plain daemonset statefulset; do
+for mode in secret-plain network-plain network-egress-plain daemonset statefulset; do
     BLOODK8S_PROTOBUF_DISPOSABLE=1 bash "$root/tests/guarded-protobuf-live.sh" "$work" "$mode"
 done
 echo "PASS: real kubectl API/reconciliation/persistence test (no runtime; NotReady/Pending; not E2E)"

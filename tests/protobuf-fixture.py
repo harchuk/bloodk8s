@@ -29,7 +29,7 @@ def entry(key, value):
 
 
 p = argparse.ArgumentParser(description=__doc__)
-p.add_argument("kind", choices=("secret", "networkpolicy", "daemonset", "statefulset"))
+p.add_argument("kind", choices=("secret", "networkpolicy", "networkpolicy-egress", "daemonset", "statefulset"))
 p.add_argument("--name", required=True)
 p.add_argument("--namespace", default="default")
 p.add_argument("--unknown-field", action="store_true")
@@ -45,12 +45,19 @@ if args.kind=="secret":
     version,kind="v1","Secret"
     # Secret: metadata=1, data=2, type=3, stringData=4, immutable=5.
     raw=field(1,meta)+field(2,entry("binary",b"\x00\xff"))+field(2,entry("empty",b""))+field(3,"Opaque")+field(4,entry("key","synthetic-wire-proof"))+scalar(5,1)
-elif args.kind=="networkpolicy":
+elif args.kind in ("networkpolicy","networkpolicy-egress"):
     version,kind="networking.k8s.io/v1","NetworkPolicy"
     # NetworkPolicy: metadata=1, spec=2; spec podSelector=1, policyTypes=4.
     # Only a deliberately nonexistent fixture label is isolated.
     selector=field(1,entry("app","protobuf-fixture-no-pods"))
-    spec=field(1,selector)+field(4,"Ingress")
+    if args.kind=="networkpolicy-egress":
+        # Official spec.egress=3, egressRule.ports=1/to=2; peer.podSelector=1.
+        # NetworkPolicyPort.protocol=1/port=2; IntOrString type=1/intVal=2.
+        destination=field(1,entry("app","protobuf-fixture-destination-no-pods"))
+        peer=field(1,destination)
+        port=field(1,"TCP")+field(2,scalar(1,0)+scalar(2,443))
+        spec=field(1,selector)+field(3,field(1,port)+field(2,peer))+field(4,"Egress")
+    else:spec=field(1,selector)+field(4,"Ingress")
     raw=field(1,meta)+field(2,spec)
 else:
     version="apps/v1"

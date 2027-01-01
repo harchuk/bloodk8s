@@ -19,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/intstr"
 )
 
 func encodeProto(t *testing.T, kind, group string, obj runtime.Object) []byte {
@@ -237,4 +238,23 @@ func FuzzKubernetesProtobufDecoder(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestKubernetesProtobufNetworkPolicyEgressRoundTrip(t *testing.T) {
+	protocol := corev1.ProtocolTCP
+	port := intstr.FromInt32(443)
+	obj := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "egress-probe", Namespace: "test"}, Spec: networkingv1.NetworkPolicySpec{
+		PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{"app": "wire-probe"}}, PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeEgress},
+		Egress: []networkingv1.NetworkPolicyEgressRule{{To: []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "destination"}}}}, Ports: []networkingv1.NetworkPolicyPort{{Protocol: &protocol, Port: &port}}}},
+	}}
+	wire := encodeProto(t, "NetworkPolicy", "networking.k8s.io", obj)
+	req := httptest.NewRequest(http.MethodPost, "/apis/networking.k8s.io/v1/namespaces/test/networkpolicies", bytes.NewReader(wire))
+	got, err := translateProtobuf(req, wire, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _ := json.Marshal(obj)
+	if !bytes.Equal(got, want) {
+		t.Fatalf("official egress JSON changed: %s", got)
+	}
 }

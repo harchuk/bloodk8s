@@ -34,7 +34,9 @@ custom resource is decoded.
 Secret and NetworkPolicy remain controlled by the native encrypted-storage
 and guarded-network gates respectively. A valid wire request to a disabled
 resource is forwarded to the normal native denial (404); translation never
-enables a resource. Secret binary data is converted by the official
+enables a resource. The complete official NetworkPolicy descriptor includes
+ingress and egress rules, ports and peer selectors; supported policy semantics
+remain exactly the native guarded admission contract. Secret binary data is converted by the official
 serializer to canonical base64 JSON, preserving empty bytes and input-only
 stringData fields for native normalization. No body values enter transport
 logs, error messages, or metric labels. Clear decoded envelope and Secret
