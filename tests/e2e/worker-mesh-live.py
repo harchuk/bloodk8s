@@ -153,9 +153,9 @@ def main():
                 endpoint="/api/v1/namespaces/default/pods/worker-web"
                 cri=["crictl","--runtime-endpoint","unix:///run/bloodk8s/containerd.sock","--image-endpoint","unix:///run/bloodk8s/containerd.sock"]
                 def cri_json(*args):
-                    return json.loads(subprocess.check_output([*cri,*args]))
+                    return json.loads(subprocess.check_output([*cri,*args],timeout=8))
                 def cli(*args):
-                    return subprocess.check_output([*cri,*args],stderr=subprocess.STDOUT,text=True)
+                    return subprocess.check_output([*cri,*args],stderr=subprocess.STDOUT,text=True,timeout=8)
                 for _ in range(240):
                     assert worker.poll() is None,(work/"worker.log").read_text()[-2000:]
                     code,pod=request("GET",endpoint);assert code==200
@@ -174,6 +174,7 @@ def main():
                         error=json.loads(error_path.read_text())
                         diagnostic["localServiceError"]={k:error.get(k) for k in ("stage","category","stateRevision","observedUnixSeconds")}
                     raise AssertionError("actual worker workload never Running/Ready: "+json.dumps(diagnostic)+"\n"+(work/"worker.log").read_text()[-6000:])
+                print("Actual assigned worker Pod status Running/Ready",flush=True)
                 ip=pod["status"]["podIP"];uid=pod["metadata"]["uid"]
                 containers=cri_json("ps","-o","json").get("containers",[])
                 cid=next(c["id"] for c in containers if c.get("labels",{}).get("io.kubernetes.pod.uid")==uid and c["metadata"]["name"]=="web")
@@ -183,9 +184,10 @@ def main():
                 for _ in range(20):
                     try:
                         if "blood-worker-actual-log" in cli("logs",cid):break
-                    except subprocess.CalledProcessError:pass
+                    except (subprocess.CalledProcessError,subprocess.TimeoutExpired):pass
                     time.sleep(.5)
-                else:raise AssertionError("real application log marker unavailable")
+                else:raise AssertionError("real application log marker unavailable\n"+(work/"worker.log").read_text()[-4000:])
+                print("Actual assigned worker container and log marker verified",flush=True)
                 # Current server-issued lease must include the exact actual
                 # containerd sandbox/IP, not a fabricated workload status.
                 for _ in range(50):
@@ -202,25 +204,29 @@ def main():
                             break
                     else:assert code in (409,503), (code,desired)
                     time.sleep(.2)
-                else:raise AssertionError("actual assigned Service lease did not contain current sandbox/Ready endpoint")
+                else:raise AssertionError("actual assigned Service lease did not contain current sandbox/Ready endpoint\n"+(work/"worker.log").read_text()[-4000:])
+                print("Actual current assigned worker Service binding and Ready endpoint verified",flush=True)
                 vip=request("GET","/api/v1/namespaces/default/services/worker-web")[1]["spec"]["clusterIP"]
                 assert vip.startswith("10.96.")
                 # Actual in-Pod DNS and Service HTTP, not host-only socket or a
                 # fabricated endpoint. Endpoint proof may appear next sync.
-                for _ in range(60):
+                network_deadline=time.monotonic()+45
+                while time.monotonic()<network_deadline:
                     try:
-                        dns=cli("exec",cid,"nslookup","worker-web.default.svc.cluster.local")
-                        http_body=cli("exec",cid,"wget","-q","-O","-","http://worker-web.default.svc.cluster.local/")
+                        dns=cli("exec",cid,"timeout","4","nslookup","worker-web.default.svc.cluster.local")
+                        http_body=cli("exec",cid,"wget","-T","4","-q","-O","-","http://worker-web.default.svc.cluster.local/")
                         if vip in dns and "blood-worker-actual-http" in http_body:break
-                    except subprocess.CalledProcessError:pass
+                    except (subprocess.CalledProcessError,subprocess.TimeoutExpired):pass
                     time.sleep(.5)
-                else:raise AssertionError("actual worker Service DNS/HTTP unavailable")
+                else:raise AssertionError("actual worker Service DNS/HTTP unavailable before bounded deadline\n"+(work/"worker.log").read_text()[-6000:])
+                print("Actual in-Pod Service DNS and HTTP verified",flush=True)
                 code,_=request("DELETE",endpoint);assert code==200
                 for _ in range(120):
                     assert worker.poll() is None,(work/"worker.log").read_text()[-2000:]
                     if sid not in [row["id"] for row in cri_json("pods","-o","json").get("items",[])] and cid not in [row["id"] for row in cri_json("ps","-a","-o","json").get("containers",[])]:break
                     time.sleep(.5)
-                else:raise AssertionError("actual worker assigned workload GC unavailable")
+                else:raise AssertionError("actual worker assigned workload GC unavailable\n"+(work/"worker.log").read_text()[-4000:])
+                print("Actual assigned worker CRI garbage collection verified",flush=True)
                 assert not (runtime/"ipam/bloodk8s"/ip).exists()
                 # No remaining reserved sandbox: the same mTLS identity
                 # with fresh mesh ACK must no longer receive Service lease.
@@ -260,12 +266,12 @@ def main():
                 assert 0<cap["sequence"] and time.time()<cap["leaseUntilUnixSeconds"]<=time.time()+10
                 cri=["crictl","--runtime-endpoint","unix:///run/bloodk8s/containerd.sock"]
                 uid=pod["metadata"]["uid"];ip=pod["status"]["podIP"]
-                rows=json.loads(subprocess.check_output([*cri,"ps","-o","json"])).get("containers",[])
+                rows=json.loads(subprocess.check_output([*cri,"ps","-o","json"],timeout=8)).get("containers",[])
                 cid=next(c["id"] for c in rows if c.get("labels",{}).get("io.kubernetes.pod.uid")==uid and c["metadata"]["name"]=="main")
-                sandboxes=json.loads(subprocess.check_output([*cri,"pods","-o","json"])).get("items",[])
+                sandboxes=json.loads(subprocess.check_output([*cri,"pods","-o","json"],timeout=8)).get("items",[])
                 sid=next(s["id"] for s in sandboxes if s["metadata"]["uid"]==uid)
-                assert json.loads(subprocess.check_output([*cri,"inspect",cid]))["status"]["state"]=="CONTAINER_RUNNING"
-                assert json.loads(subprocess.check_output([*cri,"inspectp",sid]))["status"]["network"]["ip"]==ip
+                assert json.loads(subprocess.check_output([*cri,"inspect",cid],timeout=8))["status"]["state"]=="CONTAINER_RUNNING"
+                assert json.loads(subprocess.check_output([*cri,"inspectp",sid],timeout=8))["status"]["network"]["ip"]==ip
                 subprocess.run(["/usr/local/lib/bloodk8s/cni/bloodk8s-guard","--verify-receipt",str(runtime/"guard-receipts"),sid,ip,node["spec"]["podCIDR"],cluster,node_uid,epoch],check=True,timeout=10)
                 for _ in range(60):
                     code,desired=request("GET",service_url,who="worker")
