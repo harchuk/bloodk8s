@@ -127,5 +127,6 @@ nav:
     - Single-node comparison: single-node-comparison.md
     - HA failover measurement: ha-api-failover-measurement.md
     - Bounded leader probe: benchmarks/ha-leader-probe.md
+    - HA controller fast path: benchmarks/ha-controller-fast.md
     - Authenticated etcd pacing: benchmarks/authenticated-etcd-pacing.md
     - Roadmap: roadmap.md

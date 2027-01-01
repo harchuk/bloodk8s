@@ -121,7 +121,8 @@ class Guest:
         self.upload(self.artifact,"/tmp/blood-vm-artifact.tar.gz")
         self.upload(self.containerd,"/tmp/containerd.tar.gz")
         self.upload(self.runc,"/tmp/runc.amd64")
-        self.ssh("sudo install -d -m 0755 /opt/bloodk8s/current /usr/local/bin && sudo tar --no-same-owner -xzf /tmp/blood-vm-artifact.tar.gz -C /opt/bloodk8s/current && sudo tar --no-same-owner -xzf /tmp/containerd.tar.gz -C /usr/local && sudo install -m 0755 /tmp/runc.amd64 /usr/local/bin/runc && cd /opt/bloodk8s/current && sha256sum -c bin/VM-SHA256SUMS && sudo chmod 0755 bin/bloodk8s-worker bin/blood-cri && sudo env BLOODK8S_WORKER_HOST=1 bash scripts/setup-worker-runtime.sh install && sudo env BLOODK8S_WORKER_HOST=1 bash scripts/setup-worker-runtime.sh prepare && sudo systemd-run --unit=bloodk8s-worker-runtime-ci --property=Delegate=yes /bin/bash /opt/bloodk8s/current/scripts/setup-worker-runtime.sh foreground && sudo bash scripts/setup-worker-runtime.sh ready",timeout=420)
+        self.ssh(f"printf '%s  /tmp/containerd.tar.gz\\n%s  /tmp/runc.amd64\\n' {CONTAINERD_SHA} {RUNC_SHA} | sha256sum -c -")
+        self.ssh("sudo install -d -m 0755 /opt/bloodk8s/current /usr/local/bin && sudo tar --no-same-owner -xzf /tmp/blood-vm-artifact.tar.gz -C /opt/bloodk8s/current && sudo tar --no-same-owner -xzf /tmp/containerd.tar.gz -C /usr/local && sudo install -m 0755 /tmp/runc.amd64 /usr/local/bin/runc && cd /opt/bloodk8s/current && sudo sha256sum -c bin/VM-SHA256SUMS && sudo chmod 0755 bin/bloodk8s-worker bin/blood-cri && sudo env BLOODK8S_WORKER_HOST=1 bash scripts/setup-worker-runtime.sh install && sudo env BLOODK8S_WORKER_HOST=1 bash scripts/setup-worker-runtime.sh prepare && sudo systemd-run --unit=bloodk8s-worker-runtime-ci --property=Delegate=yes /bin/bash /opt/bloodk8s/current/scripts/setup-worker-runtime.sh foreground && sudo bash scripts/setup-worker-runtime.sh ready",timeout=420)
         require(b"2.4.2" in self.ssh("/usr/local/bin/containerd --version") and b"1.3.4" in self.ssh("/usr/local/bin/runc --version"),"guest runtime pin mismatch")
         # WireGuard private key is generated inside the real guest and never
         # leaves it. Only public material is returned to operator enrollment.
@@ -130,7 +131,7 @@ class Guest:
     def configure(self,pair,ca,port):
         for local,remote in ((pair[0],"client.crt"),(pair[1],"client.key"),(ca,"api-ca.pem")):
             self.upload(local,"/tmp/"+remote)
-            self.ssh(f"sudo install -m 0600 /tmp/{remote} /etc/bloodk8s/{remote}")
+            self.ssh(f"sudo install -m 0600 /tmp/{remote} /etc/bloodk8s/{remote} && rm -f /tmp/{remote}")
         cfg=dict(endpoint=f"https://{COMMON}:{port}",nodeName=self.name,caFile="/etc/bloodk8s/api-ca.pem",certFile="/etc/bloodk8s/client.crt",keyFile="/etc/bloodk8s/client.key",maxPods=20)
         self.ssh("sudo sh -c 'umask 077; cat >/etc/bloodk8s/worker.json'",input=json.dumps(cfg).encode())
         # Restart survives a real control-plane lease transition. No manual
@@ -163,7 +164,7 @@ def copy_guest_bundle(work):
 
 def main():
     require(os.geteuid()==0 and os.environ.get("BLOODK8S_MULTI_VM_DISPOSABLE")=="1","explicit disposable root CI only")
-    require(not Path("/run/bloodk8s/containerd.sock").exists(),"refuse existing host dedicated runtime")
+    require(not Path("/run/bloodk8s/containerd.sock").exists() and not Path("/run/bloodk8s/containerd.sock").is_symlink(),"refuse existing host dedicated runtime")
     os.umask(0o077)
     base=Path(os.environ.get("BLOODK8S_VM_TEST_TMPDIR",str(ROOT/".deps/multi-vm-tmp")));base.mkdir(mode=0o700,parents=True,exist_ok=True)
     evidence=Path(os.environ.get("BLOODK8S_VM_EVIDENCE",str(ROOT/"build/multi-vm-evidence")));evidence.mkdir(mode=0o700,parents=True,exist_ok=True)
@@ -284,5 +285,5 @@ def main():
             if standby:standby.stop()
             if cluster:cluster.cleanup()
             underlay.close()
-            require(not Path("/run/bloodk8s/containerd.sock").exists(),"test touched host dedicated runtime")
+            require(not Path("/run/bloodk8s/containerd.sock").exists() and not Path("/run/bloodk8s/containerd.sock").is_symlink(),"test touched host dedicated runtime")
 if __name__=="__main__":main()

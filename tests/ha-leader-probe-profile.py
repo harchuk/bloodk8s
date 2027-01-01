@@ -139,7 +139,48 @@ def mixed(primary,standby,trace):
     return {'active_health':primary_health,'standby_health':standby_health,'concurrent_api_read_status_counts':dict(codes),'successful_api_read_latency_ms':stats([v for sample,_ in readers for v in sample]),'stock_kubectl_discovery':discovery,'stock_kubectl_label_writes':writes,'gateway_shape_counts_during_mixed_phase':dict(summary),'mixed_phase_wall_ms':round((end-started)/1e6,3)}
 
 
-def case(work,cluster,layout,optimized):
+def stage_and_controller_check(primary,mode):
+    # Outside the measured workload: verify that passive controller metrics
+    # are genuine and that a later nonpassive desired workload still runs
+    # the actual controller without inventing local runtime observations.
+    code,raw=primary.req('GET','/metrics',timeout=25)
+    require(code==200,'actual controller metrics scrape failed')
+    series={}
+    for line in raw.decode().splitlines():
+        if line.startswith('bloodk8s_reconcile_runs_total{component="'):
+            key,val=line.split();series[key.split('"')[1]]=int(val)
+    require(set(series)=={'cycle','node','controller','kubelet','services'} and series['controller']>0,'actual controller callback never completed')
+    if mode=='fast':
+        require(all(series[x]==0 for x in ('cycle','node','kubelet','services')),'HA API-only fast mode emitted an unexecuted runtime stage')
+    # Use standard typed stock kubectl against real native API. Do not
+    # start a runtime or invent Running Pods on an API-only control plane.
+    name='ha-controller-nonpassive'
+    primary.kc('create','deployment',name,'--image=nginx','--replicas=2','-n','ha-health-load')
+    deadline=time.monotonic()+60
+    def get_list(kind):
+        code,raw=primary.req('GET',f'/api/v1/namespaces/ha-health-load/pods?labelSelector=app%3D{name}' if kind=='pods' else f'/apis/apps/v1/namespaces/ha-health-load/replicasets?labelSelector=app%3D{name}',timeout=25)
+        require(code==200,'actual desired controller list unavailable')
+        return json.loads(raw)['items']
+    while time.monotonic()<deadline:
+        pods=get_list('pods');rs=get_list('replicasets')
+        if len(pods)==2 and len(rs)==1:break
+        time.sleep(.3)
+    else:raise AssertionError('real nonpassive controller did not create desired descendants')
+    code,raw=primary.req('GET',f'/apis/apps/v1/namespaces/ha-health-load/deployments/{name}',timeout=25)
+    require(code==200,'deployment identity unavailable')
+    deployment=json.loads(raw)
+    require(any(o.get('uid')==deployment['metadata']['uid'] for o in rs[0]['metadata'].get('ownerReferences',[])),'wrong ReplicaSet owner')
+    require(all(p.get('status',{}).get('phase')=='Pending' and not p.get('spec',{}).get('nodeName') and any(o.get('uid')==rs[0]['metadata']['uid'] for o in p['metadata'].get('ownerReferences',[])) for p in pods),'controller fabricated runtime status or incorrect ownership')
+    primary.kc('delete','deployment',name,'-n','ha-health-load')
+    deadline=time.monotonic()+60
+    while time.monotonic()<deadline:
+        if not get_list('pods') and not get_list('replicasets'):break
+        time.sleep(.3)
+    else:raise AssertionError('nonpassive controller did not cascade exact descendants')
+    return {'passive_stage_completed_counts':series,'actual_nonpassive_replicaset_created':True,'actual_nonpassive_pending_pods_created':2,'actual_cascade_deleted':True}
+
+
+def case(work,cluster,layout,optimized,stage_mode):
     ports=E['free_ports'](4);gate=Gate(cluster.endpoints[0]);primary=standby=None
     try:
         primary=Instance(work/'primary',cluster,ports[:2],initialize=True,layout=layout,endpoint=gate.endpoint,account='ha-primary')
@@ -153,10 +194,11 @@ def case(work,cluster,layout,optimized):
             require(code==201 and json.loads(raw)['metadata']['name']==name,'actual encrypted configmap fixture create failed')
         probe=isolated_probe(primary,trace,optimized);read=isolated_resource_read(primary,trace)
         result=mixed(primary,standby,trace)
+        stage=stage_and_controller_check(primary,stage_mode) if stage_mode else None
         # Actual transport cut: ownership proof may never advertise true once
         # its real etcd path is unavailable, regardless of old local marker.
         gate.cut();H['await_leader'](primary,503);require(primary.req('GET','/livez',authenticated=False)[0]==200,'old process did not remain live under isolated proof fault')
-        return {'status':'completed','variant':'bounded-proof' if optimized else 'full-data-read','layout':layout,'configmaps_fixture_count':12,'configmap_payload_bytes':1024,'health_interval_s':3,'health_deadline_s':5,'isolation':probe,'ordinary_api_read_shape':read,'mixed':result,'actual_transport_cut_native_leader_denied':True,'runtime_ha_verified':False,'actual_haproxy_test':False}
+        return {'status':'completed','variant':'bounded-proof' if optimized else 'full-data-read','layout':layout,'configmaps_fixture_count':12,'configmap_payload_bytes':1024,'health_interval_s':3,'health_deadline_s':5,'isolation':probe,'ordinary_api_read_shape':read,'mixed':result,'post_profile_controller_check':stage,'controller_stage_mode':stage_mode,'actual_transport_cut_native_leader_denied':True,'runtime_ha_verified':False,'actual_haproxy_test':False}
     finally:
         gate.heal()
         if primary:primary.stop()
@@ -165,7 +207,7 @@ def case(work,cluster,layout,optimized):
 
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--variant',choices=('full-data-read','bounded-proof'),required=True);p.add_argument('--layout',choices=('records-v1','snapshot-v2'),default='records-v1');a=p.parse_args()
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--variant',choices=('full-data-read','bounded-proof'),required=True);p.add_argument('--layout',choices=('records-v1','snapshot-v2'),default='records-v1');p.add_argument('--controller-stage-mode',choices=('baseline','fast'));a=p.parse_args()
     require(os.environ.get('BLOODK8S_HA_TEST_DISPOSABLE')=='1','explicit disposable HA profile required')
     runtime=Path('/run/bloodk8s/containerd.sock');require(not runtime.exists() and not runtime.is_symlink(),'refuse existing runtime')
     os.umask(0o077);base=Path(os.environ.get('BLOODK8S_ETCD_TEST_TMPDIR',ROOT/'.deps/ha-health-profile-tmp'));base.mkdir(mode=0o700,parents=True,exist_ok=True)
@@ -174,7 +216,7 @@ def main():
         try:
             for i in range(3):cluster.start(i)
             cluster.healthy([0,1,2]);rbac['gateway_client_certificate'](cluster);cluster.accounts=rbac['provision'](cluster,{'native-writer':PREFIX,'ha-primary':PREFIX,'ha-standby':PREFIX})
-            print(json.dumps(case(work,cluster,a.layout,a.variant=='bounded-proof'),sort_keys=True),flush=True)
+            print(json.dumps(case(work,cluster,a.layout,a.variant=='bounded-proof',a.controller_stage_mode),sort_keys=True),flush=True)
         finally:cluster.cleanup()
 
 if __name__=='__main__':main()

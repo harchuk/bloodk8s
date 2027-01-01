@@ -1,0 +1,354 @@
+{
+  "common_adapter_sha256": {
+    "blood-cri": "cf4600ac814a95bb2ea88c9c254e9ce16b69281d76c80c49cc5b1d20e24e14ab",
+    "blood-tls": "d632946f8e86e34e08480940e809b81ece10ad57d0db599346271215013ccc4e"
+  },
+  "date": "2027-01-01",
+  "native_sha256": {
+    "fast": "a04a2563a99d8df50ad1f5aed792ad6a4fb6ba5e42d36f3470cab66c95daf810",
+    "proof": "0f299f8cd5eb6d9790e9e2434f15c2fa7d41adaa29af1bf76d32086f5a8aba1f"
+  },
+  "scope": "matched-disposable-real-api-ha-controller-fast-profile",
+  "source_baseline": "0c83098 plus bounded leader proof; comparison adds HA controller passive-work flags and controller-only cadence",
+  "toolchain": {
+    "etcd": "3.6.18",
+    "kubectl": "1.30.0"
+  },
+  "trials": {
+    "fast": {
+      "actual_haproxy_test": false,
+      "actual_transport_cut_native_leader_denied": true,
+      "configmap_payload_bytes": 1024,
+      "configmaps_fixture_count": 12,
+      "controller_stage_mode": "fast",
+      "health_deadline_s": 5,
+      "health_interval_s": 3,
+      "isolation": {
+        "isolated_successful_probe_shapes": [
+          {
+            "compare": [
+              "epoch:LEASE",
+              "epoch:VALUE",
+              "mode:LEASE",
+              "mode:VALUE",
+              "policy:LEASE",
+              "policy:VALUE"
+            ],
+            "delete_ops": 0,
+            "gateway_rc": 0,
+            "operation": "txn",
+            "put_ops": 0,
+            "range_ops": 0,
+            "success_ops": 0
+          },
+          {
+            "compare": [
+              "epoch:LEASE",
+              "epoch:VALUE",
+              "mode:LEASE",
+              "mode:VALUE",
+              "policy:LEASE",
+              "policy:VALUE"
+            ],
+            "delete_ops": 0,
+            "gateway_rc": 0,
+            "operation": "txn",
+            "put_ops": 0,
+            "range_ops": 0,
+            "success_ops": 0
+          },
+          {
+            "compare": [
+              "epoch:LEASE",
+              "epoch:VALUE",
+              "mode:LEASE",
+              "mode:VALUE",
+              "policy:LEASE",
+              "policy:VALUE"
+            ],
+            "delete_ops": 0,
+            "gateway_rc": 0,
+            "operation": "txn",
+            "put_ops": 0,
+            "range_ops": 0,
+            "success_ops": 0
+          }
+        ],
+        "probe_response_status_counts": {
+          "200": 4
+        },
+        "successful_probe_latency_ms": {
+          "count": 4,
+          "max_ms": 350.907,
+          "p50_ms": 180.751,
+          "p95_ms": 350.907
+        }
+      },
+      "layout": "records-v1",
+      "mixed": {
+        "active_health": {
+          "expected_response_latency_ms": {
+            "count": 6,
+            "max_ms": 1283.428,
+            "p50_ms": 234.463,
+            "p95_ms": 1283.428
+          },
+          "observed_start_intervals_ms": [
+            3351.989,
+            4283.708,
+            3235.17,
+            3182.295,
+            3176.692
+          ],
+          "status_counts": {
+            "200": 6
+          }
+        },
+        "concurrent_api_read_status_counts": {
+          "200": 12
+        },
+        "gateway_shape_counts_during_mixed_phase": {
+          "compare-empty": 11,
+          "lease-renew": 8,
+          "other": 3,
+          "with-data-range": 37
+        },
+        "mixed_phase_wall_ms": 17468.583,
+        "standby_health": {
+          "expected_response_latency_ms": {
+            "count": 6,
+            "max_ms": 83.464,
+            "p50_ms": 5.735,
+            "p95_ms": 83.464
+          },
+          "observed_start_intervals_ms": [
+            3005.828,
+            3083.558,
+            3005.573,
+            3010.624,
+            3007.598
+          ],
+          "status_counts": {
+            "503": 6
+          }
+        },
+        "stock_kubectl_discovery": {
+          "elapsed_ms": 2733.244,
+          "status": "completed"
+        },
+        "stock_kubectl_label_writes": [
+          {
+            "elapsed_ms": 1220.785,
+            "status": "completed"
+          },
+          {
+            "elapsed_ms": 1216.854,
+            "status": "completed"
+          },
+          {
+            "elapsed_ms": 1138.664,
+            "status": "completed"
+          }
+        ],
+        "successful_api_read_latency_ms": {
+          "count": 12,
+          "max_ms": 1233.948,
+          "p50_ms": 509.09,
+          "p95_ms": 1233.948
+        }
+      },
+      "ordinary_api_read_shape": {
+        "compare": [],
+        "delete_ops": 0,
+        "gateway_rc": 0,
+        "operation": "txn",
+        "put_ops": 0,
+        "range_ops": 8,
+        "success_ops": 8
+      },
+      "post_profile_controller_check": {
+        "actual_cascade_deleted": true,
+        "actual_nonpassive_pending_pods_created": 2,
+        "actual_nonpassive_replicaset_created": true,
+        "passive_stage_completed_counts": {
+          "controller": 22,
+          "cycle": 0,
+          "kubelet": 0,
+          "node": 0,
+          "services": 0
+        }
+      },
+      "runtime_ha_verified": false,
+      "status": "completed",
+      "variant": "bounded-proof"
+    },
+    "proof": {
+      "actual_haproxy_test": false,
+      "actual_transport_cut_native_leader_denied": true,
+      "configmap_payload_bytes": 1024,
+      "configmaps_fixture_count": 12,
+      "controller_stage_mode": "baseline",
+      "health_deadline_s": 5,
+      "health_interval_s": 3,
+      "isolation": {
+        "isolated_successful_probe_shapes": [
+          {
+            "compare": [
+              "epoch:LEASE",
+              "epoch:VALUE",
+              "mode:LEASE",
+              "mode:VALUE",
+              "policy:LEASE",
+              "policy:VALUE"
+            ],
+            "delete_ops": 0,
+            "gateway_rc": 0,
+            "operation": "txn",
+            "put_ops": 0,
+            "range_ops": 0,
+            "success_ops": 0
+          },
+          {
+            "compare": [
+              "epoch:LEASE",
+              "epoch:VALUE",
+              "mode:LEASE",
+              "mode:VALUE",
+              "policy:LEASE",
+              "policy:VALUE"
+            ],
+            "delete_ops": 0,
+            "gateway_rc": 0,
+            "operation": "txn",
+            "put_ops": 0,
+            "range_ops": 0,
+            "success_ops": 0
+          },
+          {
+            "compare": [
+              "epoch:LEASE",
+              "epoch:VALUE",
+              "mode:LEASE",
+              "mode:VALUE",
+              "policy:LEASE",
+              "policy:VALUE"
+            ],
+            "delete_ops": 0,
+            "gateway_rc": 0,
+            "operation": "txn",
+            "put_ops": 0,
+            "range_ops": 0,
+            "success_ops": 0
+          }
+        ],
+        "probe_response_status_counts": {
+          "200": 8
+        },
+        "successful_probe_latency_ms": {
+          "count": 8,
+          "max_ms": 4992.062,
+          "p50_ms": 419.778,
+          "p95_ms": 4992.062
+        }
+      },
+      "layout": "records-v1",
+      "mixed": {
+        "active_health": {
+          "expected_response_latency_ms": {
+            "count": 5,
+            "max_ms": 3865.099,
+            "p50_ms": 2482.816,
+            "p95_ms": 3865.099
+          },
+          "observed_start_intervals_ms": [
+            3178.276,
+            6856.137,
+            6865.2,
+            8007.284,
+            3171.014
+          ],
+          "status_counts": {
+            "0": 1,
+            "200": 5
+          }
+        },
+        "concurrent_api_read_status_counts": {
+          "200": 12
+        },
+        "gateway_shape_counts_during_mixed_phase": {
+          "compare-empty": 9,
+          "lease-renew": 6,
+          "other": 3,
+          "with-data-range": 129
+        },
+        "mixed_phase_wall_ms": 30568.962,
+        "standby_health": {
+          "expected_response_latency_ms": {
+            "count": 6,
+            "max_ms": 29.56,
+            "p50_ms": 4.424,
+            "p95_ms": 29.56
+          },
+          "observed_start_intervals_ms": [
+            3006.934,
+            3029.655,
+            3004.242,
+            3003.757,
+            3010.759
+          ],
+          "status_counts": {
+            "503": 6
+          }
+        },
+        "stock_kubectl_discovery": {
+          "elapsed_ms": 7767.076,
+          "status": "completed"
+        },
+        "stock_kubectl_label_writes": [
+          {
+            "elapsed_ms": 7351.845,
+            "status": "completed"
+          },
+          {
+            "elapsed_ms": 1012.698,
+            "status": "completed"
+          },
+          {
+            "elapsed_ms": 7145.024,
+            "status": "completed"
+          }
+        ],
+        "successful_api_read_latency_ms": {
+          "count": 12,
+          "max_ms": 5571.093,
+          "p50_ms": 571.931,
+          "p95_ms": 5571.093
+        }
+      },
+      "ordinary_api_read_shape": {
+        "compare": [],
+        "delete_ops": 0,
+        "gateway_rc": 0,
+        "operation": "txn",
+        "put_ops": 0,
+        "range_ops": 8,
+        "success_ops": 8
+      },
+      "post_profile_controller_check": {
+        "actual_cascade_deleted": true,
+        "actual_nonpassive_pending_pods_created": 2,
+        "actual_nonpassive_replicaset_created": true,
+        "passive_stage_completed_counts": {
+          "controller": 8,
+          "cycle": 7,
+          "kubelet": 7,
+          "node": 8,
+          "services": 7
+        }
+      },
+      "runtime_ha_verified": false,
+      "status": "completed",
+      "variant": "bounded-proof"
+    }
+  }
+}
