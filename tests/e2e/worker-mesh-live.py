@@ -183,8 +183,8 @@ def main():
                 for _ in range(60):
                     try:
                         dns=cli("exec",cid,"nslookup","worker-web.default.svc.cluster.local")
-                        http=cli("exec",cid,"wget","-q","-O","-","http://worker-web.default.svc.cluster.local/")
-                        if vip in dns and "blood-worker-actual-http" in http:break
+                        http_body=cli("exec",cid,"wget","-q","-O","-","http://worker-web.default.svc.cluster.local/")
+                        if vip in dns and "blood-worker-actual-http" in http_body:break
                     except subprocess.CalledProcessError:pass
                     time.sleep(.5)
                 else:raise AssertionError("actual worker Service DNS/HTTP unavailable")
