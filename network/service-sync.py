@@ -245,11 +245,12 @@ def binding_transition(old, new):
     return retained, changed
 
 
-def purge_conntrack(ip):
+def purge_conntrack(ip, validate_address=None):
     # DNAT often appears only in reply-src/reply-dst, not original dst.
     # A no-match deletion may return 1; prove complete absence with a real
     # successful follow-up query. Any remaining tuple aborts the publication.
-    ip_in(ip, PODS, ipaddress.IPv4Address(DNS))
+    if validate_address is None:ip_in(ip, PODS, ipaddress.IPv4Address(DNS))
+    else:validate_address(ip)
     for field in CT_FIELDS:
         result = subprocess.run(["conntrack","-D","-f","ipv4",field,ip],
                                 text=True,capture_output=True,timeout=10)

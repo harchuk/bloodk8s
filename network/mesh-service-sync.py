@@ -96,6 +96,20 @@ def install(local,services,closed=False):
     hook("nat","PREROUTING",["-i","blood0","-d",VIP],SVC)
     hook("nat","POSTROUTING",["-o","blood0"],SNAT)
 
+def purge_address(ip):
+    # Only exact dynamic Pod allocations or Service VIPs may be purged.
+    # Never touch arbitrary host, gateway, or underlay conntrack addresses.
+    if not isinstance(ip,str):raise ValueError("invalid purge address")
+    address=ipaddress.IPv4Address(ip)
+    if str(address)!=ip:raise ValueError("non-canonical purge address")
+    if address in mesh.SERVICES:return svc.ip_in(ip,mesh.SERVICES)
+    if address in mesh.POOL:
+        slot=address.packed[2]
+        if 0<slot<255:
+            scope=ipaddress.IPv4Network(f"10.244.{slot}.0/24")
+            return svc.ip_in(ip,scope,scope.network_address+1)
+    raise ValueError("purge outside dynamic mesh or Service scope")
+
 def changed_ips(old,data):
     old_bind={r["ip"]:r for r in old.get("podBindings",[])}
     new_bind={r["ip"]:r for r in data["podBindings"]}
@@ -162,7 +176,7 @@ def apply(data,mesh_state,state):
         try:
             install(local,[],closed=True)
             zone(state,local,[],[])
-            for ip in changes:svc.purge_conntrack(ip)
+            for ip in changes:svc.purge_conntrack(ip,purge_address)
             if int(time.time())>=expires:raise ValueError("Service lease expired before publication")
             install(local,services,closed=True);zone(state,local,services,headless)
             install(local,services)

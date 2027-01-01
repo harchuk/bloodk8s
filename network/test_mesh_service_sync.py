@@ -30,6 +30,10 @@ class MeshService(unittest.TestCase):
             with self.subTest(p=p),self.assertRaises(ValueError):m.validate(p,R,100)
         with self.assertRaises(ValueError):m.validate(P,dict(R,applied=False),100)
         with self.assertRaises(ValueError):m.validate(dict(P,ingressPolicies=[]),R,100)
+    def test_purge_only_mesh_pod_or_service_vip(self):
+        for ip in ["10.244.7.2","10.96.0.2"]:self.assertEqual(m.purge_address(ip),ip)
+        for ip in ["192.168.1.2","127.0.0.1","10.244.0.2","10.244.255.2","10.244.7.1","10.244.7.255","10.96.0.255"]:
+            with self.subTest(ip=ip),self.assertRaises(ValueError):m.purge_address(ip)
     def test_reused_pod_and_service_change_flushes_conntrack(self):
         p=copy.deepcopy(P);p["podBindings"][0]["podUID"]="pod-c";p["services"][0]["ports"][0]["port"]=81
         self.assertEqual(m.changed_ips(P,p),["10.244.2.2","10.96.0.2"])
