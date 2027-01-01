@@ -75,6 +75,22 @@ def quarantine():
     receipt=Path("/var/lib/bloodk8s/network/mesh/receipt.json")
     if receipt.exists():
         subprocess.run(["python3",ROOT/"scripts/worker-network.py","quarantine"],check=True,timeout=45)
+def watcher_started(path,pid,group,expected,owner=0):
+    """Exact private watcher record plus actual live process identity."""
+    try:
+        parent=path.parent.lstat()
+        info=path.lstat()
+        require(path.parent.resolve()==path.parent and stat.S_ISDIR(parent.st_mode) and parent.st_uid==owner and stat.S_IMODE(parent.st_mode)==0o700)
+        require(stat.S_ISREG(info.st_mode) and info.st_uid==owner and info.st_nlink==1 and stat.S_IMODE(info.st_mode)==0o600 and 0<info.st_size<=4096)
+        record=json.loads(path.read_bytes())
+        require(isinstance(record,dict) and set(record)=={"pid","start","argv"} and type(record["pid"]) is int and record["pid"]==pid and record["argv"]==expected)
+        proc=Path("/proc")/str(pid)
+        raw=(proc/"stat").read_text()
+        start=raw[raw.rfind(")")+2:].split()[19]
+        argv=[os.fsdecode(v) for v in (proc/"cmdline").read_bytes().rstrip(b"\0").split(b"\0")]
+        require(record["start"]==start and argv==expected and os.getpgid(pid)==group)
+        return True
+    except (OSError,ValueError,TypeError,KeyError,IndexError):return False
 def supervise(argv):
     guard();require(len(argv)>=2)
     token=secrets.token_hex(32)
@@ -89,6 +105,8 @@ def supervise(argv):
         argv=[a for a in argv if a!="--execute-assigned"]
     child=subprocess.Popen(argv,env=env,process_group=0)
     siblings=[]
+    watcher_deadline=0
+    watcher_argv=[sys.executable,str(ROOT/"scripts/worker-network-services.py"),"watch"]
     status=1
     try:
         while child.poll() is None and all(p.poll() is None for p in siblings):
@@ -98,9 +116,19 @@ def supervise(argv):
             if execute and not siblings and v["phase"]=="active":
                 # Separate native mutation and observation loops share one
                 # supervisor-owned process group, never block mesh renewal.
-                siblings.append(subprocess.Popen([sys.executable,str(ROOT/"scripts/worker-network-services.py"),"watch"],env=env,process_group=child.pid))
-                for flag in ("--runtime-reconcile","--runtime-observe","--runtime-network"):
-                    siblings.append(subprocess.Popen([argv[0],argv[1],flag],env=env,process_group=child.pid))
+                siblings.append(subprocess.Popen(watcher_argv,env=env,process_group=child.pid))
+                watcher_deadline=now()+8*SECOND
+            if execute and len(siblings)==1 and now()>=watcher_deadline:break
+            if execute and len(siblings)==1 and v["phase"]=="active":
+                # A first authenticated plan may intentionally be unavailable
+                # until a real sandbox is reserved/reported. Ensure the live
+                # watcher can acknowledge withdrawal before launching the
+                # native network refresh process. No stale PID record is trusted.
+                watcher=Path("/var/lib/bloodk8s/network/mesh-services/watcher.json")
+                if now()>=watcher_deadline:break
+                if watcher_started(watcher,siblings[0].pid,child.pid,watcher_argv):
+                    for flag in ("--runtime-reconcile","--runtime-observe","--runtime-network"):
+                        siblings.append(subprocess.Popen([argv[0],argv[1],flag],env=env,process_group=child.pid))
             time.sleep(.1)
         if child.poll() is not None and not execute:status=child.returncode
     finally:

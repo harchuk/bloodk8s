@@ -87,6 +87,9 @@ pub fn authenticate(req:http.Request)->Option<Identity> needs {std.sys.Fs,std.sy
     else if bloodk8s.mesh_protocol.route(path,req.method()) is .Some(mesh){
         name=mesh.name.clone()
         if mesh.action=="get" && req.body_bytes().len()!=0u64{return .None}
+    }else if bloodk8s.mesh_service_protocol.route(path,req.method()) is .Some(service){
+        name=service.name.clone()
+        if req.body_bytes().len()!=0u64{return .None}
     }else{
         let .Some((named,action))=route(path) else{return .None}
         name=named.clone()

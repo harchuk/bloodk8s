@@ -545,7 +545,7 @@ pub fn gc_actual(config:str,session:bloodk8s.worker.Session,prior:Gate,id:str)->
     if gc_still_current(config,session,prior,id).is_none(){return false}
     guarded_call(session,prior,"remove-sandbox",reqid("podSandboxId",id)).is_some()
 }
-pub fn runtime_tick(config:str,session:bloodk8s.worker.Session,observe:bool,offset:u64) needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
+pub fn runtime_tick(config:str,session:bloodk8s.worker.Session,observe:bool,offset:u64,capacity:u64) needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
     let .Some(g)=active_gate(session) else{return}
     let .Some(view)=inspect(config,session) else{return}
     if observe{
@@ -560,9 +560,14 @@ pub fn runtime_tick(config:str,session:bloodk8s.worker.Session,observe:bool,offs
         }
         return
     }
+    // Defense-in-depth: a controller bug cannot reserve beyond this
+    // worker's operator-declared capacity. Observations and exact GC
+    // continue; no existing workload is evicted by this admission gate.
+    let count=0u64
+    for assignment in items(f(view.assignments,"items")){if s(assignment,"desiredState")=="Assigned"{count+=1u64}}
     // One workload per pass, rotate; reserve and asynchronously observe
     // sandbox proof before the independently published Service/DNS gate.
-    if view.specs.len()>0u64{
+    if count<=capacity && view.specs.len()>0u64{
         let work=view.specs[offset%view.specs.len()]
         if gate_binding(g,work){
             if reserve_actual(config,session,g,work) is .Some(sb){
@@ -576,21 +581,29 @@ pub fn runtime_tick(config:str,session:bloodk8s.worker.Session,observe:bool,offs
         }
     }
 }
-pub fn service_tick(config:str,session:bloodk8s.worker.Session) needs {std.sys.Fs,std.sys.Process}{
-    let .Some(g)=active_gate(session) else{return}
+fn withdraw_service()->bool needs {std.sys.Process}{
+    let .Some(proof)=bloodk8s.worker.mesh_helper("BLOODK8S_WORKER_SERVICE_HELPER","withdraw","",obj(),12000000000u64) else{return false}
+    only(proof,["applied","dnsReady","stateRevision"]) && f(proof,"stateRevision").as_u64().is_some() &&
+      f(proof,"applied").as_bool()==.Some(false) && f(proof,"dnsReady").as_bool()==.Some(false)
+}
+pub fn service_tick(config:str,session:bloodk8s.worker.Session)->bool needs {std.sys.Fs,std.sys.Process}{
+    // A normal mesh heartbeat renewal briefly has no active current
+    // sequence. Existing independently bounded Service lease still fences.
+    let .Some(g)=active_gate(session) else{return true}
     let .Some(plan)=success(bloodk8s.worker.request(config,"service-plan",reqid("epoch",session.epoch))) else{
-        let _=bloodk8s.worker.mesh_helper("BLOODK8S_WORKER_SERVICE_HELPER","withdraw","",obj(),10000000000u64)
-        return
+        return withdraw_service()
     }
     let local=f(plan,"local")
     if f(plan,"clusterID")!=f(g.ack,"clusterID") || f(plan,"meshGeneration")!=f(g.ack,"meshGeneration") ||
       s(plan,"meshReceiptDigest")!=gate_digest(g) || s(local,"nodeUID")!=gate_node(g) || s(local,"epoch")!=gate_epoch(g) ||
       s(local,"podCIDR")!=gate_cidr(g) || current_gate(session,g).is_none(){
-        let _=bloodk8s.worker.mesh_helper("BLOODK8S_WORKER_SERVICE_HELPER","withdraw","",obj(),10000000000u64)
-        return
+        return withdraw_service()
     }
     // The narrow actual host helper validates the complete plan, applies
     // it via the independently supervised watcher and checks actual DNS,
     // kernel rules and expiry before it emits a proof for app start.
-    let _=bloodk8s.worker.mesh_helper("BLOODK8S_WORKER_SERVICE_HELPER","apply","",plan,12000000000u64)
+    let .Some(proof)=bloodk8s.worker.mesh_helper("BLOODK8S_WORKER_SERVICE_HELPER","apply","",plan,12000000000u64) else{return withdraw_service()}
+    if f(proof,"applied").as_bool()!=.Some(true) || f(proof,"dnsReady").as_bool()!=.Some(true) ||
+      f(proof,"stateRevision")!=f(plan,"stateRevision") || s(proof,"meshReceiptDigest")!=gate_digest(g){return withdraw_service()}
+    true
 }

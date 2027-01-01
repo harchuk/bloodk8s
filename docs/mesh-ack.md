@@ -40,3 +40,33 @@ The native storage writer also independently validates every proposed ACK agains
 ### Disaster recovery activation gate (required before remote workload execution)
 
 Normal active/passive failover within the same live fenced store may preserve a short ACK lease through its original deadline. Restoring a backup into a new, independent etcd deployment is **not** normal failover: a sufficiently recent snapshot can contain an apparently unexpired historical node session/ACK while its physical worker belongs to the old deployment. The recovery workflow must therefore establish a new explicit deployment/recovery generation, deny all restored worker session and mesh mutation leases, and require operator-authorized re-enrollment plus a fresh registration and guarded mesh application before remote execution. This gate must preserve the logical Kubernetes object UID/resourceVersion history and historical ACK records; it must not silently delete history, reuse old CIDRs/keys, or treat a restored receipt as fresh. It is a prerequisite for enabling actual remote mutations, not yet an implemented recovery-wide authorization gate. The currently delivered protocol cannot activate remote CRI workloads.
+
+## Automatic remote Node and CIDR lifecycle
+
+Complete operator-approved transport enrollment plus a fresh authenticated
+heartbeat now materializes a cordoned Kubernetes Node with a server-assigned
+stable UID. Registration alone and transport-less diagnostic enrollment do
+not create Nodes or CIDRs. Capacity reflects reported worker observations;
+certificate fingerprint, registration nonce and transport credentials are
+not exposed in the Node.
+
+The controller initializes its durable random-ID mesh ledger once, and
+reconciles exact Node identity, allocated CIDR and host prerequisites under
+whole-snapshot revision CAS and the active-writer fence. It never reuses
+retired CIDRs or transport keys, rejects collisions, and bounds each tick.
+Node Ready remains False, unschedulable remains true and allocatable
+remains zero even when a fresh reported CRI and guarded mesh ACK satisfy
+host prerequisites. This is not remote workload readiness or attestation.
+
+A stale heartbeat makes the Node Unknown but does not retire its CIDR.
+Explicit enrollment revocation/rotation or epoch replacement fences the
+old Node. The exact attachment is retired only after the prior mesh ACK
+lease expires; Node UID, historical CIDR and workload bindings remain.
+A new epoch cannot silently adopt the former Node or Pods. This fences
+network identity, not container runtime ownership or eviction. Same-name
+rejoin requires an explicit future safe retirement/ownership procedure.
+
+The mTLS protocol test now verifies automatic Node/ledger creation,
+restart, revocation, permanent CIDR non-reuse and epoch fencing via the
+native API without seeding Node or ledger fixtures. Reported ACK fixtures
+cannot activate Node Ready and do not prove remote container execution.

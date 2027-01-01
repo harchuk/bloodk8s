@@ -20,6 +20,7 @@ run,cert,make_ca,fingerprint,modify_snapshot=(helpers[k] for k in ("run","cert",
 def main():
     os.umask(0o077)
     assert os.geteuid()==0 and os.environ.get("BLOODK8S_E2E_DISPOSABLE")=="1"
+    execute=os.environ.get("BLOODK8S_WORKER_EXECUTE")=="1"
     runtime=Path("/var/lib/bloodk8s/network")
     assert (runtime/"worker-runtime").read_text()=="bloodk8s-dedicated-worker-v1\n"
     assert not (runtime/"mesh/receipt.json").exists()
@@ -75,21 +76,51 @@ def main():
             # Actual worker registration and heartbeat, no fabricated Ready.
             subprocess.run(["bash",ROOT/"scripts/run-worker.sh",cfg,"--once"],check=True,env=launch_env,timeout=30)
             code,session=request("GET","/internal/v1/nodes/worker-live/session",who="worker");assert code==200 and session["sequence"]==1
-            epoch=session["epoch"];cluster=secrets.token_hex(32)
-            stop(p);p=None
-            def seed(snapshot,put):
-                # Offline disposable ledger fixture only. No Ready node,
-                # sandbox or Pod is seeded; actual worker proves host state.
-                node="bloodk8s-"+str(snapshot["revision"]+1)
-                put("nodes","worker-live",node,dict(apiVersion="v1",kind="Node",metadata={},status={"conditions":[{"type":"Ready","status":"False","reason":"NoWorkloadAuthorization"}]}))
-                row=dict(nodeName="worker-live",nodeUID=node,epoch=epoch,podCIDR="10.244.1.0/24",transportIPv4=ip,transportPort=port,publicKey=public,enrollmentUID=enrollment["metadata"]["uid"],enrollmentGeneration=enrollment["spec"]["generation"],slot=1,retired=False)
-                ledger_uid="bloodk8s-"+str(snapshot["revision"]+1)
-                for generation in (0,1):
-                    put("meshledgers","cluster",ledger_uid,dict(kind="BloodMeshLedger",metadata={},spec=dict(clusterID=cluster,generation=generation,rows=[] if not generation else [row])))
-            modify_snapshot(state,seed)
-            p=start()
+            epoch=session["epoch"]
+            # Native controller must materialize the real enrolled Node and
+            # allocate its mesh identity. No offline Node or ledger seeding.
+            url=f"/internal/v1/nodes/worker-live/session/{epoch}/mesh-plan"
+            for _ in range(80):
+                code,node=request("GET","/api/v1/nodes/worker-live")
+                if code==200 and node.get("spec",{}).get("podCIDR"):
+                    mesh_code,mesh_plan=request("GET",url,who="worker")
+                    if mesh_code==200:break
+                time.sleep(.2)
+            else:raise AssertionError("automatic enrolled Node and mesh allocation unavailable")
+            node_uid=node["metadata"]["uid"]
+            cluster=mesh_plan["plan"]["clusterID"]
+            assert mesh_plan["nodeUID"]==node_uid and mesh_plan["epoch"]==epoch
+            assert mesh_plan["plan"]["local"]["podCIDR"]==node["spec"]["podCIDR"]
+            assert node["spec"].get("unschedulable") is True
+            assert not any(c.get("type")=="Ready" and c.get("status")=="True" for c in node.get("status",{}).get("conditions",[]))
+            service_url=f"/internal/v1/nodes/worker-live/session/{epoch}/service-plan"
+            # Dedicated TLS node identity and exact current epoch. A node
+            # with no actual reserved sandbox must never receive a lease.
+            assert request("GET",service_url,who="worker")[0]==503
+            assert request("GET",service_url,who="admin")[0]==401
+            assert request("POST",service_url,{},who="worker")[0]==403
+            assert request("GET",service_url.replace("/worker-live/","/other-worker/"),who="worker")[0]==403
+            assert request("GET",service_url.replace(epoch,"f"*64 if epoch!="f"*64 else "e"*64),who="worker")[0]==503
+            if execute:
+                stop(p);p=None
+                def seed(snapshot,_put):
+                    # Fixture assigns only one supported Pod to the actual
+                    # automatically enrolled Node, bypassing unfinished
+                    # scheduler placement, not the worker or mesh lifecycle.
+                    assert any(r["kind"]=="nodes" and r["name"]=="worker-live" and r["value"]["metadata"]["uid"]==node_uid for r in snapshot["records"])
+                    snapshot["revision"]+=1
+                    rev=snapshot["revision"]
+                    pod_uid="bloodk8s-"+str(rev)
+                    pod=dict(apiVersion="v1",kind="Pod",metadata={"name":"worker-web","namespace":"default","uid":pod_uid,"resourceVersion":str(rev),"labels":{"app":"worker-web"},"annotations":{"bloodk8s.io/binding-node-uid":node_uid,"bloodk8s.io/binding-node-epoch":epoch}},spec={"nodeName":"worker-live","restartPolicy":"Always","containers":[{"name":"web","image":"docker.io/library/busybox:1.36.1","imagePullPolicy":"IfNotPresent","command":["sh","-c","mkdir -p /www; echo blood-worker-actual-http >/www/index.html; echo blood-worker-actual-log; exec httpd -f -p 8080 -h /www"],"ports":[{"name":"http","containerPort":8080}]}]},status={"phase":"Pending"})
+                    rec=dict(kind="pods",namespace_="default",name="worker-web",value=pod)
+                    snapshot["records"].append(copy.deepcopy(rec));snapshot["events"].append(dict(revision=rev,action="ADDED",record=copy.deepcopy(rec),previous=None))
+                modify_snapshot(state,seed)
+                p=start()
+            if execute:
+                code,svc=request("POST","/api/v1/namespaces/default/services",{"apiVersion":"v1","kind":"Service","metadata":{"name":"worker-web"},"spec":{"selector":{"app":"worker-web"},"ports":[{"name":"http","port":80,"targetPort":8080}]}})
+                assert code==201, (code,svc)
             with open(work/"worker.log","wb") as out:
-                worker=subprocess.Popen(["bash",str(ROOT/"scripts/run-worker.sh"),str(cfg),"--mesh"],env=launch_env,stdout=out,stderr=out)
+                worker=subprocess.Popen(["bash",str(ROOT/"scripts/run-worker.sh"),str(cfg),"--mesh"]+(["--execute-assigned"] if execute else []),env=launch_env,stdout=out,stderr=out)
             url=f"/internal/v1/nodes/worker-live/session/{epoch}/mesh-plan"
             # Require two actual native ACKs, not a manually supplied ACK.
             for _ in range(80):
@@ -103,13 +134,79 @@ def main():
             assert json.loads((workerstate/"mesh-lease-clock.json").read_text())["phase"]=="active"
             node=request("GET","/api/v1/nodes/worker-live")[1]
             assert not any(c.get("type")=="Ready" and c.get("status")=="True" for c in node["status"]["conditions"])
+            if not execute:
+                # Actual mesh ACK alone is insufficient for Service leasing.
+                assert request("GET",service_url,who="worker")[0]==503
+            if execute:
+                endpoint="/api/v1/namespaces/default/pods/worker-web"
+                cri=["crictl","--runtime-endpoint","unix:///run/bloodk8s/containerd.sock","--image-endpoint","unix:///run/bloodk8s/containerd.sock"]
+                def cri_json(*args):
+                    return json.loads(subprocess.check_output([*cri,*args]))
+                def cli(*args):
+                    return subprocess.check_output([*cri,*args],stderr=subprocess.STDOUT,text=True)
+                for _ in range(240):
+                    assert worker.poll() is None,(work/"worker.log").read_text()[-2000:]
+                    code,pod=request("GET",endpoint);assert code==200
+                    phase=pod.get("status",{}).get("phase")
+                    ready=any(c.get("type")=="Ready" and c.get("status")=="True" for c in pod.get("status",{}).get("conditions",[]))
+                    if phase=="Running" and ready:break
+                    time.sleep(.5)
+                else:raise AssertionError("actual worker workload never Running/Ready: "+(work/"worker.log").read_text()[-2000:])
+                ip=pod["status"]["podIP"];uid=pod["metadata"]["uid"]
+                containers=cri_json("ps","-o","json").get("containers",[])
+                cid=next(c["id"] for c in containers if c.get("labels",{}).get("io.kubernetes.pod.uid")==uid and c["metadata"]["name"]=="web")
+                sid=next(s["id"] for s in cri_json("pods","-o","json").get("items",[]) if s["metadata"]["uid"]==uid)
+                assert cri_json("inspect",cid)["status"]["state"]=="CONTAINER_RUNNING"
+                assert cri_json("inspectp",sid)["status"]["network"]["ip"]==ip
+                assert "blood-worker-actual-log" in cli("logs",cid)
+                # Current server-issued lease must include the exact actual
+                # containerd sandbox/IP, not a fabricated workload status.
+                for _ in range(50):
+                    code,desired=request("GET",service_url,who="worker")
+                    if code==200:
+                        bindings=desired.get("podBindings",[])
+                        expected={"nodeUID":node_uid,"epoch":epoch,"podUID":uid,"sandboxID":sid,"ip":ip}
+                        endpoint_rows=[ep for svc_row in desired.get("services",[]) if svc_row.get("name")=="worker-web" and svc_row.get("namespace")=="default" for port_row in svc_row["ports"] for ep in port_row["endpoints"]]
+                        if expected in bindings and {"ip":ip,"port":8080} in endpoint_rows:
+                            assert desired["clusterID"]==cluster
+                            assert desired["local"]["nodeUID"]==node_uid and desired["local"]["epoch"]==epoch
+                            assert desired["meshReceiptDigest"]==receipt["digest"]
+                            assert time.time()<desired["expiresAt"]<=time.time()+30
+                            break
+                    else:assert code in (409,503), (code,desired)
+                    time.sleep(.2)
+                else:raise AssertionError("actual assigned Service lease did not contain current sandbox/Ready endpoint")
+                vip=request("GET","/api/v1/namespaces/default/services/worker-web")[1]["spec"]["clusterIP"]
+                assert vip.startswith("10.96.")
+                # Actual in-Pod DNS and Service HTTP, not host-only socket or a
+                # fabricated endpoint. Endpoint proof may appear next sync.
+                for _ in range(60):
+                    try:
+                        dns=cli("exec",cid,"nslookup","worker-web.default.svc.cluster.local")
+                        http=cli("exec",cid,"wget","-q","-O","-","http://worker-web.default.svc.cluster.local/")
+                        if vip in dns and "blood-worker-actual-http" in http:break
+                    except subprocess.CalledProcessError:pass
+                    time.sleep(.5)
+                else:raise AssertionError("actual worker Service DNS/HTTP unavailable")
+                code,_=request("DELETE",endpoint);assert code==200
+                for _ in range(120):
+                    assert worker.poll() is None,(work/"worker.log").read_text()[-2000:]
+                    if sid not in [row["id"] for row in cri_json("pods","-o","json").get("items",[])] and cid not in [row["id"] for row in cri_json("ps","-a","-o","json").get("containers",[])]:break
+                    time.sleep(.5)
+                else:raise AssertionError("actual worker assigned workload GC unavailable")
+                assert not (runtime/"ipam/bloodk8s"/ip).exists()
+                # No remaining reserved sandbox: the same mTLS identity
+                # with fresh mesh ACK must no longer receive Service lease.
+                assert request("GET",service_url,who="worker")[0]==503
+                code,_=request("DELETE","/api/v1/namespaces/default/services/worker-web");assert code==200
+                print("PASS: native assigned worker actual CRI Running/Ready, logs, Pod IP, Service DNS/HTTP, API deletion and exact CRI/IPAM cleanup")
             stop(p);p=None
             assert worker.wait(timeout=45)!=0
             assert json.loads((runtime/"mesh/receipt.json").read_text())["applied"] is False
             assert not (workerstate/"mesh-lease-clock.json").exists()
             links=json.loads(subprocess.check_output(["ip","-j","link","show","dev","bloodwg0"]))
             assert "UP" not in links[0]["flags"]
-            print("PASS: actual native worker mTLS authenticated mesh apply, receipt ACK renewal, control-plane-loss quarantine, no remote Ready or workload start")
+            print("PASS: actual native worker mTLS automatic Node/mesh allocation, actual mesh apply, receipt ACK renewal, control-plane-loss quarantine, no remote Ready or workload start")
         finally:
             if worker is not None and worker.poll() is None:worker.terminate();worker.wait(timeout=60)
             stop(p)

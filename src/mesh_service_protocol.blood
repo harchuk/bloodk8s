@@ -1,6 +1,6 @@
 namespace bloodk8s.mesh_service_protocol
-// Deliberately not registered in API/bridge until actual authenticated
-// sandbox report ingestion is available and its real worker E2E passes.
+// Narrow authenticated node Service publication. The native planner
+// requires the current leased mesh ACK and fresh actual sandbox proof.
 fn f(v:std.json.Value,k:str)->std.json.Value{bloodk8s.json.field(v,k)}
 fn s(v:std.json.Value,k:str)->str{bloodk8s.json.string(v,k)}
 fn t(v:str)->std.json.Value{bloodk8s.json.text(v)}
@@ -64,7 +64,18 @@ pub fn plan(snapshot:bloodk8s.store.Snapshot,id:bloodk8s.node_agent.Identity,epo
             proofs.push(proof)
         }
     }
-    bloodk8s.mesh_services.prepare(ledger,attachment,snapshot.revision,now,services,pods,policies,acks,proofs)
+    let .Some(prepared)=bloodk8s.mesh_services.prepare(ledger,attachment,snapshot.revision,now,services,pods,policies,acks,proofs) else{return .None}
+    // Deliberately require a fresh actual reserved sandbox on this exact
+    // authenticated node before releasing a Service/DNS lease. A Pending
+    // reservation is sufficient; no fabricated Running/Ready is needed.
+    if !local_reservation(prepared.transport,attachment.uid,attachment.epoch){return .None}
+    .Some(prepared)
+}
+fn local_reservation(transport:std.json.Value,uid:str,epoch:str)->bool {
+    for binding in bloodk8s.json.items(f(transport,"podBindings")){
+        if s(binding,"nodeUID")==uid && s(binding,"epoch")==epoch{return true}
+    }
+    false
 }
 fn failure(code:u16,reason:str,message:str)->http.Response{
     let value=set(set(set(set(set(obj(),"kind",t("Status")),"status",t("Failure")),"reason",t(reason)),"message",t(message)),"code",n(code.to_u64()))
@@ -75,7 +86,8 @@ pub fn handle(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Process
     let .Some(r)=route(path,req.method()) else{return failure(404u16,"NotFound","Unknown Service plan route")}
     if req.body_bytes().len()!=0u64 || req.query().len()!=0u64{return failure(400u16,"BadRequest","Service plan requires empty GET")}
     let .Some(id)=bloodk8s.node_agent.authenticate(req) else{return failure(403u16,"Forbidden","Current enrolled session required")}
-    if id.name!=r.name || !owner(){return failure(503u16,"ServiceUnavailable","Current writer unavailable")}
+    if id.name!=r.name{return failure(403u16,"Forbidden","Current enrolled session required")}
+    if !owner(){return failure(503u16,"ServiceUnavailable","Current writer unavailable")}
     let .Some(now)=wall_seconds() else{return failure(503u16,"ServiceUnavailable","Clock unavailable")}
     let snapshot=bloodk8s.store.read()?
     let .Some(prepared)=plan(snapshot,id,r.epoch,now) else{return failure(503u16,"ServiceUnavailable","Current authenticated Service plan unavailable")}
@@ -84,7 +96,7 @@ pub fn handle(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Process
     let .Some(now_after)=wall_seconds() else{return failure(503u16,"ServiceUnavailable","Clock unavailable")}
     if now_after>=(f(prepared.transport,"expiresAt").as_u64() ?? 0u64){return failure(503u16,"ServiceUnavailable","Service plan expired")}
     let payload=prepared.transport.encode()
-    if payload.len()>1048576u64{return failure(503u16,"ServiceUnavailable","Service plan exceeds bound")}
+    if payload.len()>262144u64{return failure(503u16,"ServiceUnavailable","Service plan exceeds bound")}
     http.Response.text(200,payload).with_content_type("application/json").with_added_header("Cache-Control","no-store")
 }
 test "mesh service route precise GET and epoch only" {
@@ -95,4 +107,12 @@ test "mesh service route precise GET and epoch only" {
     assert route("/internal/v1/nodes/bloodk8s/session/$epoch/service-plan",.Get).is_none()
     assert route("/internal/v1/nodes/node-a/session/wrong/service-plan",.Get).is_none()
     assert route("/internal/v1/nodes/node-a/session/$epoch/service-plan/other",.Get).is_none()
+}
+
+test "mesh service publication requires exact local reserved sandbox" {
+    let plan=std.json.Value.parse(r#"{"podBindings":[{"nodeUID":"bloodk8s-2","epoch":"e","podUID":"bloodk8s-10"}]}"#) ?? obj()
+    assert local_reservation(plan,"bloodk8s-2","e")
+    assert !local_reservation(plan,"bloodk8s-3","e")
+    assert !local_reservation(plan,"bloodk8s-2","old")
+    assert !local_reservation(obj(),"bloodk8s-2","e")
 }

@@ -82,6 +82,13 @@ func nodeMeshRoute(parts []string, method string) bool {
 	}
 	return (len(parts) == 4 && method == http.MethodGet) || (len(parts) == 5 && parts[4] == "ack" && method == http.MethodPost)
 }
+
+// Service plan transport is a single exact GET in the authenticated node
+// session. Native code still verifies the current writer/mesh ACK/proofs.
+func nodeServiceRoute(parts []string, method string) bool {
+	return len(parts) == 4 && parts[1] == "session" && hex64(parts[2]) &&
+		parts[3] == "service-plan" && method == http.MethodGet
+}
 func nodeRuntimeUID(s string) bool {
 	if !strings.HasPrefix(s, "bloodk8s-") {
 		return false
@@ -197,7 +204,7 @@ func (g *nodeGateway) identify(r *http.Request) (*nodeIdentity, int) {
 		return nil, http.StatusForbidden
 	}
 	legacy := len(parts) == 2 && ((r.Method == http.MethodGet && parts[1] == "session") || (r.Method == http.MethodPost && (parts[1] == "register" || parts[1] == "heartbeat")))
-	if !legacy && !nodeWorkloadRoute(parts, r.Method) && !nodeMeshRoute(parts, r.Method) {
+	if !legacy && !nodeWorkloadRoute(parts, r.Method) && !nodeMeshRoute(parts, r.Method) && !nodeServiceRoute(parts, r.Method) {
 		return nil, http.StatusForbidden
 	}
 	hash := sha256.Sum256(cert.Raw)

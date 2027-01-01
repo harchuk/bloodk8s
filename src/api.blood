@@ -530,6 +530,7 @@ fn dispatch(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Clock,std
     let path=std.bytes.to_str(req.path()) ?? ""
     if bloodk8s.node_workloads.route(path,req.method()).is_some(){return bloodk8s.node_workloads.handle(req)?}
     if bloodk8s.mesh_protocol.route(path,req.method()).is_some(){return bloodk8s.mesh_protocol.handle(req)?}
+    if bloodk8s.mesh_service_protocol.route(path,req.method()).is_some(){return bloodk8s.mesh_service_protocol.handle(req)?}
     if bloodk8s.node_agent.is_private_route(path){return bloodk8s.node_agent.handle(req)?}
     let network_path=path.starts_with("/apis/networking.k8s.io") || path.starts_with("/openapi/v3/apis/networking.k8s.io")
     let network_enabled=if network_path || path=="/apis" || path=="/openapi/v2" || path=="/openapi/v3" {bloodk8s.network_runtime.api_enabled()}else{false}
@@ -633,6 +634,7 @@ pub layer Api: http.App needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.
     fn routes(mut b:http.RouterBuilder) fails {http.RouteConflict} {
         let id=1u32
         b.add(.Get,"/internal/v1/nodes/{name}/session/{epoch}/mesh-plan",id)?;id+=1
+        b.add(.Get,"/internal/v1/nodes/{name}/session/{epoch}/service-plan",id)?;id+=1
         b.add(.Post,"/internal/v1/nodes/{name}/session/{epoch}/mesh-plan/ack",id)?;id+=1
         for (method,path) in [(http.Method.Get,"/internal/v1/nodes/{name}/session"),(http.Method.Post,"/internal/v1/nodes/{name}/register"),(http.Method.Post,"/internal/v1/nodes/{name}/heartbeat")]{b.add(method,path,id)?;id+=1}
         for (method,path) in [(http.Method.Get,"/internal/v1/nodes/{name}/session/{epoch}/workloads"),(http.Method.Get,"/internal/v1/nodes/{name}/session/{epoch}/workloads/{ns}/{pod}"),(http.Method.Post,"/internal/v1/nodes/{name}/session/{epoch}/workloads/{ns}/{pod}/status"),(http.Method.Post,"/internal/v1/nodes/{name}/session/{epoch}/workloads/{ns}/{pod}/runtime-status"), (http.Method.Get,"/internal/v1/nodes/{name}/session/{epoch}/workloads/{ns}/{pod}/runtime-spec/{uid}/{rv}")]{b.add(method,path,id)?;id+=1}
