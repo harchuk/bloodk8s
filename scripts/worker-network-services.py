@@ -430,7 +430,8 @@ def withdraw(mesh_state,state,plan,binary,owner_check,watcher_argv):
                     check_rules("filter",service.FENCE,[["-j","DROP"]])
                     gateway=address(prior["local"])
                     check_rules("filter",DNS_CHAIN,[["-i","lo","-s",gateway+"/32","-j","ACCEPT"],["-j","DROP"]])
-                return
+                require(set(result)=={"applied","dnsReady","stateRevision"} and type(result["stateRevision"]) is int and result["stateRevision"]>=0,"invalid withdrawal result")
+                return result
             time.sleep(.1)
         raise ValueError("actual Service/DNS withdrawal unavailable")
     finally:os.close(fd)
@@ -455,7 +456,7 @@ def main():
         proof=apply_spool(data,MESH,STATE,PLAN,BINARY,worker.host_guard,expected_watcher(STATE))
         print(json.dumps(proof,sort_keys=True,separators=(",",":")))
     elif sys.argv[1:]==["withdraw"]:
-        withdraw(MESH,STATE,PLAN,BINARY,worker.host_guard,expected_watcher(STATE))
+        print(json.dumps(withdraw(MESH,STATE,PLAN,BINARY,worker.host_guard,expected_watcher(STATE)),sort_keys=True,separators=(",",":")))
     elif sys.argv[1:]==["verify"]:
         print(json.dumps(verify(MESH,STATE,PLAN,BINARY,worker.host_guard,expected_watcher(STATE)),sort_keys=True,separators=(",",":")))
     elif sys.argv[1:]==["quarantine"]:
