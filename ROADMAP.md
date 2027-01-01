@@ -17,8 +17,11 @@ merely an etcd quorum. Workstreams proceed in parallel with strict gates:
   real leader SIGKILL and transport partition/heal, stable resource UID/RV/watch,
   former writer and stale restart fencing, shared client policy (both encrypted
   etcd layouts, four actual local three-member scenarios).
+- [x] Actual records-v1 committed-but-unacknowledged mutation HA test: exact
+  object/journal commit, lost response, old writer fenced, one recovered
+  ambiguous object, retry conflict, no acknowledged loss/duplicate.
 - [ ] Independently verified TLS load-balancer endpoint, durable shared-auth
-  policy digest/rotation, committed-lost-ACK HA, repeated multi-host load tests.
+  policy digest/rotation, snapshot-v2 ambiguous ACK, repeated multi-host load tests.
   No standby or stale runtime mutations; no same-node runtime takeover claim.
 - [x] Dedicated node-agent CA, enrollment and scoped mTLS identity, durable
   registration/session epoch and heartbeat sequence, replay and cross-node

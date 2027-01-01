@@ -5,7 +5,7 @@ fn stage_result(stage:reconcile_metrics.Stage)->reconcile_metrics.Outcome needs 
         let local_runtime=ha.allow_local_runtime()
         match stage {
             .Node=>if !local_runtime {.NodeNotReady} else if node.reconcile()? {.Success} else {.NodeNotReady},
-            .Controller=>{cronjob.reconcile(std.sys.Clock.wall())?;controller.reconcile()?;.Success},
+            .Controller=>{if !node_workloads.expire_observations()?{.StageFailed}else{cronjob.reconcile(std.sys.Clock.wall())?;controller.reconcile()?;.Success}},
             .Kubelet=>if !local_runtime {.StageFailed} else if kubelet.reconcile()? {.Success} else {.StageFailed},
             .Services=>if !local_runtime {.ServiceSync} else if services.reconcile()? {.Success} else {.ServiceSync},
             .Cycle=>.StageFailed,

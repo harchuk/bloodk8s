@@ -15,6 +15,7 @@ func TestNodeWorkloadRouteScope(t *testing.T) {
 		{[]string{"worker-a", "session", epoch, "workloads"}, http.MethodGet},
 		{[]string{"worker-a", "session", epoch, "workloads", "default", "pod.a"}, http.MethodGet},
 		{[]string{"worker-a", "session", epoch, "workloads", "default", "pod.a", "status"}, http.MethodPost},
+		{[]string{"worker-a", "session", epoch, "workloads", "default", "pod.a", "runtime-status"}, http.MethodPost},
 		{[]string{"worker-a", "session", epoch, "workloads", "default", "pod.a", "runtime-spec", "bloodk8s-9", "9"}, http.MethodGet},
 	}
 	for _, v := range valid {
@@ -29,6 +30,7 @@ func TestNodeWorkloadRouteScope(t *testing.T) {
 		{[]string{"worker-a", "session", epoch, "workloads"}, http.MethodPost},
 		{[]string{"worker-a", "session", "old", "workloads"}, http.MethodGet},
 		{[]string{"worker-a", "session", epoch, "workloads", "default", "pod", "status"}, http.MethodGet},
+		{[]string{"worker-a", "session", epoch, "workloads", "default", "pod", "runtime-status"}, http.MethodGet},
 		{[]string{"worker-a", "session", epoch, "workloads", "default", "../pod"}, http.MethodGet},
 		{[]string{"worker-a", "session", epoch, "workloads", "bad.ns", "pod"}, http.MethodGet},
 		{[]string{"worker-a", "session", epoch, "workloads", "default", "pod", "status", "extra"}, http.MethodPost},

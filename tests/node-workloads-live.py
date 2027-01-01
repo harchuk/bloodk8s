@@ -178,6 +178,21 @@ def main():
             want(409,"GET",runa.rsplit("/",1)[0]+"/1",identity="a")
             want(409,"GET",runa.replace(eligible_a["metadata"]["uid"],"bloodk8s-999999"),identity="a")
             want(422,"GET",runtime_url(mine,mine_obj),identity="a")
+            # No mesh ACK or actual runtime exists in this fixture. A
+            # well-formed CRI observation is denied, and cannot fabricate a
+            # Running/Ready Pod or protected sandbox proof.
+            report={"uid":eligible_a["metadata"]["uid"],"resourceVersion":eligible_a["metadata"]["resourceVersion"],"sequence":1,"meshGeneration":1,"receiptDigest":"a"*64,"sandbox":{"id":"b"*64,"podIP":"10.244.1.2"},"containers":[{"name":"main","id":"c"*64,"state":"RUNNING","restartCount":0}]}
+            report_path=ap+"/default/runtime-a/runtime-status"
+            want(403,"POST",report_path,report,identity="a")
+            want(403,"POST",report_path,report,identity="b")
+            want(404,"POST",bp+"/default/runtime-a/runtime-status",report,identity="b")
+            want(401,"POST",report_path,report,admin_auth=True)
+            want(409,"POST",report_path,dict(report,resourceVersion="1"),identity="a")
+            want(422,"POST",report_path,dict(report,ready=True),identity="a")
+            untouched=want(200,"GET","/api/v1/namespaces/default/pods/runtime-a",admin_auth=True)
+            assert untouched["status"]["phase"]=="Pending" and "podIP" not in untouched["status"]
+            assert "bloodk8s.io/node-sandbox-proof" not in untouched["metadata"].get("annotations",{})
+
             want(403,"GET",runa+"?x=1",identity="a")
             want(403,"POST",runa,{},identity="a")
             # A failed audit precondition cannot disclose executable arguments.

@@ -76,12 +76,15 @@ fn identity_from_enrollment(name:str,fingerprint:str,v:std.json.Value)->Option<I
 // shared admin token is accepted for a node route, even directly on loopback.
 pub fn authenticate(req:http.Request)->Option<Identity> needs {std.sys.Fs,std.sys.Process} {
     let path=std.bytes.to_str(req.path()) ?? ""
-    if req.query().len()!=0u64 || req.header("Authorization").is_some() || req.body_bytes().len()>4096u64{return .None}
+    if req.query().len()!=0u64 || req.header("Authorization").is_some() || req.body_bytes().len()>bloodk8s.node_workloads.MAX_RUNTIME_REPORT{return .None}
     let name=""
     if bloodk8s.node_workloads.route(path,req.method()) is .Some(workload){
         name=workload.name.clone()
-        if workload.action!="report" && req.body_bytes().len()!=0u64{return .None}
-    }else if bloodk8s.mesh_protocol.route(path,req.method()) is .Some(mesh){
+        if workload.action!="runtime-report"{
+            if workload.action=="report"{if req.body_bytes().len()>4096u64{return .None}}else if req.body_bytes().len()!=0u64{return .None}
+        }
+    }else if req.body_bytes().len()>4096u64{return .None}
+    else if bloodk8s.mesh_protocol.route(path,req.method()) is .Some(mesh){
         name=mesh.name.clone()
         if mesh.action=="get" && req.body_bytes().len()!=0u64{return .None}
     }else{

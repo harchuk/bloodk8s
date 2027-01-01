@@ -137,8 +137,9 @@ A total of 36 acknowledged resource identities and durable ADDED events
 were verified with zero loss/duplicates; the per-case anchor UID/RV was
 separately checked as well. The two snapshot trials each observed one
 unacknowledged attempt and independently verified it was not committed.
-This does not substitute for deliberately dropping an actual successful
-backend commit acknowledgement; that case is a separate gate.
+These four trials do not substitute for deliberately dropping an actual
+successful backend commit acknowledgement; the independently verified
+records-v1 scenario below exercises that separate gate.
 
 One initial snapshot partition attempt stopped **before fault injection**
 on an unauthenticated leader-probe precondition; the original HTTP code
@@ -154,3 +155,45 @@ were introduced before the final matrix.
 These are one successful trial per explicit scenario on disposable processes
 (no CRI runtime, no external LB), not a statistical SLA, physical-host
 failover, runtime fencing or Kubernetes parity claim.
+
+
+## Actual committed backend ACK-loss failover (records-v1)
+
+`tests/ha-ambiguous-ack-live.py` targets exactly one synthetic encrypted
+namespace record transaction, uses the real authenticated etcd gateway,
+requires an actual successful CAS and actual object+journal/revision puts,
+then discards that gateway acknowledgement. It independently reads the
+actual encrypted object and journal keys and verifies their identical real
+etcd transaction revision, not a mocked backend or simulated success.
+The caller sees a 503 rather than a successful create; the local pending
+marker fences the old active process. No process kill or manual epoch
+release is used to produce the replacement election.
+
+Verified on the exact same native artifact as the four-case matrix:
+
+* leader observed **11.795 s** and first acknowledged replacement write
+  **12.811 s** from the actual successful CAS acknowledgement-drop boundary;
+* **5** client-acknowledged resource identities verified (anchor readback
+  plus the precise journal replay of subsequent acknowledged mutations),
+  **1** committed-but-unacknowledged object recovered with its exact
+  logical resourceVersion and journal event, **0** losses or duplicate
+  ADDED events;
+* retry of the identical Kubernetes object name returned actual HTTP 409;
+  the encrypted object and journal value/mod-revision were unchanged;
+  no replacement write attempts were ambiguous;
+* original pending writer remained live and denied access, stale supervisor
+  stop left the replacement lease untouched, same-state pending restart
+  stayed fenced and could not mutate.
+
+[Raw sanitized ambiguous ACK run](benchmarks/ha-ambiguous-ack-20270101.json).
+This is an encrypted **records-v1** API-only failover experiment, not a
+claim about snapshot lost-ACK, cross-host runtime failover or external LB.
+To repeat after building the real HA implementation and pinned etcd tooling:
+
+```sh
+BLOODK8S_HA_TEST_DISPOSABLE=1 \
+  BLOODK8S_ETCD_TEST_DIR="$PWD/.deps/etcd" \
+  BLOODK8S_ETCD_TEST_TMPDIR="$PWD/.deps/ha-test-tmp" \
+  KUBECTL=/path/to/verified/kubectl \
+  python3 tests/ha-ambiguous-ack-live.py
+```

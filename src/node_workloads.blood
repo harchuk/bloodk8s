@@ -1,10 +1,13 @@
 // Narrow node-authenticated work assignment protocol. The remote runtime
 // worker receives an exact separately audited runtime spec only for a bounded
-// compatible assignment. Reports still cannot assert Running/Ready/PodIP.
+// compatible assignment. Waiting-only observations never assert readiness;
+// authenticated runtime observations require current guarded-mesh lease.
 namespace bloodk8s.node_workloads
 const MAX_ASSIGNMENTS:u64=256u64
 const MAX_RESPONSE:u64=131072u64
 const MAX_REPORT:u64=4096u64
+pub const MAX_RUNTIME_REPORT:u64=16384u64
+const RUNTIME_MAX_AGE:u64=15u64
 const MAX_SEQUENCE:u64=9007199254740991u64
 const HEARTBEAT_MAX_AGE:u64=30u64
 fn f(v:std.json.Value,k:str)->std.json.Value{bloodk8s.json.field(v,k)}
@@ -51,6 +54,7 @@ pub fn route(path:str,method:http.Method)->Option<Route>{
     if !bloodk8s.admission.resource_name("namespaces",ns) || !bloodk8s.admission.resource_name("pods",pod){return .None}
     if p.len()==10u64 && method==.Get{return .Some(Route{name:name.clone(),epoch:epoch.clone(),ns:ns.clone(),pod:pod.clone(),action:"get"})}
     if p.len()==11u64 && p[10u64]=="status" && method==.Post{return .Some(Route{name:name.clone(),epoch:epoch.clone(),ns:ns.clone(),pod:pod.clone(),action:"report"})}
+    if p.len()==11u64 && p[10u64]=="runtime-status" && method==.Post{return .Some(Route{name:name.clone(),epoch:epoch.clone(),ns:ns.clone(),pod:pod.clone(),action:"runtime-report"})}
     if p.len()==13u64 && p[10u64]=="runtime-spec" && method==.Get{
         let uid=p[11u64];let rv=p[12u64]
         let .Some(n)=bloodk8s.pagination.decimal(rv) else{return .None}
@@ -173,7 +177,7 @@ pub fn prepare_report(p:std.json.Value,body:std.json.Value)->Prepared{
     let phase=s(f(p,"status"),"phase")
     if phase=="Succeeded" || phase=="Failed"{return Prepared{code:409u16}}
     let .Some(status)=safe_status(p,f(body,"status")) else{return Prepared{code:422u16}}
-    let annotations=set(f(meta,"annotations"),bloodk8s.node_scope.REPORT_SEQ,t("$seq"))
+    let annotations=set(bloodk8s.json.unset(f(meta,"annotations"),bloodk8s.node_scope.SANDBOX_PROOF),bloodk8s.node_scope.REPORT_SEQ,t("$seq"))
     Prepared{value:set(set(p,"status",status),"metadata",set(meta,"annotations",annotations))}
 }
 pub fn handle(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
@@ -206,16 +210,20 @@ pub fn handle(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Process
         return reply(200u16,spec)
     }
     let raw=req.body_bytes()
-    if raw.len()==0u64 || raw.len()>MAX_REPORT{return failure(400u16,"BadRequest","Node workload report size invalid")}
+    let max=if route_.action=="runtime-report"{MAX_RUNTIME_REPORT}else{MAX_REPORT}
+    if raw.len()==0u64 || raw.len()>max{return failure(400u16,"BadRequest","Node workload report size invalid")}
     if (req.header("Content-Type") ?? "")!="application/json"{return failure(415u16,"UnsupportedMediaType","JSON node workload report required")}
     let .Some(body):Option<std.json.Value>=try std.json.Value.parse(std.bytes.to_str(raw) ?? "") else{return failure(400u16,"BadRequest","Malformed node workload report")}
-    let prepared=prepare_report(p,body)
+    // Recheck durable session/enrollment from the same snapshot used by CAS.
+    if !snapshot_identity(snapshot,identity,route_.epoch,now){return forbidden()}
+    let prepared=if route_.action=="runtime-report"{prepare_runtime_report(snapshot,p,node,identity,route_.epoch,now,body)}else{prepare_report(p,body)}
+    if prepared.code==403u16{return forbidden()}
     if prepared.code==409u16{return conflict()}
     if prepared.code==422u16{return failure(422u16,"Invalid","Unsupported or invalid node workload observation")}
     if prepared.code!=200u16{return failure(503u16,"ServiceUnavailable","Stored node report unavailable")}
     // Conditional store write rechecks exact UID/resourceVersion within its
     // protected transaction. Sequence and status are one Pod update.
-    let .Some(updated)=bloodk8s.store.put_if_version("pods",route_.ns,route_.pod,s(body,"uid"),s(body,"resourceVersion"),prepared.value)? else{return conflict()}
+    let .Some(updated)=bloodk8s.store.put_if_version_at_revision("pods",route_.ns,route_.pod,s(body,"uid"),s(body,"resourceVersion"),snapshot.revision,prepared.value)? else{return conflict()}
     let .Some(row)=projected(updated,node,route_.epoch) else{return failure(503u16,"ServiceUnavailable","Assigned workload state invalid")}
     reply(200u16,row)
 }
@@ -227,6 +235,8 @@ test "node workload routes exact scope, methods and canonical epochs"{
     assert route("$base/default/pod-a",.Get).is_some()
     assert route("$base/default/pod-a/status",.Post).is_some()
     assert route("$base/default/pod-a/status",.Get).is_none()
+    assert route("$base/default/pod-a/runtime-status",.Post).is_some()
+    assert route("$base/default/pod-a/runtime-status",.Get).is_none()
     assert route("$base/default/pod-a/runtime-spec/bloodk8s-9/9",.Get).is_some()
     assert route("$base/default/pod-a/runtime-spec/bloodk8s-9/09",.Get).is_none()
     assert route("$base/default/pod-a/runtime-spec/bloodk8s-9/9",.Post).is_none()
@@ -402,4 +412,302 @@ test "runtime payload binds exact assignment, strips metadata and scheduler-only
     let denied=set(bound,"status",parse(r#"{"phase":"Succeeded"}"#))
     assert !runtime_available(denied)
     assert runtime_payload(denied,node,epoch).is_none()
+}
+
+// The worker is a trusted kubelet-equivalent identity. The server validates
+// exact live enrollment/session/lease and bounded reported CRI facts, but
+// cannot attest an untrusted host. The worker must obtain status from CRI and
+// verify a root-private CNI guard receipt before this route is used.
+fn lookup(snapshot:bloodk8s.store.Snapshot,kind:str,name:str)->Option<std.json.Value>{
+    for r in snapshot.records{if r.kind==kind && r.namespace_=="" && r.name==name{return .Some(r.value.clone())}}
+    .None
+}
+fn snapshot_identity(snapshot:bloodk8s.store.Snapshot,id:bloodk8s.node_agent.Identity,epoch:str,now:u64)->bool{
+    let .Some(enrollment)=lookup(snapshot,"nodeenrollments",id.name) else{return false}
+    let .Some(session)=lookup(snapshot,"nodeagents",id.name) else{return false}
+    let es=f(enrollment,"spec");let ss=f(session,"spec")
+    bloodk8s.node_agent.valid_record("nodeenrollments","",id.name,enrollment) &&
+        bloodk8s.node_agent.valid_record("nodeagents","",id.name,session) &&
+        f(es,"active").as_bool()==.Some(true) && s(es,"fingerprint")==id.fingerprint &&
+        s(f(enrollment,"metadata"),"uid")==id.enrollment_uid && f(es,"generation").as_u64()==.Some(id.generation) &&
+        s(ss,"epoch")==epoch && s(ss,"enrollmentUid")==id.enrollment_uid &&
+        f(ss,"enrollmentGeneration").as_u64()==.Some(id.generation) && fresh(session,now)
+}
+fn runtime_slot(snapshot:bloodk8s.store.Snapshot,node:str,uid:str,epoch:str,generation:u64)->Option<u64>{
+    let .Some(v)=lookup(snapshot,bloodk8s.mesh.RECORD_KIND,bloodk8s.mesh.RECORD_NAME) else{return .None}
+    let .Some(ledger)=bloodk8s.mesh.decode(f(v,"spec")) else{return .None}
+    if ledger.generation!=generation{return .None}
+    for row in ledger.rows{
+        if !row.retired && row.name==node && row.uid==uid && row.epoch==epoch{return .Some(row.slot)}
+    }
+    .None
+}
+fn ip_in_slot(ip:str,slot:u64)->bool{
+    if slot==0u64 || slot>254u64{return false}
+    let prefix="10.244.$slot."
+    let .Some(raw):Option<str>=try ip.strip_prefix(prefix) else{return false}
+    let .Some(last)=bloodk8s.pagination.decimal(raw) else{return false}
+    last>=2u64 && last<=254u64 && raw=="$last"
+}
+fn sandbox_proof(p:std.json.Value)->std.json.Value{
+    parse(s(f(f(p,"metadata"),"annotations"),bloodk8s.node_scope.SANDBOX_PROOF))
+}
+fn previous_container_id(p:std.json.Value,name:str)->str{
+    for r in items(f(f(p,"status"),"containerStatuses")){if s(r,"name")==name{return s(r,"containerID")}}
+    ""
+}
+fn desired_image(p:std.json.Value,name:str)->Option<str>{
+    for c in items(f(f(p,"spec"),"containers")){if s(c,"name")==name{return .Some(s(c,"image"))}}
+    .None
+}
+fn observed_conditions(phase:str,ready:bool)->std.json.Value{
+    let values:Vec<std.json.Value>=[set(set(obj(),"type",t("PodScheduled")),"status",t("True"))]
+    let state=if ready{"True"}else if phase=="Unknown"{"Unknown"}else{"False"}
+    let reason=if ready{"RemoteContainersRunning"}else if phase=="Unknown"{"RemoteObservationUnavailable"}else if phase=="Succeeded" || phase=="Failed"{"PodCompleted"}else{"RemoteContainersNotReady"}
+    for c in ["Ready","ContainersReady"]{values.push(set(set(set(obj(),"type",t(c)),"status",t(state)),"reason",t(reason)))}
+    arr(values)
+}
+// Derive phase/readiness from complete exact container observations. sandbox
+// IP is already validated against the active mesh CIDR. Never accepts a
+// client-ready flag, supplied phase, or arbitrary Kubernetes status object.
+fn runtime_status(p:std.json.Value,sandbox:std.json.Value,observations:std.json.Value)->Option<std.json.Value>{
+    if !observations.is_array(){return .None}
+    let .Some(names)=container_names(p) else{return .None}
+    if names.len()!=observations.len(){return .None}
+    let statuses:Vec<std.json.Value>=[]
+    let seen:Vec<str>=[];let ids:Vec<str>=[]
+    let running=0u64;let exited=0u64;let failures=0u64
+    for r in items(observations){
+        if !bloodk8s.admission.only(r,["name","id","state","restartCount","exitCode"]){return .None}
+        let cname=s(r,"name");let state=s(r,"state");let cid=s(r,"id")
+        let .Some(image)=desired_image(p,cname) else{return .None}
+        for old in seen{if old==cname{return .None}}
+        seen.push(cname.clone())
+        let .Some(count)=f(r,"restartCount").as_u64() else{return .None}
+        let previous=previous_restarts(p,cname)
+        if count>1000000u64 || count<previous{return .None}
+        if state!="ABSENT"{
+            if !epoch_valid(cid){return .None}
+            for id in ids{if id==cid{return .None}}
+            ids.push(cid.clone())
+            let prior=previous_container_id(p,cname)
+            if prior!="" && prior!="containerd://$cid" && count<=previous{return .None}
+        }else if has(r,"id"){return .None}
+        let ready=state=="RUNNING"
+        let detail=obj()
+        if state=="EXITED"{
+            let .Some(code)=f(r,"exitCode").as_u64() else{return .None}
+            if code>255u64{return .None}
+            exited+=1u64
+            if code!=0u64{failures+=1u64}
+            detail=set(obj(),"terminated",set(set(obj(),"exitCode",num(code)),"reason",t(if code==0u64{"Completed"}else{"Error"})))
+        }else{
+            if has(r,"exitCode"){return .None}
+            if state=="RUNNING"{running+=1u64;detail=set(obj(),"running",obj())}
+            else if state=="CREATED" || state=="ABSENT"{detail=set(obj(),"waiting",set(obj(),"reason",t("ContainerCreating")))}
+            else{return .None}
+        }
+        let cs=set(set(set(set(set(obj(),"name",t(cname)),"image",t(image)),"ready",.Bool{value:ready}),"restartCount",num(count)),"state",detail)
+        if cid!=""{cs=set(cs,"containerID",t("containerd://$cid"))}
+        statuses.push(cs)
+    }
+    let policy=s(f(p,"spec"),"restartPolicy")
+    let all_exited=exited==names.len()
+    let terminal=all_exited && (policy=="Never" || (policy=="OnFailure" && failures==0u64))
+    let phase=if terminal{if failures==0u64{"Succeeded"}else{"Failed"}}else if running>0u64{"Running"}else{"Pending"}
+    // Ready requires EVERY declared container observed running, plus exact
+    // guarded sandbox/lease validated by the caller.
+    let ready=running==names.len() && !terminal
+    let status=set(set(set(set(obj(),"phase",t(phase)),"conditions",observed_conditions(phase,ready)),"containerStatuses",arr(statuses)),"podIP",f(sandbox,"podIP"))
+    .Some(set(status,"podIPs",arr([set(obj(),"ip",f(sandbox,"podIP"))])))
+}
+fn runtime_report_fields(p:std.json.Value,body:std.json.Value)->Prepared{
+    if !bloodk8s.admission.only(body,["uid","resourceVersion","sequence","meshGeneration","receiptDigest","sandbox","containers"]) ||
+        !bloodk8s.ssa.duplicate_free(body) || body.len()!=7u64{return Prepared{code:422u16}}
+    let meta=f(p,"metadata")
+    let uid=s(body,"uid");let rv=s(body,"resourceVersion")
+    let .Some(seq)=f(body,"sequence").as_u64() else{return Prepared{code:422u16}}
+    if !runtime_uid_valid(uid) || rv=="" || seq==0u64 || seq>MAX_SEQUENCE || bloodk8s.pagination.decimal(rv).is_none(){return Prepared{code:422u16}}
+    let .Some(previous)=report_sequence(p) else{return Prepared{code:503u16}}
+    if uid!=s(meta,"uid") || rv!=s(meta,"resourceVersion") || seq<=previous || !runtime_available(p){return Prepared{code:409u16}}
+    Prepared{value:p.clone()}
+}
+fn prepare_runtime_report(snapshot:bloodk8s.store.Snapshot,p:std.json.Value,node:std.json.Value,id:bloodk8s.node_agent.Identity,epoch:str,now:u64,body:std.json.Value)->Prepared{
+    let check=runtime_report_fields(p,body)
+    if check.code!=200u16{return check}
+    let .Some(ack)=bloodk8s.mesh_protocol.current_ack(snapshot,id.name,now) else{return Prepared{code:403u16}}
+    let node_uid=bloodk8s.node_scope.node_uid(node)
+    if s(ack,"nodeUID")!=node_uid || s(ack,"epoch")!=epoch || s(ack,"enrollmentUid")!=id.enrollment_uid ||
+        f(ack,"enrollmentGeneration").as_u64()!=.Some(id.generation) ||
+        f(ack,"meshGeneration")!=f(body,"meshGeneration") || s(ack,"receiptDigest")!=s(body,"receiptDigest"){return Prepared{code:403u16}}
+    let generation=f(ack,"meshGeneration").as_u64() ?? 0u64
+    let .Some(slot)=runtime_slot(snapshot,id.name,node_uid,epoch,generation) else{return Prepared{code:403u16}}
+    let sandbox=f(body,"sandbox")
+    let sid=s(sandbox,"id");let ip=s(sandbox,"podIP")
+    if !bloodk8s.admission.only(sandbox,["id","podIP"]) || sandbox.len()!=2u64 || !epoch_valid(sid) || !ip_in_slot(ip,slot){return Prepared{code:422u16}}
+    let .Some(status)=runtime_status(p,sandbox,f(body,"containers")) else{return Prepared{code:422u16}}
+    let meta=f(p,"metadata")
+    // Reject a duplicate sandbox identity/IP or container identity amongst
+    // other remote assignments. Exact global CAS prevents racing claims.
+    let incoming=f(status,"containerStatuses")
+    for r in snapshot.records{
+        if r.kind!="pods" || s(f(r.value,"metadata"),"uid")==s(meta,"uid") || !bloodk8s.node_scope.exact(r.value,node,epoch){continue}
+        let old=sandbox_proof(r.value)
+        if s(old,"sandboxId")==sid || s(old,"podIP")==ip{return Prepared{code:409u16}}
+        for c in items(f(f(r.value,"status"),"containerStatuses")){
+            let previous=s(c,"containerID")
+            if previous!=""{for x in items(incoming){if s(x,"containerID")==previous{return Prepared{code:409u16}}}}
+        }
+    }
+    let seq=f(body,"sequence").as_u64() ?? 0u64
+    let annotations=set(bloodk8s.json.unset(f(meta,"annotations"),bloodk8s.node_scope.SANDBOX_PROOF),bloodk8s.node_scope.REPORT_SEQ,t("$seq"))
+    let phase=s(status,"phase")
+    if phase!="Succeeded" && phase!="Failed"{
+        let proof=set(set(set(set(set(set(set(set(set(obj(),"podUID",f(meta,"uid")),"nodeUID",t(node_uid)),"epoch",t(epoch)),"meshGeneration",num(generation)),"sandboxId",t(sid)),"podIP",t(ip)),"observedUnixSeconds",num(now)),"sequence",num(seq)),"assignmentRV",f(meta,"resourceVersion"))
+        annotations=set(annotations,bloodk8s.node_scope.SANDBOX_PROOF,t(proof.encode()))
+    }
+    Prepared{value:set(set(p,"status",status),"metadata",set(meta,"annotations",annotations))}
+}
+// Native report expiry never detaches, reassigns or deletes the old worker's
+// Pod. Remote Ready must disappear when its actual observation or mesh lease
+// is no longer current. Controller stage defers reconciliation if the bounded
+// stale-repair batch is incomplete; CAS protects all assignment/session facts.
+fn observation_current(snapshot:bloodk8s.store.Snapshot,p:std.json.Value,now:u64)->bool{
+    let proof=sandbox_proof(p);let observed=f(proof,"observedUnixSeconds").as_u64() ?? 0u64
+    if observed==0u64 || observed>now || now-observed>=RUNTIME_MAX_AGE{return false}
+    let name=s(f(p,"spec"),"nodeName")
+    let .Some(ack)=bloodk8s.mesh_protocol.current_ack(snapshot,name,now) else{return false}
+    s(proof,"podUID")==s(f(p,"metadata"),"uid") && s(proof,"nodeUID")==bloodk8s.node_scope.binding_uid(p) &&
+        s(proof,"epoch")==bloodk8s.node_scope.binding_epoch(p) && s(ack,"nodeUID")==s(proof,"nodeUID") &&
+        s(ack,"epoch")==s(proof,"epoch") && f(ack,"meshGeneration")==f(proof,"meshGeneration")
+}
+fn expire_value(p:std.json.Value)->std.json.Value{
+    let statuses:Vec<std.json.Value>=[]
+    for name in container_names(p) ?? []{
+        statuses.push(set(set(set(set(obj(),"name",t(name)),"ready",.Bool{value:false}),"restartCount",num(previous_restarts(p,name))),"state",set(obj(),"waiting",set(obj(),"reason",t("RuntimeStatusUnavailable")))))
+    }
+    let status=set(set(set(obj(),"phase",t("Unknown")),"conditions",observed_conditions("Unknown",false)),"containerStatuses",arr(statuses))
+    let meta=f(p,"metadata")
+    set(set(p,"status",status),"metadata",set(meta,"annotations",bloodk8s.json.unset(f(meta,"annotations"),bloodk8s.node_scope.SANDBOX_PROOF)))
+}
+fn stale_observed(snapshot:bloodk8s.store.Snapshot,p:std.json.Value,now:u64)->bool{
+    let node=s(f(p,"spec"),"nodeName");let phase=s(f(p,"status"),"phase")
+    node!="" && node!=bloodk8s.node_scope.LOCAL && phase!="Succeeded" && phase!="Failed" &&
+      (phase=="Running" || !sandbox_proof(p).is_null()) && !observation_current(snapshot,p,now)
+}
+pub fn expire_observations()->bool needs {std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
+    let .Some(now)=now_seconds() else{return false}
+    for _ in 0u64..16u64{
+        let snapshot=bloodk8s.store.read()?
+        let old:Option<std.json.Value>=.None
+        for r in snapshot.records{if r.kind=="pods" && stale_observed(snapshot,r.value,now){old=.Some(r.value.clone());break}}
+        let .Some(p)=old else{return true}
+        let meta=f(p,"metadata")
+        if bloodk8s.store.put_if_version_at_revision("pods",s(meta,"namespace"),s(meta,"name"),s(meta,"uid"),s(meta,"resourceVersion"),snapshot.revision,expire_value(p))?.is_none(){return false}
+    }
+    false
+}
+
+test "bounded CRI observations derive actual phases and reject fabricated client claims"{
+    let p=parse(r#"{"metadata":{"name":"p","uid":"bloodk8s-7","resourceVersion":"8"},"spec":{"restartPolicy":"Never","containers":[{"name":"a","image":"busybox:1.36"},{"name":"b","image":"busybox:1.36"}]},"status":{"phase":"Pending"}}"#)
+    let sid="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    let aid="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let bid="cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    let sandbox=set(set(obj(),"id",t(sid)),"podIP",t("10.244.1.2"))
+    let a=set(set(set(set(obj(),"name",t("a")),"id",t(aid)),"state",t("RUNNING")),"restartCount",num(0u64))
+    let b=set(set(set(set(obj(),"name",t("b")),"id",t(bid)),"state",t("RUNNING")),"restartCount",num(0u64))
+    let .Some(running)=runtime_status(p,sandbox,arr([a.clone(),b.clone()])) else{assert false;return}
+    assert s(running,"phase")=="Running"
+    assert s(running,"podIP")=="10.244.1.2"
+    assert f(items(f(running,"containerStatuses"))[0],"ready")==.Bool{value:true}
+    assert s(items(f(running,"containerStatuses"))[0],"containerID")=="containerd://$aid"
+    assert runtime_status(p,sandbox,arr([a.clone()])).is_none()
+    assert runtime_status(p,sandbox,arr([a.clone(),a.clone()])).is_none()
+    assert runtime_status(p,sandbox,arr([a.clone(),set(b.clone(),"id",t(aid))])).is_none()
+    assert runtime_status(p,sandbox,arr([a.clone(),set(b.clone(),"ready",.Bool{value:true})])).is_none()
+    assert runtime_status(p,sandbox,arr([a.clone(),set(b.clone(),"exitCode",num(0u64))])).is_none()
+    let ae=set(set(a.clone(),"state",t("EXITED")),"exitCode",num(0u64))
+    let be=set(set(b.clone(),"state",t("EXITED")),"exitCode",num(1u64))
+    let partial=runtime_status(p,sandbox,arr([a.clone(),be.clone()])) ?? .Null
+    assert s(partial,"phase")=="Running"
+    assert f(items(f(partial,"containerStatuses"))[1],"ready")==.Bool{value:false}
+    assert s(runtime_status(p,sandbox,arr([ae.clone(),be.clone()])) ?? .Null,"phase")=="Failed"
+    assert s(runtime_status(p,sandbox,arr([ae.clone(),set(be.clone(),"exitCode",num(0u64))])) ?? .Null,"phase")=="Succeeded"
+    let always=set(p,"spec",set(f(p,"spec"),"restartPolicy",t("Always")))
+    assert s(runtime_status(always,sandbox,arr([ae.clone(),be.clone()])) ?? .Null,"phase")=="Pending"
+    let onfailure=set(p,"spec",set(f(p,"spec"),"restartPolicy",t("OnFailure")))
+    assert s(runtime_status(onfailure,sandbox,arr([ae.clone(),be.clone()])) ?? .Null,"phase")=="Pending"
+    let old=set(p,"status",running)
+    assert runtime_status(old,sandbox,arr([set(a.clone(),"id",t(sid)),b.clone()])).is_none()
+    assert runtime_status(old,sandbox,arr([set(set(a.clone(),"id",t(sid)),"restartCount",num(1u64)),b.clone()])).is_some()
+    assert ip_in_slot("10.244.1.2",1u64) && ip_in_slot("10.244.1.254",1u64)
+    assert !ip_in_slot("10.244.1.1",1u64) && !ip_in_slot("10.244.1.255",1u64) && !ip_in_slot("10.244.1.02",1u64) && !ip_in_slot("10.244.2.2",1u64)
+}
+test "expired remote observations remove sandbox proof and readiness without unbinding or replay reset"{
+    let p=parse(r#"{"metadata":{"name":"p","uid":"bloodk8s-7","resourceVersion":"8","annotations":{"bloodk8s.io/binding-node-uid":"bloodk8s-3","bloodk8s.io/binding-node-epoch":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","bloodk8s.io/node-report-sequence":"2","bloodk8s.io/node-sandbox-proof":"{}"}},"spec":{"nodeName":"worker-a","containers":[{"name":"a","image":"busybox"}]},"status":{"phase":"Running","podIP":"10.244.1.2","containerStatuses":[{"name":"a","restartCount":3,"ready":true}]}}"#)
+    let expired=expire_value(p)
+    assert s(f(expired,"status"),"phase")=="Unknown"
+    assert f(f(expired,"status"),"podIP").is_null()
+    assert sandbox_proof(expired).is_null()
+    assert report_sequence(expired)==.Some(2u64)
+    assert previous_restarts(expired,"a")==3u64
+    assert bloodk8s.node_scope.binding_uid(expired)=="bloodk8s-3"
+    assert s(f(expired,"spec"),"nodeName")=="worker-a"
+    let waiting=parse(r#"{"uid":"bloodk8s-7","resourceVersion":"8","sequence":3,"status":{"phase":"Unknown","containers":[{"name":"a","restartCount":3,"waitingReason":"RuntimeStatusUnavailable"}]}}"#)
+    let next=prepare_report(p,waiting)
+    assert next.code==200u16 && sandbox_proof(next.value).is_null()
+    assert report_sequence(next.value)==.Some(3u64)
+}
+
+test "runtime report protocol requires current ledger ACK UID RV CIDR and expires without changing assignment"{
+    // This is a pure authorization/derivation unit fixture, not a runtime or
+    // network E2E: actual worker observations are tested separately.
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed} {
+        let cluster="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        let epoch="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        let fingerprint="cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        let key="AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="
+        assert bloodk8s.mesh_state.initialize(cluster)?.is_some()
+        let node=bloodk8s.store.put("nodes","","node-a",parse(r#"{"kind":"Node","metadata":{"name":"node-a"},"status":{"conditions":[{"type":"Ready","status":"False"}]}}"#))?
+        let e=bloodk8s.store.put("nodeenrollments","","node-a",parse(r#"{"kind":"BloodNodeEnrollment","metadata":{"name":"node-a"},"spec":{"fingerprint":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","generation":1,"active":true,"transportIPv4":"192.168.1.2","transportPort":51820,"transportPublicKey":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="}}"#))?
+        let eid=s(f(e,"metadata"),"uid");let nid=s(f(node,"metadata"),"uid")
+        let id=bloodk8s.node_agent.Identity{name:"node-a",fingerprint:fingerprint.clone(),generation:1u64,enrollment_uid:eid.clone()}
+        let ss=set(set(set(set(set(obj(),"epoch",t(epoch)),"enrollmentGeneration",num(1u64)),"enrollmentUid",t(eid)),"registrationNonce",t(fingerprint)),"previousEpoch",t(""))
+        let agent=set(set(set(set(obj(),"kind",t("BloodNodeSession")),"metadata",set(obj(),"name",t("node-a"))),"spec",ss),"status",parse(r#"{"sequence":1,"lastHeartbeatUnixSeconds":100,"observed":{"runtimeReady":false,"networkReady":false,"cpuMilli":1000,"memoryBytes":1048576,"pods":10}}"#))
+        let _=bloodk8s.store.put("nodeagents","","node-a",agent)?
+        let candidate=bloodk8s.mesh.Attachment{name:"node-a",uid:nid.clone(),enrollment_uid:eid.clone(),enrollment_generation:1u64,epoch:epoch.clone(),ip:"192.168.1.2",port:51820u64,key,slot:0u64}
+        let .Some(_)=bloodk8s.mesh_state.allocate(0u64,candidate)? else{assert false;return}
+        let p0=parse(r#"{"kind":"Pod","metadata":{"name":"p","namespace":"default"},"spec":{"containers":[{"name":"main","image":"busybox:1.36"}],"restartPolicy":"Never"},"status":{"phase":"Pending"}}"#)
+        let .Some(bound)=bloodk8s.node_scope.bind(p0,node,epoch) else{assert false;return}
+        let p=bloodk8s.store.put("pods","default","p",bound)?
+        let snapshot=bloodk8s.store.read()?
+        let .Some(ledger_record)=lookup(snapshot,bloodk8s.mesh.RECORD_KIND,bloodk8s.mesh.RECORD_NAME) else{assert false;return}
+        let .Some(ledger)=bloodk8s.mesh.decode(f(ledger_record,"spec")) else{assert false;return}
+        let .Some(plan)=bloodk8s.mesh.plan(ledger,ledger.rows[0]) else{assert false;return}
+        let digest=std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(bloodk8s.mesh_protocol.canonical_plan(plan))))
+        let metadata=f(p,"metadata")
+        let body=set(set(set(set(set(obj(),"uid",f(metadata,"uid")),"resourceVersion",f(metadata,"resourceVersion")),"sequence",num(1u64)),"meshGeneration",num(1u64)),"receiptDigest",t(digest))
+        body=set(set(body,"sandbox",parse(r#"{"id":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd","podIP":"10.244.1.2"}"#)),"containers",parse(r#"[{"name":"main","id":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","state":"RUNNING","restartCount":0}]"#))
+        assert snapshot_identity(snapshot,id,epoch,100u64)
+        assert prepare_runtime_report(snapshot,p,node,id,epoch,100u64,body).code==403u16
+        let spec=set(set(set(set(set(set(set(set(set(set(obj(),"nodeUID",t(nid)),"enrollmentUid",t(eid)),"enrollmentGeneration",num(1u64)),"epoch",t(epoch)),"clusterID",t(cluster)),"meshGeneration",num(1u64)),"receiptDigest",t(digest)),"sequence",num(1u64)),"observedUnixSeconds",num(100u64)),"leaseUntilUnixSeconds",num(130u64))
+        let ack=set(set(set(obj(),"kind",t("BloodMeshAck")),"metadata",set(obj(),"name",t("node-a"))),"spec",spec)
+        assert bloodk8s.store.put_if_absent_at_revision("meshacks","","node-a",snapshot.revision,ack)?.is_some()
+        let current=bloodk8s.store.read()?
+        assert prepare_runtime_report(current,p,node,id,epoch,100u64,set(body,"meshGeneration",num(2u64))).code==403u16
+        assert prepare_runtime_report(current,p,node,id,epoch,100u64,set(body,"receiptDigest",t(cluster))).code==403u16
+        assert prepare_runtime_report(current,p,node,id,epoch,130u64,body).code==403u16
+        assert prepare_runtime_report(current,p,node,id,epoch,100u64,set(body,"sandbox",set(f(body,"sandbox"),"podIP",t("10.244.2.2")))).code==422u16
+        assert prepare_runtime_report(current,p,node,id,epoch,100u64,set(body,"uid",t("bloodk8s-999"))).code==409u16
+        let accepted=prepare_runtime_report(current,p,node,id,epoch,100u64,body)
+        assert accepted.code==200u16
+        let .Some(saved)=bloodk8s.store.put_if_version_at_revision("pods","default","p",s(metadata,"uid"),s(metadata,"resourceVersion"),current.revision,accepted.value)? else{assert false;return}
+        let snap=bloodk8s.store.read()?
+        assert observation_current(snap,saved,114u64)
+        assert !observation_current(snap,saved,115u64)
+        assert f(sandbox_proof(saved),"assignmentRV")==f(metadata,"resourceVersion")
+        assert report_sequence(saved)==.Some(1u64)
+        assert prepare_runtime_report(snap,saved,node,id,epoch,101u64,body).code==409u16
+        assert s(f(expire_value(saved),"status"),"phase")=="Unknown"
+    }
 }

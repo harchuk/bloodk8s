@@ -1,0 +1,36 @@
+name: HAProxy private TLS transport
+on:
+  push:
+    branches: [main]
+    paths:
+      - scripts/ha-lb-config.py
+      - scripts/install-haproxy-test.sh
+      - scripts/auth-readers.sh
+      - tests/ha-lb-live.py
+      - tests/node-identity-live.py
+      - .github/workflows/ha-load-balancer.yml
+  pull_request:
+    paths:
+      - scripts/ha-lb-config.py
+      - scripts/install-haproxy-test.sh
+      - scripts/auth-readers.sh
+      - tests/ha-lb-live.py
+      - tests/node-identity-live.py
+      - .github/workflows/ha-load-balancer.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  real-tls-transport:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install local build dependencies
+        run: sudo apt-get update && sudo apt-get install -y build-essential libssl-dev libpcre2-dev zlib1g-dev
+      - name: Build checksum-pinned HAProxy 3.2.31
+        env:
+          BLOODK8S_HAPROXY_BUILD_JOBS: '2'
+        run: bash scripts/install-haproxy-test.sh
+      - name: Real TLS transport acceptance (independent role fixtures)
+        run: python3 -B tests/ha-lb-live.py

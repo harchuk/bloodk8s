@@ -107,7 +107,7 @@ func nodeWorkloadRoute(parts []string, method string) bool {
 		v, err := strconv.ParseUint(parts[8], 10, 64)
 		return err == nil && v > 0 && strconv.FormatUint(v, 10) == parts[8]
 	}
-	return (len(parts) == 6 && method == http.MethodGet) || (len(parts) == 7 && method == http.MethodPost && parts[6] == "status")
+	return (len(parts) == 6 && method == http.MethodGet) || (len(parts) == 7 && method == http.MethodPost && (parts[6] == "status" || parts[6] == "runtime-status"))
 }
 func nodeBridgeKey(path string) ([]byte, error) {
 	raw, err := privateFile(path, 65)

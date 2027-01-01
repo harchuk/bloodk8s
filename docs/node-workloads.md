@@ -110,7 +110,7 @@ resourceVersions, UID/sequence replay and attempts to update terminal or
 deleting Pods return 409 without mutation. Only the server can set report
 sequence or assignment annotations.
 
-The request body is capped at 4 KiB. The only accepted phases today are
+The request body is capped at 4 KiB. For this waiting-only route the only accepted phases are
 `Pending` and `Unknown`. Container observations, when present, must cover
 exactly the declared names (maximum 32), with unique names, bounded
 nondecreasing restart counts and a fixed waiting-reason allowlist.
@@ -119,8 +119,66 @@ restart counters. No arbitrary messages or values are accepted. The server
 sets PodScheduled from the existing assignment and derives
 Ready/ContainersReady as False or Unknown. It never accepts Running,
 Ready=True, container IDs, network addresses, arbitrary Pod status fields,
-or any spec/metadata mutation. These are contracts for a future verified
-remote worker, not proof of real execution.
+or any spec/metadata mutation. This waiting-only route also clears any previous runtime sandbox proof. It is
+not evidence of actual execution.
+
+## Runtime observation contract
+
+`POST /internal/v1/nodes/{name}/session/{epoch}/workloads/{namespace}/{pod}/runtime-status`
+
+An enrolled worker may submit a complete runtime observation only after
+reading actual CRI sandbox/container status and verifying its current
+root-private CNI guard receipt. The worker is a trusted kubelet-equivalent
+identity, not a remotely attested host. The API does not grant the ability
+to create containers, change workload spec, or self-assign networking.
+
+The JSON body is capped at 16 KiB, only for this route:
+
+```json
+{
+  "uid": "bloodk8s-42",
+  "resourceVersion": "61",
+  "sequence": 4,
+  "meshGeneration": 2,
+  "receiptDigest": "<current exact 64-hex mesh ACK digest>",
+  "sandbox": {"id": "<actual 64-hex CRI sandbox ID>", "podIP": "10.244.1.2"},
+  "containers": [
+    {"name": "main", "id": "<actual 64-hex CRI container ID>", "state": "RUNNING", "restartCount": 0}
+  ]
+}
+```
+
+States are RUNNING, CREATED, EXITED (requires integer exitCode 0..255),
+and ABSENT (must omit id). All declared containers must appear exactly
+once. Restart counters cannot regress, replacement IDs cannot reuse a
+known prior attempt number, and duplicate live sandbox/IP/container
+identities across the same node assignment are rejected. The sandbox
+IP must be inside the exact currently allocated /24, excluding bridge,
+network and broadcast addresses. An unavailable or unverified sandbox
+must be reported using the waiting-only status route instead.
+
+The authenticated certificate and durable enrollment/session, current
+mesh ACK and allocation, Pod binding, UID, resourceVersion, and per-Pod
+sequence all authorize this update. A conditional global snapshot revision
+CAS rejects races with enrollment revocation, mesh changes, replacement,
+or other changes. The API derives phase, readiness, and container state
+from the reported facts; it does not accept supplied phase or readiness.
+Only all declared containers actually observed running may become Ready.
+Terminal outcomes are derived according to restartPolicy. A nonterminal
+runtime observation persists a protected sandbox proof (including its
+accepted report sequence and pre-update assignment resourceVersion).
+No ACK or expired/mismatched receipt means no report mutation.
+
+The freshness limit is 15 seconds from server receipt, additionally bounded
+by current mesh ACK/heartbeat/enrollment validity. Controller reconciliation
+first expires stale remote observations, clearing the proof and Pod IP and
+setting Unknown while preserving assignment and restart counts. Expiry does
+not evict, reschedule, or release the old worker's runtime ownership.
+
+Runtime observation authorization can be tested independently of CRI.
+Remote readiness and scheduling are not considered verified until
+the actual worker and guarded CNI/CRI execution, status and cleanup pass
+privileged end-to-end testing.
 
 ## Verification
 

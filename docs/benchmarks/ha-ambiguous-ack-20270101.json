@@ -1,0 +1,34 @@
+{
+  "binary_sha256": {
+    "blood-cri": "cf4600ac814a95bb2ea88c9c254e9ce16b69281d76c80c49cc5b1d20e24e14ab",
+    "blood-tls": "509dd1d5651968dc33810cc21b795779cdc8f7392f4b0eb84f57507d0681d014",
+    "bloodk8s": "e0563008b4a98c237e1a6dabcd64b6394810d608193e10fb4d9a751d7fd4d0c3"
+  },
+  "case": {
+    "acknowledged_writes_lost": 0,
+    "acknowledged_writes_verified": 5,
+    "actual_owner_changed": true,
+    "ambiguous_committed_objects_verified": 1,
+    "backend_object_and_journal_same_actual_txn_revision": true,
+    "client_ack_lost": true,
+    "duplicate_ack_events": 0,
+    "first_acknowledged_new_write_ms": 12810.829,
+    "layout": "records-v1",
+    "leader_observed_ms": 11794.766,
+    "mode": "real-committed-gateway-ack-loss",
+    "old_pending_fenced": true,
+    "old_pending_restart_denied": true,
+    "other_unacknowledged_replacement_committed": 0,
+    "other_unacknowledged_replacement_writes": 0,
+    "replacement_post_statuses": [
+      201
+    ],
+    "runtime_ha_verified": false,
+    "same_name_retry_conflict": true,
+    "status": "passed"
+  },
+  "date_utc": "2027-01-01",
+  "schema": 1,
+  "scope": "real encrypted records-v1 on authenticated three-member etcd, actual separate two TLS HA API instances, no runtime or external LB",
+  "source_base": "same tested native HA artifact as four-case matrix"
+}
