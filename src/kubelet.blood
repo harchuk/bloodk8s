@@ -150,8 +150,27 @@ fn unknown_status(previous:std.json.Value)->std.json.Value {
     }
     set(set(set(previous,"phase",t("Unknown")),"conditions",conditions),"containerStatuses",bloodk8s.json.array(statuses))
 }
+fn terminal_phase(p:std.json.Value)->bool {
+    let phase=s(f(p,"status"),"phase")
+    let policy=s(f(p,"spec"),"restartPolicy")
+    // Always must recover from old erroneous terminal status; OnFailure
+    // cannot end Failed merely because a restartable container exited.
+    (policy=="Never" && (phase=="Succeeded" || phase=="Failed")) ||
+        (policy=="OnFailure" && phase=="Succeeded")
+}
+fn requires_restart(policy:str,status:std.json.Value)->bool {
+    s(status,"state")=="CONTAINER_EXITED" &&
+        (policy=="" || policy=="Always" || (policy=="OnFailure" && (f(status,"exitCode").as_i64() ?? 0)!=0))
+}
+fn pod_phase(any_running:bool,any_pending:bool,any_failed:bool,ip:str)->str {
+    if any_pending || ip=="" {"Pending"}
+    else if any_running {"Running"}
+    else if any_failed {"Failed"}
+    else {"Succeeded"}
+}
 fn mark_unknown(p:std.json.Value) needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
-    if s(f(p,"spec"),"nodeName")=="" {return}
+    // Terminal observations remain final even after the CRI disappears.
+    if s(f(p,"spec"),"nodeName")=="" || terminal_phase(p) {return}
     let meta=f(p,"metadata")
     let _=bloodk8s.store.put("pods",s(meta,"namespace"),s(meta,"name"),set(p,"status",unknown_status(f(p,"status"))))?
 }
@@ -175,7 +194,7 @@ pub fn reconcile() -> bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.s
     }
     for p in pods {
         let spec=f(p,"spec")
-        if s(spec,"nodeName")!="bloodk8s" {continue}
+        if s(spec,"nodeName")!="bloodk8s" || terminal_phase(p) {continue}
         let meta=f(p,"metadata")
         let uid=s(meta,"uid")
         let sandbox=""
@@ -210,6 +229,7 @@ pub fn reconcile() -> bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.s
         let containers=bloodk8s.json.items(f(cont_list,"containers"))
         let statuses:Vec<std.json.Value>=[]
         let all_running=true
+        let any_running=false
         let any_failed=false
         let any_pending=false
         let old_statuses=bloodk8s.json.items(f(f(p,"status"),"containerStatuses"))
@@ -234,7 +254,7 @@ pub fn reconcile() -> bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.s
             }
             let state=s(observed,"state")
             let restart=s(spec,"restartPolicy")
-            if state=="CONTAINER_EXITED" && (restart=="" || restart=="Always" || (restart=="OnFailure" && (f(observed,"exitCode").as_i64() ?? 0)!=0)) {
+            if requires_restart(restart,observed) {
                 if clear_container(id) {
                     id=""
                     attempts+=1
@@ -268,15 +288,19 @@ pub fn reconcile() -> bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.s
             } else if state=="CONTAINER_RUNNING" {bloodk8s.runtime_retry.Retry.clear(uid,cname)}
             let running=s(observed,"state")=="CONTAINER_RUNNING"
             let terminated=s(observed,"state")=="CONTAINER_EXITED"
-            if !running {all_running=false}
-            if terminated && (f(observed,"exitCode").as_i64() ?? 0)!=0 {any_failed=true}
-            if !running && !terminated {any_pending=true}
+            if !running {all_running=false} else {any_running=true}
+            let will_restart=requires_restart(restart,observed)
+            if terminated && !will_restart && (f(observed,"exitCode").as_i64() ?? 0)!=0 {any_failed=true}
+            // A restartable exit cannot complete the Pod. Do not expose
+            // Succeeded/Failed from a container that will be retried.
+            if (!running && !terminated) || will_restart ||
+                (terminated && f(observed,"exitCode").as_i64().is_none()) {any_pending=true}
             let detail=if running {set(obj(),"running",obj())} else if terminated {set(obj(),"terminated",set(obj(),"exitCode",f(observed,"exitCode")))} else {set(obj(),"waiting",reqid("reason",if config_error {"CreateContainerConfigError"} else if waiting_retry {"CreateBackOff"} else {"ContainerCreating"}))}
             let st=set(set(set(set(set(set(set(obj(),"name",t(cname)),"image",f(c,"image")),"imageID",f(observed,"imageRef")),"containerID",t(if id=="" {""} else {"containerd://$id"})),"ready",.Bool {value:running}),"restartCount",std.json.Value.from_u64(attempts)),"state",detail)
             statuses.push(st)
         }
-        let phase=if all_running && ip!="" {"Running"} else if any_pending || ip=="" {"Pending"} else if any_failed {"Failed"} else {"Succeeded"}
-        let conditions=if phase=="Running" {std.json.Value.parse(r#"[{"type":"Ready","status":"True"},{"type":"ContainersReady","status":"True"},{"type":"PodScheduled","status":"True"}]"#) ?? .Null} else {std.json.Value.parse(r#"[{"type":"Ready","status":"False"},{"type":"PodScheduled","status":"True"}]"#) ?? .Null}
+        let phase=pod_phase(any_running,any_pending,any_failed,ip)
+        let conditions=if phase=="Running" && all_running {std.json.Value.parse(r#"[{"type":"Ready","status":"True"},{"type":"ContainersReady","status":"True"},{"type":"PodScheduled","status":"True"}]"#) ?? .Null} else {std.json.Value.parse(r#"[{"type":"Ready","status":"False"},{"type":"PodScheduled","status":"True"}]"#) ?? .Null}
         let status=set(set(set(set(obj(),"phase",t(phase)),"podIP",t(ip)),"containerStatuses",bloodk8s.json.array(statuses)),"conditions",conditions)
         let _=bloodk8s.store.put("pods",s(meta,"namespace"),s(meta,"name"),set(p,"status",status))?
     }
@@ -329,4 +353,21 @@ test "CRI operation deadline limits stalled observation separately from image pu
 test "CRI environment encodes KeyValue keys and preserves empty values" {
     let env=std.json.Value.parse(r#"[{"name":"A","value":"value"},{"name":"EMPTY","value":""}]"#)?
     assert cri_env(env)==std.json.Value.parse(r#"[{"key":"A","value":"value"},{"key":"EMPTY","value":""}]"#)?
+}
+
+
+test "mixed running and terminal containers are never reported as completed" {
+    assert pod_phase(true,false,false,"10.244.0.2")=="Running"
+    assert pod_phase(true,false,true,"10.244.0.2")=="Running"
+    assert pod_phase(true,true,false,"10.244.0.2")=="Pending"
+    assert pod_phase(false,false,true,"10.244.0.2")=="Failed"
+    assert pod_phase(false,false,false,"10.244.0.2")=="Succeeded"
+    let success=std.json.Value.parse(r#"{"state":"CONTAINER_EXITED","exitCode":0}"#)?
+    let failure=std.json.Value.parse(r#"{"state":"CONTAINER_EXITED","exitCode":1}"#)?
+    assert requires_restart("Always",success)
+    assert requires_restart("OnFailure",failure)
+    assert !requires_restart("OnFailure",success)
+    assert !requires_restart("Never",failure)
+    assert terminal_phase(std.json.Value.parse(r#"{"spec":{"restartPolicy":"Never"},"status":{"phase":"Succeeded"}}"#)?)
+    assert !terminal_phase(std.json.Value.parse(r#"{"spec":{"restartPolicy":"Always"},"status":{"phase":"Failed"}}"#)?)
 }

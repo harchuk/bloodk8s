@@ -7,7 +7,7 @@ All claims below distinguish native/protocol tests from real container execution
 | --- | --- |
 | Native Blood compiler, dependencies locked to release | Pass |
 | Native Blood control-plane build | Pass |
-| Blood unit tests, including scheduler resource-fit property, store/controller, node/Service and watch suites | Pass (74 local native tests including scheduler, snapshot integrity, scoped auth, RBAC, admission, selectors, metrics and runtime status) |
+| Blood unit tests, including scheduler resource-fit property, store/controller, node/Service and watch suites | Pass (75 local native tests including scheduler, snapshot integrity, scoped auth, RBAC, admission, selectors, metrics and runtime status) |
 | Go CRI transport compilation and protocol tests | 7 passed; Unix socket integration skipped in restricted executor (EPERM) |
 | Network Python unit tests | 6 passed |
 | Official checksum-verified CoreDNS 1.12.4 actual UDP DNS query and zone reload/deletion | Pass |
@@ -36,6 +36,7 @@ All claims below distinguish native/protocol tests from real container execution
 | TLS/native transport exhaustion limits | Real 24 TLS watch streams and 25th 429, other API available, slot released on disconnect; 413/431/414/415, stream and deadline tests pass |
 | API-only benchmark | At b01b7d5, 100 mutations and 200 ordered watch deliveries, 10s mixed-read soak 1028 requests/s p95 7.17ms on measured host; not runtime/SLA |
 | TLS rotation | 5 real OpenSSL tests plus TLS kubectl trust transition; old pin rejected, UID and tokens preserved |
+| Native mixed-container lifecycle | Unit checks distinguish Running vs Ready, terminal phases and Always/OnFailure/Never restart policy; actual mixed-container test pending |
 | CRI retry/deadline | Native retry/backoff, gRPC deadline cancellation, real unavailable-image Pending/backoff and sandbox cleanup passed in CI 53127022032 |
 | Dedicated monitoring credential | Real TLS kubectl and HTTP, scope denial and revocation passed |
 | Release packaging | Two isolated fresh builds on one host produced identical archives, manifest and SBOM; actual official CycloneDX schema, trusted binary smoke passed. [CI 53127725409](https://github.com/harchuk/bloodk8s/actions/runs/53127725409) succeeded; no tagged release |

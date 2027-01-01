@@ -229,6 +229,8 @@ wait_for 30 'oversized request remains genuinely unscheduled' unschedulable
 kubec delete pod impossible-request --wait=false
 source tests/e2e/resource-limits.sh
 resource_limits_e2e
+source tests/e2e/pod-lifecycle.sh
+pod_lifecycle_e2e
 source tests/e2e/security-context.sh
 security_context_e2e
 
