@@ -1,0 +1,136 @@
+namespace bloodk8s.mesh_services
+// Internal proofs must be constructed by the authenticated worker protocol
+// from live CRI, guard/mesh receipts and lease (not persisted Pod status).
+pub struct NodeAck {
+    uid:str,
+    epoch:str,
+    enrollment_uid:str,
+    enrollment_generation:u64,
+    mesh_generation:u64,
+    receipt_digest:str,
+    observed:u64,
+    lease_until:u64,
+}
+pub struct SandboxProof {
+    node_uid:str,
+    epoch:str,
+    mesh_generation:u64,
+    pod_uid:str,
+    namespace_:str,
+    pod_name:str,
+    sandbox_id:str,
+    ip:str,
+    ready:bool,
+    observed:u64,
+    sequence:u64,
+}
+fn f(v:std.json.Value,k:str)->std.json.Value{bloodk8s.json.field(v,k)}
+fn s(v:std.json.Value,k:str)->str{bloodk8s.json.string(v,k)}
+fn t(v:str)->std.json.Value{bloodk8s.json.text(v)}
+fn n(v:u64)->std.json.Value{std.json.Value.from_u64(v)}
+fn obj()->std.json.Value{bloodk8s.json.empty()}
+fn set(v:std.json.Value,k:str,x:std.json.Value)->std.json.Value{bloodk8s.json.set(v,k,x)}
+fn arr(v:Vec<std.json.Value>)->std.json.Value{bloodk8s.json.array(v)}
+fn fresh(a:NodeAck,row:bloodk8s.mesh.Attachment,generation:u64,now:u64)->bool {
+    !row.retired && a.uid==row.uid && a.epoch==row.epoch && a.enrollment_uid==row.enrollment_uid &&
+    a.enrollment_generation==row.enrollment_generation && a.mesh_generation==generation &&
+    bloodk8s.etcd_store.valid_epoch(a.receipt_digest) && a.observed<=now && now<a.lease_until &&
+    a.lease_until-a.observed<=30u64
+}
+fn valid_ip(ip:str,slot:u64)->bool {
+    let parts=ip.split(".")
+    if parts.len()!=4u64 || slot==0u64 || slot>254u64{return false}
+    let last=std.num.parse_u64(parts.get(3) ?? "") ?? 999u64
+    last>=2u64 && last<255u64 && ip=="10.244.$slot.$last"
+}
+fn exact_pod(pod:std.json.Value,proof:SandboxProof,row:bloodk8s.mesh.Attachment)->bool {
+    let meta=f(pod,"metadata")
+    s(meta,"uid")==proof.pod_uid && s(meta,"namespace")==proof.namespace_ && s(meta,"name")==proof.pod_name &&
+    f(meta,"deletionTimestamp").is_null() && bloodk8s.node_scope.assigned(pod,row.name) &&
+    bloodk8s.node_scope.binding_uid(pod)==row.uid && bloodk8s.node_scope.binding_epoch(pod)==row.epoch
+}
+fn owner(ledger:bloodk8s.mesh.Ledger,uid:str)->Option<bloodk8s.mesh.Attachment>{
+    for row in ledger.rows{if row.uid==uid && !row.retired{return .Some(row.clone())}}
+    .None
+}
+fn matching_ack(acks:Vec<NodeAck>,row:bloodk8s.mesh.Attachment,generation:u64,now:u64)->Option<NodeAck>{
+    let found:Option<NodeAck>=.None
+    for a in acks {
+        if a.uid!=row.uid{continue}
+        if found.is_some() || !fresh(a,row,generation,now){return .None}
+        found=.Some(a.clone())
+    }
+    found
+}
+pub struct Prepared {
+    transport:std.json.Value,
+    verified_pods:Vec<std.json.Value>,
+}
+// Missing/stale backend proof => omit endpoint regardless of API Pod status.
+// Ambiguous identity/IP, invalid scope or active NetworkPolicy => fail closed.
+pub fn prepare(ledger:bloodk8s.mesh.Ledger,local:bloodk8s.mesh.Attachment,revision:u64,now:u64,services_:Vec<std.json.Value>,pods:Vec<std.json.Value>,policies:Vec<std.json.Value>,acks:Vec<NodeAck>,proofs:Vec<SandboxProof>)->Option<Prepared>{
+    if !bloodk8s.mesh.valid(ledger) || bloodk8s.mesh.plan(ledger,local).is_none() || revision==0u64 || now==0u64 ||
+        policies.len()>0u64 || acks.len()>254u64 || proofs.len()>4096u64{return .None}
+    let .Some(local_ack)=matching_ack(acks,local,ledger.generation,now) else{return .None}
+    let expires=local_ack.lease_until
+    let projected:Vec<std.json.Value>=[]
+    let bindings:Vec<std.json.Value>=[]
+    let seen_uids:Vec<str>=[];let seen_ips:Vec<str>=[];let seen_sandboxes:Vec<str>=[]
+    for proof in proofs {
+        let .Some(row)=owner(ledger,proof.node_uid) else{continue}
+        let .Some(a)=matching_ack(acks,row,ledger.generation,now) else{continue}
+        if proof.epoch!=row.epoch || proof.mesh_generation!=ledger.generation || proof.observed>now ||
+            proof.observed<a.observed || now-proof.observed>=15u64 ||
+            proof.sequence==0u64 || !valid_ip(proof.ip,row.slot) ||
+            !bloodk8s.admission.qualified_part(proof.pod_uid) ||
+            !bloodk8s.etcd_store.valid_epoch(proof.sandbox_id){return .None}
+        let selected:Option<std.json.Value>=.None
+        for p in pods {
+            if s(f(p,"metadata"),"uid")!=proof.pod_uid{continue}
+            if selected.is_some() || !exact_pod(p,proof,row){return .None}
+            selected=.Some(p.clone())
+        }
+        let .Some(p)=selected else{continue}
+        let sandbox_identity=row.uid.clone();sandbox_identity.push("/");sandbox_identity.push(proof.sandbox_id)
+        for uid in seen_uids{if uid==proof.pod_uid{return .None}}
+        for ip in seen_ips{if ip==proof.ip{return .None}}
+        for id in seen_sandboxes{if id==sandbox_identity{return .None}}
+        seen_uids.push(proof.pod_uid.clone());seen_ips.push(proof.ip.clone());seen_sandboxes.push(sandbox_identity)
+        if !proof.ready{continue}
+        expires=std.num.min<u64>(expires,std.num.min<u64>(a.lease_until,std.u64.saturating_add(proof.observed,15u64)))
+        let status=std.json.Value.parse(r#"{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}"#) ?? obj()
+        projected.push(set(p,"status",set(status,"podIP",t(proof.ip))))
+        let b=set(set(set(set(set(obj(),"nodeUID",t(row.uid)),"epoch",t(row.epoch)),"podUID",t(proof.pod_uid)),"sandboxID",t(proof.sandbox_id)),"ip",t(proof.ip))
+        bindings.push(b)
+    }
+    if expires<=now{return .None}
+    let local_identity=set(set(set(obj(),"nodeUID",t(local.uid)),"epoch",t(local.epoch)),"podCIDR",t(bloodk8s.mesh.cidr(local.slot) ?? ""))
+    let transport=bloodk8s.services.make_mesh_desired(services_,projected)
+    transport=set(set(set(set(set(set(set(transport,"clusterID",t(ledger.cluster)),"meshGeneration",n(ledger.generation)),"stateRevision",n(revision)),"expiresAt",n(expires)),"local",local_identity),"meshReceiptDigest",t(local_ack.receipt_digest)),"podBindings",arr(bindings))
+    .Some(Prepared{transport,verified_pods:projected})
+}
+
+test "mesh service endpoints require exact active runtime proof and fenced lease" {
+    let a=bloodk8s.mesh.Attachment{name:"node-a",uid:"uid-a",enrollment_uid:"enroll-a",enrollment_generation:1u64,epoch:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",ip:"192.168.1.2",port:51820u64,key:"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",slot:1u64}
+    let b=bloodk8s.mesh.Attachment{name:"node-b",uid:"uid-b",enrollment_uid:"enroll-b",enrollment_generation:1u64,epoch:"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",ip:"192.168.1.3",port:51820u64,key:"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",slot:2u64}
+    let ledger=bloodk8s.mesh.Ledger{cluster:"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",generation:2u64,rows:[a.clone(),b.clone()]}
+    let digest="dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+    let ack_a=NodeAck{uid:a.uid.clone(),epoch:a.epoch.clone(),enrollment_uid:a.enrollment_uid.clone(),enrollment_generation:1u64,mesh_generation:2u64,receipt_digest:digest.clone(),observed:100u64,lease_until:130u64}
+    let ack_b=NodeAck{uid:b.uid.clone(),epoch:b.epoch.clone(),enrollment_uid:b.enrollment_uid.clone(),enrollment_generation:1u64,mesh_generation:2u64,receipt_digest:digest.clone(),observed:100u64,lease_until:130u64}
+    let pods=bloodk8s.json.items(std.json.Value.parse(r#"[
+    {"metadata":{"uid":"pod-a","name":"client","namespace":"default","labels":{"app":"web"},"annotations":{"bloodk8s.io/binding-node-uid":"uid-a","bloodk8s.io/binding-node-epoch":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},"spec":{"nodeName":"node-a"},"status":{"phase":"Running","podIP":"10.244.1.9","conditions":[{"type":"Ready","status":"True"}]}},
+    {"metadata":{"uid":"pod-b","name":"server","namespace":"default","labels":{"app":"web"},"annotations":{"bloodk8s.io/binding-node-uid":"uid-b","bloodk8s.io/binding-node-epoch":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}},"spec":{"nodeName":"node-b"}}
+    ]"#)?)
+    let svc=std.json.Value.parse(r#"{"metadata":{"namespace":"default","name":"web"},"spec":{"clusterIP":"10.96.0.1","selector":{"app":"web"},"ports":[{"port":80,"targetPort":8080}]}}"#)?
+    let proof=SandboxProof{node_uid:b.uid.clone(),epoch:b.epoch.clone(),mesh_generation:2u64,pod_uid:"pod-b",namespace_:"default",pod_name:"server",sandbox_id:"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",ip:"10.244.2.2",ready:true,observed:101u64,sequence:1u64}
+    let .Some(prepared)=prepare(ledger,a,5u64,102u64,[svc.clone()],pods,[],[ack_a.clone(),ack_b.clone()],[proof.clone()]) else{assert false;return}
+    assert prepared.verified_pods.len()==1u64
+    assert s(f(prepared.verified_pods[0],"status"),"podIP")=="10.244.2.2"
+    assert prepared.transport.encode().contains("10.244.2.2") && !prepared.transport.encode().contains("10.244.1.9")
+    let .Some(no_remote)=prepare(ledger,a,5u64,102u64,[svc.clone()],pods,[],[ack_a.clone()],[proof.clone()]) else{assert false;return}
+    assert no_remote.verified_pods.len()==0u64
+    let wrong=proof.clone();wrong.ip="10.244.1.3"
+    assert prepare(ledger,a,5u64,102u64,[svc.clone()],pods,[],[ack_a.clone(),ack_b.clone()],[wrong]).is_none()
+    assert prepare(ledger,a,5u64,102u64,[svc.clone()],pods,[obj()],[ack_a.clone(),ack_b.clone()],[proof.clone()]).is_none()
+    assert prepare(ledger,a,5u64,130u64,[svc],pods,[],[ack_a,ack_b],[proof]).is_none()
+}

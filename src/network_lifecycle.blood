@@ -91,14 +91,14 @@ pub fn prepare(boot:str,revision:u64,pods:Vec<std.json.Value>,observed:Vec<std.j
         }
         if !matched {return .None}
     }
-    let .Some(ingress)=bloodk8s.networkpolicy.plan(policies,projected,namespaces) else {return .None}
+    let .Some(policy_plan)=bloodk8s.networkpolicy.complete_plan(policies,projected,namespaces) else {return .None}
     // Only identities eligible for traffic are returned as an authorization
     // set. A terminal sandbox's observed IP is quarantined, never startable.
     let active:Vec<std.json.Value>=[]
     for id in identities {
         for ip in known {if ip==f(id,"ip"){active.push(id.clone());break}}
     }
-    .Some(Prepared{boot:boot.clone(),revision:revision,identities:arr(active),transport:set(set(set(obj(),"knownPodIPs",arr(known)),"ingressPolicies",ingress),"podBindings",arr(active))})
+    .Some(Prepared{boot:boot.clone(),revision:revision,identities:arr(active),transport:set(set(policy_plan,"knownPodIPs",arr(known)),"podBindings",arr(active))})
 }
 
 // Caller must receive success from the *current* real adapter invocation.

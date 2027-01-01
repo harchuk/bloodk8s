@@ -72,6 +72,59 @@ request "$pb" 10.244.1.2 | grep -Fxq 'node-b real HTTP'
 # Prove actual encrypted peer handshake and transferred bytes.
 ip netns exec "$a" wg show bloodwg0 latest-handshakes | awk '$2>0 {ok=1} END {exit !ok}'
 ip netns exec "$b" wg show bloodwg0 transfer | awk '$2>0 && $3>0 {ok=1} END {exit !ok}'
+# Real ClusterIP and headless DNS using the cross-node explicit binding
+# transport. These are actual namespace backends, not a Kubernetes worker E2E.
+[[ -n ${BLOODK8S_MESH_COREDNS:-} && -x $BLOODK8S_MESH_COREDNS ]] || { echo "Pinned CoreDNS required for mesh Service transport";exit 1; }
+  mesh_receipt="$tmp/state-a/receipt.json"
+  mesh_digest=$(jq -er .digest "$mesh_receipt")
+  jq -n --arg digest "$mesh_digest" --argjson expires "$(( $(date +%s)+30 ))"     '{clusterID:("c"*64),meshGeneration:2,stateRevision:2,expiresAt:$expires,local:{nodeUID:"uid-a",epoch:("a"*64),podCIDR:"10.244.1.0/24"},meshReceiptDigest:$digest,
+      podBindings:[{nodeUID:"uid-b",epoch:("b"*64),podUID:"pod-b",sandboxID:("d"*64),ip:"10.244.2.2"}],
+      services:[{name:"web",namespace:"default",clusterIP:"10.96.0.2",ports:[{protocol:"TCP",port:80,endpoints:[{ip:"10.244.2.2",port:8080}]}]}],
+      headlessServices:[{name:"headless",namespace:"default",addresses:[{ip:"10.244.2.2",hostname:"server"}],srv:[{ip:"10.244.2.2",hostname:"server",name:"http",protocol:"TCP",port:8080}]}]}' > "$tmp/svc-plan"
+  chmod 600 "$tmp/svc-plan"
+  mesh_service(){ ip netns exec "$a" python3 "$REPO/network/mesh-service-sync.py" "$@" --state-dir "$tmp/service-a"; }
+  mesh_service "$tmp/svc-plan" --mesh-state "$tmp/state-a"
+  jq -e '.applied and .stateRevision==2' "$tmp/service-a/receipt.json"
+  cat > "$tmp/Corefile" <<DNS
+cluster.local:53 {
+    bind 10.244.1.1
+    file $tmp/service-a/db.cluster.local cluster.local {
+        reload 1s
+    }
+    errors
+}
+DNS
+  ip netns exec "$a" "$BLOODK8S_MESH_COREDNS" -conf "$tmp/Corefile" > "$tmp/dns.log" 2>&1 & pids+=("$!")
+  dns(){ ip netns exec "$pa" dig +short +time=1 +tries=1 @10.244.1.1 "$1" "$2"; }
+  vip(){ ip netns exec "$pa" curl --noproxy '*' -fsS --connect-timeout 1 --max-time 2 http://10.96.0.2/; }
+  for _ in {1..15};do if dns web.default.svc.cluster.local A | grep -Fxq 10.96.0.2;then break;fi;sleep .3;done
+  dns web.default.svc.cluster.local A | grep -Fxq 10.96.0.2
+  dns headless.default.svc.cluster.local A | grep -Fxq 10.244.2.2
+  dns _http._tcp.headless.default.svc.cluster.local SRV | grep -Fq '8080 server.headless.default.svc.cluster.local.'
+  vip | grep -Fxq 'node-b real HTTP'
+  tail -1 "$tmp/http-b" | grep -Fq '10.244.1.2'
+  # Invalid endpoint without exact observed binding and stale RV are refused.
+  jq '.services[0].ports[0].endpoints[0].ip="10.244.2.3"' "$tmp/svc-plan" > "$tmp/svc-bad"
+  chmod 600 "$tmp/svc-bad"
+  if mesh_service "$tmp/svc-bad" --mesh-state "$tmp/state-a";then echo 'unbound endpoint accepted';exit 1;fi
+  jq '.stateRevision=1' "$tmp/svc-plan" > "$tmp/svc-stale"
+  chmod 600 "$tmp/svc-stale"
+  if mesh_service "$tmp/svc-stale" --mesh-state "$tmp/state-a";then echo 'stale service revision accepted';exit 1;fi
+  vip | grep -Fxq 'node-b real HTTP'
+  mesh_service --quarantine
+  if vip >/dev/null 2>&1;then echo 'quarantined service still accessible';exit 1;fi
+  jq --argjson expires "$(( $(date +%s)+30 ))" '.stateRevision=3|.expiresAt=$expires' "$tmp/svc-plan" > "$tmp/svc-recover"
+  chmod 600 "$tmp/svc-recover"
+  mesh_service "$tmp/svc-recover" --mesh-state "$tmp/state-a"
+  vip | grep -Fxq 'node-b real HTTP'
+  jq --argjson expires "$(( $(date +%s)+30 ))" '.stateRevision=4|.expiresAt=$expires|.services=[]|.headlessServices=[]' "$tmp/svc-plan" > "$tmp/svc-delete"
+  chmod 600 "$tmp/svc-delete"
+  mesh_service "$tmp/svc-delete" --mesh-state "$tmp/state-a"
+  if vip >/dev/null 2>&1;then echo 'deleted service still accessible';exit 1;fi
+  nx(){ ip netns exec "$pa" dig +time=1 +tries=1 @10.244.1.1 web.default.svc.cluster.local A | grep -q 'status: NXDOMAIN'; }
+  for _ in {1..20};do if nx;then break;fi;sleep .3;done
+  nx
+  echo 'PASS: actual cross-node ClusterIP DNAT preserves source, real CoreDNS A/SRV, exact binding validation, quarantine and deletion'
 # Spoofed source CIDR must not transit from a local node into a remote Pod.
 ip -n "$pa" addr add 10.244.3.2/32 dev pod0
 if ip netns exec "$pa" curl --noproxy '*' --interface 10.244.3.2 -fsS --connect-timeout 1 --max-time 2 http://10.244.2.2:8080/ > /dev/null 2>&1; then

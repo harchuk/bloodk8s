@@ -113,7 +113,7 @@ python3 - "$rv" <<'PYTEST'
 import json,sys
 events=[json.loads(line) for line in open('selector-watch.jsonl')]
 assert [x['type'] for x in events]==['ADDED','DELETED'],events
-assert all(x['object']['metadata']['name']=='selectordemo' and x['object']['metadata']['labels']=={'suite':'blue'} for x in events),events
+assert all(x['object']['metadata']['name']=='selectordemo' and x['object']['metadata']['labels']=={'suite':'blue','kubernetes.io/metadata.name':'selectordemo'} for x in events),events
 rv=[int(x['object']['metadata']['resourceVersion']) for x in events]
 assert int(sys.argv[1])<rv[0]<rv[1],rv
 print('PASS: set/existence selector watch entry and exit', [(x['type'], x['object']['metadata']['resourceVersion']) for x in events])

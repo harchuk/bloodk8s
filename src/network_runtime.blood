@@ -90,7 +90,7 @@ pub fn required()->bool needs {std.sys.Fs,std.sys.Process} {
     false
 }
 pub fn closed_transport()->std.json.Value {
-    std.json.Value.parse(r#"{"knownPodIPs":[],"ingressPolicies":[],"podBindings":[]}"#) ?? obj()
+    std.json.Value.parse(r#"{"knownPodIPs":[],"ingressPolicies":[],"egressPolicies":[],"podBindings":[]}"#) ?? obj()
 }
 fn verify(c:Config,status:std.json.Value)->bool needs {std.sys.Process} {
     let id=s(status,"id")
@@ -150,7 +150,7 @@ pub fn preview_policy(candidate:std.json.Value,ns:str,name:str)->Option<bool> ne
             }
         }
     }
-    .Some(bloodk8s.networkpolicy.plan(policies,projected,resources(snapshot,"namespaces")).is_some())
+    .Some(bloodk8s.networkpolicy.complete_plan(policies,projected,resources(snapshot,"namespaces")).is_some())
 }
 pub fn invalidate() needs {bloodk8s.services.SyncClock} {
     bloodk8s.services.SyncClock.set_transport(.None)

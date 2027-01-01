@@ -31,14 +31,20 @@ pub fn matches(selector:std.json.Value,pod:std.json.Value)->bool {
     false
 }
 
-pub fn pod_ready(pod:std.json.Value)->bool {
+fn scoped_ready(pod:std.json.Value,mesh:bool)->bool {
     let status=f(pod,"status")
-    if !f(f(pod,"metadata"),"deletionTimestamp").is_null() || s(status,"phase")!="Running" || !in_subnet(s(status,"podIP"),244,0,2) {return false}
+    let ip=s(status,"podIP")
+    let parts=ip.split(".")
+    let slot=std.num.parse_u64(parts.get(2) ?? "") ?? 999u64
+    let subnet=if mesh{slot>0u64 && slot<255u64 && in_subnet(ip,244,slot,2u64)}else{in_subnet(ip,244,0,2u64)}
+    if !f(f(pod,"metadata"),"deletionTimestamp").is_null() || s(status,"phase")!="Running" || !subnet {return false}
     for condition in bloodk8s.json.items(f(status,"conditions")) {
         if s(condition,"type")=="Ready" {return s(condition,"status")=="True"}
     }
     false
 }
+
+pub fn pod_ready(pod:std.json.Value)->bool {scoped_ready(pod,false)}
 
 fn protocol(v:std.json.Value)->str {
     let p=s(v,"protocol")
@@ -132,7 +138,7 @@ pub fn endpoint_hostname(service:std.json.Value,pod:std.json.Value)->str {
     if s(f(service,"metadata"),"namespace")==s(f(pod,"metadata"),"namespace") &&
         s(ps,"subdomain")==s(f(service,"metadata"),"name"){s(ps,"hostname")}else{""}
 }
-fn headless_plan(service:std.json.Value,pods:Vec<std.json.Value>)->std.json.Value {
+fn headless_plan(service:std.json.Value,pods:Vec<std.json.Value>,mesh:bool)->std.json.Value {
     let m=f(service,"metadata")
     let cfg=f(service,"spec")
     let ns=s(m,"namespace")
@@ -141,7 +147,7 @@ fn headless_plan(service:std.json.Value,pods:Vec<std.json.Value>)->std.json.Valu
     let records:Vec<std.json.Value>=[]
     let ports=bloodk8s.json.items(f(cfg,"ports"))
     for pod in pods {
-        if s(f(pod,"metadata"),"namespace")!=ns || !pod_ready(pod) || !matches(f(cfg,"selector"),pod){continue}
+        if s(f(pod,"metadata"),"namespace")!=ns || !scoped_ready(pod,mesh) || !matches(f(cfg,"selector"),pod){continue}
         let ip=s(f(pod,"status"),"podIP")
         let host=endpoint_hostname(service,pod)
         let address=set(set(obj(),"ip",t(ip)),"hostname",t(host))
@@ -160,7 +166,7 @@ fn headless_plan(service:std.json.Value,pods:Vec<std.json.Value>)->std.json.Valu
     set(set(set(set(obj(),"namespace",t(ns)),"name",t(name)),"addresses",bloodk8s.json.array(addresses)),"srv",bloodk8s.json.array(records))
 }
 
-pub fn make_desired(services:Vec<std.json.Value>,pods:Vec<std.json.Value>)->std.json.Value {
+fn make_scoped_desired(services:Vec<std.json.Value>,pods:Vec<std.json.Value>,mesh:bool)->std.json.Value {
     let all:Vec<std.json.Value>=[]
     let headless:Vec<std.json.Value>=[]
     for service in services {
@@ -171,7 +177,7 @@ pub fn make_desired(services:Vec<std.json.Value>,pods:Vec<std.json.Value>)->std.
         let ip=s(spec,"clusterIP")
         let kind=s(spec,"type")
         if ns=="" || name=="" || (kind!="" && kind!="ClusterIP") {continue}
-        if ip=="None" {headless.push(headless_plan(service,pods));continue}
+        if ip=="None" {headless.push(headless_plan(service,pods,mesh));continue}
         if !in_subnet(ip,96,0,1){continue}
         let ports:Vec<std.json.Value>=[]
         for p in bloodk8s.json.items(f(spec,"ports")) {
@@ -180,7 +186,7 @@ pub fn make_desired(services:Vec<std.json.Value>,pods:Vec<std.json.Value>)->std.
             if proto!="TCP" && proto!="UDP" {continue}
             let endpoints:Vec<std.json.Value>=[]
             for pod in pods {
-                if s(f(pod,"metadata"),"namespace")!=ns || !pod_ready(pod) || !matches(f(spec,"selector"),pod) {continue}
+                if s(f(pod,"metadata"),"namespace")!=ns || !scoped_ready(pod,mesh) || !matches(f(spec,"selector"),pod) {continue}
                 if target_port(p,pod) is .Some(target) {
                     let ep=set(set(obj(),"ip",f(f(pod,"status"),"podIP")),"port",number(target))
                     endpoints.push(ep)
@@ -192,6 +198,10 @@ pub fn make_desired(services:Vec<std.json.Value>,pods:Vec<std.json.Value>)->std.
     }
     set(set(obj(),"services",bloodk8s.json.array(all)),"headlessServices",bloodk8s.json.array(headless))
 }
+
+pub fn make_desired(services:Vec<std.json.Value>,pods:Vec<std.json.Value>)->std.json.Value {make_scoped_desired(services,pods,false)}
+// Only call with Pods projected from exact authenticated mesh proofs.
+pub fn make_mesh_desired(services:Vec<std.json.Value>,verified:Vec<std.json.Value>)->std.json.Value {make_scoped_desired(services,verified,true)}
 
 pub fn apply_desired(snapshot:std.json.Value,force:bool)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let desired=snapshot.encode()

@@ -194,7 +194,8 @@ and measure recovery-time and recovery-point objectives.
 - [x] UID/sandbox/IP-bound quarantine and guarded conntrack cleanup before IP reuse, native and renderer tests, plus privileged UDP direct/Service DNAT IP-reuse transport (CI 53132639115).
 - [x] Guarded runtime connects quarantine to native Pod create/start in explicitly enabled fresh installation; actual guarded CRI, receipt loss, bridge publication failure and recovery passed CI 53133812439.
 - [x] Guarded ingress-only NetworkPolicy API with admission, RBAC/watch and hidden unguarded discovery; actual unguarded refusal verified.
-- [ ] Actual NetworkPolicy API enforcement E2E; egress policies, additional selectors, multi-node networking and scale.
+- [x] Actual guarded ingress NetworkPolicy API and dataplane E2E (CI 53137440772, guarded-runtime): default deny, additive/cross-namespace, direct/ClusterIP and exact watch.
+- [ ] Egress policies, additional selectors, multi-node networking and scale.
 - [ ] Service types, ingress/gateway integration, external load balancing,
   secure node-to-node communication and egress controls.
 - [ ] PersistentVolume, PersistentVolumeClaim, StorageClass and a narrow CSI

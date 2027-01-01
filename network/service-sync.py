@@ -21,7 +21,7 @@ DNS = "10.244.0.1"
 STATE = Path("/var/lib/bloodk8s/network")
 LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 NAT_CHAINS = ("BLOODK8S-SVC", "BLOODK8S-SNAT")
-FILTER_CHAINS = ("BLOODK8S-FORWARD", "BLOODK8S-OUTPUT", "BLOODK8S-INPUT", "BLOODK8S-INGRESS",
+FILTER_CHAINS = ("BLOODK8S-FORWARD", "BLOODK8S-OUTPUT", "BLOODK8S-INPUT", "BLOODK8S-INGRESS", "BLOODK8S-EGRESS", "BLOODK8S-ALLOW",
                  "BLOODK8S-QSRC", "BLOODK8S-QDST")
 
 
@@ -38,7 +38,8 @@ def port_no(value):
     return value
 
 
-def validate(data):
+def validate(data, endpoint_ip=None):
+    if endpoint_ip is None:endpoint_ip=lambda value:ip_in(value,PODS,ipaddress.IPv4Address(DNS))
     if not isinstance(data, dict) or not isinstance(data.get("services"), list):
         raise ValueError("expected an object with a services array")
     services = []
@@ -66,13 +67,13 @@ def validate(data):
             used.add((proto, port))
             endpoints = set()
             for ep in p["endpoints"]:
-                endpoints.add((ip_in(ep["ip"], PODS, ipaddress.IPv4Address(DNS)), port_no(ep["port"])))
+                endpoints.add((endpoint_ip(ep["ip"]), port_no(ep["port"])))
             ports.append((proto, port, sorted(endpoints)))
         services.append((ns, name, vip, sorted(ports)))
     return sorted(services)
 
 
-def validate_headless(data, services):
+def validate_headless(data, services, endpoint_ip=None):
     """Validate concrete native DNS rows; headless Services never enter NAT."""
     rows = data.get("headlessServices", [])
     if not isinstance(rows, list) or len(rows) > 64:
@@ -80,7 +81,7 @@ def validate_headless(data, services):
     seen = {(ns, name) for ns, name, _, _ in services}
     result = []
     total_srv = 0
-    gateway = ipaddress.IPv4Address(DNS)
+    if endpoint_ip is None:endpoint_ip=lambda value:ip_in(value,PODS,ipaddress.IPv4Address(DNS))
     for svc in rows:
         if not isinstance(svc, dict) or set(svc) != {"namespace", "name", "addresses", "srv"}:
             raise ValueError("invalid headless service record")
@@ -100,7 +101,7 @@ def validate_headless(data, services):
         for a in addresses:
             if not isinstance(a, dict) or set(a) != {"ip", "hostname"} or not isinstance(a["ip"], str):
                 raise ValueError("invalid headless address")
-            ip = ip_in(a["ip"], PODS, gateway)
+            ip = endpoint_ip(a["ip"])
             host = a["hostname"]
             if not isinstance(host, str) or (host and not LABEL.fullmatch(host)):
                 raise ValueError("invalid headless host label")
@@ -113,7 +114,7 @@ def validate_headless(data, services):
                 raise ValueError("invalid headless SRV record")
             if not isinstance(record["ip"], str):
                 raise ValueError("invalid SRV address")
-            ip = ip_in(record["ip"], PODS, gateway)
+            ip = endpoint_ip(record["ip"])
             host, portname, proto = record["hostname"], record["name"], record["protocol"]
             if not isinstance(host, str) or resolved.get(ip) != host:
                 raise ValueError("SRV target must be a selected headless address")
@@ -124,20 +125,23 @@ def validate_headless(data, services):
     return sorted(result)
 
 
-def validate_ingress(data):
+def validate_direction(data, ingress):
     """Validate concrete Blood planner output, not Kubernetes policies."""
-    policies = data.get("ingressPolicies", [])
+    plan_key = "ingressPolicies" if ingress else "egressPolicies"
+    isolated_key = "destinationIP" if ingress else "sourceIP"
+    peer_key = "sourceIP" if ingress else "destinationIP"
+    policies = data.get(plan_key, [])
     if not isinstance(policies, list) or len(policies) > 253:
         raise ValueError("invalid ingress policy plan")
     result = {}
     count = 0
     gateway = ipaddress.IPv4Address(DNS)
     for entry in policies:
-        if not isinstance(entry, dict) or set(entry) != {"destinationIP", "allow"}:
+        if not isinstance(entry, dict) or set(entry) != {isolated_key, "allow"}:
             raise ValueError("invalid isolated destination")
-        if not isinstance(entry["destinationIP"], str):
+        if not isinstance(entry[isolated_key], str):
             raise ValueError("destination must be an IPv4 string")
-        destination = ip_in(entry["destinationIP"], PODS, gateway)
+        destination = ip_in(entry[isolated_key], PODS, gateway)
         rules = entry["allow"]
         if destination in result or not isinstance(rules, list) or len(rules) > 4096:
             raise ValueError("duplicate destination or invalid ingress rules")
@@ -146,9 +150,9 @@ def validate_ingress(data):
             raise ValueError("ingress policy plan exceeds total rule budget")
         tuples = set()
         for rule in rules:
-            if not isinstance(rule, dict) or set(rule) != {"sourceIP", "protocol", "port"}:
+            if not isinstance(rule, dict) or set(rule) != {peer_key, "protocol", "port"}:
                 raise ValueError("invalid allowed tuple")
-            source, protocol, port = rule["sourceIP"], rule["protocol"], rule["port"]
+            source, protocol, port = rule[peer_key], rule["protocol"], rule["port"]
             if source is not None:
                 if not isinstance(source, str):
                     raise ValueError("source must be an IPv4 string")
@@ -165,7 +169,20 @@ def validate_ingress(data):
     return sorted(result.items())
 
 
-def validate_known(data, ingress):
+def validate_ingress(data):
+    return validate_direction(data, True)
+
+
+def validate_egress(data, ingress):
+    result = validate_direction(data, False)
+    if sum(len(rules) for _, rules in [*ingress, *result]) > 16384:
+        raise ValueError("combined policy rule budget exceeded")
+    if result and ("knownPodIPs" not in data or "podBindings" not in data):
+        raise ValueError("egress policy requires observed managed identities")
+    return result
+
+
+def validate_known(data, ingress, egress=()):
     """Optional exact managed-IP quarantine plan from observed sandbox state."""
     if "knownPodIPs" not in data:
         return None
@@ -183,7 +200,7 @@ def validate_known(data, ingress):
         if ip in known:
             raise ValueError("duplicate managed IP")
         known.add(ip)
-    for destination, rules in ingress:
+    for destination, rules in [*ingress, *egress]:
         if destination not in known:
             raise ValueError("isolated destination is not an observed managed IP")
         for source, _, _ in rules:
@@ -260,7 +277,13 @@ def render_nat(services):
     return "\n".join(lines + ["COMMIT", ""])
 
 
-def render_filter(ingress=(), known=None):
+# Dedicated owned conntrack bit. Set only after both directional policy
+# decisions pass; preserve every other mark bit on the host. Never accept an
+# unmarked reverse flow merely because conntrack observed a denied SYN.
+POLICY_MARK = "0x20000000/0x20000000"
+
+
+def render_filter(ingress=(), known=None, egress=()):
     lines = ["*filter", *[f":{name} - [0:0]" for name in FILTER_CHAINS],
              *[f"-F {name}" for name in FILTER_CHAINS]]
     # DNAT precedes filter hooks; unresolved VIPs must not leak to uplink.
@@ -283,9 +306,22 @@ def render_filter(ingress=(), known=None):
             lines.append(f"-A BLOODK8S-QDST -d {ip}/32 -j RETURN")
         lines.extend(["-A BLOODK8S-QSRC -j DROP", "-A BLOODK8S-QDST -j DROP"])
     lines.extend([
-        f"-A BLOODK8S-FORWARD -o {BRIDGE} -d {PODS} -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
+        # Identity quarantine precedes this. Only flows actually admitted
+        # after both policy decisions may retain same-identity established state.
+        f"-A BLOODK8S-FORWARD -i {BRIDGE} -s {PODS} -m conntrack --ctstate ESTABLISHED -m connmark --mark {POLICY_MARK} -j ACCEPT",
+        f"-A BLOODK8S-FORWARD -o {BRIDGE} -d {PODS} -m conntrack --ctstate ESTABLISHED -m connmark --mark {POLICY_MARK} -j ACCEPT",
+        # Conntrack creates entries even for packets later dropped by filter;
+        # a forged/cooperating response must not turn that entry into approval.
+        f"-A BLOODK8S-FORWARD -i {BRIDGE} -s {PODS} -m conntrack --ctdir REPLY --ctstate ESTABLISHED -j DROP",
+        f"-A BLOODK8S-FORWARD -o {BRIDGE} -d {PODS} -m conntrack --ctdir REPLY --ctstate ESTABLISHED -j DROP",
+        f"-A BLOODK8S-FORWARD -i {BRIDGE} -s {PODS} -j BLOODK8S-EGRESS",
         f"-A BLOODK8S-FORWARD -o {BRIDGE} -d {PODS} -j BLOODK8S-INGRESS",
-        f"-A BLOODK8S-FORWARD -i {BRIDGE} -s {PODS} -j ACCEPT",
+        # Explicit isolated destinations previously accepted within INGRESS;
+        # defer final ACCEPT until both independent decision chains return.
+        *[f"-A BLOODK8S-FORWARD -o {BRIDGE} -d {destination}/32 -j BLOODK8S-ALLOW" for destination, _ in ingress],
+        f"-A BLOODK8S-FORWARD -i {BRIDGE} -s {PODS} -j BLOODK8S-ALLOW",
+        f"-A BLOODK8S-ALLOW -m conntrack --ctdir ORIGINAL --ctstate NEW,ESTABLISHED -j CONNMARK --set-xmark {POLICY_MARK}",
+        "-A BLOODK8S-ALLOW -j ACCEPT",
         f"-A BLOODK8S-INPUT -i {BRIDGE} -d {DNS}/32 -p udp --dport 53 -j ACCEPT",
         f"-A BLOODK8S-INPUT -i {BRIDGE} -d {DNS}/32 -p tcp --dport 53 -j ACCEPT",
     ])
@@ -293,17 +329,23 @@ def render_filter(ingress=(), known=None):
         for source, protocol, port in rules:
             src = f" -i {BRIDGE} -s {source}/32" if source else ""
             transport = f" -p {protocol.lower()} --dport {port}" if protocol else ""
-            lines.append(f"-A BLOODK8S-INGRESS -d {destination}/32{src}{transport} -j ACCEPT")
+            lines.append(f"-A BLOODK8S-INGRESS -d {destination}/32{src}{transport} -j RETURN")
         lines.append(f"-A BLOODK8S-INGRESS -d {destination}/32 -j DROP")
+    for source, rules in egress:
+        for destination, protocol, port in rules:
+            dst = f" -o {BRIDGE} -d {destination}/32" if destination else ""
+            transport = f" -p {protocol.lower()} --dport {port}" if protocol else ""
+            lines.append(f"-A BLOODK8S-EGRESS -s {source}/32{dst}{transport} -j RETURN")
+        lines.append(f"-A BLOODK8S-EGRESS -s {source}/32 -j DROP")
     return "\n".join(lines + ["COMMIT", ""])
 
 
-def render_zone(services, serial, headless=()):
+def render_zone(services, serial, headless=(), dns=DNS):
     # Absolute owner names avoid inherited origin subtleties.
     lines = [
         "$ORIGIN cluster.local.", "$TTL 5",
         f"@ IN SOA ns.cluster.local. hostmaster.cluster.local. ({serial} 30 10 300 5)",
-        "@ IN NS ns.cluster.local.", f"ns IN A {DNS}",
+        "@ IN NS ns.cluster.local.", f"ns IN A {dns}",
     ]
     for ns, name, vip, _ in services:
         lines.append(f"{name}.{ns}.svc.cluster.local. IN A {vip}")
@@ -389,7 +431,7 @@ def require_bridge_filter():
         raise RuntimeError("blood0 bridge IPv4 netfilter hooks are disabled")
 
 
-def apply(services, state, data, ingress=(), known=None, bindings=None):
+def apply(services, state, data, ingress=(), known=None, bindings=None, egress=()):
     headless = validate_headless(data, services)
     require_bridge_filter()
     state.mkdir(parents=True, exist_ok=True)
@@ -404,6 +446,8 @@ def apply(services, state, data, ingress=(), known=None, bindings=None):
             old = json.loads(previous.read_text())
             if "ingressPolicies" not in data and validate_ingress(old):
                 raise ValueError("legacy snapshot cannot remove active ingress policy")
+            if "egressPolicies" not in data and validate_egress(old, validate_ingress(old)):
+                raise ValueError("legacy snapshot cannot remove active egress policy")
             if "knownPodIPs" not in data and "knownPodIPs" in old:
                 raise ValueError("legacy snapshot cannot disable managed IP quarantine")
             if "podBindings" not in data and "podBindings" in old:
@@ -415,25 +459,25 @@ def apply(services, state, data, ingress=(), known=None, bindings=None):
         for chain in FILTER_CHAINS:
             ensure_chain("filter", chain)
         if bindings is not None:
-            old_bindings = validate_bindings(old, validate_known(old, validate_ingress(old)))
+            old_bindings = validate_bindings(old, validate_known(old, validate_ingress(old), validate_egress(old, validate_ingress(old))))
             retained, changed = binding_transition(old_bindings, bindings)
             # Upgrading from a legacy address-only snapshot is conservative:
             # there was no authenticated identity to retain, so purge even
             # addresses present only in that old snapshot.
-            old_known = validate_known(old, validate_ingress(old))
+            old_known = validate_known(old, validate_ingress(old), validate_egress(old, validate_ingress(old)))
             if old_bindings is None and old_known is not None:
                 changed = sorted(set(changed) | set(old_known))
             if changed:
                 # Stage quarantine before flushing tuples. Only same-identity
                 # peers remain reachable, including on established flows.
-                run(["iptables-restore","-w","10","--noflush"], input=render_filter(ingress, retained))
+                run(["iptables-restore","-w","10","--noflush"], input=render_filter(ingress, retained, egress))
                 ensure_hook("filter","FORWARD",[],FILTER_CHAINS[0])
                 ensure_hook("filter","OUTPUT",[],FILTER_CHAINS[1])
                 ensure_hook("filter","INPUT",[],FILTER_CHAINS[2])
                 for ip in changed:
                     purge_conntrack(ip)
         run(["iptables-restore", "-w", "10", "--noflush"], input=render_nat(services))
-        run(["iptables-restore", "-w", "10", "--noflush"], input=render_filter(ingress, known))
+        run(["iptables-restore", "-w", "10", "--noflush"], input=render_filter(ingress, known, egress))
         ensure_hook("nat", "PREROUTING", ["-i", BRIDGE, "-d", str(SERVICES)], NAT_CHAINS[0])
         ensure_hook("nat", "OUTPUT", ["-d", str(SERVICES)], NAT_CHAINS[0])
         ensure_hook("nat", "POSTROUTING", ["-o", BRIDGE], NAT_CHAINS[1])
@@ -459,14 +503,15 @@ def main():
     services = validate(data)
     headless = validate_headless(data, services)
     ingress = validate_ingress(data)
-    known = validate_known(data, ingress)
+    egress = validate_egress(data, ingress)
+    known = validate_known(data, ingress, egress)
     bindings = validate_bindings(data, known)
     if args.dry_run:
-        print(render_nat(services), render_filter(ingress, known), render_zone(services, 1, headless), sep="")
+        print(render_nat(services), render_filter(ingress, known, egress), render_zone(services, 1, headless), sep="")
     else:
         if os.geteuid() != 0:
             raise PermissionError("service sync requires root (CAP_NET_ADMIN)")
-        apply(services, args.state_dir, data, ingress, known, bindings)
+        apply(services, args.state_dir, data, ingress, known, bindings, egress)
 
 
 if __name__ == "__main__":

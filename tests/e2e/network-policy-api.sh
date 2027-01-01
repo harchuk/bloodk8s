@@ -8,7 +8,15 @@ cd "$(dirname "$0")/../.."
 }
 endpoint=unix:///run/bloodk8s/containerd.sock
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+held_receipt=
+restore_guard_receipt(){
+  if [[ -n $held_receipt && -f "$tmp/held-receipt.json" ]];then
+    mv "$tmp/held-receipt.json" "$held_receipt"
+    held_receipt=
+  fi
+}
+cleanup(){ restore_guard_receipt;rm -rf "$tmp"; }
+trap cleanup EXIT
 kc(){ kubectl --kubeconfig="$KUBECONFIG" --request-timeout=20s --cache-dir="$tmp/cache" "$@"; }
 cri(){ crictl --runtime-endpoint="$endpoint" --image-endpoint="$endpoint" "$@"; }
 wait_for(){
@@ -119,7 +127,7 @@ wait_for 60 'numeric port restriction enforced post-DNAT' deny trusted-client
 wait_for 60 'local allow still additive after port change' allow guarded-client
 
 # Bypass client schema validation: server admission must reject these shapes.
-for spec in '{"podSelector":{},"policyTypes":["Egress"],"egress":[]}' \
+for spec in '{"podSelector":{},"policyTypes":["Ingress"],"egress":[]}' \
   '{"podSelector":{"matchExpressions":[]}}' \
   '{"podSelector":{},"ingress":[{"from":[{"ipBlock":{"cidr":"0.0.0.0/0"}}]}]}' \
   '{"podSelector":{},"ingress":[{"ports":[{"port":"http"}]}]}' \
@@ -148,3 +156,46 @@ kc get netpol -A -o json | jq -e '[.items[]|select(.metadata.name=="isolate-serv
 kc delete netpol namespace-client local-client isolate-server --wait=false
 for name in guarded-client trusted-client other-client; do wait_for 60 "policy deletion restores $name direct/ClusterIP" allow "$name"; done
 echo 'PASS: real guarded NetworkPolicy CRUD/discovery/watch, default deny, additive and cross-namespace/Pod/port updates'
+
+# Independent direction isolation and cross-namespace selectors on real Pods.
+cat > "$tmp/egress-deny.json" <<'JSON'
+{"apiVersion":"networking.k8s.io/v1","kind":"NetworkPolicy","metadata":{"name":"egress-deny-client"},"spec":{"podSelector":{"matchLabels":{"app":"guarded-client"}},"policyTypes":["Egress"]}}
+JSON
+kc create -f "$tmp/egress-deny.json"
+wait_for 60 'egress default denial direct and ClusterIP' deny guarded-client
+# DNS is hosted on the node and intentionally exempt from Pod isolation.
+cri exec --sync --timeout 10 "$(cid guarded-client)" nslookup guarded-server.default.svc.cluster.local 10.244.0.1 | grep -Fq "$vip"
+kc create -f "$tmp/deny.json"
+wait_for 60 'both directions deny' deny guarded-client
+kc create -f "$tmp/local.json"
+wait_for 60 'ingress-only allow cannot bypass egress denial' deny guarded-client
+cat > "$tmp/egress-allow.json" <<'JSON'
+{"apiVersion":"networking.k8s.io/v1","kind":"NetworkPolicy","metadata":{"name":"egress-allow-server"},"spec":{"podSelector":{"matchLabels":{"app":"guarded-client"}},"policyTypes":["Egress"],"egress":[{"to":[{"podSelector":{"matchLabels":{"app":"guarded-server"}}}],"ports":[{"port":8080}]}]}}
+JSON
+kc create -f "$tmp/egress-allow.json"
+wait_for 60 'both independent directions permit actual traffic' allow guarded-client
+kc delete netpol local-client --wait=false
+wait_for 60 'egress-only allow cannot bypass ingress denial' deny guarded-client
+kc delete netpol isolate-server --wait=false
+wait_for 60 'egress allow succeeds independently after ingress policy removed' allow guarded-client
+kc delete netpol egress-allow-server --wait=false
+wait_for 60 'egress-only default deny with no ingress isolation' deny guarded-client
+# Real guard loss while Egress is ACTIVE. A failed current publication
+# quarantines the dataplane; restoration must not erase the persisted policy.
+sid=$(cri pods --name '^guarded-client$' -o json | jq -er '.items|map(select(.state=="SANDBOX_READY"))|if length==1 then .[0].id else empty end')
+held_receipt="/var/lib/bloodk8s/network/guard-receipts/$sid.json"
+mv "$held_receipt" "$tmp/held-receipt.json"
+ready_code(){
+  local expected=$1 code token
+  token=$(bash scripts/auth-token.sh read)
+  code=$(curl -sS --max-time 20 --cacert "$BLOODK8S_STATE_DIR/api.crt" \
+      -H "Authorization: Bearer $token" -o /dev/null -w '%{http_code}' https://127.0.0.1:6443/readyz) || return 1
+  [[ $code == "$expected" ]]
+}
+wait_for 60 'active egress guard loss produces readiness 503' ready_code 503
+restore_guard_receipt
+wait_for 60 'actual publication recovers after egress guard restored' ready_code 200
+wait_for 60 'persisted egress restriction survives guard recovery' deny guarded-client
+kc delete netpol egress-deny-client --wait=false
+wait_for 60 'explicit egress policy deletion restores networking' allow guarded-client
+echo 'PASS: guarded API ingress/egress isolation matrix'

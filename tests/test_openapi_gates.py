@@ -101,8 +101,8 @@ class OpenAPIGates(unittest.TestCase):
         self.assertNotIn("status",s)
         np=g.v3_document(g.NETWORK_GROUP,False,True)["components"]["schemas"]
         p=np["io.bloodk8s.NetworkPolicySpec"]["properties"]
-        self.assertEqual(set(p),{"podSelector","policyTypes","ingress"})
-        self.assertEqual(p["policyTypes"]["items"]["enum"],["Ingress"])
+        self.assertEqual(set(p),{"podSelector","policyTypes","ingress","egress"})
+        self.assertEqual(p["policyTypes"]["items"]["enum"],["Ingress","Egress"])
         self.assertEqual(np["io.bloodk8s.NetworkPolicyPort"]["properties"]["protocol"]["enum"],["TCP","UDP"])
         self.assertEqual(set(np["io.bloodk8s.NetworkPolicyPeer"]["properties"]),{"podSelector","namespaceSelector"})
         self.assertNotIn("status",np["io.bloodk8s.NetworkPolicy"]["properties"])

@@ -260,11 +260,13 @@ network_selector=record({"matchLabels":{**mapping(S),"maxProperties":32}},descri
 network_peer=record({"podSelector":nref("NetworkPolicySelector"),"namespaceSelector":nref("NetworkPolicySelector")},description="At least one selector required by admission; ipBlock unsupported.")
 network_port=record({"protocol":primitive("string","TCP by default.",enum=["TCP","UDP"]),"port":primitive("integer",format="int32",minimum=1,maximum=65535)},["port"],"Numeric destination port only; named ports and endPort unsupported.")
 network_rule=record({"from":{**array(nref("NetworkPolicyPeer")),"maxItems":32},"ports":{**array(nref("NetworkPolicyPort")),"maxItems":32}},description="Missing or empty from/ports are wildcards.")
+network_egress_rule=record({"to":{**array(nref("NetworkPolicyPeer")),"maxItems":32},"ports":{**array(nref("NetworkPolicyPort")),"maxItems":32}},description="Missing or empty to/ports are wildcards.")
 network_spec=record({
     "podSelector":nref("NetworkPolicySelector"),
-    "policyTypes":{**array(primitive("string",enum=["Ingress"])),"minItems":1,"maxItems":1,"description":"Ingress only; omission defaults to Ingress."},
+    "policyTypes":{**array(primitive("string",enum=["Ingress","Egress"])),"minItems":1,"maxItems":2,"description":"Unique directions; omission defaults to Ingress plus Egress for a nonempty egress list."},
     "ingress":{**array(nref("NetworkPolicyIngressRule")),"maxItems":32},
-},["podSelector"],"Ingress-only isolation and additive allow rules; no Egress.")
+    "egress":{**array(nref("NetworkPolicyEgressRule")),"maxItems":32},
+},["podSelector"],"Independent IPv4 ingress and egress isolation; each direction is additive.")
 network_schema=record({"apiVersion":S,"kind":S,"metadata":meta,"spec":nref("NetworkPolicySpec")},["apiVersion","kind","metadata","spec"],"NetworkPolicy is available only with confirmed guarded runtime enforcement.")
 network_schema[GVK]=[dict(group=ngvk,version="v1",kind="NetworkPolicy")]
 NETWORK_D={
@@ -272,6 +274,7 @@ NETWORK_D={
     "io.bloodk8s.NetworkPolicyPeer":network_peer,
     "io.bloodk8s.NetworkPolicyPort":network_port,
     "io.bloodk8s.NetworkPolicyIngressRule":network_rule,
+    "io.bloodk8s.NetworkPolicyEgressRule":network_egress_rule,
     "io.bloodk8s.NetworkPolicySpec":network_spec,
     "io.bloodk8s.NetworkPolicy":network_schema,
     "io.bloodk8s.NetworkPolicyList":record({"apiVersion":S,"kind":S,"metadata":record({"resourceVersion":S,"continue":S,"remainingItemCount":I}),"items":array(nref("NetworkPolicy"))},["items"]),

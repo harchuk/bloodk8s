@@ -115,13 +115,33 @@ class ServiceSyncTest(unittest.TestCase):
             {"destinationIP":"10.244.0.9", "allow":[]}
         ]
         rules = sync.render_filter(sync.validate_ingress(data))
-        self.assertLess(rules.index("-j BLOODK8S-INGRESS"), rules.index("-i blood0 -s 10.244.0.0/24 -j ACCEPT"))
-        self.assertIn("-A BLOODK8S-INGRESS -d 10.244.0.2/32 -i blood0 -s 10.244.0.3/32 -p tcp --dport 80 -j ACCEPT", rules)
-        self.assertIn("-A BLOODK8S-INGRESS -d 10.244.0.2/32 -i blood0 -s 10.244.0.4/32 -p udp --dport 53 -j ACCEPT", rules)
+        self.assertLess(rules.index("-j BLOODK8S-INGRESS"), rules.index("-i blood0 -s 10.244.0.0/24 -j BLOODK8S-ALLOW"))
+        self.assertIn("-A BLOODK8S-INGRESS -d 10.244.0.2/32 -i blood0 -s 10.244.0.3/32 -p tcp --dport 80 -j RETURN", rules)
+        self.assertIn("-A BLOODK8S-INGRESS -d 10.244.0.2/32 -i blood0 -s 10.244.0.4/32 -p udp --dport 53 -j RETURN", rules)
         self.assertIn("-A BLOODK8S-INGRESS -d 10.244.0.2/32 -j DROP", rules)
         self.assertIn("-A BLOODK8S-INGRESS -d 10.244.0.9/32 -j DROP", rules)
-        self.assertLess(rules.index("--dport 80 -j ACCEPT"), rules.index("-d 10.244.0.2/32 -j DROP"))
-        self.assertNotIn("-j DROP", sync.render_filter())
+        self.assertLess(rules.index("--dport 80 -j RETURN"), rules.index("-d 10.244.0.2/32 -j DROP"))
+        self.assertNotIn("-A BLOODK8S-INGRESS -d", sync.render_filter())
+
+    def test_egress_filter_precedes_ingress_and_both_return_before_final_accept(self):
+        ingress = [("10.244.0.2", [("10.244.0.3", "TCP", 8080)])]
+        egress = [("10.244.0.3", [("10.244.0.2", "TCP", 8080)])]
+        data = {"knownPodIPs":["10.244.0.2","10.244.0.3"], "podBindings":[], "ingressPolicies":[],
+                "egressPolicies":[{"sourceIP":"10.244.0.3","allow":[{"destinationIP":"10.244.0.2","protocol":"TCP","port":8080}]}]}
+        self.assertEqual(sync.validate_egress(data, ingress), egress)
+        rules = sync.render_filter(ingress, data["knownPodIPs"], egress)
+        self.assertLess(rules.index("-j BLOODK8S-EGRESS"), rules.index("-j BLOODK8S-INGRESS"))
+        self.assertLess(rules.index("-j BLOODK8S-INGRESS"), rules.index("-o blood0 -d 10.244.0.2/32 -j BLOODK8S-ALLOW"))
+        self.assertIn("-A BLOODK8S-EGRESS -s 10.244.0.3/32 -o blood0 -d 10.244.0.2/32 -p tcp --dport 8080 -j RETURN", rules)
+        self.assertIn("-A BLOODK8S-EGRESS -s 10.244.0.3/32 -j DROP", rules)
+        with self.assertRaises(ValueError):
+            sync.validate_egress({"egressPolicies":data["egressPolicies"]}, ingress)
+        with self.assertRaises(ValueError):
+            sync.validate_known({**data,"knownPodIPs":["10.244.0.3"]}, [], egress)
+        self.assertNotIn("ESTABLISHED,RELATED", rules)
+        self.assertIn("--ctstate ESTABLISHED -m connmark --mark "+sync.POLICY_MARK+" -j ACCEPT", rules)
+        self.assertIn("--ctdir REPLY --ctstate ESTABLISHED -j DROP", rules)
+        self.assertIn("--ctdir ORIGINAL --ctstate NEW,ESTABLISHED -j CONNMARK --set-xmark "+sync.POLICY_MARK, rules)
 
     def test_ingress_transport_refuses_malformed_tuples(self):
         for bad in [
@@ -145,8 +165,8 @@ class ServiceSyncTest(unittest.TestCase):
         ingress = sync.validate_ingress(data)
         known = sync.validate_known(data, ingress)
         rules = sync.render_filter(ingress, known)
-        self.assertLess(rules.index("-j BLOODK8S-QSRC"), rules.index("--ctstate ESTABLISHED,RELATED"))
-        self.assertLess(rules.index("-j BLOODK8S-QDST"), rules.index("--ctstate ESTABLISHED,RELATED"))
+        self.assertLess(rules.index("-j BLOODK8S-QSRC"), rules.index("--ctstate ESTABLISHED"))
+        self.assertLess(rules.index("-j BLOODK8S-QDST"), rules.index("--ctstate ESTABLISHED"))
         self.assertIn("-A BLOODK8S-INPUT -i blood0 -j BLOODK8S-QSRC", rules)
         self.assertIn("-A BLOODK8S-OUTPUT -o blood0 -d 10.244.0.0/24 -j BLOODK8S-QDST", rules)
         self.assertIn("-A BLOODK8S-QSRC -s 10.244.0.3/32 -j RETURN", rules)

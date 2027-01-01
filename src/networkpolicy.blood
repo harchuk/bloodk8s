@@ -79,10 +79,10 @@ fn valid_port(v:std.json.Value)->bool {
     let .Some(p)=f(v,"port").as_u64() else {return false}
     p>=1 && p<=65535
 }
-fn valid_rule(v:std.json.Value)->bool {
-    if !only(v,["from","ports"]) {return false}
-    if has(v,"from") {
-        let from=f(v,"from")
+fn valid_rule(v:std.json.Value,peer_key:str)->bool {
+    if !only(v,[peer_key.clone(),"ports"]) {return false}
+    if has(v,peer_key) {
+        let from=f(v,peer_key)
         if !list(from) || from.len()>32 {return false}
         for p in items(from) {if !valid_peer(p) {return false}}
     }
@@ -94,37 +94,61 @@ fn valid_rule(v:std.json.Value)->bool {
     true
 }
 
-// Admit only an explicitly understood v1 ingress subset. Null members, egress,
-// ipBlock, matchExpressions, ranges, named ports, SCTP are rejected.
+// Explicit supported selector + numeric-port IPv4 ingress/egress subset.
+fn directions(spec:std.json.Value)->Vec<std.json.Value> {
+    if has(spec,"policyTypes"){return items(f(spec,"policyTypes"))}
+    // Kubernetes defaults Egress only for a nonempty egress rule list.
+    if f(spec,"egress").len()>0{return [t("Ingress"),t("Egress")]}
+    [t("Ingress")]
+}
+fn has_direction(spec:std.json.Value,direction:str)->bool {
+    for kind in directions(spec){if kind==t(direction){return true}}
+    false
+}
 pub fn valid(spec:std.json.Value)->bool {
-    if !unique(spec) || !only(spec,["podSelector","policyTypes","ingress"]) || !selector(f(spec,"podSelector")) {return false}
+    if !unique(spec) || !only(spec,["podSelector","policyTypes","ingress","egress"]) || !selector(f(spec,"podSelector")) {return false}
     if has(spec,"policyTypes") {
-        if f(spec,"policyTypes")!=arr([t("Ingress")]) {return false}
+        let types=f(spec,"policyTypes")
+        if !list(types) || types.len()==0 || types.len()>2 {return false}
+        let seen:Vec<std.json.Value>=[]
+        for kind in items(types) {
+            if kind!=t("Ingress") && kind!=t("Egress"){return false}
+            for old in seen{if old==kind{return false}}
+            seen.push(kind.clone())
+        }
     }
-    if has(spec,"ingress") {
-        let rules=f(spec,"ingress")
-        if !list(rules) || rules.len()>32 {return false}
-        for r in items(rules) {if !valid_rule(r) {return false}}
+    for direction in ["Ingress","Egress"] {
+        let key=if direction=="Ingress"{"ingress"}else{"egress"}
+        let peer=if direction=="Ingress"{"from"}else{"to"}
+        if has(spec,key){
+            let rules=f(spec,key)
+            // Reject contradictory direction (including explicit empty lists)
+            // rather than silently excluding it.
+            if !has_direction(spec,direction) || !list(rules) || rules.len()>32 {return false}
+            for r in items(rules){if !valid_rule(r,peer){return false}}
+        }
     }
     true
 }
 pub fn defaults(v:std.json.Value)->std.json.Value {
     let spec=f(v,"spec")
-    if !has(spec,"policyTypes") {spec=set(spec,"policyTypes",arr([t("Ingress")]))}
-    if has(spec,"ingress") {
-        let rules:Vec<std.json.Value>=[]
-        for rule in items(f(spec,"ingress")) {
-            let normalized=rule.clone()
-            if has(rule,"ports") {
-                let ports:Vec<std.json.Value>=[]
-                for p in items(f(rule,"ports")) {
-                    ports.push(if has(p,"protocol"){p.clone()}else{set(p,"protocol",t("TCP"))})
+    if !has(spec,"policyTypes"){spec=set(spec,"policyTypes",arr(directions(spec)))}
+    for key in ["ingress","egress"] {
+        if has(spec,key){
+            let rules:Vec<std.json.Value>=[]
+            for rule in items(f(spec,key)) {
+                let normalized=rule.clone()
+                if has(rule,"ports") {
+                    let ports:Vec<std.json.Value>=[]
+                    for p in items(f(rule,"ports")) {
+                        ports.push(if has(p,"protocol"){p.clone()}else{set(p,"protocol",t("TCP"))})
+                    }
+                    normalized=set(normalized,"ports",arr(ports))
                 }
-                normalized=set(normalized,"ports",arr(ports))
+                rules.push(normalized)
             }
-            rules.push(normalized)
+            spec=set(spec,key,arr(rules))
         }
-        spec=set(spec,"ingress",arr(rules))
     }
     set(v,"spec",spec)
 }
@@ -158,10 +182,10 @@ fn peer_matches(peer:std.json.Value,pod:std.json.Value,destination_ns:str,namesp
 fn selected(policy:std.json.Value,pod:std.json.Value)->bool {
     ns(policy)==ns(pod) && match_labels(f(f(policy,"spec"),"podSelector"),labels(pod))
 }
-fn allow(source:std.json.Value,port:std.json.Value)->std.json.Value {
+fn allow(source:std.json.Value,port:std.json.Value,peer_key:str)->std.json.Value {
     let proto=s(port,"protocol")
     let proto:std.json.Value=if proto=="" && !port.is_null() {t("TCP")} else if proto=="" {.Null} else {t(proto)}
-    set(set(set(obj(),"sourceIP",source),"protocol",proto),"port",f(port,"port"))
+    set(set(set(obj(),peer_key,source),"protocol",proto),"port",f(port,"port"))
 }
 fn add_unique(v:Vec<std.json.Value>,x:std.json.Value)->Vec<std.json.Value> {
     for old in v {if old==x {return v.clone()}}
@@ -172,7 +196,12 @@ fn add_unique(v:Vec<std.json.Value>,x:std.json.Value)->Vec<std.json.Value> {
 
 // Native planner. No Kubernetes objects cross the mechanism boundary: each
 // destination is isolated and each allowed tuple is concrete or wildcard.
-pub fn plan(policies:Vec<std.json.Value>,pods:Vec<std.json.Value>,namespaces:Vec<std.json.Value>)->Option<std.json.Value> {
+fn direction_plan(policies:Vec<std.json.Value>,pods:Vec<std.json.Value>,namespaces:Vec<std.json.Value>,ingress:bool)->Option<std.json.Value> {
+    let direction=if ingress{"Ingress"}else{"Egress"}
+    let rule_key=if ingress{"ingress"}else{"egress"}
+    let peer_key=if ingress{"from"}else{"to"}
+    let match_key=if ingress{"sourceIP"}else{"destinationIP"}
+    let isolated_key=if ingress{"destinationIP"}else{"sourceIP"}
     if policies.len()>256 || pods.len()>253 {return .None}
     for policy in policies {if !valid(f(policy,"spec")) {return .None}}
     let isolated:Vec<std.json.Value>=[]
@@ -187,10 +216,10 @@ pub fn plan(policies:Vec<std.json.Value>,pods:Vec<std.json.Value>,namespaces:Vec
         let matched=false
         let allowed:Vec<std.json.Value>=[]
         for policy in policies {
-            if !selected(policy,destination) {continue}
+            if !selected(policy,destination) || !has_direction(f(policy,"spec"),direction) {continue}
             matched=true
-            for rule in items(f(f(policy,"spec"),"ingress")) {
-                let peers=items(f(rule,"from"))
+            for rule in items(f(f(policy,"spec"),rule_key)) {
+                let peers=items(f(rule,peer_key))
                 let sources:Vec<std.json.Value>=[]
                 if peers.len()==0 {sources.push(.Null)}
                 else {
@@ -208,7 +237,7 @@ pub fn plan(policies:Vec<std.json.Value>,pods:Vec<std.json.Value>,namespaces:Vec
                 if ports.len()==0 {ports.push(.Null)}
                 for source in sources {
                     for p in ports {
-                        allowed=add_unique(allowed,allow(source,p))
+                        allowed=add_unique(allowed,allow(source,p,match_key))
                         if allowed.len()>4096 {return .None}
                     }
                 }
@@ -217,10 +246,23 @@ pub fn plan(policies:Vec<std.json.Value>,pods:Vec<std.json.Value>,namespaces:Vec
         if matched {
             total=total+allowed.len()
             if total>16384 {return .None}
-            isolated.push(set(set(obj(),"destinationIP",t(ip)),"allow",arr(allowed)))
+            isolated.push(set(set(obj(),isolated_key,t(ip)),"allow",arr(allowed)))
         }
     }
     .Some(arr(isolated))
+}
+
+// Complete snapshot; both directions must fit one shared rule budget.
+pub fn complete_plan(policies:Vec<std.json.Value>,pods:Vec<std.json.Value>,namespaces:Vec<std.json.Value>)->Option<std.json.Value> {
+    let .Some(ingress)=direction_plan(policies,pods,namespaces,true) else{return .None}
+    let .Some(egress)=direction_plan(policies,pods,namespaces,false) else{return .None}
+    let total=0u64
+    for rows in [ingress.clone(),egress.clone()]{for row in items(rows){total+=f(row,"allow").len();if total>16384{return .None}}}
+    .Some(set(set(obj(),"ingressPolicies",ingress),"egressPolicies",egress))
+}
+pub fn plan(policies:Vec<std.json.Value>,pods:Vec<std.json.Value>,namespaces:Vec<std.json.Value>)->Option<std.json.Value> {
+    let .Some(result)=complete_plan(policies,pods,namespaces) else{return .None}
+    .Some(f(result,"ingressPolicies"))
 }
 
 test "ingress subset explicitly rejects unsupported or ambiguous shapes" {
@@ -229,7 +271,7 @@ test "ingress subset explicitly rejects unsupported or ambiguous shapes" {
     assert !valid(std.json.Value.parse(r#"{"podSelector":{},"egress":[]}"#)?)
     assert !valid(std.json.Value.parse(r#"{"podSelector":null}"#)?)
     assert !valid(std.json.Value.parse(r#"{"podSelector":{},"ingress":null}"#)?)
-    assert !valid(std.json.Value.parse(r#"{"podSelector":{},"policyTypes":["Egress"]}"#)?)
+    assert valid(std.json.Value.parse(r#"{"podSelector":{},"policyTypes":["Egress"]}"#)?)
     assert !valid(std.json.Value.parse(r#"{"podSelector":{"matchExpressions":[]},"ingress":[]}"#)?)
     assert !valid(std.json.Value.parse(r#"{"podSelector":{},"ingress":[{"from":[{"ipBlock":{"cidr":"0.0.0.0/0"}}]}]}"#)?)
     assert !valid(std.json.Value.parse(r#"{"podSelector":{},"ingress":[{"ports":[{"port":"http"}]}]}"#)?)
@@ -291,4 +333,27 @@ test "network policy namespace name label cannot be spoofed by legacy metadata" 
     ]"#)?)
     let expected=std.json.Value.parse(r#"[{"destinationIP":"10.244.0.2","allow":[{"sourceIP":"10.244.0.3","protocol":"TCP","port":80}]}]"#)?
     assert plan(policies,destinations,namespaces)==.Some(expected)
+}
+
+test "egress-only isolation and cross-namespace numeric destination tuples are independent from ingress" {
+    let pods=items(std.json.Value.parse(r#"[
+      {"metadata":{"namespace":"default","labels":{"role":"client"}},"status":{"podIP":"10.244.0.3"}},
+      {"metadata":{"namespace":"trusted","labels":{"app":"web"}},"status":{"podIP":"10.244.0.2"}},
+      {"metadata":{"namespace":"other","labels":{"app":"web"}},"status":{"podIP":"10.244.0.4"}}]"#)?)
+    let ns=items(std.json.Value.parse(r#"[{"metadata":{"name":"default"}},{"metadata":{"name":"trusted"}},{"metadata":{"name":"other"}}]"#)?)
+    let policies=items(std.json.Value.parse(r#"[
+      {"metadata":{"namespace":"default"},"spec":{"policyTypes":["Egress"],"podSelector":{}}},
+      {"metadata":{"namespace":"default"},"spec":{"policyTypes":["Egress"],"podSelector":{},"egress":[{"to":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"trusted"}},"podSelector":{"matchLabels":{"app":"web"}}}],"ports":[{"port":8080}]}]}},
+      {"metadata":{"namespace":"trusted"},"spec":{"policyTypes":["Ingress"],"podSelector":{}}}]"#)?)
+    let expected=std.json.Value.parse(r#"{"ingressPolicies":[{"destinationIP":"10.244.0.2","allow":[]}],"egressPolicies":[{"sourceIP":"10.244.0.3","allow":[{"destinationIP":"10.244.0.2","protocol":"TCP","port":8080}]}]}"#)?
+    assert complete_plan(policies,pods,ns)==.Some(expected)
+}
+test "egress defaults and unsupported combinations fail closed" {
+    let p=std.json.Value.parse(r#"{"spec":{"podSelector":{},"egress":[{"ports":[{"port":53}]}]}}"#)?
+    assert valid(f(p,"spec"))
+    assert f(f(defaults(p),"spec"),"policyTypes")==arr([t("Ingress"),t("Egress")])
+    assert !valid(std.json.Value.parse(r#"{"podSelector":{},"policyTypes":["Ingress"],"egress":[{}]}"#)?)
+    assert !valid(std.json.Value.parse(r#"{"podSelector":{},"policyTypes":["Egress","Egress"]}"#)?)
+    assert !valid(std.json.Value.parse(r#"{"podSelector":{},"policyTypes":["Egress"],"ingress":[]}"#)?)
+    assert !valid(std.json.Value.parse(r#"{"podSelector":{},"policyTypes":["Egress"],"egress":[{"to":[{"ipBlock":{"cidr":"0.0.0.0/0"}}]}]}"#)?)
 }

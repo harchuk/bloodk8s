@@ -4,11 +4,12 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-Type=simple
+Type=exec
 User=root
+Group=root
 UMask=0077
 Environment=BLOODK8S_WORKER_STATE_DIR=/var/lib/bloodk8s/worker
-ExecStart=/opt/bloodk8s/current/scripts/run-worker.sh /etc/bloodk8s/worker.json
+ExecStart=/bin/bash /opt/bloodk8s/current/scripts/run-worker.sh /etc/bloodk8s/worker.json
 Restart=on-failure
 RestartSec=5s
 StateDirectory=bloodk8s/worker

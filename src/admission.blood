@@ -604,10 +604,11 @@ test "headless service supports no ports, strict Ready-only and safe hostname/su
     assert !pod(parse(r#"{"subdomain":"../peers","containers":[{"name":"probe","image":"busybox"}]}"#))
 }
 
-test "network policy admission rejects status and unsupported egress or peer fields" {
+test "network policy admission rejects status and contradictory directions or unsupported peer fields" {
     let valid=std.json.Value.parse(r#"{"apiVersion":"networking.k8s.io/v1","kind":"NetworkPolicy","metadata":{"name":"deny"},"spec":{"podSelector":{},"ingress":[]}}"#)?
     assert object("networkpolicies",valid)
     assert !object("networkpolicies",bloodk8s.json.set(valid,"status",std.json.Value.Null))
-    assert !object("networkpolicies",std.json.Value.parse(r#"{"metadata":{"name":"bad"},"spec":{"podSelector":{},"policyTypes":["Egress"],"egress":[]}}"#)?)
+    assert object("networkpolicies",std.json.Value.parse(r#"{"metadata":{"name":"allow"},"spec":{"podSelector":{},"policyTypes":["Egress"],"egress":[]}}"#)?)
+    assert !object("networkpolicies",std.json.Value.parse(r#"{"metadata":{"name":"bad"},"spec":{"podSelector":{},"policyTypes":["Ingress"],"egress":[]}}"#)?)
     assert !object("networkpolicies",std.json.Value.parse(r#"{"metadata":{"name":"bad"},"spec":{"podSelector":{},"ingress":[{"from":[{"ipBlock":{"cidr":"0.0.0.0/0"}}]}]}}"#)?)
 }

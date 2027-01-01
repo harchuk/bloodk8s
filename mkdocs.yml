@@ -95,6 +95,7 @@ nav:
     - Guarded activation: guarded-activation.md
     - IP reuse: network-ip-reuse.md
     - Multi-node mesh transport: mesh-transport.md
+    - Mesh Service and DNS plans: mesh-services.md
     - Metrics: metrics.md
     - Health and readiness: readiness.md
     - Release packaging: release-packaging.md
