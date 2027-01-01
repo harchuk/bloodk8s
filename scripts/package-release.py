@@ -22,12 +22,12 @@ ROOT = Path(__file__).resolve().parents[1]
 BLOOD_VERSION = "blood 0.0.29 (#60aab0c7, store vintage #0a10e4f8)"
 BLOOD_ARCHIVE_SHA = "9b79537d6096747979ea1d63d92a14aacd4a041ab8e1b4c6e8e74329ab421083"
 GO_VERSION = "go1.26.12"
-BINARIES = ("bloodk8s", "blood-cri", "blood-tls")
+BINARIES = ("bloodk8s", "bloodk8s-worker", "blood-cri", "blood-tls")
 SUPPORT = (
     "README.md", "ARCHITECTURE.md", "ROADMAP.md", "SECURITY.md",
     "CONTRIBUTING.md", "LICENSE", "package.blood", "package.lock",
     "adapter/cri/go.mod", "adapter/cri/go.sum", "adapter/etcd/gateway.py", "adapter/etcd/README.md",
-    "scripts/run.sh", "scripts/serve-api.sh", "scripts/setup-runtime.sh", "scripts/runtime-guard.py", "scripts/node-transport.py", "scripts/local-volume.py", "scripts/guarded-mode.sh",
+    "scripts/run.sh", "scripts/run-worker.sh", "scripts/worker-transport.py", "scripts/serve-api.sh", "scripts/setup-runtime.sh", "scripts/runtime-guard.py", "scripts/node-transport.py", "scripts/local-volume.py", "scripts/guarded-mode.sh",
     "scripts/systemd-health.sh", "scripts/api-tls.sh", "scripts/auth-token.sh",
     "scripts/auth-readers.sh", "scripts/kubeconfig.sh", "scripts/state-backup.py", "scripts/remote-backup.py",
     "scripts/api-tls-rotate.py", "scripts/auth-admin-rotate.py", "scripts/storage-keys.py",
@@ -37,7 +37,7 @@ SUPPORT = (
     "monitoring/prometheus.yml.example", "monitoring/grafana-dashboard.json",
     "packaging/systemd/bloodk8s.target", "packaging/systemd/bloodk8s-network.service",
     "packaging/systemd/bloodk8s-containerd.service", "packaging/systemd/bloodk8s-dns.service",
-    "packaging/systemd/bloodk8s-api.service",
+    "packaging/systemd/bloodk8s-api.service", "packaging/systemd/bloodk8s-worker.service",
 )
 
 
@@ -170,7 +170,7 @@ def sbom_and_provenance(stage, files, commit, epoch, env, blood_tool):
         files[f"bin/{name}"] = (data, 0o755)
         components.append(file_component(name, ref, commit, data, [prop("bloodk8s:archive:path", f"bin/{name}")]))
         binaries[name] = {"sha256": sha(data), "elf_needed": sorted(needed)}
-        if name == "bloodk8s":
+        if name in ("bloodk8s","bloodk8s-worker"):
             graph[ref] = ["blood:stdlib", *sorted(blood_graph)]
             continue
         deps, metadata = go_build_metadata(binary, stage, env)

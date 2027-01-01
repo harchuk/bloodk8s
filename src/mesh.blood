@@ -235,3 +235,66 @@ test "mesh rejects forged transport address and key before allocation" {
     assert cidr(0u64).is_none()
     assert cidr(255u64).is_none()
 }
+
+// Internal storage boundary. No generic REST resource exposes this object.
+pub const RECORD_KIND:str="meshledgers"
+pub const OBJECT_KIND:str="BloodMeshLedger"
+pub const RECORD_NAME:str="cluster"
+pub fn record_valid(kind:str,ns:str,name:str,value:std.json.Value)->bool {
+    let object_kind=bloodk8s.json.string(value,"kind")
+    if kind!=RECORD_KIND && object_kind!=OBJECT_KIND{return true}
+    kind==RECORD_KIND && ns=="" && name==RECORD_NAME && object_kind==OBJECT_KIND &&
+        bloodk8s.admission.only(value,["kind","metadata","spec"]) &&
+        bloodk8s.admission.only(f(value,"metadata"),["name","uid","resourceVersion"]) &&
+        bloodk8s.json.string(f(value,"metadata"),"name")==RECORD_NAME &&
+        bloodk8s.json.string(f(value,"metadata"),"namespace")=="" &&
+        decode(f(value,"spec")).is_some()
+}
+pub fn record_initial(value:std.json.Value)->bool {
+    let .Some(l)=decode(f(value,"spec")) else{return false}
+    l.generation==0u64 && l.rows.len()==0u64
+}
+pub fn record_transition(old:std.json.Value,next:std.json.Value)->bool {
+    let .Some(a)=decode(f(old,"spec")) else{return false}
+    let .Some(b)=decode(f(next,"spec")) else{return false}
+    if a.cluster!=b.cluster{return false}
+    if encode(a)==encode(b){return true}
+    if b.generation!=a.generation+1u64{return false}
+    if b.rows.len()==a.rows.len()+1u64 {
+        let candidate=b.rows[b.rows.len()-1u64].clone()
+        candidate.slot=0u64
+        let .Some(expected)=allocate(a,a.generation,candidate) else{return false}
+        return encode(expected)==encode(b)
+    }
+    if b.rows.len()!=a.rows.len(){return false}
+    for i in 0u64..a.rows.len(){
+        if !a.rows[i].retired && b.rows[i].retired {
+            let .Some(expected)=retire(a,a.generation,a.rows[i]) else{return false}
+            return encode(expected)==encode(b)
+        }
+    }
+    false
+}
+pub fn record(ledger:Ledger)->Option<std.json.Value> {
+    let .Some(spec)=encode(ledger) else{return .None}
+    .Some(set(set(set(obj(),"kind",t(OBJECT_KIND)),"metadata",set(obj(),"name",t(RECORD_NAME))),"spec",spec))
+}
+
+test "mesh durable storage record rejects rollback, alias and multiple transitions" {
+    let initial=Ledger{cluster:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+    let candidate=sample("node-a","u-a","bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","192.168.1.2","AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=")
+    let .Some(a)=record(initial) else{assert false;return}
+    assert record_valid(RECORD_KIND,"",RECORD_NAME,a)
+    assert !record_valid("configmaps","default","cluster",a)
+    assert record_initial(a)
+    let .Some(first)=allocate(initial,0u64,candidate) else{assert false;return}
+    let .Some(b)=record(first) else{assert false;return}
+    assert record_transition(a,b)
+    assert !record_initial(b)
+    assert !record_transition(b,a)
+    let .Some(second)=retire(first,1u64,first.rows[0]) else{assert false;return}
+    let .Some(c)=record(second) else{assert false;return}
+    assert record_transition(b,c)
+    assert !record_transition(c,b)
+    assert !record_transition(a,c)
+}

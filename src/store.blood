@@ -49,6 +49,7 @@ fn snapshot_shape(raw: std.json.Value) -> bool {
         bloodk8s.json.field(raw,"events").is_array()
 }
 fn record_revision(r: Record) -> u64 {
+    if !bloodk8s.mesh.record_valid(r.kind,r.namespace_,r.name,r.value){return 0u64}
     let meta = bloodk8s.json.field(r.value,"metadata")
     if r.kind=="" || r.name=="" || bloodk8s.json.string(meta,"name") != r.name ||
         bloodk8s.json.string(meta,"uid") == "" ||
@@ -70,11 +71,13 @@ fn valid_snapshot(s: Snapshot) -> bool {
         if e.revision != previous + 1u64 || record_revision(e.record) != e.revision { return false }
         if e.action=="ADDED" {
             if e.previous.is_some() {return false}
+            if e.record.kind==bloodk8s.mesh.RECORD_KIND && !bloodk8s.mesh.record_initial(e.record.value){return false}
         } else {
             if e.action!="MODIFIED" && e.action!="DELETED" {return false}
             let .Some(old)=e.previous else {return false}
             let prior=record_revision(old)
             if prior==0u64 || prior>=e.revision || identity(old)!=identity(e.record) || uid(old)!=uid(e.record) {return false}
+            if e.record.kind==bloodk8s.mesh.RECORD_KIND && (e.action=="DELETED" || !bloodk8s.mesh.record_transition(old.value,e.record.value)){return false}
         }
         last.insert(identity(e.record),e.clone())
         previous = e.revision
@@ -478,7 +481,7 @@ fn append(mut s: Snapshot, action: str, r: Record, previous: Option<Record>) {
     s.events.push(Event {revision:s.revision,action:action.clone(),record:r.clone(),previous:previous.clone()})
     if s.events.len() > JOURNAL_LIMIT { s.events = s.events.slice(s.events.len()-JOURNAL_LIMIT, s.events.len()) }
 }
-struct ExpectedRecord {uid:str,rv:str,absent:bool=false}
+struct ExpectedRecord {uid:str,rv:str,absent:bool=false,global_rv:Option<u64>=.None}
 pub fn put(kind: str, ns: str, name: str, value: std.json.Value) -> std.json.Value needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let .Some(v)=put_checked(kind,ns,name,value,.None)? else{fail std.sys.IoError{kind:.Invalid,path:"store put result"}}
     v
@@ -495,7 +498,15 @@ pub fn put_if_version(kind:str,ns:str,name:str,expected_uid:str,expected_rv:str,
 pub fn put_if_absent(kind:str,ns:str,name:str,value:std.json.Value)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     put_checked(kind,ns,name,value,.Some(ExpectedRecord{uid:"",rv:"",absent:true}))?
 }
+// Mesh allocation authorization depends on enrollment/session/Node records
+// as well as the ledger. Refuse if any record changed after the observed proof.
+pub fn put_if_version_at_revision(kind:str,ns:str,name:str,expected_uid:str,expected_rv:str,global_rv:u64,value:std.json.Value)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let revision=std.num.parse_u64(expected_rv) ?? 0u64
+    if expected_uid=="" || revision==0u64 || expected_rv!="$revision"{return .None}
+    put_checked(kind,ns,name,value,.Some(ExpectedRecord{uid:expected_uid.clone(),rv:expected_rv.clone(),global_rv:.Some(global_rv)}))?
+}
 fn put_checked(kind:str,ns:str,name:str,value:std.json.Value,expected:Option<ExpectedRecord>)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    if !bloodk8s.mesh.record_valid(kind,ns,name,value){fail std.sys.IoError{kind:.Invalid,path:"Mesh ledger storage policy"}}
     if kind=="secrets" || bloodk8s.json.string(value,"kind")=="Secret" {
         if kind!="secrets" || !secrets_enabled() || ns=="" || !bloodk8s.admission.resource_name("namespaces",ns) || !bloodk8s.admission.resource_name("secrets",name) || !bloodk8s.secret.valid_stored(value) {
             fail std.sys.IoError{kind:.Invalid,path:"Secret storage policy"}
@@ -514,12 +525,22 @@ fn put_checked(kind:str,ns:str,name:str,value:std.json.Value,expected:Option<Exp
         idx += 1
     }
     if expected is .Some(want) {
+        if want.global_rv is .Some(revision){if s.revision!=revision{return .None}}
         if want.absent {
             if existing.is_some(){return .None}
         } else if existing is .Some(old) {
             let previous=bloodk8s.json.field(old.value,"metadata")
             if bloodk8s.json.string(previous,"uid")!=want.uid || bloodk8s.json.string(previous,"resourceVersion")!=want.rv {return .None}
         } else {return .None}
+    }
+    if kind==bloodk8s.mesh.RECORD_KIND {
+        // Exact compare-and-set is mandatory; append-only allocation history
+        // may not be replaced by a generic unchecked internal write.
+        let .Some(want)=expected else{fail std.sys.IoError{kind:.Invalid,path:"Mesh ledger requires exact CAS"}}
+        if existing is .Some(old) {
+            if want.global_rv.is_none(){fail std.sys.IoError{kind:.Invalid,path:"Mesh ledger requires global revision CAS"}}
+            if !bloodk8s.mesh.record_transition(old.value,value){fail std.sys.IoError{kind:.Invalid,path:"Mesh ledger transition"}}
+        }else if !bloodk8s.mesh.record_initial(value){fail std.sys.IoError{kind:.Invalid,path:"Mesh ledger initial state"}}
     }
     let meta = bloodk8s.json.field(value,"metadata")
     meta = bloodk8s.json.set(meta,"name",bloodk8s.json.text(name))
@@ -547,6 +568,7 @@ fn put_checked(kind:str,ns:str,name:str,value:std.json.Value,expected:Option<Exp
     .Some(v)
 }
 pub fn remove(kind: str, ns: str, name: str) -> bool needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    if kind==bloodk8s.mesh.RECORD_KIND{fail std.sys.IoError{kind:.Invalid,path:"Mesh ledger cannot be removed"}}
     let observed=observe()?
     let remote=observed.remote
     let mod=observed.mod

@@ -74,6 +74,7 @@ nav:
     - Systemd installation: systemd-operations.md
     - API authentication and TLS: local-auth.md
     - Node identity: node-identity.md
+    - Worker heartbeat: worker-heartbeat.md
     - Node-scoped workloads: node-workloads.md
     - Workload security: workload-security.md
     - Audit: audit.md

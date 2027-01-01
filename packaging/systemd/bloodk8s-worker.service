@@ -1,0 +1,25 @@
+[Unit]
+Description=bloodk8s authenticated heartbeat-only worker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+UMask=0077
+Environment=BLOODK8S_WORKER_STATE_DIR=/var/lib/bloodk8s/worker
+ExecStart=/opt/bloodk8s/current/scripts/run-worker.sh /etc/bloodk8s/worker.json
+Restart=on-failure
+RestartSec=5s
+StateDirectory=bloodk8s/worker
+StateDirectoryMode=0700
+NoNewPrivileges=true
+CapabilityBoundingSet=
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/bloodk8s/worker
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

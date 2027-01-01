@@ -22,11 +22,12 @@ merely an etcd quorum. Workstreams proceed in parallel with strict gates:
   denial; actual two-cert TLS.
 - [x] Assigned-workload identity projection and fenced Pending/Unknown reports,
   exact UID/RV/epoch/sequence, actual two-cert isolation and restart. No private PodSpec or secret data.
+- [x] Separate native worker heartbeat, actual procfs and CRI Status, persisted session/retry, mTLS transport and packaged worker. Observations are not scheduling readiness.
 - [ ] Authenticated worker runtime observations and genuine node readiness,
   executable workload delivery and fenced runtime mutations.
 - [ ] Multi-node scheduling with real registered node capacity, taints,
   selectors, reservations, deterministic placement and isolated binding/status.
-- [x] Native monotonic node CIDR ledger and WireGuard mesh transport isolated; real encrypted cross-node private namespace traffic, anti-spoof, retirement, and dynamic CNI guard CI 53137107419 / 53137107379. Not whole-cluster activation.
+- [x] Native monotonic node CIDR ledger and WireGuard mesh transport isolated; real encrypted cross-node private namespace traffic, anti-spoof, retirement, and dynamic CNI guard CI 53137107419 / 53137107379. Durable ledger CAS against exact node identity and global revision; not whole-cluster activation.
 - [ ] Actual separate node agents and multi-node CNI/Service/DNS, partition
   and IP ownership/fencing safety; workload recovery after node loss.
 - [ ] Real multi-machine end-to-end, repeated leader/etcd/node failures under

@@ -36,13 +36,14 @@ jobs:
       - name: Unit, native codec, protocol and integration tests
         run: bash scripts/test.sh
       - name: Record tested binary digests
-        run: (cd bin && sha256sum bloodk8s blood-cri blood-tls > SHA256SUMS)
+        run: (cd bin && sha256sum bloodk8s bloodk8s-worker blood-cri blood-tls > SHA256SUMS)
       - name: Publish exact tested binaries for independent acceptance jobs
         uses: actions/upload-artifact@v4
         with:
           name: bloodk8s-tested-binaries-${{ github.sha }}
           path: |
             bin/bloodk8s
+            bin/bloodk8s-worker
             bin/blood-cri
             bin/blood-tls
             bin/SHA256SUMS
@@ -62,7 +63,7 @@ jobs:
       - name: Verify tested binary digests and permissions
         run: |
           (cd bin && sha256sum -c SHA256SUMS)
-          chmod 0755 bin/bloodk8s bin/blood-cri bin/blood-tls
+          chmod 0755 bin/bloodk8s bin/bloodk8s-worker bin/blood-cri bin/blood-tls
       - uses: ./.github/actions/pinned-kubectl
       - name: Real kubectl TLS API integration (without runtime)
         run: |
@@ -76,6 +77,7 @@ jobs:
           bash tests/secret-env-api-live.sh
           python3 tests/node-identity-live.py
           python3 tests/node-workloads-live.py
+          python3 tests/worker-heartbeat-live.py
 
   etcd-native:
     needs: build
@@ -90,7 +92,7 @@ jobs:
       - name: Verify tested binary digests and permissions
         run: |
           (cd bin && sha256sum -c SHA256SUMS)
-          chmod 0755 bin/bloodk8s bin/blood-cri bin/blood-tls
+          chmod 0755 bin/bloodk8s bin/bloodk8s-worker bin/blood-cri bin/blood-tls
       - uses: ./.github/actions/pinned-kubectl
       - name: Install verified pinned etcd
         run: bash scripts/install-etcd-test.sh
@@ -122,10 +124,12 @@ jobs:
       - name: Verify tested binary digests and permissions
         run: |
           (cd bin && sha256sum -c SHA256SUMS)
-          chmod 0755 bin/bloodk8s bin/blood-cri bin/blood-tls
+          chmod 0755 bin/bloodk8s bin/bloodk8s-worker bin/blood-cri bin/blood-tls
       - uses: ./.github/actions/pinned-kubectl
       - name: Prepare dedicated containerd, CNI and DNS
         run: sudo bash scripts/setup-runtime.sh
+      - name: Actual dedicated CRI worker heartbeat over mTLS
+        run: sudo env PATH="/usr/local/bin:$PATH" BLOODK8S_WORKER_REAL_RUNTIME=1 BLOODK8S_E2E_DISPOSABLE=1 python3 tests/worker-heartbeat-live.py
       - name: Real CoreDNS reload and headless DNS smoke
         run: |
           sudo python3 -B network/smoke-coredns.py /usr/local/lib/bloodk8s/bin/coredns
@@ -172,7 +176,7 @@ jobs:
       - name: Verify exact tested binaries
         run: |
           (cd bin && sha256sum -c SHA256SUMS)
-          chmod 0755 bin/bloodk8s bin/blood-cri bin/blood-tls
+          chmod 0755 bin/bloodk8s bin/bloodk8s-worker bin/blood-cri bin/blood-tls
       - uses: ./.github/actions/pinned-kubectl
       - name: Prepare fresh guarded containerd/CNI
         run: sudo env BLOODK8S_GUARDED_RUNTIME=1 bash scripts/setup-runtime.sh
@@ -216,7 +220,7 @@ jobs:
       - name: Verify tested binary digests and permissions
         run: |
           (cd bin && sha256sum -c SHA256SUMS)
-          chmod 0755 bin/bloodk8s bin/blood-cri bin/blood-tls
+          chmod 0755 bin/bloodk8s bin/bloodk8s-worker bin/blood-cri bin/blood-tls
       - uses: ./.github/actions/pinned-kubectl
         with:
           version: ${{ matrix.kubectl }}

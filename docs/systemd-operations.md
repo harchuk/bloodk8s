@@ -73,7 +73,7 @@ sudo install -d -m 0755 /opt/bloodk8s/releases
 sudo test ! -e "$release"
 sudo test ! -L "$release"
 sudo install -d -m 0755 "$release/bin" "$release/scripts" "$release/network"
-sudo install -m 0755 bin/bloodk8s bin/blood-cri bin/blood-tls "$release/bin/"
+sudo install -m 0755 bin/bloodk8s bin/bloodk8s-worker bin/blood-cri bin/blood-tls "$release/bin/"
 sudo install -m 0755 scripts/run.sh scripts/serve-api.sh scripts/setup-runtime.sh scripts/runtime-guard.py \
     scripts/systemd-health.sh scripts/api-tls.sh scripts/auth-token.sh \
     scripts/auth-readers.sh scripts/kubeconfig.sh scripts/state-backup.py scripts/remote-backup.py \
@@ -84,7 +84,7 @@ sudo install -d -m 0755 "$release/systemd"
 sudo install -m 0644 packaging/systemd/*.service packaging/systemd/bloodk8s.target "$release/systemd/"
 
 # Record the exact local build's installed binary hashes for later comparison.
-(cd bin && sha256sum bloodk8s blood-cri blood-tls) |
+(cd bin && sha256sum bloodk8s bloodk8s-worker blood-cri blood-tls) |
     sudo tee "$release/bin.sha256" >/dev/null
 sudo bash -c 'cd "$1/bin"; sha256sum --check ../bin.sha256' _ "$release"
 ```

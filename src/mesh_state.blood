@@ -1,0 +1,112 @@
+namespace bloodk8s.mesh_state
+
+// Internal, explicitly initialized ledger. No automatic CIDR assignment and
+// no Kubernetes Node publication before actual remote worker integration.
+fn f(v:std.json.Value,k:str)->std.json.Value {bloodk8s.json.field(v,k)}
+fn s(v:std.json.Value,k:str)->str {bloodk8s.json.string(v,k)}
+fn lookup(snapshot:bloodk8s.store.Snapshot,kind:str,name:str)->Option<std.json.Value> {
+    for row in snapshot.records {if row.kind==kind && row.name==name && row.namespace_==""{return .Some(row.value.clone())}}
+    .None
+}
+fn ledger_record(snapshot:bloodk8s.store.Snapshot)->Option<std.json.Value>{
+    lookup(snapshot,bloodk8s.mesh.RECORD_KIND,bloodk8s.mesh.RECORD_NAME)
+}
+pub fn initialize(cluster:str)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let .Some(value)=bloodk8s.mesh.record(bloodk8s.mesh.Ledger{cluster:cluster.clone()}) else{return .None}
+    bloodk8s.store.put_if_absent(bloodk8s.mesh.RECORD_KIND,"",bloodk8s.mesh.RECORD_NAME,value)?
+}
+// Exact authorization from durable actual identity/session records. Peer
+// transport tuple is operator-enrolled, never trusted from worker status.
+pub fn attachment_authorized(snapshot:bloodk8s.store.Snapshot,candidate:bloodk8s.mesh.Attachment)->bool {
+    if candidate.name=="bloodk8s" || candidate.retired{return false}
+    let .Some(node)=lookup(snapshot,"nodes",candidate.name) else{return false}
+    let .Some(session)=lookup(snapshot,"nodeagents",candidate.name) else{return false}
+    let .Some(enrollment)=lookup(snapshot,"nodeenrollments",candidate.name) else{return false}
+    let e=f(enrollment,"spec");let agent=f(session,"spec")
+    s(f(node,"metadata"),"uid")==candidate.uid &&
+        s(f(enrollment,"metadata"),"uid")==candidate.enrollment_uid &&
+        f(e,"active").as_bool()==.Some(true) && f(e,"generation").as_u64()==.Some(candidate.enrollment_generation) &&
+        s(e,"transportIPv4")==candidate.ip && s(e,"transportPublicKey")==candidate.key &&
+        f(e,"transportPort").as_u64()==.Some(candidate.port) &&
+        s(agent,"enrollmentUid")==candidate.enrollment_uid &&
+        f(agent,"enrollmentGeneration").as_u64()==.Some(candidate.enrollment_generation) &&
+        s(agent,"epoch")==candidate.epoch
+}
+fn commit(snapshot:bloodk8s.store.Snapshot,previous:std.json.Value,next:bloodk8s.mesh.Ledger)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let .Some(value)=bloodk8s.mesh.record(next) else{return .None}
+    let meta=f(previous,"metadata")
+    bloodk8s.store.put_if_version_at_revision(bloodk8s.mesh.RECORD_KIND,"",bloodk8s.mesh.RECORD_NAME,s(meta,"uid"),s(meta,"resourceVersion"),snapshot.revision,value)?
+}
+pub fn allocate(expected_generation:u64,candidate:bloodk8s.mesh.Attachment)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let snapshot=bloodk8s.store.read()?
+    if !attachment_authorized(snapshot,candidate){return .None}
+    let .Some(previous)=ledger_record(snapshot) else{return .None}
+    let .Some(ledger)=bloodk8s.mesh.decode(f(previous,"spec")) else{return .None}
+    let .Some(next)=bloodk8s.mesh.allocate(ledger,expected_generation,candidate) else{return .None}
+    commit(snapshot,previous,next)?
+}
+// Called only by an authorized controller/operator on exact retirement.
+pub fn retire(expected_generation:u64,candidate:bloodk8s.mesh.Attachment)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let snapshot=bloodk8s.store.read()?
+    let .Some(previous)=ledger_record(snapshot) else{return .None}
+    let .Some(ledger)=bloodk8s.mesh.decode(f(previous,"spec")) else{return .None}
+    let .Some(next)=bloodk8s.mesh.retire(ledger,expected_generation,candidate) else{return .None}
+    commit(snapshot,previous,next)?
+}
+// An exact enrolled current session can derive only its own active plan.
+// This is a pure planning read, not permission to start containers.
+pub fn plan(expected:bloodk8s.mesh.Attachment)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let snapshot=bloodk8s.store.read()?
+    if !attachment_authorized(snapshot,expected){return .None}
+    let .Some(previous)=ledger_record(snapshot) else{return .None}
+    let .Some(ledger)=bloodk8s.mesh.decode(f(previous,"spec")) else{return .None}
+    // Withdraw peers whose durable enrollment/session authorization has been
+    // revoked or rotated. Do not fabricate a new generation: refuse to issue
+    // any plan until controller explicitly retires those rows by CAS.
+    for row in ledger.rows{if !row.retired && !attachment_authorized(snapshot,row){return .None}}
+    bloodk8s.mesh.plan(ledger,expected)
+}
+
+test "mesh ledger storage create is conditional, generic writes and deletion fail" {
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed} {
+        let cluster="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        assert initialize(cluster)?.is_some()
+        assert bloodk8s.store.revision()?==1u64
+        assert initialize(cluster)?.is_none()
+        let .Some(v)=bloodk8s.store.get(bloodk8s.mesh.RECORD_KIND,"",bloodk8s.mesh.RECORD_NAME)? else{assert false;return}
+        let unchecked:Option<std.json.Value>=try bloodk8s.store.put(bloodk8s.mesh.RECORD_KIND,"",bloodk8s.mesh.RECORD_NAME,v)
+        let deletion:Option<bool>=try bloodk8s.store.remove(bloodk8s.mesh.RECORD_KIND,"",bloodk8s.mesh.RECORD_NAME)
+        assert unchecked.is_none() && deletion.is_none()
+        assert bloodk8s.store.revision()?==1u64
+    }
+}
+test "mesh allocation commits only exact enrolled current epoch and durable global CAS" {
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed} {
+        let cluster="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        let epoch="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        let key="AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="
+        assert initialize(cluster)?.is_some()
+        let node=bloodk8s.store.put("nodes","","node-a",std.json.Value.parse(r#"{"kind":"Node","metadata":{"name":"node-a"},"spec":{}}"#)?)?
+        let enrollment=bloodk8s.store.put("nodeenrollments","","node-a",std.json.Value.parse(r#"{"kind":"BloodNodeEnrollment","metadata":{"name":"node-a"},"spec":{"fingerprint":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","generation":1,"active":true,"transportIPv4":"192.168.1.2","transportPort":51820,"transportPublicKey":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="}}"#)?)?
+        let enrollment_uid=s(f(enrollment,"metadata"),"uid")
+        let agent=std.json.Value.parse(r#"{"kind":"BloodNodeSession","metadata":{"name":"node-a"},"spec":{"epoch":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","enrollmentGeneration":1,"registrationNonce":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd","previousEpoch":""},"status":{"sequence":0,"lastHeartbeatUnixSeconds":0,"observed":null}}"#)?
+        let agent=bloodk8s.json.set(agent,"spec",bloodk8s.json.set(f(agent,"spec"),"enrollmentUid",bloodk8s.json.text(enrollment_uid)))
+        let _=bloodk8s.store.put("nodeagents","","node-a",agent)?
+        let candidate=bloodk8s.mesh.Attachment{name:"node-a",uid:s(f(node,"metadata"),"uid"),enrollment_uid,enrollment_generation:1u64,epoch,ip:"192.168.1.2",port:51820u64,key,slot:0u64}
+        let wrong=candidate.clone();wrong.epoch="eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        assert allocate(0u64,wrong)?.is_none()
+        let .Some(saved)=allocate(0u64,candidate) ? else{assert false;return}
+        let .Some(ledger)=bloodk8s.mesh.decode(f(saved,"spec")) else{assert false;return}
+        assert ledger.generation==1u64 && ledger.rows[0].slot==1u64
+        let before=bloodk8s.store.revision()?
+        assert allocate(0u64,candidate)?.is_none()
+        assert bloodk8s.store.revision()?==before
+        let _=bloodk8s.store.put("configmaps","default","churn",std.json.Value.parse(r#"{"kind":"ConfigMap","metadata":{"name":"churn"}}"#)?)?
+        let .Some(retired)=bloodk8s.mesh.retire(ledger,1u64,ledger.rows[0]) else{assert false;return}
+        let .Some(value)=bloodk8s.mesh.record(retired) else{assert false;return}
+        assert bloodk8s.store.put_if_version_at_revision(bloodk8s.mesh.RECORD_KIND,"",bloodk8s.mesh.RECORD_NAME,s(f(saved,"metadata"),"uid"),s(f(saved,"metadata"),"resourceVersion"),before,value)?.is_none()
+        assert bloodk8s.store.revision()?==before+1u64
+        assert retire(1u64,ledger.rows[0])?.is_some()
+        assert allocate(2u64,candidate)?.is_none()
+    }
+}

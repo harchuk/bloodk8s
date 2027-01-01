@@ -10,7 +10,7 @@ import subprocess
 import tarfile
 import tempfile
 
-BINARIES = {"bloodk8s", "blood-cri", "blood-tls"}
+BINARIES = {"bloodk8s", "bloodk8s-worker", "blood-cri", "blood-tls"}
 SCHEMA_FILES = {
     "bom-1.6.schema.json": "3e92dddbc30cf7f6a02b80f0942b1a4cfd4fb1c26f1dfc4310afa9d613cafb93",
     "jsf-0.82.schema.json": "8bae002c25e723db7ee1f26afde680ae1a2b1a8f6b4b4b0fd65dc3becb090aae",
@@ -20,7 +20,7 @@ REQUIRED = {
     "LICENSE", "README.md", "ARCHITECTURE.md", "ROADMAP.md", "SECURITY.md", "CONTRIBUTING.md",
     "package.blood", "package.lock", "adapter/cri/go.mod", "adapter/cri/go.sum",
     "adapter/etcd/gateway.py", "adapter/etcd/README.md",
-    "scripts/run.sh", "scripts/serve-api.sh", "scripts/setup-runtime.sh", "scripts/systemd-health.sh",
+    "scripts/run.sh", "scripts/run-worker.sh", "scripts/worker-transport.py", "scripts/serve-api.sh", "scripts/setup-runtime.sh", "scripts/systemd-health.sh",
     "scripts/api-tls.sh", "scripts/auth-token.sh", "scripts/auth-readers.sh", "scripts/kubeconfig.sh",
     "scripts/state-backup.py", "scripts/remote-backup.py", "scripts/api-tls-rotate.py", "scripts/auth-admin-rotate.py", "scripts/storage-keys.py", "scripts/runtime-guard.py", "scripts/node-transport.py", "scripts/local-volume.py", "scripts/guarded-mode.sh", "network/service-sync.py", "network/mesh-sync.py", "network/bloodk8s-guard", "network/10-bloodk8s.conflist",
     "network/Corefile", "network/README.md", "monitoring/README.md",
@@ -28,10 +28,10 @@ REQUIRED = {
     "monitoring/grafana-dashboard.json",
     "packaging/systemd/bloodk8s.target", "packaging/systemd/bloodk8s-api.service",
     "packaging/systemd/bloodk8s-containerd.service", "packaging/systemd/bloodk8s-dns.service",
-    "packaging/systemd/bloodk8s-network.service",
+    "packaging/systemd/bloodk8s-network.service", "packaging/systemd/bloodk8s-worker.service",
     "licenses/blood/LICENSE", "licenses/blood/THIRD-PARTY-NOTICES.md",
     "licenses/blood/UNICODE-LICENSE.txt", "licenses/go-stdlib/LICENSE",
-    "docs/systemd-operations.md", "docs/release-packaging.md", "docs/etcd-snapshot-store.md",
+    "docs/worker-heartbeat.md", "docs/systemd-operations.md", "docs/release-packaging.md", "docs/etcd-snapshot-store.md",
     "sbom.cdx.json", "build-info.json", "MANIFEST.sha256",
     *[f"bin/{name}" for name in BINARIES],
 }
@@ -148,6 +148,7 @@ def smoke_executables(files):
             binary.chmod(0o700)
         probes = {
             "bloodk8s": ([], None),
+            "bloodk8s-worker": ([], None),
             "blood-cri": (["--help"], "flag: help requested"),
             "blood-tls": ([], "usage: blood-tls CERT KEY"),
         }
