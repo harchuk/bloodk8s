@@ -1,0 +1,342 @@
+#!/usr/bin/env python3
+"""Offline control-plane snapshot export/import (Linux only). Never print data."""
+import argparse
+import base64
+import binascii
+import contextlib
+import ctypes
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import stat
+import subprocess
+import sys
+
+FORMAT = "bloodk8s-backup-v1"
+MARKER = b"bloodk8s-state-v1"
+FILES = ("cluster.json", "cluster.initialized", "auth.token", "api.crt", "api.key")
+IDENTITY = FILES[1:]
+MAX_SNAPSHOT = 128 * 1024 * 1024
+MAX_BUNDLE = 180 * 1024 * 1024
+MAX_CREDENTIAL = 64 * 1024
+MAX_REV = (1 << 64) - 1
+CLOEXEC = os.O_CLOEXEC
+NOFOLLOW = os.O_NOFOLLOW
+DIRECTORY = os.O_DIRECTORY
+
+
+class BackupError(Exception):
+    pass
+
+
+def require(ok, message):
+    if not ok:
+        raise BackupError(message)
+
+
+def strict_object(pairs):
+    result = {}
+    for key, value in pairs:
+        require(key not in result, "Duplicate JSON field")
+        result[key] = value
+    return result
+
+
+def unsafe_number(_):
+    raise BackupError("Non-finite JSON number")
+
+
+def decode_json(data):
+    return json.loads(data, object_pairs_hook=strict_object, parse_constant=unsafe_number)
+
+
+def normalize(path):
+    require(".." not in Path(path).parts, "Parent traversal is forbidden")
+    absolute = Path(os.path.abspath(path))
+    require(absolute != Path("/"), "Refusing filesystem root")
+    require(absolute == absolute.resolve(strict=False), "Symlink paths are forbidden")
+    return absolute
+
+
+def owner_mode(info, mode):
+    return info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == mode
+
+
+def check_file(info):
+    require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and owner_mode(info, 0o600),
+            "Expected an owner-only regular file (0600, no hard links)")
+
+
+@contextlib.contextmanager
+def directory(path, private=False):
+    fd = os.open(path, os.O_RDONLY | DIRECTORY | NOFOLLOW | CLOEXEC)
+    try:
+        info = os.fstat(fd)
+        if private:
+            require(owner_mode(info, 0o700), "State directory must be owned by caller and mode 0700")
+        else:
+            require(info.st_uid == os.geteuid() and not (info.st_mode & 0o022),
+                    "Parent directory must be owned by caller and not group/world writable")
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def exists(fd, name):
+    try:
+        os.stat(name, dir_fd=fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    return True
+
+
+@contextlib.contextmanager
+def locks(fd):
+    with contextlib.ExitStack() as stack:
+        for name in ("cluster.lock", "tls.lock"):
+            lock = os.open(name, os.O_RDWR | os.O_CREAT | NOFOLLOW | CLOEXEC | os.O_NONBLOCK,
+                           0o600, dir_fd=fd)
+            stack.callback(os.close, lock)
+            check_file(os.fstat(lock))
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise BackupError("Control plane or TLS provisioning is active; stop it first") from exc
+        yield
+
+
+def read_file(fd, name, limit):
+    handle = os.open(name, os.O_RDONLY | NOFOLLOW | CLOEXEC | os.O_NONBLOCK, dir_fd=fd)
+    with os.fdopen(handle, "rb") as source:
+        before = os.fstat(source.fileno())
+        check_file(before)
+        require(before.st_size <= limit, "Input exceeds backup size limit")
+        data = source.read(limit + 1)
+        after = os.fstat(source.fileno())
+        require(len(data) <= limit and len(data) == before.st_size and
+                before.st_mtime_ns == after.st_mtime_ns and before.st_ctime_ns == after.st_ctime_ns,
+                "Input changed while reading")
+        return data
+
+
+def stage(fd, data):
+    name = ".backup-" + secrets.token_hex(16)
+    handle = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | NOFOLLOW | CLOEXEC,
+                     0o600, dir_fd=fd)
+    try:
+        with os.fdopen(handle, "wb") as target:
+            target.write(data)
+            target.flush()
+            os.fsync(target.fileno())
+        return name
+    except BaseException:
+        os.unlink(name, dir_fd=fd)
+        raise
+
+
+def publish_file(fd, name, data, replace=False):
+    tmp = stage(fd, data)
+    try:
+        if replace:
+            # Existing snapshot may be corrupt, but must still be a safe file.
+            if exists(fd, name):
+                check_file(os.stat(name, dir_fd=fd, follow_symlinks=False))
+            os.replace(tmp, name, src_dir_fd=fd, dst_dir_fd=fd)
+        else:
+            rename_noreplace(fd, tmp, name)
+        os.fsync(fd)
+    finally:
+        if exists(fd, tmp):
+            os.unlink(tmp, dir_fd=fd)
+            os.fsync(fd)
+
+
+def record_revision(record):
+    require(isinstance(record, dict) and all(isinstance(record.get(k), str)
+                                             for k in ("kind", "namespace_", "name")),
+            "Invalid resource record")
+    value = record.get("value")
+    require(isinstance(value, dict) and isinstance(value.get("metadata"), dict),
+            "Invalid resource metadata")
+    meta = value["metadata"]
+    rev = meta.get("resourceVersion")
+    require(meta.get("name") == record["name"] and isinstance(meta.get("uid"), str)
+            and bool(meta["uid"]) and isinstance(rev, str) and re.fullmatch(r"[0-9]{1,20}", rev),
+            "Invalid resource identity")
+    return int(rev)
+
+
+def validate_snapshot(raw):
+    data = decode_json(raw)
+    require(isinstance(data, dict) and type(data.get("revision")) is int and
+            0 <= data["revision"] <= MAX_REV and isinstance(data.get("records"), list) and
+            isinstance(data.get("events"), list), "Invalid snapshot shape")
+    rev = data["revision"]
+    events = data["events"]
+    require(len(events) == min(rev, 2048), "Invalid journal length")
+    for i, event in enumerate(events, rev - len(events) + 1):
+        require(isinstance(event, dict) and type(event.get("revision")) is int and
+                event["revision"] == i and event.get("action") in ("ADDED", "MODIFIED", "DELETED")
+                and record_revision(event.get("record")) == i, "Invalid journal revision")
+        if event.get("previous") is not None:
+            require(0 < record_revision(event["previous"]) < i, "Invalid previous revision")
+    seen = set()
+    for resource in data["records"]:
+        require(0 < record_revision(resource) <= rev, "Invalid snapshot resource revision")
+        key = tuple(resource[k] for k in ("kind", "namespace_", "name"))
+        require(key not in seen, "Duplicate resource identity")
+        seen.add(key)
+    return rev
+
+
+def quiet_openssl(args, data):
+    try:
+        return subprocess.run(["openssl", *args], input=data, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, check=True, timeout=15).stdout
+    except (subprocess.SubprocessError, OSError) as exc:
+        raise BackupError("TLS certificate/key validation failed") from exc
+
+
+def validate_files(files):
+    require(set(files) == set(FILES), "Unexpected or missing backup files")
+    require(len(files["cluster.json"]) <= MAX_SNAPSHOT, "Snapshot exceeds backup size limit")
+    require(all(len(files[name]) <= MAX_CREDENTIAL for name in IDENTITY),
+            "Credential exceeds backup size limit")
+    require(files["cluster.initialized"] == MARKER, "Invalid initialization marker")
+    require(re.fullmatch(rb"[0-9a-f]{64}\n", files["auth.token"]), "Invalid administrator credential")
+    cert = files["api.crt"]
+    key = files["api.key"]
+    require(quiet_openssl(["x509", "-pubkey", "-noout"], cert) ==
+            quiet_openssl(["pkey", "-pubout", "-passin", "pass:"], key),
+            "TLS certificate and key do not match")
+    # Expiration is an operational recovery issue, not backup damage.
+    check = quiet_openssl(["x509", "-noout", "-checkip", "127.0.0.1"], cert)
+    require(b"does match certificate" in check, "TLS certificate does not cover loopback")
+    return validate_snapshot(files["cluster.json"])
+
+
+def package(files):
+    return json.dumps({"format": FORMAT, "files": {
+        name: {"sha256": hashlib.sha256(raw).hexdigest(),
+               "data": base64.b64encode(raw).decode("ascii")}
+        for name, raw in files.items()}}, separators=(",", ":")).encode("utf-8")
+
+
+def unpack(data):
+    obj = decode_json(data)
+    require(isinstance(obj, dict) and set(obj) == {"format", "files"} and obj["format"] == FORMAT
+            and isinstance(obj["files"], dict) and set(obj["files"]) == set(FILES),
+            "Unknown or invalid backup format")
+    files = {}
+    for name, entry in obj["files"].items():
+        require(isinstance(entry, dict) and set(entry) == {"sha256", "data"} and
+                isinstance(entry["data"], str) and isinstance(entry["sha256"], str),
+                "Invalid backup entry")
+        raw = base64.b64decode(entry["data"], validate=True)
+        require(hashlib.sha256(raw).hexdigest() == entry["sha256"], "Backup checksum mismatch")
+        files[name] = raw
+    validate_files(files)
+    return files
+
+
+def backup(state, output):
+    require(state not in output.parents and output != state, "Backup must live outside the state directory")
+    with directory(output.parent) as target, directory(state, private=True) as source, locks(source):
+        require(not exists(target, output.name), "Backup destination already exists")
+        files = {name: read_file(source, name, MAX_SNAPSHOT if name == "cluster.json" else MAX_CREDENTIAL)
+                 for name in FILES}
+        rev = validate_files(files)
+        data = package(files)
+        require(len(data) <= MAX_BUNDLE, "Bundle exceeds backup size limit")
+        publish_file(target, output.name, data)
+    print(f"Offline backup written (revision {rev}); contains private credentials.")
+
+
+def rename_noreplace(parent, old, new):
+    # Linux atomic directory publication. Never fall back to an overwriting rename.
+    libc = ctypes.CDLL(None, use_errno=True)
+    try:
+        fn = libc.renameat2
+    except AttributeError as exc:
+        raise BackupError("Linux renameat2 required for safe restore") from exc
+    fn.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    fn.restype = ctypes.c_int
+    if fn(parent, os.fsencode(old), parent, os.fsencode(new), 1) != 0:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code))
+
+
+def restore_new(state, files):
+    with directory(state.parent) as parent:
+        temp = ".restore-" + secrets.token_hex(16)
+        os.mkdir(temp, 0o700, dir_fd=parent)
+        fd = os.open(temp, os.O_RDONLY | DIRECTORY | NOFOLLOW | CLOEXEC, dir_fd=parent)
+        published = False
+        try:
+            for name, raw in files.items():
+                publish_file(fd, name, raw)
+            os.fsync(fd)
+            rename_noreplace(parent, temp, state.name)
+            published = True
+            os.fsync(parent)
+        finally:
+            if not published:
+                for name in os.listdir(fd):
+                    os.unlink(name, dir_fd=fd)
+                os.rmdir(temp, dir_fd=parent)
+            os.close(fd)
+
+
+def restore(state, input_file, replace):
+    require(state not in input_file.parents and state != input_file,
+            "Backup must live outside the state directory")
+    with directory(input_file.parent) as source:
+        files = unpack(read_file(source, input_file.name, MAX_BUNDLE))
+    # Never replace a live or partially initialized directory.
+    if state.exists():
+        with directory(state, private=True) as dest, locks(dest):
+            require(replace, "Destination exists; --replace is required")
+            require(all(read_file(dest, name, MAX_CREDENTIAL) == files[name] for name in IDENTITY),
+                    "Existing state identity differs; restore to a new directory instead")
+            publish_file(dest, "cluster.json", files["cluster.json"], replace=True)
+    else:
+        restore_new(state, files)
+    # Restore may intentionally rewind revision history; clients/runtime must be reset as documented.
+    print("Offline restore complete. Do not start until the recovery runbook prerequisites are met.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--state-dir", default=os.environ.get("BLOODK8S_STATE_DIR",
+                                                             "/var/lib/bloodk8s/control-plane"))
+    commands = parser.add_subparsers(dest="command", required=True)
+    export = commands.add_parser("backup")
+    export.add_argument("--output", required=True)
+    recover = commands.add_parser("restore")
+    recover.add_argument("--input", required=True)
+    recover.add_argument("--replace", action="store_true")
+    args = parser.parse_args()
+    os.umask(0o077)
+    try:
+        state = normalize(args.state_dir)
+        if args.command == "backup":
+            backup(state, normalize(args.output))
+        else:
+            restore(state, normalize(args.input), args.replace)
+    except BackupError as exc:
+        print(f"State backup/restore refused: {exc}", file=sys.stderr)
+        return 1
+    except (OSError, ValueError, TypeError, KeyError, RecursionError, OverflowError, binascii.Error):
+        # Parser or OS exceptions can include path or data; keep diagnostics generic.
+        print("State backup/restore failed: invalid data, unsafe path or I/O error; inspect permissions and recovery prerequisites.",
+              file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

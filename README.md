@@ -89,6 +89,7 @@ successful cluster operation.
 - [Validation evidence and outstanding E2E gates](docs/validation.md)
 - [API contract](docs/kubectl-contract.md)
 - [Live watch semantics](docs/watch.md)
+- [Offline state backup and recovery](docs/state-recovery.md)
 - [Metrics](docs/metrics.md)
 - [Local TLS and authentication](docs/local-auth.md)
 - [Contributing](CONTRIBUTING.md)

@@ -105,7 +105,8 @@ scale-down, eviction or deletion.
   a well-defined transaction boundary and watch history semantics.
 - [ ] Separate replicated API servers, control-plane leadership and node
   agents; authenticated registration, node heartbeat and fencing.
-- [ ] Backups, point-in-time/read-consistent restore, encrypted storage,
+- [x] Offline local control-plane backup/restore, verified native API object recovery.
+- [ ] Encrypted backups, write-fenced point-in-time restore, encrypted storage,
   documented recovery and storage schema migrations.
 - [ ] Add safe rolling updates and mixed-version compatibility policy;
   preserve workload identity during member and leader replacement.
