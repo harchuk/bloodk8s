@@ -106,7 +106,9 @@ resource("","Pod",pod_spec,pod_status,"A Pod scheduled and managed by bloodk8s."
 resource("","Namespace",namespace_spec,namespace_status,"A namespace for namespaced resources.",False)
 resource("","Node",node_spec,node_status,"Read-only local node.",False)
 resource("","Service",service_spec,service_status,"ClusterIP Service with a Pod label selector.")
-config_schema=record({"apiVersion":S,"kind":S,"metadata":meta,"data":mapping(S),"immutable":B},["apiVersion","kind","metadata"],"Namespaced non-confidential textual configuration; 64 KiB key/value byte budget.")
+managed_entry=define("ManagedFieldsEntry",record({"manager":S,"operation":primitive("string",enum=["Apply","Update"]),"apiVersion":S,"fieldsType":primitive("string",enum=["FieldsV1"]),"fieldsV1":{"type":"object","additionalProperties":True}},["manager","operation","apiVersion","fieldsType","fieldsV1"],"Server-owned granular ConfigMap field ownership; do not send in Apply manifests."))
+config_meta=define("ConfigMapMetadata",record({**D["io.bloodk8s.ObjectMeta"]["properties"],"managedFields":array(managed_entry)},description="Object identity, labels and annotations, and server-owned managed fields."))
+config_schema=record({"apiVersion":S,"kind":S,"metadata":config_meta,"data":mapping(S),"immutable":B},["apiVersion","kind","metadata"],"Namespaced non-confidential textual configuration; 64 KiB key/value byte budget.")
 config_schema[GVK]=[dict(group="",version="v1",kind="ConfigMap")]
 config_ref_object=define("ConfigMap",config_schema)
 define("ConfigMapList",record({"apiVersion":S,"kind":S,"metadata":record({"resourceVersion":S,"continue":S,"remainingItemCount":I}),"items":array(config_ref_object)},["items"]))
@@ -177,6 +179,14 @@ for group, kind, plural, namespaced, writable in [
         operation(item,"put",group,kind,ref(kind),ref(kind))
         operation(item,"patch",group,kind,ref(kind),{"type":"object","additionalProperties":True,"description":"RFC 7386 JSON merge patch; admission validates the merged resource."})
         operation(item,"delete",group,kind,status,delete_options)
+    if kind=="ConfigMap":
+        patch=paths[item]["patch"]
+        patch["consumes"].append("application/apply-patch+yaml")
+        patch["parameters"].extend([
+            {"name":"fieldManager","in":"query","required":False,"type":"string","description":"Required for Apply; supported printable ASCII names, 1–128 bytes."},
+            {"name":"force","in":"query","required":False,"type":"boolean","description":"Apply-only: transfer conflicting changed fields."},
+        ])
+        patch["description"]="JSON merge, supported strategic merge, or server-side apply with a JSON object body in application/apply-patch+yaml (kubectl format). ConfigMap granular key ownership only."
     if kind in ("Deployment","ReplicaSet","StatefulSet"):
         for method in ("get","put","patch"):
             operation(item+"/scale",method,"autoscaling","Scale",ref("Scale"),None if method=="get" else ({"type":"object","additionalProperties":True} if method=="patch" else ref("Scale")))

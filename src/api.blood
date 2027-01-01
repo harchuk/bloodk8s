@@ -326,18 +326,23 @@ fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->h
     let method=req.method()
     let content=req.header("Content-Type") ?? ""
     let strategic=content=="application/strategic-merge-patch+json" || content.starts_with("application/strategic-merge-patch+json;")
+    let applying=method==.Patch && bloodk8s.ssa.media(content)
+    if applying && kind!="configmaps"{return failure(415,"UnsupportedMediaType","Server-side apply is supported only for text ConfigMaps")}
     let merge=content=="application/merge-patch+json" || content.starts_with("application/merge-patch+json;")
     let json_body=content=="application/json" || content.starts_with("application/json;")
-    if (method==.Patch && !merge && !strategic) || (method!=.Patch && !json_body){return failure(415,"UnsupportedMediaType","JSON, JSON merge patch and supported strategic merge patch only")}
+    if (method==.Patch && !merge && !strategic && !applying) || (method!=.Patch && !json_body){return failure(415,"UnsupportedMediaType","JSON, JSON merge patch and supported strategic merge patch only")}
     let .Some(body)=parse_body(req) else{return failure(400,"BadRequest","Malformed JSON")}
     if !body.is_object(){return invalid("Object required")}
     if kind=="networkpolicies" && !bloodk8s.networkpolicy.unique(body){return invalid("Ambiguous NetworkPolicy JSON")}
-    let creating=method==.Post
+    let opts=bloodk8s.ssa.options(q,applying)
+    if kind=="configmaps" && opts.message!=""{return failure(400,"BadRequest",opts.message)}
+    if applying && query(q,"dryRun")!=""{return failure(400,"BadRequest","Dry run unsupported")}
     let body_name=s(f(body,"metadata"),"name")
-    let actual=if creating {body_name} else {name}
+    let actual=if method==.Post {body_name} else {name}
     if !bloodk8s.admission.resource_name(kind,actual) || (body_name!="" && body_name!=actual){return invalid("Invalid or mismatched name")}
     let old=bloodk8s.store.get(kind,ns,actual)?
-    if creating && old.is_some(){return failure(409,"AlreadyExists","$kind/$actual already exists")}
+    let creating=method==.Post || (applying && old.is_none())
+    if method==.Post && old.is_some(){return failure(409,"AlreadyExists","$kind/$actual already exists")}
     if creating && kind=="networkpolicies" && bloodk8s.store.list("networkpolicies","")?.len()>=256u64{return failure(429,"TooManyRequests","NetworkPolicy capacity exceeded")}
     if !creating && old.is_none(){return missing(kind,actual)}
     let previous=old ?? obj()
@@ -347,7 +352,13 @@ fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->h
     if creating && rv!=""{return invalid("resourceVersion is server-owned")}
     if !creating && rv!="" && rv!=s(f(previous,"metadata"),"resourceVersion"){return failure(409,"Conflict","Stale resourceVersion")}
     if method==.Put && rv==""{return invalid("Update requires resourceVersion")}
-    let value=if method==.Patch && strategic {
+    if applying && (body_name!=actual || (s(f(body,"metadata"),"namespace")!="" && s(f(body,"metadata"),"namespace")!=ns)){return invalid("Apply identity mismatch")}
+    if !applying && kind=="configmaps" && (try f(body,"metadata").get("managedFields")) is .Ok(supplied) && !bloodk8s.ssa.equal(supplied,bloodk8s.ssa.managed_fields(previous)){return invalid("managedFields are server-owned")}
+    let value=if applying {
+        let result=bloodk8s.ssa.apply(if creating {.Null}else{previous.clone()},body,opts.manager,opts.force)
+        if result.code!=200u16{return failure(result.code,if result.code==409u16{"Conflict"}else if result.code==503u16{"ServiceUnavailable"}else{"Invalid"},result.message)}
+        result.value
+    }else if method==.Patch && strategic {
         let .Some(patched)=bloodk8s.strategic.merge(kind,previous,body) else{return invalid("Unsupported or invalid strategic merge patch")}
         patched
     } else if method==.Patch {bloodk8s.json.merge(previous,body)} else {body.clone()}
@@ -356,7 +367,9 @@ fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->h
         let .Some(normalized)=bloodk8s.secret.normalize(value) else{return invalid("Unsupported or invalid Secret fields")}
         value=normalized
     }
-    if !bloodk8s.admission.object(kind,value){return invalid("Unsupported or invalid field in object")}
+    if kind=="configmaps" && !applying && !bloodk8s.ssa.managed_fields(value).is_null() && !bloodk8s.ssa.equal(bloodk8s.ssa.managed_fields(value),bloodk8s.ssa.managed_fields(previous)){return invalid("managedFields are server-owned")}
+    let admission_value=if kind=="configmaps"{bloodk8s.ssa.strip(value)}else{value.clone()}
+    if !bloodk8s.admission.object(kind,admission_value){return invalid("Unsupported or invalid field in object")}
     let meta=f(value,"metadata")
     if s(meta,"name")!=actual{return invalid("Metadata.name is required and immutable")}
     if s(meta,"namespace")!="" && s(meta,"namespace")!=ns{return invalid("Namespace mismatch")}
@@ -423,6 +436,12 @@ fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->h
     if creating && kind=="namespaces"{value=set(value,"status",parse(r#"{"phase":"Active"}"#))}
     if creating && kind=="pods"{value=set(value,"status",parse(r#"{"phase":"Pending"}"#))}
     if query(q,"dryRun")!=""{return failure(400,"BadRequest","Dry run unsupported")}
+    if kind=="configmaps" && !applying{
+        let result=bloodk8s.ssa.update(if creating {.Null}else{previous.clone()},value,opts.manager)
+        if result.code!=200u16{return failure(result.code,if result.code==503u16{"ServiceUnavailable"}else{"Invalid"},result.message)}
+        value=result.value
+    }
+    if kind=="configmaps" && !creating && bloodk8s.ssa.equal(previous,value){return json(200,previous)}
     json(if creating {201} else {200},bloodk8s.store.put(kind,ns,actual,value)?)
 }
 fn scale(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->http.Response needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {

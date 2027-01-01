@@ -26,6 +26,7 @@ All claims below distinguish native/protocol tests from real container execution
 | Native ConfigMaps and configMapKeyRef | Real kubectl CRUD/watch/RBAC/immutable/restart passed; actual required/optional/empty env, namespace isolation, replacement container and cleanup passed in CI 53129139498 |
 | Single-node placement | Native label/taint property tests and actual kubectl strict admission / host policy lifecycle pass; real CRI scheduling/taint/selector scenario passed in [CI 53127725476](https://github.com/harchuk/bloodk8s/actions/runs/53127725476); actual kernel cgroup enforces 500m CPU and 64Mi memory |
 | Native client-side apply | Actual standard kubectl create/update/repeat/delete, live-only env preservation, stable generation, stale 409 and unsupported directive rejection |
+| ConfigMap-only server-side apply | Actual native TLS kubectl 1.30 full create/no-op, field ownership/conflict/force, shared/omitted pruning, Update transfer, invalid/immutable/RBAC rejection, durable restart conflict; 1.38 actual core SSA scenario passed; strict matrix expanded |
 | Watch bookmarks and relist | Actual TLS initial ADDED before progress bookmarks, timeout, cancellation/reuse, 410 on compacted fixture and relist/reconnect passed |
 | Strict DeleteOptions | Actual TLS kubectl stale UID/RV 409, malformed/unsupported options 422, no mutation; standard default/force delete works |
 | Exact resource quantities | Native integer decimal digits/BinarySI/exponent, fractional-ceil and overflow tests; actual cgroup limits previously verified |

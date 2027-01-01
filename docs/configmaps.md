@@ -61,3 +61,42 @@ create Pods in a namespace can consume that namespace's ConfigMaps.
 
 Reference: [ConfigMaps](https://kubernetes.io/docs/concepts/configuration/configmap/),
 [ConfigMap v1 API](https://kubernetes.io/docs/reference/kubernetes-api/core/config-map-v1/).
+
+## Server-side apply (ConfigMap scope)
+
+```sh
+kubectl apply --server-side --field-manager=config-gitops -f config.yaml
+kubectl get configmap example --show-managed-fields -o yaml
+# Deliberately transfer ownership of conflicting fields:
+kubectl apply --server-side --field-manager=config-gitops --force-conflicts -f config.yaml
+```
+
+The native API implements declarative ownership for individual `data`,
+`metadata.labels` and `metadata.annotations` map keys, and the `immutable`
+boolean. Same-value claims share ownership. A conflicting value returns
+HTTP 409 without mutating any fields or resourceVersion; force transfers
+the changed field's ownership only. Omitting a previously applied field
+relinquishes the manager's claim and deletes it only when no other manager
+owns that field. An ordinary create/replace/patch records changed fields as
+Update ownership and releases removed fields; unchanged fields retain their
+owners. Existing records created before this implementation have no inferred
+ownership. Apply does not require or use a last-applied annotation.
+
+The object and Kubernetes-shaped `metadata.managedFields` (`FieldsV1`)
+are committed together, persisted and replayed after restart. The Apply
+manager is not a security principal. RBAC requires patch to modify an existing
+ConfigMap and both create and patch for a missing ConfigMap. The immutable
+data rule and all admission checks apply even with force. Arbitrary clients
+cannot reset or forge managedFields; an ordinary replacement may round-trip
+identical fields, and omission does not clear ownership.
+
+Limits: 32 manager/operation pairs, 1,024 total managed field claims and
+32 KiB encoded ownership per ConfigMap; manager names are 1–128 printable
+ASCII bytes. Empty maps do not themselves acquire ownership, explicit null
+and unsupported fields are rejected. Raw Apply requests accept JSON bodies
+(the representation kubectl sends) under `application/apply-patch+yaml`;
+native YAML-wire decoding, dry-run, CSA ownership migration/reset and
+schema-driven associative list ownership are not implemented. Other kinds
+reject server-side apply. Client-side apply continues to work.
+
+Reference: [Kubernetes Server-Side Apply](https://kubernetes.io/docs/reference/using-api/server-side-apply/).

@@ -19,8 +19,10 @@ are not advertised. Every schema request passes normal API authorization.
 
 The schemas intentionally cover only implemented workloads, fields, and
 operations. In particular, the generator does not advertise
-`fieldValidation` as a server-side capability, or claim server-side apply,
-strategic merge patch, dry-run, and unsupported resource APIs. Ordinary
+`fieldValidation` as a general server-side capability. The ConfigMap item
+patch advertises the bounded server-side apply media type and fieldManager/force
+options; other resources do not advertise Apply. Dry-run and unsupported
+resource APIs are not advertised. Ordinary
 kubectl client-side manifest validation continues to use the supported
 schema, and real server-side admission independently rejects unsupported
 fields.

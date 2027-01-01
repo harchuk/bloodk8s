@@ -150,6 +150,34 @@ class Client:
             new = self.obj("get","configmap","manifest-config","-n",ns)
             require(new["data"]["key"]=="second" and new["metadata"]["uid"]==orig["metadata"]["uid"],"apply did not preserve UID/update data")
         self.check("manifest ConfigMap create+reapply", config_apply)
+        def config_ssa():
+            obj=self.manifest("ConfigMap","ssa-config",data={"key":"first"})
+            def server_apply(manager, force=False):
+                args=["apply","--server-side","--field-manager="+manager,"-f","-"]
+                if force: args.append("--force-conflicts")
+                return self.call(*args,input=json.dumps(obj))
+            def live():
+                return self.obj("get","configmap","ssa-config","-n",ns,"--show-managed-fields")
+            try:
+                server_apply("matrix-one")
+                before=live()
+                server_apply("matrix-one")
+                require(before==live(),"identical SSA mutated the resource")
+                obj["data"]["key"]="second"
+                try:
+                    server_apply("matrix-two")
+                except RuntimeError as err:
+                    require("conflict" in str(err).lower(),str(err))
+                else: raise AssertionError("conflicting SSA succeeded")
+                require(before==live(),"conflicting SSA mutated the resource")
+                server_apply("matrix-two",True)
+                after=live()
+                require(after["data"]["key"]=="second" and after["metadata"]["uid"]==before["metadata"]["uid"],"force failed to update live data")
+                entries=after["metadata"]["managedFields"]
+                require(len(entries)==1 and entries[0]["manager"]=="matrix-two" and entries[0]["operation"]=="Apply" and entries[0]["fieldsV1"]=={"f:data":{"f:key":{}}},"force ownership not transferred")
+            finally:
+                self.call("delete","configmap","ssa-config","-n",ns,"--ignore-not-found","--wait=false")
+        self.check("ConfigMap SSA create/no-op/conflict/force",config_ssa)
         if self.strict:
             self.check("protobuf auth/strict admission/no mutation", self.protobuf_rejections, "wire")
         self.check("create deployment",lambda:self.call("create","deployment","cli-deploy","-n",ns,"--image=nginx:1.28-alpine","--replicas=1"),"typed-cli")
@@ -200,7 +228,7 @@ class Client:
             until(lambda:not self.obj("get","pods","-n",ns,"-l","app=manifest-deploy")["items"],15)
         self.check("delete ConfigMap+Deployment cascade", delete)
         # Unsupported features must not silently succeed, but don't exercise a live runtime.
-        self.check("server-side apply explicitly refused", lambda:self.must_reject_ssa(service), "unsupported")
+        self.check("workload/Service server-side apply explicitly refused", lambda:self.must_reject_ssa(service), "unsupported")
         failures = [c for c in self.report["checks"] if c["result"] == "fail"]
         self.report["compatibility"] = (
             "blocked" if any("known_gap" not in c for c in failures)

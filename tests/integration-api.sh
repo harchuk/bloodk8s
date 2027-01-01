@@ -110,6 +110,7 @@ kc get nodes -o json | python3 -c 'import sys,json; c=json.load(sys.stdin)["item
 kc get namespaces
 bash "$root/tests/placement-api.sh" "$work"
 bash "$root/tests/configmap-api.sh" "$work"
+bash "$root/tests/ssa-live.sh" "$work"
 bash "$root/tests/job-api.sh" "$work"
 bash "$root/tests/cronjob-api.sh" "$work"
 bash "$root/tests/daemonset-api.sh" "$work"
@@ -256,6 +257,7 @@ assert (p/"old-api.crt").read_bytes()!=(p/"api.crt").read_bytes()
 PYVERIFY
 start
 bash "$root/tests/configmap-api.sh" "$work" after-restart
+bash "$root/tests/ssa-live.sh" "$work" after-restart
 bash "$root/tests/job-api.sh" "$work" after-restart
 bash "$root/tests/cronjob-api.sh" "$work" after-restart
 bash "$root/tests/daemonset-api.sh" "$work" after-restart

@@ -1,0 +1,369 @@
+// Native, deliberately bounded structured ownership for text ConfigMaps.
+// No list or generic schema inference: only granular map keys and immutable.
+namespace bloodk8s.ssa
+const MAX_MANAGERS:u64=32u64
+const MAX_FIELDS:u64=1024u64
+const MAX_BYTES:u64=32768u64
+fn f(v:std.json.Value,k:str)->std.json.Value {bloodk8s.json.field(v,k)}
+fn s(v:std.json.Value,k:str)->str {bloodk8s.json.string(v,k)}
+fn t(v:str)->std.json.Value {bloodk8s.json.text(v)}
+fn obj()->std.json.Value {bloodk8s.json.empty()}
+fn set(v:std.json.Value,k:str,x:std.json.Value)->std.json.Value {bloodk8s.json.set(v,k,x)}
+fn unset(v:std.json.Value,k:str)->std.json.Value {bloodk8s.json.unset(v,k)}
+fn arr(v:Vec<std.json.Value>)->std.json.Value {bloodk8s.json.array(v)}
+fn items(v:std.json.Value)->Vec<std.json.Value>{bloodk8s.json.items(v)}
+fn has(v:std.json.Value,k:str)->bool {(try v.get(k)) is .Ok(_)}
+pub fn media(content:str)->bool {content=="application/apply-patch+yaml" || content.starts_with("application/apply-patch+yaml;")}
+fn valid_manager(v:str)->bool{
+    if v.len()==0u64 || v.len()>128u64{return false}
+    let bytes:[u8]=v
+    // Narrow printable-ASCII subset of Kubernetes field manager names.
+    for b in bytes{if b<32u8 || b>126u8{return false}}
+    true
+}
+pub struct Options {manager:str="",force:bool=false,message:str=""}
+pub fn options(q:Vec<(str,str)>,applying:bool)->Options{
+    let out=Options{}
+    let found_manager=false
+    let found_force=false
+    let found_validation=false
+    let found_dryrun=false
+    let found_timeout=false
+    for (key,value) in q {
+        if key=="fieldManager"{
+            if found_manager || !valid_manager(value){return Options{message:"Invalid fieldManager (1–128 printable ASCII bytes)"}}
+            found_manager=true
+            out.manager=value.clone()
+        }else if key=="force"{
+            if !applying || found_force || (value!="true" && value!="false"){return Options{message:"force is a single boolean Apply option"}}
+            found_force=true
+            out.force=value=="true"
+        }else if applying && key=="timeout"{
+            // kubectl sends its HTTP client request timeout as a query hint;
+            // native execution remains bounded by the normal reactor.
+            if found_timeout || value.len()==0u64 || value.len()>32u64{return Options{message:"Invalid timeout hint"}}
+            let bytes:[u8]=value
+            for b in bytes{if !(b>=48u8 && b<=57u8) && b!=46u8 && b!=104u8 && b!=109u8 && b!=115u8 && b!=117u8 && b!=110u8{return Options{message:"Invalid timeout hint"}}}
+            found_timeout=true
+        }else if applying && key!="fieldValidation" && key!="dryRun"{
+            return Options{message:"Unsupported Apply query parameter"}
+        }else if applying && key=="fieldValidation"{
+            if found_validation || (value!="Strict" && value!=""){return Options{message:"Only strict Apply field validation is supported"}}
+            found_validation=true
+        }else if applying && key=="dryRun"{
+            if found_dryrun || value!=""{return Options{message:"Dry run unsupported"}}
+            found_dryrun=true
+        }
+    }
+    if applying && !found_manager{return Options{message:"Apply requires fieldManager"}}
+    if !applying && !found_manager{out.manager="bloodk8s-update"}
+    out
+}
+struct Field {area:str,key:str}
+struct Owner {manager:str,operation:str,fields:Vec<Field>}
+fn same(a:Field,b:Field)->bool{a.area==b.area && a.key==b.key}
+fn owns(fields:Vec<Field>,field:Field)->bool{for p in fields{if same(p,field){return true}};false}
+fn removing(fields:Vec<Field>,field:Field)->Vec<Field>{
+    let out:Vec<Field>=[]
+    for p in fields{if !same(p,field){out.push(p.clone())}}
+    out
+}
+fn map_at(v:std.json.Value,area:str)->std.json.Value{
+    if area=="data"{f(v,"data")}else{f(f(v,"metadata"),area)}
+}
+fn field_at(v:std.json.Value,p:Field)->std.json.Value{
+    if p.area=="immutable"{f(v,"immutable")}else{f(map_at(v,p.area),p.key)}
+}
+fn write_field(v:std.json.Value,p:Field,x:std.json.Value)->std.json.Value{
+    if p.area=="immutable"{if x.is_null(){return unset(v,"immutable")};return set(v,"immutable",x)}
+    let map=map_at(v,p.area)
+    if x.is_null(){map=unset(map,p.key)}else{map=set(map,p.key,x)}
+    if p.area=="data"{if map.len()==0{return unset(v,"data")};return set(v,"data",map)}
+    let meta=f(v,"metadata")
+    if map.len()==0{meta=unset(meta,p.area)}else{meta=set(meta,p.area,map)}
+    set(v,"metadata",meta)
+}
+fn field_count(v:std.json.Value)->u64{
+    let count=if f(v,"immutable").is_null(){0u64}else{1u64}
+    for area in ["data","labels","annotations"]{count=std.u64.saturating_add(count,map_at(v,area).len())}
+    count
+}
+fn paths(v:std.json.Value)->Vec<Field>{
+    let out:Vec<Field>=[]
+    for area in ["data","labels","annotations"]{
+        if map_at(v,area) is .Object{keys,values:_}{
+            for i in 0..keys.len(){out.push(Field{area:area.clone(),key:keys.get(i).clone()})}
+        }
+    }
+    if !f(v,"immutable").is_null(){out.push(Field{area:"immutable",key:""})}
+    out
+}
+fn empty_object(v:std.json.Value)->bool{v.is_object() && v.len()==0u64}
+fn parse_map_fields(v:std.json.Value,area:str)->Option<Vec<Field>>{
+    let fields:Vec<Field>=[]
+    let .Object{keys,values}=v else{return .None}
+    if keys.len()>MAX_FIELDS{return .None}
+    for i in 0..keys.len(){
+        let key=keys.get(i)
+        let .Some(actual):Option<str>=try key.strip_prefix("f:") else{return .None}
+        if actual=="" || !empty_object(values.get(i)){return .None}
+        let p=Field{area:area.clone(),key:actual.clone()}
+        if owns(fields,p){return .None}
+        fields.push(p)
+    }
+    .Some(fields)
+}
+fn decode_fields(v:std.json.Value)->Option<Vec<Field>>{
+    if !bloodk8s.admission.only(v,["f:data","f:metadata","f:immutable"]){return .None}
+    let out:Vec<Field>=[]
+    if has(v,"f:data"){
+        let .Some(p)=parse_map_fields(f(v,"f:data"),"data") else{return .None}
+        for field in p{out.push(field.clone())}
+    }
+    if has(v,"f:metadata"){
+        let meta=f(v,"f:metadata")
+        if !bloodk8s.admission.only(meta,["f:labels","f:annotations"]){return .None}
+        for area in ["labels","annotations"]{
+            let key="f:$area"
+            if has(meta,key){
+                let .Some(p)=parse_map_fields(f(meta,key),area) else{return .None}
+                for field in p{out.push(field.clone())}
+            }
+        }
+    }
+    if has(v,"f:immutable"){
+        if !empty_object(f(v,"f:immutable")){return .None}
+        out.push(Field{area:"immutable",key:""})
+    }
+    .Some(out)
+}
+fn decode(v:std.json.Value)->Option<Vec<Owner>>{
+    let managed=f(f(v,"metadata"),"managedFields")
+    let owners:Vec<Owner>=[]
+    if managed.is_null(){return .Some(owners)}
+    if !managed.is_array() || managed.len()>MAX_MANAGERS || managed.encode().len()>MAX_BYTES{return .None}
+    let total=0u64
+    for e in items(managed){
+        if !bloodk8s.admission.only(e,["manager","operation","apiVersion","fieldsType","fieldsV1"]){return .None}
+        let manager=s(e,"manager")
+        let operation=s(e,"operation")
+        if !valid_manager(manager) || (operation!="Apply" && operation!="Update") || s(e,"apiVersion")!="v1" || s(e,"fieldsType")!="FieldsV1"{return .None}
+        let .Some(fields)=decode_fields(f(e,"fieldsV1")) else{return .None}
+        total+=fields.len()
+        if fields.len()==0u64 || total>MAX_FIELDS{return .None}
+        for p in fields{if field_at(v,p).is_null(){return .None}}
+        for owner in owners{if owner.manager==manager && owner.operation==operation{return .None}}
+        owners.push(Owner{manager,operation,fields})
+    }
+    .Some(owners)
+}
+fn encode_fields(fields:Vec<Field>)->std.json.Value{
+    let out=obj()
+    let meta=obj()
+    for area in ["data","labels","annotations"]{
+        let map=obj()
+        for p in fields{if p.area==area{map=set(map,"f:${p.key}",obj())}}
+        if map.len()>0u64{
+            if area=="data"{out=set(out,"f:data",map)}else{meta=set(meta,"f:$area",map)}
+        }
+    }
+    if meta.len()>0u64{out=set(out,"f:metadata",meta)}
+    for p in fields{if p.area=="immutable"{out=set(out,"f:immutable",obj())}}
+    out
+}
+fn with_owners(v:std.json.Value,owners:Vec<Owner>)->Option<std.json.Value>{
+    if field_count(v)>MAX_FIELDS{return .None}
+    let entries:Vec<std.json.Value>=[]
+    let total=0u64
+    for owner in owners{
+        if owner.fields.len()==0u64{continue}
+        total+=owner.fields.len()
+        if total>MAX_FIELDS || entries.len()>=MAX_MANAGERS{return .None}
+        entries.push(set(set(set(set(set(obj(),"manager",t(owner.manager)),"operation",t(owner.operation)),"apiVersion",t("v1")),"fieldsType",t("FieldsV1")),"fieldsV1",encode_fields(owner.fields)))
+    }
+    let meta=f(v,"metadata")
+    if entries.len()==0u64{meta=unset(meta,"managedFields")}
+    else{
+        let encoded=arr(entries)
+        if encoded.encode().len()>MAX_BYTES{return .None}
+        meta=set(meta,"managedFields",encoded)
+    }
+    .Some(set(v,"metadata",meta))
+}
+// General JSON object member order is immaterial; preserve unchanged live
+// representations and do not allocate resourceVersions on identical apply.
+pub fn equal(a:std.json.Value,b:std.json.Value)->bool{
+    if a is .Object{keys,values}{
+        if !b.is_object() || a.len()!=b.len(){return false}
+        for i in 0..keys.len(){let key=keys.get(i);if !has(b,key) || !equal(values.get(i),f(b,key)){return false}}
+        return true
+    }
+    if a.is_array(){
+        if !b.is_array() || a.len()!=b.len(){return false}
+        let aa=items(a);let bb=items(b)
+        for i in 0..aa.len(){if !equal(aa[i],bb[i]){return false}}
+        return true
+    }
+    a==b
+}
+fn duplicate_free(v:std.json.Value)->bool{
+    if v is .Object{keys,values}{
+        let seen:Vec<str>=[]
+        for i in 0..keys.len(){
+            let key=keys.get(i)
+            for before in seen{if before==key{return false}}
+            seen.push(key.clone())
+            if !duplicate_free(values.get(i)){return false}
+        }
+    }else if v.is_array(){for item in items(v){if !duplicate_free(item){return false}}}
+    true
+}
+pub fn valid_body(v:std.json.Value)->bool{
+    if field_count(v)>MAX_FIELDS || !bloodk8s.admission.object("configmaps",v) || !duplicate_free(v){return false}
+    let meta=f(v,"metadata")
+    if !bloodk8s.admission.only(meta,["name","namespace","labels","annotations"]){return false}
+    if has(meta,"namespace") && f(meta,"namespace").as_str().is_none(){return false}
+    for area in ["labels","annotations"]{if has(meta,area) && !f(meta,area).is_object(){return false}}
+    if has(v,"data") && !f(v,"data").is_object(){return false}
+    if has(v,"immutable") && f(v,"immutable").as_bool().is_none(){return false}
+    s(v,"apiVersion")=="v1" && s(v,"kind")=="ConfigMap" && s(meta,"name")!=""
+}
+pub fn strip(v:std.json.Value)->std.json.Value{
+    let meta=f(v,"metadata")
+    if has(meta,"managedFields"){return set(v,"metadata",unset(meta,"managedFields"))}
+    v.clone()
+}
+pub fn managed_fields(v:std.json.Value)->std.json.Value{f(f(v,"metadata"),"managedFields")}
+pub struct Outcome {value:std.json.Value=.Null,message:str="",code:u16=200u16}
+fn denied(code:u16,message:str)->Outcome{Outcome{code,message:message.clone()}}
+fn owned_by_other(owners:Vec<Owner>,p:Field,manager:str,operation:str)->bool{
+    for owner in owners{if (owner.manager!=manager || owner.operation!=operation) && owns(owner.fields,p){return true}}
+    false
+}
+pub fn apply(old:std.json.Value,body:std.json.Value,manager:str,force:bool)->Outcome{
+    if field_count(old)>MAX_FIELDS || field_count(body)>MAX_FIELDS{return denied(422u16,"Managed field ownership limit exceeded")}
+    if !valid_body(body){return denied(422u16,"Unsupported or invalid ConfigMap Apply field")}
+    let .Some(owners)=decode(old) else{return denied(503u16,"Stored managed field ownership unavailable")}
+    let wanted=paths(body)
+    if wanted.len()>MAX_FIELDS{return denied(422u16,"Managed field ownership limit exceeded")}
+    let out=if old.is_null(){body.clone()}else{old.clone()}
+    let next:Vec<Owner>=[]
+    for owner in owners{
+        if owner.manager==manager && owner.operation=="Apply"{
+            for p in owner.fields{
+                if !owns(wanted,p) && !owned_by_other(owners,p,manager,"Apply"){out=write_field(out,p,.Null)}
+            }
+        }
+    }
+    for p in wanted{
+        let value=field_at(body,p)
+        if !equal(field_at(old,p),value){
+            if owned_by_other(owners,p,manager,"Apply") && !force{
+                let description=if p.area=="immutable"{p.area}else{"${p.area}.${p.key}"}
+                return denied(409u16,"Apply conflict on $description (use --force-conflicts to take ownership)")
+            }
+            out=write_field(out,p,value)
+        }
+    }
+    let found=false
+    for owner in owners{
+        if owner.manager==manager && owner.operation=="Apply"{
+            next.push(Owner{manager:manager.clone(),operation:"Apply",fields:wanted.clone()});found=true
+        }else{
+            let remaining=owner.fields.clone()
+            for p in wanted{
+                if !equal(field_at(old,p),field_at(body,p)){remaining=removing(remaining,p)}
+            }
+            next.push(Owner{manager:owner.manager.clone(),operation:owner.operation.clone(),fields:remaining})
+        }
+    }
+    if !found{next.push(Owner{manager:manager.clone(),operation:"Apply",fields:wanted})}
+    let .Some(value)=with_owners(out,next) else{return denied(422u16,"Managed field ownership limit exceeded")}
+    Outcome{value:if equal(old,value){old.clone()}else{value}}
+}
+// Non-Apply callers mutate ordinarily without conflict checks. Changes
+// acquire Update ownership and remove ownership from previous managers;
+// deletions remove every owner for that field. Unchanged fields are not taken.
+pub fn update(old:std.json.Value,new:std.json.Value,manager:str)->Outcome{
+    if field_count(old)>MAX_FIELDS || field_count(new)>MAX_FIELDS{return denied(422u16,"Managed field ownership limit exceeded")}
+    let .Some(owners)=decode(old) else{return denied(503u16,"Stored managed field ownership unavailable")}
+    let changed:Vec<Field>=[]
+    let removed:Vec<Field>=[]
+    for p in paths(new){if !equal(field_at(old,p),field_at(new,p)){changed.push(p.clone())}}
+    for p in paths(old){if field_at(new,p).is_null(){removed.push(p.clone())}}
+    let next:Vec<Owner>=[]
+    let found=false
+    for owner in owners{
+        let remaining=owner.fields.clone()
+        for p in removed{remaining=removing(remaining,p)}
+        if owner.manager==manager && owner.operation=="Update"{
+            for p in changed{if !owns(remaining,p){remaining.push(p.clone())}}
+            found=true
+        }else{for p in changed{remaining=removing(remaining,p)}}
+        next.push(Owner{manager:owner.manager.clone(),operation:owner.operation.clone(),fields:remaining})
+    }
+    if !found{next.push(Owner{manager:manager.clone(),operation:"Update",fields:changed})}
+    let .Some(value)=with_owners(new,next) else{return denied(422u16,"Managed field ownership limit exceeded")}
+    Outcome{value:if equal(old,value){old.clone()}else{value}}
+}
+fn parse(raw:str)->std.json.Value{std.json.Value.parse(raw) ?? .Null}
+test "apply shares equal granular keys; force resolves only changed conflicts and omission relinquishes"{
+    let a=parse(r#"{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"cm"},"data":{"a":"1","b":"2"}}"#)
+    let b=parse(r#"{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"cm"},"data":{"a":"1","c":"3"}}"#)
+    let first=apply(.Null,a,"one",false)
+    assert first.code==200u16
+    let second=apply(first.value,b,"two",false)
+    assert second.code==200u16
+    assert f(f(second.value,"data"),"b")==t("2")
+    let shrink=parse(r#"{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"cm"}}"#)
+    let third=apply(second.value,shrink,"one",false)
+    assert third.code==200u16
+    assert f(f(third.value,"data"),"a")==t("1")
+    assert f(f(third.value,"data"),"b").is_null()
+    let changed=parse(r#"{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"cm"},"data":{"a":"5"}}"#)
+    assert apply(third.value,changed,"one",false).code==409u16
+    let forced=apply(third.value,changed,"one",true)
+    assert forced.code==200u16
+    assert f(f(forced.value,"data"),"a")==t("5")
+    assert f(f(forced.value,"data"),"c")==t("3")
+    assert apply(forced.value,b,"two",false).code==409u16
+    assert apply(forced.value,changed,"one",false).value==forced.value
+}
+test "ordinary Update takes changed ownership and does not take unchanged data"{
+    let a=parse(r#"{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"cm","labels":{"team":"red"}},"data":{"x":"1","y":"2"}}"#)
+    let first=apply(.Null,a,"gitops",false)
+    let next=write_field(first.value,Field{area:"data",key:"x"},t("9"))
+    let updated=update(first.value,next,"operator")
+    assert updated.code==200u16
+    assert apply(updated.value,a,"gitops",false).code==409u16
+    let shrunk=apply(updated.value,parse(r#"{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"cm"}}"#),"gitops",false)
+    assert field_at(shrunk.value,Field{area:"data",key:"x"})==t("9")
+    assert field_at(shrunk.value,Field{area:"data",key:"y"}).is_null()
+    assert field_at(shrunk.value,Field{area:"labels",key:"team"}).is_null()
+}
+test "SSA rejects unsupported and server managed paths, explicit nulls and malformed options"{
+    assert !valid_body(parse(r#"{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"cm","managedFields":[]}}"#))
+    assert !valid_body(parse(r#"{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"cm"},"data":null}"#))
+    assert !valid_body(parse(r#"{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"cm"},"binaryData":{"x":"abc"}}"#))
+    assert !valid_body(parse(r#"{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"cm"},"data":{"x":"1","x":"2"}}"#))
+    assert options([],true).message!=""
+    assert options([("fieldManager","one"),("force","true"),("force","false")],true).message!=""
+    assert options([("fieldManager","one"),("force","true")],false).message!=""
+}
+
+test "ownership limits refuse without truncating existing manager claims"{
+    let body=parse(r#"{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"cm"},"data":{"x":"same"}}"#)
+    let live:std.json.Value=.Null
+    for i in 0..MAX_MANAGERS{
+        let result=apply(live,body,"manager-$i",false)
+        assert result.code==200u16
+        live=result.value
+    }
+    assert apply(live,body,"next",false).code==422u16
+    assert managed_fields(live).len()==MAX_MANAGERS
+    let big=obj()
+    for i in 0..(MAX_FIELDS+1u64){big=set(big,"key$i",t("a"))}
+    let too_many=set(body,"data",big)
+    assert apply(.Null,too_many,"one",false).code==422u16
+    assert update(.Null,too_many,"one").code==422u16
+}

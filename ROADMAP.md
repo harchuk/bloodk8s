@@ -80,7 +80,8 @@ this gate passes.
 - [ ] Expanded historical revision replay and scalable watch fan-out.
 - [x] Real kubectl client-side apply with supported keyed strategic merge patch, stable generation and explicit directive rejection.
 - [x] Strict DeleteOptions, stale UID/resourceVersion protection and explicit unsupported grace/orphan/foreground rejection.
-- [ ] Server-side apply, field ownership, finalizers/deletion propagation,
+- [x] ConfigMap-only server-side apply with durable field ownership, conflicts/force, shared ownership and deletion/pruning; actual kubectl 1.30 and 1.38.
+- [ ] Wider server-side apply (workload associative lists), finalizers/deletion propagation,
   remaining multi-container semantics and termination grace periods.
 - [x] Explicit Deployment RollingUpdate subset (one surge, zero unavailable); native, real API and actual containerd rollout tests passed.
 - [x] Namespaced text ConfigMaps CRUD/watch, immutable and RBAC; native required/optional env key resolution.

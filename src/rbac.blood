@@ -139,7 +139,18 @@ pub fn permitted(user:str,req:http.Request)->bool needs {std.sys.Fs,std.sys.Proc
     }
     let .Some(attr)=attributes(path,req.method(),watch) else{return false}
     let .Some(snapshot):Option<bloodk8s.store.Snapshot>=try bloodk8s.store.read() else{return false}
-    allowed(snapshot,user,attr)
+    if !allowed(snapshot,user,attr){return false}
+    if req.method()==.Patch && attr.resource=="configmaps" && bloodk8s.ssa.media(req.header("Content-Type") ?? ""){
+        let parts=std.text.split(path,"/")
+        let name=parts[parts.len()-1u64]
+        for record in snapshot.records{
+            if record.kind=="configmaps" && record.namespace_==attr.ns && record.name==name{return true}
+        }
+        // Apply on an absent object creates it: require create in addition
+        // to patch authorization on the same snapshot.
+        return allowed(snapshot,user,Attribute{group:attr.group.clone(),ns:attr.ns.clone(),resource:attr.resource.clone(),verb:"create"})
+    }
+    true
 }
 
 test "rbac rejects wildcard and privileged resources and binding mutations" {
