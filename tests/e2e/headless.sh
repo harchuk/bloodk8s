@@ -1,4 +1,11 @@
 #!/usr/bin/env bash
+exact_container_id() {
+  local pod="$1" name="$2"
+  kubec get pod "$pod" -n default -o json | jq -er --arg name "$name" '
+    [.status.containerStatuses[] | select(.name==$name) |
+    .containerID | select(type=="string" and startswith("containerd://")) | ltrimstr("containerd://") | select(test("^[0-9a-f]{64}$"))] |
+    if length==1 then .[0] else error("Expected one exact CRI container ID") end'
+}
 headless_e2e() {
   check 'Headless Service real Pod A/SRV, sandbox hostname, traffic and deletion'
   kubec create -f - <<'JSON'
