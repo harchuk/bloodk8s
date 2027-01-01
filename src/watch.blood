@@ -48,7 +48,7 @@ fn query(q:Vec<(str,str)>,key:str)->str {
 }
 fn parse_scope(path:str)->Option<Scope> {
     let parts=std.text.split(path,"/")
-    let base=if path.starts_with("/apis/apps/v1/"){4u64}else if path.starts_with("/api/v1/"){3u64}else{return .None}
+    let base=if path.starts_with("/apis/apps/v1/") || path.starts_with("/apis/rbac.authorization.k8s.io/v1/"){4u64}else if path.starts_with("/api/v1/"){3u64}else{return .None}
     let kind=parts.get(base) ?? ""
     let ns=""
     if parts.len()==base+3 && kind=="namespaces" {
@@ -56,7 +56,9 @@ fn parse_scope(path:str)->Option<Scope> {
         ns=parts.get(base+1) ?? ""
         if ns=="" {return .None}
     } else if parts.len()!=base+1 {return .None}
-    if base==4 {
+    if path.starts_with("/apis/rbac.authorization.k8s.io/v1/"){
+        if kind!="roles" && kind!="rolebindings"{return .None}
+    }else if base==4 {
         if kind!="deployments" && kind!="replicasets" {return .None}
     } else {
         if kind!="pods" && kind!="services" && kind!="nodes" && kind!="namespaces" {return .None}
@@ -254,7 +256,7 @@ test "watch initial snapshot and matching selector transitions" {
         let _=bloodk8s.store.put("pods","default","a",p)?
         let _=bloodk8s.store.put("pods","default","b",n)?
         let sc=Scope{kind:"pods",ns:"default"}
-        let q:Vec<(str,str)>=[("labelSelector","app=x")]
+        let q:Vec<(str,str)>=[("labelSelector","app in (x,z),!excluded")]
         let w=initial_state(2u64,sc,q,bloodk8s.store.read()?,0u64,300u64,0u64)
         let _=bloodk8s.store.put("pods","default","a",n)?
         let _=bloodk8s.store.put("pods","default","b",p)?

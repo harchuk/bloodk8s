@@ -1,0 +1,624 @@
+# Controlled PromQL fixtures; no real runtime claims.
+rule_files:
+- alerts.yml
+evaluation_interval: 15s
+tests:
+- name: healthy reconciliation and ready workloads never alert
+  interval: 15s
+  input_series:
+  - series: up{job="bloodk8s",instance="127.0.0.1:6443"}
+    values: 1+0x56
+  - series: bloodk8s_reconcile_runs_total{job="bloodk8s",instance="127.0.0.1:6443",component="cycle"}
+    values: 1+15x56
+  - series: bloodk8s_reconcile_successes_total{job="bloodk8s",instance="127.0.0.1:6443",component="cycle"}
+    values: 1+15x56
+  - series: bloodk8s_reconcile_last_completion_age_seconds{job="bloodk8s",instance="127.0.0.1:6443",component="cycle"}
+    values: 0+0x56
+  - series: bloodk8s_reconcile_last_success_age_seconds{job="bloodk8s",instance="127.0.0.1:6443",component="cycle"}
+    values: 0+0x56
+  - series: bloodk8s_reconcile_errors_total{job="bloodk8s",instance="127.0.0.1:6443",component="cycle",reason="io"}
+    values: 0+0x56
+  - series: bloodk8s_reconcile_runs_total{job="bloodk8s",instance="127.0.0.1:6443",component="node"}
+    values: 1+15x56
+  - series: bloodk8s_reconcile_successes_total{job="bloodk8s",instance="127.0.0.1:6443",component="node"}
+    values: 1+15x56
+  - series: bloodk8s_reconcile_last_completion_age_seconds{job="bloodk8s",instance="127.0.0.1:6443",component="node"}
+    values: 0+0x56
+  - series: bloodk8s_reconcile_last_success_age_seconds{job="bloodk8s",instance="127.0.0.1:6443",component="node"}
+    values: 0+0x56
+  - series: bloodk8s_reconcile_errors_total{job="bloodk8s",instance="127.0.0.1:6443",component="node",reason="io"}
+    values: 0+0x56
+  - series: bloodk8s_reconcile_runs_total{job="bloodk8s",instance="127.0.0.1:6443",component="controller"}
+    values: 1+15x56
+  - series: bloodk8s_reconcile_successes_total{job="bloodk8s",instance="127.0.0.1:6443",component="controller"}
+    values: 1+15x56
+  - series: bloodk8s_reconcile_last_completion_age_seconds{job="bloodk8s",instance="127.0.0.1:6443",component="controller"}
+    values: 0+0x56
+  - series: bloodk8s_reconcile_last_success_age_seconds{job="bloodk8s",instance="127.0.0.1:6443",component="controller"}
+    values: 0+0x56
+  - series: bloodk8s_reconcile_errors_total{job="bloodk8s",instance="127.0.0.1:6443",component="controller",reason="io"}
+    values: 0+0x56
+  - series: bloodk8s_reconcile_runs_total{job="bloodk8s",instance="127.0.0.1:6443",component="kubelet"}
+    values: 1+15x56
+  - series: bloodk8s_reconcile_successes_total{job="bloodk8s",instance="127.0.0.1:6443",component="kubelet"}
+    values: 1+15x56
+  - series: bloodk8s_reconcile_last_completion_age_seconds{job="bloodk8s",instance="127.0.0.1:6443",component="kubelet"}
+    values: 0+0x56
+  - series: bloodk8s_reconcile_last_success_age_seconds{job="bloodk8s",instance="127.0.0.1:6443",component="kubelet"}
+    values: 0+0x56
+  - series: bloodk8s_reconcile_errors_total{job="bloodk8s",instance="127.0.0.1:6443",component="kubelet",reason="io"}
+    values: 0+0x56
+  - series: bloodk8s_reconcile_runs_total{job="bloodk8s",instance="127.0.0.1:6443",component="services"}
+    values: 1+15x56
+  - series: bloodk8s_reconcile_successes_total{job="bloodk8s",instance="127.0.0.1:6443",component="services"}
+    values: 1+15x56
+  - series: bloodk8s_reconcile_last_completion_age_seconds{job="bloodk8s",instance="127.0.0.1:6443",component="services"}
+    values: 0+0x56
+  - series: bloodk8s_reconcile_last_success_age_seconds{job="bloodk8s",instance="127.0.0.1:6443",component="services"}
+    values: 0+0x56
+  - series: bloodk8s_reconcile_errors_total{job="bloodk8s",instance="127.0.0.1:6443",component="services",reason="io"}
+    values: 0+0x56
+  - series: bloodk8s_nodes{job="bloodk8s",instance="127.0.0.1:6443",ready="True"}
+    values: 1+0x56
+  - series: bloodk8s_pods{job="bloodk8s",instance="127.0.0.1:6443",phase="Unknown"}
+    values: 0+0x56
+  - series: bloodk8s_deployment_replicas{job="bloodk8s",instance="127.0.0.1:6443",state="desired"}
+    values: 3+0x56
+  - series: bloodk8s_deployment_replicas{job="bloodk8s",instance="127.0.0.1:6443",state="ready"}
+    values: 3+0x56
+  alert_rule_test:
+  - eval_time: 7m
+    alertname: Bloodk8sScrapeUnavailable
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sTelemetryMissing
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sReconciliationStalled
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sReconciliationRepeatedErrors
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sReconciliationNoSuccess
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sNodeNotReady
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sDeploymentReplicasUnavailable
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sPodsUnknown
+    exp_alerts: []
+- name: scrape down suppresses stale component alerts
+  interval: 15s
+  input_series:
+  - series: up{job="bloodk8s",instance="127.0.0.1:6443"}
+    values: 0+0x56
+  - series: bloodk8s_reconcile_runs_total{job="bloodk8s",instance="127.0.0.1:6443",component="cycle"}
+    values: 1+15x56
+  - series: bloodk8s_reconcile_successes_total{job="bloodk8s",instance="127.0.0.1:6443",component="cycle"}
+    values: 1+15x56
+  - series: bloodk8s_reconcile_last_completion_age_seconds{job="bloodk8s",instance="127.0.0.1:6443",component="cycle"}
+    values: 100+15x56
+  - series: bloodk8s_reconcile_last_success_age_seconds{job="bloodk8s",instance="127.0.0.1:6443",component="cycle"}
+    values: 0+0x56
+  - series: bloodk8s_reconcile_errors_total{job="bloodk8s",instance="127.0.0.1:6443",component="cycle",reason="io"}
+    values: 0+0x56
+  - series: bloodk8s_nodes{job="bloodk8s",instance="127.0.0.1:6443",ready="True"}
+    values: 0+0x56
+  - series: bloodk8s_pods{job="bloodk8s",instance="127.0.0.1:6443",phase="Unknown"}
+    values: 4+0x56
+  - series: bloodk8s_deployment_replicas{job="bloodk8s",instance="127.0.0.1:6443",state="desired"}
+    values: 3+0x56
+  - series: bloodk8s_deployment_replicas{job="bloodk8s",instance="127.0.0.1:6443",state="ready"}
+    values: 3+0x56
+  alert_rule_test:
+  - eval_time: 7m
+    alertname: Bloodk8sScrapeUnavailable
+    exp_alerts:
+    - exp_labels:
+        job: bloodk8s
+        instance: 127.0.0.1:6443
+        severity: critical
+      exp_annotations:
+        summary: Bloodk8s metrics endpoint unavailable
+        description: Check the control-plane process, HTTPS proxy, pinned certificate, credential and scrape timeout. A stalled synchronous reconciliation can block
+          the API.
+  - eval_time: 7m
+    alertname: Bloodk8sTelemetryMissing
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sReconciliationStalled
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sReconciliationRepeatedErrors
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sReconciliationNoSuccess
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sNodeNotReady
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sDeploymentReplicasUnavailable
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sPodsUnknown
+    exp_alerts: []
+- name: reachable but incompatible metrics schema
+  interval: 15s
+  input_series:
+  - series: up{job="bloodk8s",instance="127.0.0.1:6443"}
+    values: 1+0x56
+  alert_rule_test:
+  - eval_time: 7m
+    alertname: Bloodk8sScrapeUnavailable
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sTelemetryMissing
+    exp_alerts:
+    - exp_labels:
+        job: bloodk8s
+        instance: 127.0.0.1:6443
+        severity: warning
+      exp_annotations:
+        summary: Bloodk8s reconciliation telemetry missing
+        description: The endpoint responds but the cycle counter is absent. Verify the deployed version and metric filtering.
+  - eval_time: 7m
+    alertname: Bloodk8sReconciliationStalled
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sReconciliationRepeatedErrors
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sReconciliationNoSuccess
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sNodeNotReady
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sDeploymentReplicasUnavailable
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sPodsUnknown
+    exp_alerts: []
+- name: stale completion and success independently reported
+  interval: 15s
+  input_series:
+  - series: up{job="bloodk8s",instance="127.0.0.1:6443"}
+    values: 1+0x56
+  - series: bloodk8s_reconcile_runs_total{job="bloodk8s",instance="127.0.0.1:6443",component="cycle"}
+    values: 1+15x56
+  - series: bloodk8s_reconcile_successes_total{job="bloodk8s",instance="127.0.0.1:6443",component="cycle"}
+    values: 1+15x56
+  - series: bloodk8s_reconcile_last_completion_age_seconds{job="bloodk8s",instance="127.0.0.1:6443",component="cycle"}
+    values: 0+0x56
+  - series: bloodk8s_reconcile_last_success_age_seconds{job="bloodk8s",instance="127.0.0.1:6443",component="cycle"}
+    values: 0+0x56
+  - series: bloodk8s_reconcile_errors_total{job="bloodk8s",instance="127.0.0.1:6443",component="cycle",reason="io"}
+    values: 0+0x56
+  - series: bloodk8s_reconcile_runs_total{job="bloodk8s",instance="127.0.0.1:6443",component="controller"}
+    values: 1+15x56
+  - series: bloodk8s_reconcile_successes_total{job="bloodk8s",instance="127.0.0.1:6443",component="controller"}
+    values: 1+15x56
+  - series: bloodk8s_reconcile_last_completion_age_seconds{job="bloodk8s",instance="127.0.0.1:6443",component="controller"}
+    values: 0+15x56
+  - series: bloodk8s_reconcile_last_success_age_seconds{job="bloodk8s",instance="127.0.0.1:6443",component="controller"}
+    values: 0+15x56
+  - series: bloodk8s_reconcile_errors_total{job="bloodk8s",instance="127.0.0.1:6443",component="controller",reason="io"}
+    values: 0+0x56
+  - series: bloodk8s_nodes{job="bloodk8s",instance="127.0.0.1:6443",ready="True"}
+    values: 1+0x56
+  - series: bloodk8s_pods{job="bloodk8s",instance="127.0.0.1:6443",phase="Unknown"}
+    values: 0+0x56
+  - series: bloodk8s_deployment_replicas{job="bloodk8s",instance="127.0.0.1:6443",state="desired"}
+    values: 3+0x56
+  - series: bloodk8s_deployment_replicas{job="bloodk8s",instance="127.0.0.1:6443",state="ready"}
+    values: 3+0x56
+  alert_rule_test:
+  - eval_time: 7m
+    alertname: Bloodk8sScrapeUnavailable
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sTelemetryMissing
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sReconciliationStalled
+    exp_alerts:
+    - exp_labels:
+        job: bloodk8s
+        instance: 127.0.0.1:6443
+        component: controller
+        severity: critical
+      exp_annotations:
+        summary: Bloodk8s reconciliation stalled
+        description: A component has not completed a pass for over 30 seconds or has never completed. Check typed reconciliation errors and preceding stages.
+  - eval_time: 7m
+    alertname: Bloodk8sReconciliationRepeatedErrors
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sReconciliationNoSuccess
+    exp_alerts:
+    - exp_labels:
+        job: bloodk8s
+        instance: 127.0.0.1:6443
+        component: controller
+        severity: critical
+      exp_annotations:
+        summary: No successful Bloodk8s reconciliation
+        description: A component has reported no success or no success for over two minutes. Inspect runtime and service-sync health and typed failures.
+  - eval_time: 7m
+    alertname: Bloodk8sNodeNotReady
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sDeploymentReplicasUnavailable
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sPodsUnknown
+    exp_alerts: []
+- name: component never completed is not treated as fresh success
+  interval: 15s
+  input_series:
+  - series: up{job="bloodk8s",instance="127.0.0.1:6443"}
+    values: 1+0x56
+  - series: bloodk8s_reconcile_runs_total{job="bloodk8s",instance="127.0.0.1:6443",component="cycle"}
+    values: 1+15x56
+  - series: bloodk8s_reconcile_successes_total{job="bloodk8s",instance="127.0.0.1:6443",component="cycle"}
+    values: 1+15x56
+  - series: bloodk8s_reconcile_last_completion_age_seconds{job="bloodk8s",instance="127.0.0.1:6443",component="cycle"}
+    values: 0+0x56
+  - series: bloodk8s_reconcile_last_success_age_seconds{job="bloodk8s",instance="127.0.0.1:6443",component="cycle"}
+    values: 0+0x56
+  - series: bloodk8s_reconcile_errors_total{job="bloodk8s",instance="127.0.0.1:6443",component="cycle",reason="io"}
+    values: 0+0x56
+  - series: bloodk8s_reconcile_runs_total{job="bloodk8s",instance="127.0.0.1:6443",component="services"}
+    values: 0+0x56
+  - series: bloodk8s_reconcile_successes_total{job="bloodk8s",instance="127.0.0.1:6443",component="services"}
+    values: 0+0x56
+  - series: bloodk8s_reconcile_errors_total{job="bloodk8s",instance="127.0.0.1:6443",component="services",reason="io"}
+    values: 0+0x56
+  - series: bloodk8s_nodes{job="bloodk8s",instance="127.0.0.1:6443",ready="True"}
+    values: 1+0x56
+  - series: bloodk8s_pods{job="bloodk8s",instance="127.0.0.1:6443",phase="Unknown"}
+    values: 0+0x56
+  - series: bloodk8s_deployment_replicas{job="bloodk8s",instance="127.0.0.1:6443",state="desired"}
+    values: 3+0x56
+  - series: bloodk8s_deployment_replicas{job="bloodk8s",instance="127.0.0.1:6443",state="ready"}
+    values: 3+0x56
+  alert_rule_test:
+  - eval_time: 7m
+    alertname: Bloodk8sScrapeUnavailable
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sTelemetryMissing
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sReconciliationStalled
+    exp_alerts:
+    - exp_labels:
+        job: bloodk8s
+        instance: 127.0.0.1:6443
+        component: services
+        severity: critical
+      exp_annotations:
+        summary: Bloodk8s reconciliation stalled
+        description: A component has not completed a pass for over 30 seconds or has never completed. Check typed reconciliation errors and preceding stages.
+  - eval_time: 7m
+    alertname: Bloodk8sReconciliationRepeatedErrors
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sReconciliationNoSuccess
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sNodeNotReady
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sDeploymentReplicasUnavailable
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sPodsUnknown
+    exp_alerts: []
+- name: repeat service failures and no success; no duplicate aggregate cycle alert
+  interval: 15s
+  input_series:
+  - series: up{job="bloodk8s",instance="127.0.0.1:6443"}
+    values: 1+0x56
+  - series: bloodk8s_reconcile_runs_total{job="bloodk8s",instance="127.0.0.1:6443",component="cycle"}
+    values: 1+15x56
+  - series: bloodk8s_reconcile_successes_total{job="bloodk8s",instance="127.0.0.1:6443",component="cycle"}
+    values: 1+15x56
+  - series: bloodk8s_reconcile_last_completion_age_seconds{job="bloodk8s",instance="127.0.0.1:6443",component="cycle"}
+    values: 0+0x56
+  - series: bloodk8s_reconcile_last_success_age_seconds{job="bloodk8s",instance="127.0.0.1:6443",component="cycle"}
+    values: 0+0x56
+  - series: bloodk8s_reconcile_errors_total{job="bloodk8s",instance="127.0.0.1:6443",component="cycle",reason="io"}
+    values: 0+0x56
+  - series: bloodk8s_reconcile_runs_total{job="bloodk8s",instance="127.0.0.1:6443",component="services"}
+    values: 1+15x56
+  - series: bloodk8s_reconcile_successes_total{job="bloodk8s",instance="127.0.0.1:6443",component="services"}
+    values: 0+0x56
+  - series: bloodk8s_reconcile_last_completion_age_seconds{job="bloodk8s",instance="127.0.0.1:6443",component="services"}
+    values: 0+0x56
+  - series: bloodk8s_reconcile_errors_total{job="bloodk8s",instance="127.0.0.1:6443",component="services",reason="io"}
+    values: 0+0x56
+  - series: bloodk8s_nodes{job="bloodk8s",instance="127.0.0.1:6443",ready="True"}
+    values: 1+0x56
+  - series: bloodk8s_pods{job="bloodk8s",instance="127.0.0.1:6443",phase="Unknown"}
+    values: 0+0x56
+  - series: bloodk8s_deployment_replicas{job="bloodk8s",instance="127.0.0.1:6443",state="desired"}
+    values: 3+0x56
+  - series: bloodk8s_deployment_replicas{job="bloodk8s",instance="127.0.0.1:6443",state="ready"}
+    values: 3+0x56
+  - series: bloodk8s_reconcile_errors_total{job="bloodk8s",instance="127.0.0.1:6443",component="services",reason="service_sync"}
+    values: 1+15x56
+  - series: bloodk8s_reconcile_errors_total{job="bloodk8s",instance="127.0.0.1:6443",component="cycle",reason="stage_failed"}
+    values: 1+15x56
+  alert_rule_test:
+  - eval_time: 7m
+    alertname: Bloodk8sScrapeUnavailable
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sTelemetryMissing
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sReconciliationStalled
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sReconciliationRepeatedErrors
+    exp_alerts:
+    - exp_labels:
+        job: bloodk8s
+        instance: 127.0.0.1:6443
+        component: services
+        reason: service_sync
+        severity: warning
+      exp_annotations:
+        summary: Repeated Bloodk8s reconciliation errors
+        description: More than three reported errors in five minutes. Inspect the component and reason labels and corresponding structured server logs.
+  - eval_time: 7m
+    alertname: Bloodk8sReconciliationNoSuccess
+    exp_alerts:
+    - exp_labels:
+        job: bloodk8s
+        instance: 127.0.0.1:6443
+        component: services
+        severity: critical
+      exp_annotations:
+        summary: No successful Bloodk8s reconciliation
+        description: A component has reported no success or no success for over two minutes. Inspect runtime and service-sync health and typed failures.
+  - eval_time: 7m
+    alertname: Bloodk8sNodeNotReady
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sDeploymentReplicasUnavailable
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sPodsUnknown
+    exp_alerts: []
+- name: counter restart without new failures does not alert
+  interval: 15s
+  input_series:
+  - series: up{job="bloodk8s",instance="127.0.0.1:6443"}
+    values: 1+0x56
+  - series: bloodk8s_reconcile_runs_total{job="bloodk8s",instance="127.0.0.1:6443",component="cycle"}
+    values: 1+15x56
+  - series: bloodk8s_reconcile_successes_total{job="bloodk8s",instance="127.0.0.1:6443",component="cycle"}
+    values: 1+15x56
+  - series: bloodk8s_reconcile_last_completion_age_seconds{job="bloodk8s",instance="127.0.0.1:6443",component="cycle"}
+    values: 0+0x56
+  - series: bloodk8s_reconcile_last_success_age_seconds{job="bloodk8s",instance="127.0.0.1:6443",component="cycle"}
+    values: 0+0x56
+  - series: bloodk8s_reconcile_errors_total{job="bloodk8s",instance="127.0.0.1:6443",component="cycle",reason="io"}
+    values: 0+0x56
+  - series: bloodk8s_reconcile_runs_total{job="bloodk8s",instance="127.0.0.1:6443",component="services"}
+    values: 1+15x56
+  - series: bloodk8s_reconcile_successes_total{job="bloodk8s",instance="127.0.0.1:6443",component="services"}
+    values: 1+15x56
+  - series: bloodk8s_reconcile_last_completion_age_seconds{job="bloodk8s",instance="127.0.0.1:6443",component="services"}
+    values: 0+0x56
+  - series: bloodk8s_reconcile_last_success_age_seconds{job="bloodk8s",instance="127.0.0.1:6443",component="services"}
+    values: 0+0x56
+  - series: bloodk8s_reconcile_errors_total{job="bloodk8s",instance="127.0.0.1:6443",component="services",reason="io"}
+    values: 100+0x8 0+0x47
+  - series: bloodk8s_nodes{job="bloodk8s",instance="127.0.0.1:6443",ready="True"}
+    values: 1+0x56
+  - series: bloodk8s_pods{job="bloodk8s",instance="127.0.0.1:6443",phase="Unknown"}
+    values: 0+0x56
+  - series: bloodk8s_deployment_replicas{job="bloodk8s",instance="127.0.0.1:6443",state="desired"}
+    values: 3+0x56
+  - series: bloodk8s_deployment_replicas{job="bloodk8s",instance="127.0.0.1:6443",state="ready"}
+    values: 3+0x56
+  alert_rule_test:
+  - eval_time: 7m
+    alertname: Bloodk8sScrapeUnavailable
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sTelemetryMissing
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sReconciliationStalled
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sReconciliationRepeatedErrors
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sReconciliationNoSuccess
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sNodeNotReady
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sDeploymentReplicasUnavailable
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sPodsUnknown
+    exp_alerts: []
+- name: unready node, unknown pods and persistent replica deficit
+  interval: 15s
+  input_series:
+  - series: up{job="bloodk8s",instance="127.0.0.1:6443"}
+    values: 1+0x56
+  - series: bloodk8s_reconcile_runs_total{job="bloodk8s",instance="127.0.0.1:6443",component="cycle"}
+    values: 1+15x56
+  - series: bloodk8s_reconcile_successes_total{job="bloodk8s",instance="127.0.0.1:6443",component="cycle"}
+    values: 1+15x56
+  - series: bloodk8s_reconcile_last_completion_age_seconds{job="bloodk8s",instance="127.0.0.1:6443",component="cycle"}
+    values: 0+0x56
+  - series: bloodk8s_reconcile_last_success_age_seconds{job="bloodk8s",instance="127.0.0.1:6443",component="cycle"}
+    values: 0+0x56
+  - series: bloodk8s_reconcile_errors_total{job="bloodk8s",instance="127.0.0.1:6443",component="cycle",reason="io"}
+    values: 0+0x56
+  - series: bloodk8s_nodes{job="bloodk8s",instance="127.0.0.1:6443",ready="True"}
+    values: 0+0x56
+  - series: bloodk8s_pods{job="bloodk8s",instance="127.0.0.1:6443",phase="Unknown"}
+    values: 2+0x56
+  - series: bloodk8s_deployment_replicas{job="bloodk8s",instance="127.0.0.1:6443",state="desired"}
+    values: 3+0x56
+  - series: bloodk8s_deployment_replicas{job="bloodk8s",instance="127.0.0.1:6443",state="ready"}
+    values: 1+0x56
+  alert_rule_test:
+  - eval_time: 7m
+    alertname: Bloodk8sScrapeUnavailable
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sTelemetryMissing
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sReconciliationStalled
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sReconciliationRepeatedErrors
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sReconciliationNoSuccess
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sNodeNotReady
+    exp_alerts:
+    - exp_labels:
+        job: bloodk8s
+        instance: 127.0.0.1:6443
+        ready: 'True'
+        severity: critical
+      exp_annotations:
+        summary: No Ready Bloodk8s node
+        description: Use kubectl get nodes and inspect containerd CRI readiness, CNI, and node capacity. Stored Ready state can lag actual runtime state.
+  - eval_time: 7m
+    alertname: Bloodk8sDeploymentReplicasUnavailable
+    exp_alerts:
+    - exp_labels:
+        job: bloodk8s
+        instance: 127.0.0.1:6443
+        severity: warning
+      exp_annotations:
+        summary: Bloodk8s Deployment replicas unavailable
+        description: Aggregate desired replicas exceed ready replicas. Inspect Deployments and Pods for scheduling, image pull and runtime failures.
+  - eval_time: 7m
+    alertname: Bloodk8sPodsUnknown
+    exp_alerts:
+    - exp_labels:
+        job: bloodk8s
+        instance: 127.0.0.1:6443
+        phase: Unknown
+        severity: warning
+      exp_annotations:
+        summary: Bloodk8s Pods in unknown state
+        description: The last observed Pod phase was Unknown. Inspect kubelet logs and the real containerd CRI status.
+- name: brief cold-start degradation does not immediately page
+  interval: 15s
+  input_series:
+  - series: up{job="bloodk8s",instance="127.0.0.1:6443"}
+    values: 1+0x56
+  - series: bloodk8s_reconcile_runs_total{job="bloodk8s",instance="127.0.0.1:6443",component="cycle"}
+    values: 1+15x56
+  - series: bloodk8s_reconcile_successes_total{job="bloodk8s",instance="127.0.0.1:6443",component="cycle"}
+    values: 1+15x56
+  - series: bloodk8s_reconcile_last_completion_age_seconds{job="bloodk8s",instance="127.0.0.1:6443",component="cycle"}
+    values: 0+0x56
+  - series: bloodk8s_reconcile_last_success_age_seconds{job="bloodk8s",instance="127.0.0.1:6443",component="cycle"}
+    values: 0+0x56
+  - series: bloodk8s_reconcile_errors_total{job="bloodk8s",instance="127.0.0.1:6443",component="cycle",reason="io"}
+    values: 0+0x56
+  - series: bloodk8s_nodes{job="bloodk8s",instance="127.0.0.1:6443",ready="True"}
+    values: 0+0x3 1+0x52
+  - series: bloodk8s_pods{job="bloodk8s",instance="127.0.0.1:6443",phase="Unknown"}
+    values: 0+0x56
+  - series: bloodk8s_deployment_replicas{job="bloodk8s",instance="127.0.0.1:6443",state="desired"}
+    values: 3+0x56
+  - series: bloodk8s_deployment_replicas{job="bloodk8s",instance="127.0.0.1:6443",state="ready"}
+    values: 1+0x3 3+0x52
+  alert_rule_test:
+  - eval_time: 45s
+    alertname: Bloodk8sScrapeUnavailable
+    exp_alerts: []
+  - eval_time: 45s
+    alertname: Bloodk8sTelemetryMissing
+    exp_alerts: []
+  - eval_time: 45s
+    alertname: Bloodk8sReconciliationStalled
+    exp_alerts: []
+  - eval_time: 45s
+    alertname: Bloodk8sReconciliationRepeatedErrors
+    exp_alerts: []
+  - eval_time: 45s
+    alertname: Bloodk8sReconciliationNoSuccess
+    exp_alerts: []
+  - eval_time: 45s
+    alertname: Bloodk8sNodeNotReady
+    exp_alerts: []
+  - eval_time: 45s
+    alertname: Bloodk8sDeploymentReplicasUnavailable
+    exp_alerts: []
+  - eval_time: 45s
+    alertname: Bloodk8sPodsUnknown
+    exp_alerts: []
+- name: brief cold-start degradation recovers without alert
+  interval: 15s
+  input_series:
+  - series: up{job="bloodk8s",instance="127.0.0.1:6443"}
+    values: 1+0x56
+  - series: bloodk8s_reconcile_runs_total{job="bloodk8s",instance="127.0.0.1:6443",component="cycle"}
+    values: 1+15x56
+  - series: bloodk8s_reconcile_successes_total{job="bloodk8s",instance="127.0.0.1:6443",component="cycle"}
+    values: 1+15x56
+  - series: bloodk8s_reconcile_last_completion_age_seconds{job="bloodk8s",instance="127.0.0.1:6443",component="cycle"}
+    values: 0+0x56
+  - series: bloodk8s_reconcile_last_success_age_seconds{job="bloodk8s",instance="127.0.0.1:6443",component="cycle"}
+    values: 0+0x56
+  - series: bloodk8s_reconcile_errors_total{job="bloodk8s",instance="127.0.0.1:6443",component="cycle",reason="io"}
+    values: 0+0x56
+  - series: bloodk8s_nodes{job="bloodk8s",instance="127.0.0.1:6443",ready="True"}
+    values: 0+0x3 1+0x52
+  - series: bloodk8s_pods{job="bloodk8s",instance="127.0.0.1:6443",phase="Unknown"}
+    values: 0+0x56
+  - series: bloodk8s_deployment_replicas{job="bloodk8s",instance="127.0.0.1:6443",state="desired"}
+    values: 3+0x56
+  - series: bloodk8s_deployment_replicas{job="bloodk8s",instance="127.0.0.1:6443",state="ready"}
+    values: 1+0x3 3+0x52
+  alert_rule_test:
+  - eval_time: 7m
+    alertname: Bloodk8sScrapeUnavailable
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sTelemetryMissing
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sReconciliationStalled
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sReconciliationRepeatedErrors
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sReconciliationNoSuccess
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sNodeNotReady
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sDeploymentReplicasUnavailable
+    exp_alerts: []
+  - eval_time: 7m
+    alertname: Bloodk8sPodsUnknown
+    exp_alerts: []

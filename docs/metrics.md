@@ -69,12 +69,13 @@ or controller progress. The full cycle fails if any attempted stage
 reports failure. A structured stderr error event accompanies each failure
 with only component and reason, never raw errors or user input.
 
-A controller or kubelet success currently means that its loop returned
-without a typed failure. It does **not** assert convergence, image pull
-success, or health of each Pod/container: the current kubelet handles
-some CRI failures internally. Monitor the observed Node and Pod status
-gauges alongside these counters. Per-operation CRI failures and retry
-metrics remain future work, not implied by this telemetry.
+Controller success means its loop returned without a typed failure.
+Kubelet reports a failed pass on observed CRI list, observation, creation,
+restart or cleanup errors. Runtime observation loss clears stale container
+readiness while retaining identity and restart accounting. Pass success
+still does **not** assert workload convergence: monitor real Node and Pod
+status alongside these counters. Per-operation CRI failure and retry
+metrics remain future work.
 
 The Blood clock's monotonic nanoseconds measure durations and elapsed
 ages, so wall-clock/NTP changes do not affect them; subtraction is checked
@@ -89,3 +90,9 @@ reconciliation blocks the reactor, scrapes may be delayed; Prometheus
 Request latency, individual CRI operation error counters, live CRI
 resource consumption, and audit events remain separate production
 requirements.
+
+## Monitoring and alerts
+
+See the [local monitoring guide](../monitoring/README.md) for a secure
+scrape example, initial alert rules with PromQL unit tests, dashboard
+queries, and action-oriented troubleshooting.

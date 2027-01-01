@@ -23,9 +23,12 @@ FILES = ("cluster.json", "cluster.initialized", "auth.token", "api.crt", "api.ke
 IDENTITY = FILES[1:]
 READERS = "auth.readers"
 LABEL = rb"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
-READER_ROW = re.compile(rb"(" + LABEL + rb") (" + LABEL + rb") ([0-9a-f]{64})")
+READER_ROW = re.compile(rb"(" + LABEL + rb") (" + LABEL + rb"|-) ([0-9a-f]{64})")
 MAX_SNAPSHOT = 128 * 1024 * 1024
 MAX_BUNDLE = 180 * 1024 * 1024
+MAX_CMS = MAX_BUNDLE + 64 * 1024
+# CMS ContentInfo authenticated-enveloped data OID (RFC 5083).
+AUTH_ENVELOPED_OID = bytes.fromhex("060b2a864886f70d0109100117")
 MAX_CREDENTIAL = 64 * 1024
 MAX_REV = (1 << 64) - 1
 CLOEXEC = os.O_CLOEXEC
@@ -125,6 +128,97 @@ def read_file(fd, name, limit):
                 before.st_mtime_ns == after.st_mtime_ns and before.st_ctime_ns == after.st_ctime_ns,
                 "Input changed while reading")
         return data
+
+
+@contextlib.contextmanager
+def key_file(path, private):
+    # Pass already-open descriptors to OpenSSL. No key/passphrase contents in
+    # argv, environment, shell expansion, or a temporary plaintext file.
+    with directory(path.parent) as parent:
+        fd = os.open(path.name, os.O_RDONLY | NOFOLLOW | CLOEXEC | os.O_NONBLOCK, dir_fd=parent)
+        try:
+            info = os.fstat(fd)
+            mode = stat.S_IMODE(info.st_mode)
+            allowed = (0o400, 0o600) if private else (0o400, 0o444, 0o600, 0o644)
+            require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and
+                    info.st_uid == os.geteuid() and mode in allowed and
+                    0 < info.st_size <= MAX_CREDENTIAL,
+                    "Invalid recipient credential file permissions or size")
+            yield fd
+        finally:
+            os.close(fd)
+
+
+def authenticated_cms(data):
+    # Only dispatch canonical DER ContentInfo with AuthEnvelopedData. OpenSSL
+    # handles the actual ASN.1 structure, algorithm selection and authentication.
+    # Reject an attacker-supplied unauthenticated CMS EnvelopedData (e.g., CBC)
+    # before any decryption, even if it contains a syntactically valid bundle.
+    if len(data) < 16 or data[0] != 0x30:
+        return False
+    size = data[1]
+    pos = 2
+    if size & 0x80:
+        count = size & 0x7f
+        if not 1 <= count <= 4 or len(data) < pos + count or data[pos] == 0:
+            return False
+        size = int.from_bytes(data[pos:pos + count], "big")
+        if size < 128:
+            return False
+        pos += count
+    return size == len(data) - pos and data[pos:pos + len(AUTH_ENVELOPED_OID)] == AUTH_ENVELOPED_OID
+
+
+def cms(args, data, fds):
+    try:
+        return subprocess.run(
+            ["openssl", "cms", *args], input=data, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, pass_fds=tuple(fds), check=True, timeout=120
+        ).stdout
+    except (subprocess.SubprocessError, OSError) as exc:
+        # A failed process can have produced unauthenticated plaintext on stdout.
+        # Never consume or report it. Only return complete successful output.
+        raise BackupError("CMS encryption/decryption failed; check credentials and integrity") from exc
+
+
+def encrypt_bundle(data, cert):
+    with key_file(cert, private=False) as cert_fd:
+        encrypted = cms(
+            ["-encrypt", "-binary", "-aes-256-gcm", "-outform", "DER",
+             "-recip", f"/proc/self/fd/{cert_fd}", "-keyopt", "rsa_padding_mode:oaep",
+             "-keyopt", "rsa_oaep_md:sha256", "-keyopt", "rsa_mgf1_md:sha256"],
+            data, [cert_fd]
+        )
+    require(authenticated_cms(encrypted) and len(encrypted) <= MAX_CMS,
+            "Invalid encrypted backup envelope")
+    return encrypted
+
+
+def decrypt_bundle(data, cert, key, pass_file):
+    require(authenticated_cms(data), "Expected authenticated CMS backup (DER)")
+    with contextlib.ExitStack() as stack:
+        cert_fd = stack.enter_context(key_file(cert, private=False))
+        key_fd = stack.enter_context(key_file(key, private=True))
+        descriptors = [cert_fd, key_fd]
+        # An empty passin disables interactive prompt for unencrypted PEM keys.
+        password = "pass:"
+        if pass_file is not None:
+            pass_fd = stack.enter_context(key_file(pass_file, private=True))
+            descriptors.append(pass_fd)
+            password = f"fd:{pass_fd}"
+        plain = cms(
+            ["-decrypt", "-binary", "-inform", "DER", "-recip", f"/proc/self/fd/{cert_fd}",
+             "-inkey", f"/proc/self/fd/{key_fd}", "-passin", password], data, descriptors
+        )
+    require(len(plain) <= MAX_BUNDLE, "Decrypted backup exceeds size limit")
+    return plain
+
+
+def separate_credentials(state, backup, *paths):
+    present = [p for p in paths if p is not None]
+    require(len(set(present)) == len(present), "Recipient files must be distinct")
+    require(all(p != state and state not in p.parents and p != backup for p in present),
+            "Keep recipient credentials separate from cluster state and backup file")
 
 
 def stage(fd, data):
@@ -269,8 +363,9 @@ def unpack(data):
     return files
 
 
-def backup(state, output):
+def backup(state, output, encrypt_to=None):
     require(state not in output.parents and output != state, "Backup must live outside the state directory")
+    separate_credentials(state, output, encrypt_to)
     with directory(output.parent) as target, directory(state, private=True) as source, locks(source):
         require(not exists(target, output.name), "Backup destination already exists")
         files = {name: read_file(source, name, MAX_SNAPSHOT if name == "cluster.json" else MAX_CREDENTIAL)
@@ -280,8 +375,11 @@ def backup(state, output):
         rev = validate_files(files)
         data = package(files)
         require(len(data) <= MAX_BUNDLE, "Bundle exceeds backup size limit")
+        if encrypt_to is not None:
+            data = encrypt_bundle(data, encrypt_to)
         publish_file(target, output.name, data)
-    print(f"Offline backup written (revision {rev}); contains private credentials.")
+    protection = "authenticated encrypted CMS" if encrypt_to is not None else "PLAINTEXT"
+    print(f"Offline backup written (revision {rev}, {protection}); contains private credentials.")
 
 
 def rename_noreplace(parent, old, new):
@@ -319,11 +417,18 @@ def restore_new(state, files):
             os.close(fd)
 
 
-def restore(state, input_file, replace):
+def restore(state, input_file, replace, decrypt_cert=None, decrypt_key=None, pass_file=None):
     require(state not in input_file.parents and state != input_file,
             "Backup must live outside the state directory")
+    require((decrypt_cert is None) == (decrypt_key is None) and
+            (pass_file is None or decrypt_key is not None),
+            "Provide both recipient certificate and private key for encrypted restore")
+    separate_credentials(state, input_file, decrypt_cert, decrypt_key, pass_file)
     with directory(input_file.parent) as source:
-        files = unpack(read_file(source, input_file.name, MAX_BUNDLE))
+        data = read_file(source, input_file.name, MAX_CMS if decrypt_key is not None else MAX_BUNDLE)
+        if decrypt_key is not None:
+            data = decrypt_bundle(data, decrypt_cert, decrypt_key, pass_file)
+        files = unpack(data)
     # Never replace a live or partially initialized directory.
     if state.exists():
         with directory(state, private=True) as dest, locks(dest):
@@ -351,17 +456,24 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     export = commands.add_parser("backup")
     export.add_argument("--output", required=True)
+    export.add_argument("--encrypt-to", help="PEM RSA backup-recipient certificate (encrypt with AES-GCM and RSA-OAEP)")
     recover = commands.add_parser("restore")
     recover.add_argument("--input", required=True)
     recover.add_argument("--replace", action="store_true")
+    recover.add_argument("--recipient-cert", help="PEM recipient certificate for CMS decryption")
+    recover.add_argument("--decrypt-with", help="PEM recipient private key, 0400/0600")
+    recover.add_argument("--key-pass-file", help="Optional private passphrase file for encrypted PEM key")
     args = parser.parse_args()
     os.umask(0o077)
     try:
         state = normalize(args.state_dir)
         if args.command == "backup":
-            backup(state, normalize(args.output))
+            backup(state, normalize(args.output), normalize(args.encrypt_to) if args.encrypt_to else None)
         else:
-            restore(state, normalize(args.input), args.replace)
+            restore(state, normalize(args.input), args.replace,
+                    normalize(args.recipient_cert) if args.recipient_cert else None,
+                    normalize(args.decrypt_with) if args.decrypt_with else None,
+                    normalize(args.key_pass_file) if args.key_pass_file else None)
     except BackupError as exc:
         print(f"State backup/restore refused: {exc}", file=sys.stderr)
         return 1

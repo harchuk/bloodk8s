@@ -89,7 +89,7 @@ fn parse_readers(raw:str)->Option<Vec<Reader>> {
         let name=parts[0]
         let ns=parts[1]
         let token=parts[2]
-        if !label(name) || name=="local" || !label(ns) || !valid_token(token) {return .None}
+        if !label(name) || name=="local" || (ns!="-" && !label(ns)) || !valid_token(token) {return .None}
         for row in rows {
             if row.name==name || matches(row.token,token) {return .None}
         }
@@ -98,12 +98,14 @@ fn parse_readers(raw:str)->Option<Vec<Reader>> {
     .Some(rows)
 }
 
-fn reader_scope(path:str,ns:str)->bool {
-    // Exact discovery endpoints are required for an ordinary kubectl client.
+fn discovery(path:str)->bool {
     match path {
-        "/version"|"/api"|"/apis"|"/apis/apps"|"/api/v1"|"/apis/apps/v1"|"/openapi/v2"=>return true,
-        _=>(),
+        "/version"|"/api"|"/apis"|"/apis/apps"|"/api/v1"|"/apis/apps/v1"|"/openapi/v2"|"/apis/rbac.authorization.k8s.io"|"/apis/rbac.authorization.k8s.io/v1"=>true,
+        _=>false,
     }
+}
+fn reader_scope(path:str,ns:str)->bool {
+    if discovery(path){return true}
     let parts=std.text.split(path,"/")
     let base=if path.starts_with("/api/v1/"){3u64}else if path.starts_with("/apis/apps/v1/"){4u64}else{return false}
     if parts.len()<base+2u64 || parts[base]!="namespaces" || parts[base+1u64]!=ns {return false}
@@ -128,15 +130,21 @@ pub fn authorize(req: http.Request)->Decision needs {std.sys.Fs} {
     let .Some(raw):Option<str>=try std.sys.Fs.read_text(READER_FILE) else {return .Unauthorized}
     let .Some(rows)=parse_readers(raw) else {return .Unauthorized}
     let ns=""
+    let user=""
     for reader in rows {
-        if matches(reader.token,candidate) {ns=reader.ns.clone()}
+        if matches(reader.token,candidate) {ns=reader.ns.clone();user=reader.name.clone()}
     }
     if ns=="" {return .Unauthorized}
+    if ns=="-" {
+        if req.route_id==http.NO_ROUTE{return .Forbidden}
+        if req.method()==.Get && discovery(path){return .Allow}
+        return if bloodk8s.rbac.permitted(user,req){.Allow}else{.Forbidden}
+    }
     if req.method()==.Get && req.route_id!=http.NO_ROUTE && reader_scope(path,ns) {.Allow} else {.Forbidden}
 }
 
 pub fn forbidden()->http.Response {
-    http.Response.text(403u16,r#"{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Forbidden","message":"Request outside assigned namespace-reader permissions","code":403}"#)
+    http.Response.text(403u16,r#"{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Forbidden","message":"Request outside assigned permissions","code":403}"#)
         .with_content_type("application/json")
         .with_added_header("Cache-Control","no-store")
 }

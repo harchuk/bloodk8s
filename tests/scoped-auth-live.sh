@@ -15,7 +15,7 @@ deny() {
     if reader "$@" >"$work/scope-error" 2>&1; then
         echo "Unexpected reader success: $*" >&2; exit 1
     fi
-    grep -Eqi 'forbidden|Request outside assigned namespace-reader permissions' "$work/scope-error" || { echo "Expected Forbidden: $*" >&2; cat "$work/scope-error" >&2; exit 1; }
+    grep -Eqi 'forbidden|Request outside assigned permissions' "$work/scope-error" || { echo "Expected Forbidden: $*" >&2; cat "$work/scope-error" >&2; exit 1; }
     echo "Denied: $*"
 }
 

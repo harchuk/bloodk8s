@@ -80,6 +80,17 @@ resource("","Service",service_spec,service_status,"ClusterIP Service with a Pod 
 resource("apps","Deployment",deployment_spec,workload_status,"Deployment reconciled to an owned ReplicaSet.")
 resource("apps","ReplicaSet",workload_spec,workload_status,"ReplicaSet reconciled to owned Pods.")
 resource("autoscaling","Scale",scale_spec,scale_status,"Replica count subresource.")
+rbac_group="rbac.authorization.k8s.io"
+rule=define("PolicyRule",record({"apiGroups":array(S),"resources":array(S),"verbs":array(S)},["apiGroups","resources","verbs"],"Explicit group, supported namespaced resources and verbs; wildcards and resourceNames are not supported."))
+subject=define("Subject",record({"apiGroup":S,"kind":S,"name":S},["apiGroup","kind","name"],"Local User principal only."))
+role_ref=define("RoleRef",record({"apiGroup":S,"kind":S,"name":S},["apiGroup","kind","name"],"Immutable same-namespace Role reference."))
+def rbac_resource(kind, props):
+    schema=record({"apiVersion":S,"kind":S,"metadata":meta,**props},["apiVersion","kind","metadata",*props])
+    schema[GVK]=[dict(group=rbac_group,version="v1",kind=kind)]
+    base=define(kind,schema)
+    define(kind+"List",record({"apiVersion":S,"kind":S,"metadata":record({"resourceVersion":S}),"items":array(base)},["items"]))
+rbac_resource("Role",{"rules":array(rule)})
+rbac_resource("RoleBinding",{"subjects":array(subject),"roleRef":role_ref})
 status=define("Status",record({"apiVersion":S,"kind":S,"status":S,"reason":S,"message":S,"code":I}))
 delete_options=define("DeleteOptions",record({"apiVersion":S,"kind":S,"propagationPolicy":S,"preconditions":record({"uid":S,"resourceVersion":S}),"gracePeriodSeconds":I}))
 # Paths describe the actual HTTP operations. No fieldValidation parameter is
@@ -100,8 +111,9 @@ for group, kind, plural, namespaced, writable in [
     ("","Pod","pods",True,True),("","Service","services",True,True),
     ("","Namespace","namespaces",False,True),("","Node","nodes",False,False),
     ("apps","Deployment","deployments",True,True),("apps","ReplicaSet","replicasets",True,True),
+    (rbac_group,"Role","roles",True,True),(rbac_group,"RoleBinding","rolebindings",True,True),
 ]:
-    prefix="/apis/apps/v1" if group else "/api/v1"
+    prefix=f"/apis/{group}/v1" if group else "/api/v1"
     collection=prefix+("/namespaces/{ns}/" if namespaced else "/")+plural
     item=collection+"/{name}"
     operation(collection,"get",group,kind,ref(kind+"List"))
@@ -119,7 +131,7 @@ for group, kind, plural, namespaced, writable in [
         operation(item+"/log","get",group,kind,S)
         paths[item+"/log"]["get"]["produces"]=["text/plain"]
 
-doc={"swagger":"2.0","info":{"title":"bloodk8s Kubernetes API","version":"v1","description":"Supported core/v1 and apps/v1 schema and operations. Server-side admission is authoritative."},
+doc={"swagger":"2.0","info":{"title":"bloodk8s Kubernetes API","version":"v1","description":"Supported core/v1, apps/v1 and scoped RBAC v1 schema and operations. Server-side admission is authoritative."},
      "consumes":["application/json"],"produces":["application/json"],"paths":paths,"definitions":D}
 
 # Encoding is intentionally limited to fields actually emitted above. All proto

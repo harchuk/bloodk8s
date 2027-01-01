@@ -26,6 +26,73 @@ cri() { crictl --runtime-endpoint="$endpoint" --image-endpoint="$endpoint" "$@";
 die() { echo "FAIL: $*" >&2; exit 1; }
 check() { printf '\n==> %s\n' "$*"; }
 # Diagnostics on failure; no suppression of test failures.
+# Collect facts after an HTTP failure so a response from nginx can be
+# distinguished from a network intermediary. Diagnostics must not change
+# container/network configuration, replace the actual Pod-to-Pod test, or
+# expose credentials from process environment or CRI runtime config.
+collect_http_diagnostics() {
+  local list name id ip addr
+  [[ -n "${probe_id:-}" && -n "${nginx_ip:-}" ]] || return 0
+  list="$(api_pods)" || return 0
+  {
+    printf '\n=== Probe runtime identity ===\n'
+    cri inspect "$probe_id" | jq '{id:.status.id,image:.status.image,imageRef:.status.imageRef,state:.status.state,metadata:.status.metadata}'
+    cri exec --sync --timeout 10 "$probe_id" sh -c '
+      command -v wget; command -v nc; busybox | head -1
+      # Only presence, never values: injected proxy credentials are private.
+      for key in http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY no_proxy NO_PROXY; do
+        if printenv "$key" >/dev/null; then printf "%s is set\n" "$key"; fi
+      done
+    '
+    for addr in "$nginx_ip" "${cluster_ip:-}"; do
+      [[ "$addr" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+      printf '\n=== Probe wget response / %s ===\n' "$addr"
+      cri exec --sync --timeout 10 "$probe_id" wget -S -Y off -O- -T 5 "http://$addr/bloodk8s-probe.txt"
+      printf '\n=== Probe raw response (bounded) / %s ===\n' "$addr"
+      # Same authorized in-cluster test request; preserve status, headers and
+      # the beginning of the error body when wget discards it on a non-2xx.
+      cri exec --sync --timeout 10 "$probe_id" sh -c '
+        printf "GET /bloodk8s-probe.txt HTTP/1.0\r\nHost: %s\r\nConnection: close\r\n\r\n" "$1" |
+          nc -w 5 "$1" 80 | head -c 4096
+      ' _ "$addr"
+    done
+  } > "$artifacts/http-probe-diagnostics.txt" 2>&1
+  # Each target is an actual Pod selected by the nginx Deployment. Capture
+  # active server configuration, marker accessibility, loopback and own
+  # Pod IP response, then logs after the failed cross-Pod requests.
+  while IFS=$'\t' read -r name ip; do
+    [[ -n "$name" && "$ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+    id="$(container_id "$name")" || continue
+    {
+      printf '=== Target %s / %s ===\n' "$name" "$ip"
+      cri inspect "$id" | jq '{id:.status.id,image:.status.image,imageRef:.status.imageRef,state:.status.state,metadata:.status.metadata}'
+      cri exec --sync --timeout 10 "$id" sh -c '
+        printf "\n=== Active nginx config ===\n"
+        nginx -T
+        printf "\n=== Marker and paths ===\n"
+        ls -ld /usr /usr/share /usr/share/nginx /usr/share/nginx/html /usr/share/nginx/html/bloodk8s-probe.txt
+        stat /usr/share/nginx/html/bloodk8s-probe.txt
+        cat /usr/share/nginx/html/bloodk8s-probe.txt
+        printf "\n=== Listening sockets ===\n"
+        cat /proc/net/tcp /proc/net/tcp6
+        printf "\n=== HTTP from target netns ===\n"
+        for addr in 127.0.0.1 "$1"; do
+          printf "\n--- http://%s/bloodk8s-probe.txt ---\n" "$addr"
+          if command -v curl >/dev/null 2>&1; then
+            curl --noproxy "$addr" --max-time 5 -sS -i "http://$addr/bloodk8s-probe.txt" | head -c 4096
+          elif command -v wget >/dev/null 2>&1; then
+            wget -S -O- -T 5 "http://$addr/bloodk8s-probe.txt"
+          elif command -v bash >/dev/null 2>&1; then
+            timeout 5 bash -c '\''exec 3<>"/dev/tcp/$1/80"; printf "GET /bloodk8s-probe.txt HTTP/1.0\r\nHost: %s\r\nConnection: close\r\n\r\n" "$1" >&3; head -c 4096 <&3'\'' _ "$addr"
+          else
+            echo "No target-side HTTP client available"
+          fi
+        done
+      ' _ "$ip"
+    } > "$artifacts/http-target-$name.txt" 2>&1
+    cri logs "$id" > "$artifacts/http-target-$name.log" 2>&1
+  done < <(jq -r '.items[] | [.metadata.name,.status.podIP] | @tsv' <<<"$list")
+}
 pid=""
 watch_pid=""
 finish() {
@@ -34,10 +101,11 @@ finish() {
   set +e
   if [[ -n "$watch_pid" ]]; then kill -TERM "$watch_pid" 2>/dev/null; wait "$watch_pid" 2>/dev/null; fi
   kubec get pods,deployments,replicasets,services -A -o yaml > "$artifacts/final-api.yaml" 2>&1
-  cri pods -o json > "$artifacts/final-runtime-pods.json" 2>&1
-  cri ps -a -o json > "$artifacts/final-runtime-containers.json" 2>&1
+  cri pods -o json > "$artifacts/final-runtime-pods.json" 2> "$artifacts/final-runtime-pods.stderr"
+  cri ps -a -o json > "$artifacts/final-runtime-containers.json" 2> "$artifacts/final-runtime-containers.stderr"
   if (( original_rc != 0 )); then
     { ip -br address; ip route; ip -d link show blood0; bridge link; iptables-save; } > "$artifacts/network-diagnostics.txt" 2>&1
+    collect_http_diagnostics
     if [[ -n "${probe_id:-}" ]]; then
       { cri exec --sync --timeout 10 "$probe_id" ip address; cri exec --sync --timeout 10 "$probe_id" ip route; cri exec --sync --timeout 10 "$probe_id" cat /etc/resolv.conf; } > "$artifacts/probe-network.txt" 2>&1
     fi
@@ -243,11 +311,12 @@ for nginx_pod in $(api_pods | jq -r '.items[].metadata.name'); do
     test -d /usr/share/nginx/html
     printf "%s\n" "$1" >/usr/share/nginx/html/bloodk8s-probe.txt
     chmod 644 /usr/share/nginx/html/bloodk8s-probe.txt
+    test "$(cat /usr/share/nginx/html/bloodk8s-probe.txt)" = "$1"
   ' _ "$probe_marker"
 done
 probe_http() {
   local body
-  body="$(cri exec --sync --timeout 10 "$probe_id" wget -Y off -O- -T 5 "${1%/}/bloodk8s-probe.txt")" || return 1
+  body="$(cri exec --sync --timeout 10 "$probe_id" wget -S -Y off -O- -T 5 "${1%/}/bloodk8s-probe.txt")" || return 1
   if [[ "$body" != "$probe_marker" ]]; then
     printf '%s
 ' "$body" >&2

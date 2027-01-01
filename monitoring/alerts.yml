@@ -1,0 +1,104 @@
+groups:
+  - name: bloodk8s.control-plane
+    interval: 15s
+    rules:
+      - alert: Bloodk8sScrapeUnavailable
+        expr: up{job="bloodk8s"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Bloodk8s metrics endpoint unavailable"
+          description: "Check the control-plane process, HTTPS proxy, pinned certificate, credential and scrape timeout. A stalled synchronous reconciliation can block the API."
+
+      - alert: Bloodk8sTelemetryMissing
+        expr: |
+          up{job="bloodk8s"} == 1
+          unless on (job, instance)
+          bloodk8s_reconcile_runs_total{job="bloodk8s",component="cycle"}
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Bloodk8s reconciliation telemetry missing"
+          description: "The endpoint responds but the cycle counter is absent. Verify the deployed version and metric filtering."
+
+      - alert: Bloodk8sReconciliationStalled
+        expr: |
+          (
+            (bloodk8s_reconcile_last_completion_age_seconds{job="bloodk8s"} > 30)
+            or on (job, instance, component)
+            (bloodk8s_reconcile_runs_total{job="bloodk8s"} == 0)
+          )
+          and on (job, instance) (up{job="bloodk8s"} == 1)
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Bloodk8s reconciliation stalled"
+          description: "A component has not completed a pass for over 30 seconds or has never completed. Check typed reconciliation errors and preceding stages."
+
+      - alert: Bloodk8sReconciliationRepeatedErrors
+        expr: |
+          (increase(bloodk8s_reconcile_errors_total{job="bloodk8s",component!="cycle"}[5m]) > 3)
+          and on (job, instance) (up{job="bloodk8s"} == 1)
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Repeated Bloodk8s reconciliation errors"
+          description: "More than three reported errors in five minutes. Inspect the component and reason labels and corresponding structured server logs."
+
+      - alert: Bloodk8sReconciliationNoSuccess
+        expr: |
+          (
+            (bloodk8s_reconcile_last_success_age_seconds{job="bloodk8s"} > 120)
+            or on (job, instance, component)
+            (
+              (bloodk8s_reconcile_successes_total{job="bloodk8s"} == 0)
+              and on (job, instance, component)
+              (bloodk8s_reconcile_runs_total{job="bloodk8s"} > 0)
+            )
+          )
+          and on (job, instance) (up{job="bloodk8s"} == 1)
+        for: 3m
+        labels:
+          severity: critical
+        annotations:
+          summary: "No successful Bloodk8s reconciliation"
+          description: "A component has reported no success or no success for over two minutes. Inspect runtime and service-sync health and typed failures."
+
+      - alert: Bloodk8sNodeNotReady
+        expr: |
+          (bloodk8s_nodes{job="bloodk8s",ready="True"} == 0)
+          and on (job, instance) (up{job="bloodk8s"} == 1)
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "No Ready Bloodk8s node"
+          description: "Use kubectl get nodes and inspect containerd CRI readiness, CNI, and node capacity. Stored Ready state can lag actual runtime state."
+
+      - alert: Bloodk8sDeploymentReplicasUnavailable
+        expr: |
+          (bloodk8s_deployment_replicas{job="bloodk8s",state="desired"}
+            > on (job, instance)
+          bloodk8s_deployment_replicas{job="bloodk8s",state="ready"})
+          and on (job, instance) (up{job="bloodk8s"} == 1)
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Bloodk8s Deployment replicas unavailable"
+          description: "Aggregate desired replicas exceed ready replicas. Inspect Deployments and Pods for scheduling, image pull and runtime failures."
+
+      - alert: Bloodk8sPodsUnknown
+        expr: |
+          (bloodk8s_pods{job="bloodk8s",phase="Unknown"} > 0)
+          and on (job, instance) (up{job="bloodk8s"} == 1)
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Bloodk8s Pods in unknown state"
+          description: "The last observed Pod phase was Unknown. Inspect kubelet logs and the real containerd CRI status."

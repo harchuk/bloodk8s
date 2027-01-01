@@ -3,10 +3,11 @@
 The backup command exports a single committed local control-plane snapshot,
 the initialization marker, administrator token, current TLS certificate/key and optional scoped reader policy.
 It does **not** back up container images, writable layers, persistent volumes,
-runtime/CNI state, or network configuration. The bundle is unencrypted and
-contains credentials and any sensitive data stored in API resources. Restrict
-it to the state owner (0600), do not upload it to CI artifacts, and store copies
-on encrypted, access-controlled media with a separate retention policy.
+runtime/CNI state, or network configuration. The bundle contains credentials and
+any sensitive data stored in API resources. Plaintext JSON remains supported for
+local compatibility; use authenticated encryption for backups leaving the
+host. Restrict all bundles to the state owner (0600), never upload them to CI
+artifacts, and maintain a separately controlled retention policy.
 
 Stop the control plane and dedicated runtime before recovery. Ensure no old
 containers or CNI allocations can be reused by a restored cluster; use a clean
@@ -34,6 +35,65 @@ sudo python3 scripts/state-backup.py --state-dir /var/lib/bloodk8s/recovered \
 sudo python3 scripts/state-backup.py restore \
   --input /var/backups/bloodk8s/checkpoint-01.json --replace
 ```
+
+## Encrypted backup (recommended)
+
+Use a dedicated, verified RSA recipient certificate, not the control plane's
+TLS key. Generate the RSA key pair in a private directory on an offline recovery
+machine. OpenSSL prompts for a passphrase; do not put it in shell history:
+
+```sh
+umask 077
+mkdir -m 0700 recovery-keys
+openssl req -new -x509 -newkey rsa:3072 -sha256 -days 3650 \
+  -subj /CN=bloodk8s-backup-recipient \
+  -keyout recovery-keys/recipient.key -out recovery-keys/recipient.crt
+chmod 0600 recovery-keys/recipient.key
+```
+
+Transfer only the public recipient certificate to a directory owned by the
+state owner on the backup host. Verify its fingerprint through a separate
+trusted channel. The backup private key and its passphrase must be kept
+separate from the encrypted bundle and cluster state. Restore requires
+bringing the authorized recovery key to a trusted recovery host; a private
+passphrase file owned by the state owner (0400/0600) can be supplied for an
+encrypted PEM key.
+
+```sh
+# On the backup host:
+sudo python3 scripts/state-backup.py backup \
+  --output /var/backups/bloodk8s/checkpoint-01.cms \
+  --encrypt-to /var/backups/bloodk8s/recipient.crt
+
+# On the recovery host (paths are examples; keep the key separately controlled):
+sudo python3 scripts/state-backup.py --state-dir /var/lib/bloodk8s/recovered \
+  restore --input /var/backups/bloodk8s/checkpoint-01.cms \
+  --recipient-cert /recovery-keys/recipient.crt \
+  --decrypt-with /recovery-keys/recipient.key \
+  --key-pass-file /recovery-keys/passphrase
+```
+
+Omit `--key-pass-file` only for an unencrypted PEM recovery key. Explicit
+encryption/decryption never falls back to plaintext. OpenSSL 3.x CMS performs
+AES-256-GCM authenticated encryption with a fresh symmetric key; RSA-OAEP with
+SHA-256 wraps that key for the recipient. Decryption rejects unauthenticated
+CMS envelopes, wrong keys, and damaged ciphertext before publishing any state.
+The passphrase and key are passed via file descriptors, not arguments or logs;
+plaintext is held in process memory, not temporary backup files. Protect the
+host, swap and core dumps accordingly. Authentication protects encrypted
+contents from corruption and modification without access to the wrapped
+symmetric key, but encryption with a public recipient certificate is **not**
+a digital signature: anyone with that certificate can create a new encrypted
+bundle. Archive provenance, rollback prevention, key custody, off-host storage
+and recovery drills remain operator responsibilities. Recovery with a lost
+private key is impossible.
+
+Implementation uses [OpenSSL CMS](https://docs.openssl.org/3.0/man3/CMS_encrypt/)
+rather than a project-specific cryptographic format. Maximum plaintext bundle
+size is unchanged; encrypted input may include up to 64 KiB of framing overhead.
+Encrypted and plaintext bundle content formats remain v2/v1 compatible.
+
+## Consistency and recovery boundaries
 
 With the cluster and TLS provisioning stopped, backup reads the existing
 single-writer `cluster.lock`, `tls.lock` and `auth-readers.lock` under exclusive

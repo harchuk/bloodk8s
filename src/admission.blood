@@ -28,14 +28,14 @@ pub fn resource_name(kind:str,name:str)->bool {
     }
     dns_subdomain(name)
 }
-fn qualified_part(value:str)->bool {
+pub fn qualified_part(value:str)->bool {
     let b:[u8]=value
     if b.len()==0 || b.len()>63{return false}
     if !alnum(b[0]) || !alnum(b[b.len()-1]){return false}
     for c in b{if !alnum(c) && c!=45 && c!=46 && c!=95{return false}}
     true
 }
-fn qualified_key(key:str)->bool {
+pub fn qualified_key(key:str)->bool {
     let parts=std.text.split(key,"/")
     if parts.len()==1{return qualified_part(parts[0])}
     parts.len()==2 && dns_subdomain(parts[0]) && qualified_part(parts[1])
@@ -214,6 +214,9 @@ fn service(spec:std.json.Value)->bool {
     true
 }
 pub fn object(kind:str,v:std.json.Value)->bool {
+    if kind=="roles" || kind=="rolebindings" {
+        return metadata(f(v,"metadata"),false) && bloodk8s.rbac.valid(kind,v)
+    }
     if !only(v,["apiVersion","kind","metadata","spec","status"]) || !metadata(f(v,"metadata"),false){return false}
     let status=f(v,"status")
     if !status.is_null() && !status.is_object(){return false}

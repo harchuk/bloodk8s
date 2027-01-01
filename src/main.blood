@@ -5,9 +5,7 @@ fn stage_result(stage:reconcile_metrics.Stage)->reconcile_metrics.Outcome needs 
         match stage {
             .Node=>if node.reconcile()? {.Success} else {.NodeNotReady},
             .Controller=>{controller.reconcile()?;.Success},
-            // Legacy kubelet returns unit even when CRI operations fail internally.
-            // A success here denotes a pass that returned normally, not runtime health.
-            .Kubelet=>{kubelet.reconcile()?;.Success},
+            .Kubelet=>if kubelet.reconcile()? {.Success} else {.StageFailed},
             .Services=>if services.reconcile()? {.Success} else {.ServiceSync},
             .Cycle=>.StageFailed,
         }

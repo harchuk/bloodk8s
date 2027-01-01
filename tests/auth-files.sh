@@ -30,6 +30,11 @@ export BLOODK8S_STATE_DIR="$work/first"
 bash "$root/scripts/auth-readers.sh" check
 bash "$root/scripts/auth-readers.sh" add alice default
 bash "$root/scripts/auth-readers.sh" add bob other
+bash "$root/scripts/auth-readers.sh" add-rbac casey
+c="$(bash "$root/scripts/auth-readers.sh" read casey)"
+[[ "$c" == -\ * ]]
+if bash "$root/scripts/auth-readers.sh" add accidental - >/dev/null 2>&1; then exit 1; fi
+bash "$root/scripts/auth-readers.sh" remove casey
 [[ "$(stat -c '%a' "$BLOODK8S_STATE_DIR/auth.readers")" == 600 ]]
 a="$(bash "$root/scripts/auth-readers.sh" read alice)"
 b="$(bash "$root/scripts/auth-readers.sh" read bob)"

@@ -31,11 +31,11 @@ credential files or use the transport on an untrusted shared host. TLS on
 the client endpoint does not encrypt the internal loopback hop and does not
 create tenant isolation. The bootstrap administrator has unrestricted control-plane access. Scoped
 reader identities can be managed by the local state owner as described below.
-These static grants are not the Kubernetes RBAC API and do not establish
-workload or tenant isolation. The local bootstrap certificate is not a
+The static reader grants are separate from the native namespaced RBAC subset
+documented below. Neither establishes workload or tenant isolation. The local bootstrap certificate is not a
 replacement for production PKI. Remaining gates include external trust
 configuration, certificate and token rotation, mTLS/OIDC, full Kubernetes
-RBAC, auditing, transport security review and explicit network isolation.
+RBAC and delegated administration, auditing, transport security review and explicit network isolation.
 
 ## Namespace readers
 
@@ -84,6 +84,66 @@ workload manifests can contain sensitive configuration. Do not assign
 untrusted principals to namespaces containing secrets in workload specs.
 The namespace is identified by name; remove the applicable grants before
 deleting or recreating a namespace with a different trust domain.
+
+## Namespaced Kubernetes RBAC subset
+
+Operators can provision a local authenticated User with **no implicit
+resource permissions** and manage its grants via standard kubectl:
+
+```sh
+sudo bash scripts/auth-readers.sh add-rbac casey
+umask 077
+sudo bash scripts/kubeconfig.sh casey > casey-kubeconfig
+# Use the administrator's kubeconfig for granting access:
+kubectl create role pod-reader --verb=get,list,watch --resource=pods -n default
+kubectl create rolebinding casey-read --role=pod-reader --user=casey -n default
+KUBECONFIG="$PWD/casey-kubeconfig" kubectl get pods -n default
+```
+
+Native Blood exposes the actual `rbac.authorization.k8s.io/v1` API for
+Roles and RoleBindings with discovery, GET/list/watch, create, update
+(resourceVersion required), JSON merge patch and delete. Normal persistent
+store, resource versions and watch journal are used. RoleBinding
+`roleRef` is immutable. Grants are evaluated for each request from the
+current stored namespace, matching RoleBinding User and same-namespace Role
+and the exact API group, resource and verb. Multiple bindings are additive;
+missing Role, missing namespace, malformed or nonmatching policy provides
+no access. Kubernetes discovery remains available to authenticated users.
+
+Supported role rules, each with one explicit API group:
+
+| API group | Resources | Verbs |
+| --- | --- | --- |
+| `""` (core) | pods, services | get, list, watch, create, update, patch, delete |
+| `apps` | deployments, replicasets | get, list, watch, create, update, patch, delete |
+| `rbac.authorization.k8s.io` | roles, rolebindings | get, list, watch only |
+
+Only the bootstrap administrator may create, update, patch or delete RBAC
+objects. Invalid grants (wildcards, resourceNames, non-resource URLs,
+ClusterRole references, Group or ServiceAccount subjects, unsupported
+resources/verbs) are rejected rather than interpreted loosely. ClusterRole,
+ClusterRoleBinding, ServiceAccount tokens, SelfSubjectAccessReview /
+`kubectl auth can-i`, subresource authorization and delegated grant
+management are not implemented. Cluster-wide lists and cross-namespace
+requests without an applicable binding are forbidden. Old static
+namespace-reader principals keep exactly their earlier restrictions;
+a matching RBAC subject does not expand their access.
+
+The RBAC-only credential is persisted as a `NAME - TOKEN` row in the same
+private `auth.readers` file, backed up with the other credentials. Its
+username is the Kubernetes User subject. Remove the credential with
+`auth-readers.sh remove casey` to revoke authentication; remove its bindings
+as well before reusing that name for a different person. Delete RoleBindings
+and Roles before deleting a namespace; namespace deletion is refused while
+these objects remain. Role or binding deletion/change affects new requests
+immediately. Existing authorized watch streams may continue for up to 600
+seconds; stop the control plane to force immediate disconnection. Do not
+promise multi-tenant isolation: workload creation rights remain powerful.
+
+The integration suite provisions a real new user, grants exact read/write
+operations via standard kubectl Role/RoleBinding commands, checks
+independent namespace and verb boundaries, rejects escalation attempts,
+and verifies policy change and revocation on subsequent requests.
 
 If a credential or certificate is compromised or expires, stop the control
 plane first, replace the affected private files as the state owner, restart,

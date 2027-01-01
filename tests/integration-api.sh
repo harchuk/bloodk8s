@@ -101,9 +101,16 @@ kc get pods -o json | python3 -c 'import json,sys; assert not json.load(sys.stdi
 kc create deployment nginx --image=nginx --replicas=2
 wait_pods 2
 bash "$root/tests/scoped-auth-live.sh" "$work"
+bash "$root/tests/rbac-live.sh" "$work"
 kc get pods
 kc get pods --field-selector=status.phase=Pending -o json | python3 -c 'import json,sys; assert len(json.load(sys.stdin)["items"])==2'
 kc get pods -l app=wrong -o json | python3 -c 'import json,sys; assert not json.load(sys.stdin)["items"]'
+# Equality, sets, existence and absence now use the same semantic matcher as WATCH.
+kc get pods -l 'app in (nginx,redis),app,!zone' -o json | python3 -c 'import json,sys; assert len(json.load(sys.stdin)["items"])==2'
+kc get pods -l 'app notin (nginx,redis)' -o json | python3 -c 'import json,sys; assert not json.load(sys.stdin)["items"]'
+kc get pods -l 'zone notin (west,east)' -o json | python3 -c 'import json,sys; assert len(json.load(sys.stdin)["items"])==2'
+[[ "$(http_code --get --data-urlencode 'labelSelector=app=missing,zone in (east' https://127.0.0.1:6443/api/v1/namespaces/default/pods)" == 400 ]]
+[[ "$(http_code --get --data-urlencode 'watch=true' --data-urlencode 'labelSelector=app=missing,zone in (east' https://127.0.0.1:6443/api/v1/namespaces/default/pods)" == 400 ]]
 if kc logs deployment/nginx >"$work/logs" 2>&1; then
     echo "Logs unexpectedly succeeded without a real runtime" >&2; exit 1
 fi

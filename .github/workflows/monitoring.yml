@@ -1,0 +1,43 @@
+name: Monitoring rules
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'monitoring/**'
+      - '.github/workflows/monitoring.yml'
+      - 'src/metrics.blood'
+      - 'src/reconcile_metrics.blood'
+  pull_request:
+    paths:
+      - 'monitoring/**'
+      - '.github/workflows/monitoring.yml'
+      - 'src/metrics.blood'
+      - 'src/reconcile_metrics.blood'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  promtool:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install checksum-pinned promtool
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          archive=prometheus-3.5.0.linux-amd64.tar.gz
+          url="https://github.com/prometheus/prometheus/releases/download/v3.5.0/$archive"
+          curl -fLSs --retry 2 --max-time 120 "$url" -o "$archive"
+          printf 'e811827af26d822afb09a4f28314f61b618b12cff5369835a67f674d8b46f39a  %s\n' "$archive" | sha256sum --check --strict
+          tar -xzOf "$archive" prometheus-3.5.0.linux-amd64/promtool > promtool
+          chmod 755 promtool
+          ./promtool --version
+      - name: Validate monitoring configuration and alert rules
+        run: |
+          "$RUNNER_TEMP/promtool" check config --syntax-only monitoring/prometheus.yml.example
+          "$RUNNER_TEMP/promtool" check rules monitoring/alerts.yml
+          "$RUNNER_TEMP/promtool" test rules monitoring/alerts.test.yml

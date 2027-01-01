@@ -1,0 +1,103 @@
+// Kubernetes label-selector query grammar. All requirements are intersected.
+// This parser is shared by LIST and WATCH; invalid queries never select more
+// objects. Empty label values are distinct from a missing label.
+namespace bloodk8s.selectors
+fn f(v:std.json.Value,k:str)->std.json.Value {bloodk8s.json.field(v,k)}
+fn name_ok(key:str)->bool {bloodk8s.admission.qualified_key(key)}
+fn value_ok(value:str)->bool {value=="" || bloodk8s.admission.qualified_part(value)}
+fn separator(c:u8)->bool {c==32 || c==9 || c==10 || c==13 || c==33 || c==61 || c==60 || c==62 || c==40 || c==41 || c==44}
+fn contains(values:Vec<str>,value:Option<str>)->bool {
+    for candidate in values{if value==.Some(candidate.clone()){return true}}
+    false
+}
+fn requirement(raw:str,labels:std.json.Value)->Option<bool> {
+    let x=raw.trim()
+    if x==""{return .None}
+    let absent=x.starts_with("!")
+    let rest=if absent {(x.strip_prefix("!") ?? "").trim()}else{x}
+    let b:[u8]=rest
+    let end=0u64
+    while end<b.len() && !separator(b[end]){end+=1}
+    let key=rest[0..end]
+    if !name_ok(key){return .None}
+    let current=f(labels,key).as_str()
+    let tail=rest[end..rest.len].trim()
+    if absent {if tail!=""{return .None};return .Some(current.is_none())}
+    if tail==""{return .Some(current.is_some())}
+    // Match symbolic operators first, and reject malformed combinations by
+    // validating the entire remaining value rather than accepting a prefix.
+    for operator in ["!=","==","=",">","<"]{
+        if tail.starts_with(operator){
+            let value=(tail.strip_prefix(operator) ?? "").trim()
+            if !value_ok(value){return .None}
+            if operator=="!=" {return .Some(current!=.Some(value))}
+            if operator=="==" || operator=="="{return .Some(current==.Some(value))}
+            let .Some(bound):Option<i64>=try std.num.parse_i64(value) else{return .None}
+            let .Some(got):Option<i64>=try std.num.parse_i64(current ?? "") else{return .Some(false)}
+            return .Some(if operator==">" {got>bound}else{got<bound})
+        }
+    }
+    // In/NotIn take a parenthesized value set. The empty string is a legal
+    // Kubernetes label value and "in ()" is the singleton set containing "".
+    let negate=tail.starts_with("notin")
+    let op=if negate{"notin"}else{"in"}
+    if !tail.starts_with(op){return .None}
+    let rhs=(tail.strip_prefix(op) ?? "").trim()
+    if !rhs.starts_with("(") || !rhs.ends_with(")"){return .None}
+    let inside=rhs[1..rhs.len-1].clone()
+    let values:Vec<str>=[]
+    if inside==""{values.push("")}
+    else {for item in std.text.split(inside,","){
+        let value=item.trim()
+        if !value_ok(value){return .None}
+        values.push(value.clone())
+    }}
+    let found=contains(values,current)
+    .Some(if negate{!found}else{found})
+}
+pub fn label(raw:str,value:std.json.Value)->Option<bool> {
+    if raw.trim()==""{return .Some(true)}
+    let labels=f(f(value,"metadata"),"labels")
+    let b:[u8]=raw
+    let start=0u64
+    let inside=false
+    let result=true
+    for i in 0..b.len(){
+        match b[i] {
+            40=>{if inside{return .None};inside=true},
+            41=>{if !inside{return .None};inside=false},
+            44=>{
+                if !inside{
+                    let .Some(m)=requirement(raw[start..i],labels) else{return .None}
+                    if !m{result=false}
+                    start=i+1
+                }
+            },
+            _=>(),
+        }
+    }
+    if inside{return .None}
+    let .Some(m)=requirement(raw[start..raw.len],labels) else{return .None}
+    .Some(result && m)
+}
+
+test "query supports equality set existence and absent versus empty labels"{
+    let p=std.json.Value.parse(r#"{"metadata":{"labels":{"app":"nginx","tier":"web","example.org/partition":"","version":"12"}}}"#)?
+    assert label("app in (nginx,redis),tier==web,example.org/partition,!zone",p)==.Some(true)
+    assert label("zone notin (us,eu),app!=redis",p)==.Some(true)
+    assert label("zone in (us,eu)",p)==.Some(false)
+    assert label("!example.org/partition",p)==.Some(false)
+    assert label("example.org/partition in ()",p)==.Some(true)
+    assert label("example.org/partition in (other,,value)",p)==.Some(true)
+    assert label("example.org/partition=",p)==.Some(true)
+    assert label("zone=",p)==.Some(false)
+    assert label("version>10,version<30",p)==.Some(true)
+    assert label("version<3",p)==.Some(false)
+    assert label("app>10",p)==.Some(false)
+}
+test "query fails malformed selectors even if an earlier requirement does not match"{
+    let p=std.json.Value.parse(r#"{"metadata":{"labels":{"app":"nginx"}}}"#)?
+    for raw in ["app in (nginx","app in nginx)","app in ((x))","app in (x) y","app==x,","app=other,!zone=x","app===nginx","app notinthere (x)","invalid/key/part=x","app in (x y)","app>string","app!=x||y"]{
+        assert label(raw,p).is_none()
+    }
+}

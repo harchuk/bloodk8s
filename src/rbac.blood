@@ -1,0 +1,157 @@
+namespace bloodk8s.rbac
+
+// Conservative namespaced subset of rbac.authorization.k8s.io/v1.
+// No wildcard expansion, resourceNames, ClusterRole, groups, ServiceAccounts,
+// non-resource URLs or delegated grant mutation.
+pub const GROUP:str="rbac.authorization.k8s.io"
+pub const VERSION:str="rbac.authorization.k8s.io/v1"
+fn f(v:std.json.Value,k:str)->std.json.Value {bloodk8s.json.field(v,k)}
+fn s(v:std.json.Value,k:str)->str {bloodk8s.json.string(v,k)}
+fn items(v:std.json.Value)->Vec<std.json.Value> {bloodk8s.json.items(v)}
+fn contains(values:std.json.Value,needle:str)->bool {
+    for value in items(values){ if value.as_str()==.Some(needle.clone()){return true} }
+    false
+}
+fn supported_resource(group:str,resource:str)->bool {
+    (group=="" && (resource=="pods" || resource=="services")) ||
+    (group=="apps" && (resource=="deployments" || resource=="replicasets")) ||
+    (group==GROUP && (resource=="roles" || resource=="rolebindings"))
+}
+fn read_verb(verb:str)->bool {verb=="get" || verb=="list" || verb=="watch"}
+fn supported_verb(group:str,verb:str)->bool {
+    read_verb(verb) || (group!=GROUP && (verb=="create" || verb=="update" || verb=="patch" || verb=="delete"))
+}
+fn rule_valid(rule:std.json.Value)->bool {
+    if !bloodk8s.admission.only(rule,["apiGroups","resources","verbs"]){return false}
+    let groups=f(rule,"apiGroups")
+    let resources=f(rule,"resources")
+    let verbs=f(rule,"verbs")
+    if !groups.is_array() || groups.len()!=1 || !resources.is_array() || resources.len()==0 || resources.len()>4 || !verbs.is_array() || verbs.len()==0 || verbs.len()>7 {return false}
+    let .Some(group)=items(groups)[0].as_str() else{return false}
+    for resource in items(resources) {
+        let .Some(name)=resource.as_str() else{return false}
+        if !supported_resource(group,name){return false}
+    }
+    for verb in items(verbs) {
+        let .Some(name)=verb.as_str() else{return false}
+        if !supported_verb(group,name){return false}
+    }
+    true
+}
+fn user_name(name:str)->bool {name!="local" && bloodk8s.admission.resource_name("namespaces",name)}
+
+pub fn valid(kind:str,v:std.json.Value)->bool {
+    if kind=="roles" {
+        if !bloodk8s.admission.only(v,["apiVersion","kind","metadata","rules"]){return false}
+        let rules=f(v,"rules")
+        if !rules.is_array() || rules.len()>64{return false}
+        for rule in items(rules) {if !rule_valid(rule){return false}}
+        return true
+    }
+    if kind!="rolebindings" || !bloodk8s.admission.only(v,["apiVersion","kind","metadata","subjects","roleRef"]){return false}
+    let ref_=f(v,"roleRef")
+    if !bloodk8s.admission.only(ref_,["apiGroup","kind","name"]) || s(ref_,"apiGroup")!=GROUP || s(ref_,"kind")!="Role" || !bloodk8s.admission.resource_name("roles",s(ref_,"name")) {return false}
+    let subjects=f(v,"subjects")
+    if !subjects.is_array() || subjects.len()>64{return false}
+    for subject in items(subjects){
+        if !bloodk8s.admission.only(subject,["apiGroup","kind","name"]) || s(subject,"apiGroup")!=GROUP || s(subject,"kind")!="User" || !user_name(s(subject,"name")) {return false}
+    }
+    true
+}
+
+pub struct Attribute { group:str, ns:str, resource:str, verb:str }
+
+// Same canonical route path parsed by API dispatch and Watch. Restrict exact
+// known resource segments; no subresources or cluster-wide collection paths.
+pub fn attributes(path:str,method:http.Method,watch:bool)->Option<Attribute> {
+    let parts=std.text.split(path,"/")
+    let base=0u64
+    let group=""
+    if path.starts_with("/api/v1/"){base=3u64}
+    else if path.starts_with("/apis/apps/v1/"){base=4u64;group="apps"}
+    else if path.starts_with("/apis/rbac.authorization.k8s.io/v1/"){base=4u64;group=GROUP}
+    else{return .None}
+    if parts.len()!=base+3u64 && parts.len()!=base+4u64{return .None}
+    if parts[base]!="namespaces"{return .None}
+    let ns=parts[base+1u64]
+    let resource=parts[base+2u64]
+    if !bloodk8s.admission.resource_name("namespaces",ns) || !supported_resource(group,resource){return .None}
+    let item=parts.len()==base+4u64
+    if item && !bloodk8s.admission.resource_name(resource,parts[base+3u64]){return .None}
+    let verb=match method {
+        .Get=>if watch {if item{return .None};"watch"}else if item {"get"}else{"list"},
+        .Post=>if item{return .None}else{"create"},
+        .Put=>if item{"update"}else{return .None},
+        .Patch=>if item{"patch"}else{return .None},
+        .Delete=>if item{"delete"}else{return .None},
+        _=>return .None,
+    }
+    if !supported_verb(group,verb){return .None}
+    .Some(Attribute{group:group.clone(),ns:ns.clone(),resource:resource.clone(),verb:verb.clone()})
+}
+fn allowed(snapshot:bloodk8s.store.Snapshot,user:str,attr:Attribute)->bool {
+    let namespace_exists=false
+    for record in snapshot.records {
+        if record.kind=="namespaces" && record.namespace_=="" && record.name==attr.ns{namespace_exists=true}
+    }
+    if !namespace_exists{return false}
+    for binding in snapshot.records {
+        if binding.kind!="rolebindings" || binding.namespace_!=attr.ns || !valid("rolebindings",binding.value){continue}
+        let bound=false
+        for subject in items(f(binding.value,"subjects")) {
+            if s(subject,"name")==user{bound=true}
+        }
+        if !bound{continue}
+        let name=s(f(binding.value,"roleRef"),"name")
+        for role in snapshot.records {
+            if role.kind!="roles" || role.namespace_!=attr.ns || role.name!=name || !valid("roles",role.value){continue}
+            for rule in items(f(role.value,"rules")) {
+                if contains(f(rule,"apiGroups"),attr.group) && contains(f(rule,"resources"),attr.resource) && contains(f(rule,"verbs"),attr.verb){return true}
+            }
+        }
+    }
+    false
+}
+pub fn permitted(user:str,req:http.Request)->bool needs {std.sys.Fs} {
+    let path=std.bytes.to_str(req.path()) ?? ""
+    let raw=std.bytes.to_str(req.query()) ?? ""
+    let .Ok(q)=try http.parse_query_pairs(raw) else{return false}
+    let watch=false
+    let found=false
+    for pair in q {
+        let (k,v)=pair
+        if k=="watch"{
+            if found{return false}
+            found=true
+            watch=v=="true" || v=="1"
+        }
+    }
+    let .Some(attr)=attributes(path,req.method(),watch) else{return false}
+    let .Some(snapshot):Option<bloodk8s.store.Snapshot>=try bloodk8s.store.read() else{return false}
+    allowed(snapshot,user,attr)
+}
+
+test "rbac rejects wildcard and privileged resources and binding mutations" {
+    let valid_role=std.json.Value.parse(r#"{"rules":[{"apiGroups":[""],"resources":["pods"],"verbs":["get","watch","create"]}]}"#)?
+    assert valid("roles",valid_role)
+    for raw in [
+        r#"{"rules":[{"apiGroups":["*"],"resources":["pods"],"verbs":["get"]}]}"#,
+        r#"{"rules":[{"apiGroups":[""],"resources":["pods"],"verbs":["*"]}]}"#,
+        r#"{"rules":[{"apiGroups":[""],"resources":["secrets"],"verbs":["get"]}]}"#,
+        r#"{"rules":[{"apiGroups":[""],"resources":["pods/log"],"verbs":["get"]}]}"#,
+        r#"{"rules":[{"apiGroups":[""],"resources":["pods"],"verbs":["get"],"resourceNames":["only"]}]}"#,
+        r#"{"rules":[{"apiGroups":["rbac.authorization.k8s.io"],"resources":["roles"],"verbs":["create"]}]}"#
+    ] {assert !valid("roles",std.json.Value.parse(raw)?)}
+    assert !valid("rolebindings",std.json.Value.parse(r#"{"subjects":[{"kind":"Group","name":"system:masters","apiGroup":"rbac.authorization.k8s.io"}],"roleRef":{"apiGroup":"rbac.authorization.k8s.io","kind":"Role","name":"test"}}"#)?)
+    assert !valid("rolebindings",std.json.Value.parse(r#"{"subjects":[],"roleRef":{"apiGroup":"rbac.authorization.k8s.io","kind":"ClusterRole","name":"cluster-admin"}}"#)?)
+}
+test "rbac attributes distinguish list watch and named operations" {
+    assert attributes("/api/v1/namespaces/default/pods",.Get,false).is_some()
+    assert attributes("/api/v1/namespaces/default/pods",.Get,true).is_some()
+    assert attributes("/api/v1/namespaces/default/pods/p",.Get,true).is_none()
+    assert attributes("/api/v1/namespaces/default/pods/p",.Patch,false).is_some()
+    assert attributes("/api/v1/pods",.Get,false).is_none()
+    assert attributes("/api/v1/namespaces/default/pods/p/log",.Get,false).is_none()
+    assert attributes("/api/v1/namespaces/default/../other/pods",.Get,false).is_none()
+    assert attributes("/apis/rbac.authorization.k8s.io/v1/namespaces/default/roles",.Post,false).is_none()
+}

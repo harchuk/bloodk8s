@@ -11,7 +11,8 @@ case "$#" in
     0) token="$(bash "$root/scripts/auth-token.sh" read)" ;;
     1) user="$1"
        grant="$(bash "$root/scripts/auth-readers.sh" read "$user")"
-       read -r namespace token <<<"$grant" ;;
+       read -r namespace token <<<"$grant"
+       if [[ "$namespace" == - ]]; then namespace=default; fi ;;
     *) echo "Usage: $0 [reader-name]" >&2; exit 1 ;;
 esac
 cat <<YAML

@@ -84,3 +84,37 @@ assert int(sys.argv[1])<rv[0]<rv[1]<rv[2],rv
 print('PASS: live HTTP chunk stream delivered', [(x['type'],x['object']['metadata']['resourceVersion']) for x in events], 'with responsive concurrent CRUD')
 PY
 cat watch.jsonl
+
+# A live filtered watch must emit selector entry/exit as ADDED/DELETED,
+# and must not expose objects which never matched the filter.
+authcurl -fsS --max-time 3 -H 'Content-Type: application/json' -d '{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"selectordemo","labels":{"suite":"other"}}}' "$base/api/v1/namespaces" >/dev/null
+authcurl -fsS --max-time 2 "$base/api/v1/namespaces" >list.json
+rv="$(python3 -c 'import json;print(json.load(open("list.json"))["metadata"]["resourceVersion"])')"
+authcurl --no-buffer --max-time 10 -fsS --get --data-urlencode "watch=true" --data-urlencode "resourceVersion=$rv" --data-urlencode "timeoutSeconds=6" --data-urlencode 'labelSelector=suite in (blue,green),!excluded' "$base/api/v1/namespaces" >selector-watch.jsonl &
+watch=$!
+sleep .4
+kill -0 "$watch"
+authcurl -fsS --max-time 3 -X PATCH -H 'Content-Type: application/merge-patch+json' -d '{"metadata":{"labels":{"suite":"blue"}}}' "$base/api/v1/namespaces/selectordemo" >/dev/null
+for i in {1..30}; do
+  if grep -q '"type":"ADDED"' selector-watch.jsonl; then break; fi
+  sleep .1
+done
+grep -q '"type":"ADDED"' selector-watch.jsonl
+authcurl -fsS --max-time 3 -X PATCH -H 'Content-Type: application/merge-patch+json' -d '{"metadata":{"labels":{"excluded":""}}}' "$base/api/v1/namespaces/selectordemo" >/dev/null
+for i in {1..30}; do
+  if grep -q '"type":"DELETED"' selector-watch.jsonl; then break; fi
+  sleep .1
+done
+grep -q '"type":"DELETED"' selector-watch.jsonl
+authcurl -fsS --max-time 3 -X DELETE "$base/api/v1/namespaces/selectordemo" >/dev/null
+wait "$watch"
+watch=''
+python3 - "$rv" <<'PYTEST'
+import json,sys
+events=[json.loads(line) for line in open('selector-watch.jsonl')]
+assert [x['type'] for x in events]==['ADDED','DELETED'],events
+assert all(x['object']['metadata']['name']=='selectordemo' and x['object']['metadata']['labels']=={'suite':'blue'} for x in events),events
+rv=[int(x['object']['metadata']['resourceVersion']) for x in events]
+assert int(sys.argv[1])<rv[0]<rv[1],rv
+print('PASS: set/existence selector watch entry and exit', [(x['type'], x['object']['metadata']['resourceVersion']) for x in events])
+PYTEST

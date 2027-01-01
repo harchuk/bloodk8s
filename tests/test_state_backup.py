@@ -36,6 +36,13 @@ class StateBackupTests(unittest.TestCase):
                         "subjectAltName=IP:127.0.0.1", "-days", "1",
                         "-keyout", str(root / "api.key"), "-out", str(root / "api.crt")],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                        "-subj", "/CN=recovery-recipient", "-days", "1",
+                        "-keyout", str(root / "recipient.key"), "-out", str(root / "recipient.crt")],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+        cls.recipient = root / "recipient.crt"
+        cls.recipient_key = root / "recipient.key"
+        cls.recipient_key.chmod(0o600)
         cls.identity = {"cluster.initialized": b"bloodk8s-state-v1", "auth.token": TOKEN,
                         "api.crt": (root / "api.crt").read_bytes(),
                         "api.key": (root / "api.key").read_bytes()}
@@ -66,7 +73,7 @@ class StateBackupTests(unittest.TestCase):
                                 capture_output=True, timeout=30)
         self.assertEqual(result.returncode == 0, ok,
                          (result.returncode, result.stdout.decode(), result.stderr.decode()))
-        for secret in (TOKEN.strip(), READER.split()[-1], self.identity["api.key"]):
+        for secret in (TOKEN.strip(), READER.split()[-1], b"disposable-test-passphrase", self.identity["api.key"]):
             self.assertNotIn(secret, result.stdout + result.stderr)
         return result
 
@@ -219,6 +226,110 @@ class StateBackupTests(unittest.TestCase):
         self.write(self.output, json.dumps(invalid).encode())
         self.call("restore", "--input", self.output, state=self.restored, ok=False)
         self.assertFalse(self.restored.exists())
+
+    def encrypted_export(self):
+        self.call("backup", "--output", self.output, "--encrypt-to", self.recipient)
+
+    def encrypted_restore(self, *args, ok=True):
+        self.call("restore", "--input", self.output, "--recipient-cert", self.recipient,
+                  "--decrypt-with", self.recipient_key, *args, state=self.restored, ok=ok)
+
+    def test_encrypted_roundtrip_real_cms(self):
+        self.write(self.state / "auth.readers", READER)
+        self.encrypted_export()
+        ciphertext = self.output.read_bytes()
+        self.assertEqual(stat.S_IMODE(self.output.stat().st_mode), 0o600)
+        self.assertNotIn(b"cluster.json", ciphertext)
+        self.assertNotIn(base64.b64encode(TOKEN), ciphertext)
+        self.assertNotIn(base64.b64encode(READER), ciphertext)
+        self.assertNotIn(b'"format"', ciphertext)
+        self.call("restore", "--input", self.output, state=self.restored, ok=False)
+        self.assertFalse(self.restored.exists())
+        self.encrypted_restore()
+        for name in (*FILES, "auth.readers"):
+            self.assertEqual((self.restored / name).read_bytes(), (self.state / name).read_bytes())
+        # Interoperability with standalone OpenSSL, not a bespoke cipher.
+        plain = subprocess.run(
+            ["openssl", "cms", "-decrypt", "-binary", "-inform", "DER",
+             "-recip", str(self.recipient), "-inkey", str(self.recipient_key), "-passin", "pass:"],
+            input=ciphertext, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True
+        ).stdout
+        self.assertEqual(json.loads(plain)["format"], "bloodk8s-backup-v2")
+
+    def test_encrypted_tamper_and_wrong_key_fail_without_writes(self):
+        self.encrypted_export()
+        original = self.output.read_bytes()
+        damaged = bytearray(original)
+        damaged[-1] ^= 1
+        self.write(self.output, damaged)
+        self.encrypted_restore(ok=False)
+        self.assertFalse(self.restored.exists())
+        self.write(self.output, original)
+        wrong_cert = self.root / "wrong.crt"
+        wrong_key = self.root / "wrong.key"
+        self.write(wrong_cert, self.identity["api.crt"])
+        self.write(wrong_key, self.identity["api.key"])
+        self.call("restore", "--input", self.output, "--recipient-cert", wrong_cert,
+                  "--decrypt-with", wrong_key, state=self.restored, ok=False)
+        self.assertFalse(self.restored.exists())
+
+    def test_unauthenticated_cms_downgrade_refused(self):
+        self.export()
+        plaintext = self.output.read_bytes()
+        # Valid CMS but not AuthEnvelopedData: never accepted for encrypted mode.
+        cbc = subprocess.run(
+            ["openssl", "cms", "-encrypt", "-binary", "-aes-256-cbc", "-outform", "DER",
+             str(self.recipient)], input=plaintext, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, check=True
+        ).stdout
+        self.write(self.output, cbc)
+        self.encrypted_restore(ok=False)
+        self.assertFalse(self.restored.exists())
+        self.write(self.output, plaintext)
+        self.encrypted_restore(ok=False)
+        self.assertFalse(self.restored.exists())
+
+    def test_recipient_key_permissions_and_separation(self):
+        self.encrypted_export()
+        private = self.root / "too-open.key"
+        self.write(private, self.recipient_key.read_bytes())
+        private.chmod(0o644)
+        self.call("restore", "--input", self.output, "--recipient-cert", self.recipient,
+                  "--decrypt-with", private, state=self.restored, ok=False)
+        self.assertFalse(self.restored.exists())
+        symlink = self.root / "alias.key"
+        symlink.symlink_to(self.recipient_key)
+        self.call("restore", "--input", self.output, "--recipient-cert", self.recipient,
+                  "--decrypt-with", symlink, state=self.restored, ok=False)
+        self.assertFalse(self.restored.exists())
+        self.call("backup", "--output", self.root / "unsafe", "--encrypt-to",
+                  self.state / "api.crt", ok=False)
+        self.assertFalse((self.root / "unsafe").exists())
+
+    def test_encrypted_private_key_with_passphrase_file(self):
+        self.encrypted_export()
+        password = self.root / "password"
+        self.write(password, b"disposable-test-passphrase\n")
+        encrypted_key = self.root / "locked.pem"
+        with encrypted_key.open("wb") as dest:
+            subprocess.run(["openssl", "pkey", "-in", str(self.recipient_key),
+                            "-aes-256-cbc", "-passout", f"file:{password}"],
+                           stdout=dest, stderr=subprocess.DEVNULL, check=True)
+        encrypted_key.chmod(0o600)
+        self.call("restore", "--input", self.output, "--recipient-cert", self.recipient,
+                  "--decrypt-with", encrypted_key, state=self.restored, ok=False)
+        self.assertFalse(self.restored.exists())
+        self.call("restore", "--input", self.output, "--recipient-cert", self.recipient,
+                  "--decrypt-with", encrypted_key, "--key-pass-file", password,
+                  state=self.restored)
+        self.assertEqual((self.restored / "cluster.json").read_bytes(), snapshot())
+
+    def test_rbac_only_reader_marker(self):
+        reader = b"rbac-agent - " + b"2" * 64 + b"\n"
+        self.write(self.state / "auth.readers", reader)
+        self.export()
+        self.call("restore", "--input", self.output, state=self.restored)
+        self.assertEqual((self.restored / "auth.readers").read_bytes(), reader)
 
     def test_symlink_lock_and_missing_initialized_snapshot(self):
         self.export()

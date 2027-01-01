@@ -13,11 +13,11 @@ parallel. A checkbox denotes verified evidence, not simply merged code.
   and protocol suite and real kubectl API/watch/persistence integration.
 - [x] Verify dedicated containerd 2.4.2 CRI v1 readiness, CNI preparation,
   actual CoreDNS and Node Ready on Ubuntu CI.
-- [ ] Complete the full privileged E2E suite on clean Linux amd64: create a
-  Deployment with two real nginx containers; Pod IPs and Running status
-  must match CRI; kubectl logs must read actual output.
-- [ ] Verify deleted Pod replacement, restartPolicy behavior, CPU/RAM
-  admission and replica scale-up/down against the actual runtime.
+- [x] Create a Deployment with two real nginx containers; Pod IPs and Running
+  status match CRI; kubectl logs read actual output on Ubuntu CI.
+- [x] Verify deleted Pod replacement, restartPolicy behavior, CPU/RAM
+  admission and replica scale-up against the actual runtime.
+- [ ] Verify actual replica scale-down and final resource reclamation.
 - [ ] Verify Pod-to-Pod connectivity, ClusterIP traffic and Service DNS,
   including endpoint updates and service removal.
 - [ ] Kill/restart the control plane; preserve resource UIDs and runtime
@@ -41,8 +41,9 @@ substitute for the actual acceptance run.
 - [ ] Authentication for users, automation and nodes; expiry and rotation,
   revocation, and explicit deny for missing or invalid credentials.
 - [x] Local independently revocable namespace reader credentials; real TLS kubectl get/list/watch isolation and denied writes verified.
-- [ ] Kubernetes RBAC API: roles/bindings, cluster roles/bindings, verb and
-  resource checks including watch, logs, exec and subresources; deny by default.
+- [x] Namespaced Roles and RoleBindings with exact group/resource/verb authorization; real kubectl grants, revocation and denial tested.
+- [ ] Complete Kubernetes RBAC: cluster roles/bindings, subjects, wildcards,
+  scoped logs, exec and subresources; deny by default.
 - [x] Strict server-side admission for supported fields, immutable fields, resource quantities and ports; negative API tests pass even with client validation disabled.
 - [ ] Expanded admission and workload security checks: privileged/container capability
   requests, host namespaces/paths/devices, service account token scope,
@@ -63,7 +64,8 @@ this gate passes.
 
 - [x] OpenAPI v2 JSON and protobuf for the supported subset; standard kubectl manifest creation and explain validated locally.
 - [ ] OpenAPI v3, comprehensive status/error contracts, defaulting and validation; Kubernetes quantity and selector semantics.
-- [ ] Correct list/watch resourceVersion, filtering, pagination, bookmark,
+- [x] Native LIST/WATCH label and field filtering with selector transitions and malformed input rejection.
+- [ ] Correct list/watch resourceVersion, pagination, bookmark,
   cancellation, 410 Gone/relist, optimistic conflicts and bounded replay.
 - [ ] Declarative apply, patch and ownership; finalizers/deletion propagation,
   multi-container/restart policies, probes and termination grace periods.
@@ -108,8 +110,8 @@ scale-down, eviction or deletion.
 - [ ] Separate replicated API servers, control-plane leadership and node
   agents; authenticated registration, node heartbeat and fencing.
 - [x] Offline local control-plane backup/restore, verified native API object recovery.
-- [ ] Encrypted backups, write-fenced point-in-time restore, encrypted storage,
-  documented recovery and storage schema migrations.
+- [x] Authenticated encrypted offline backup with independent OpenSSL recovery and tamper rejection.
+- [ ] Write-fenced point-in-time restore, encrypted live storage and storage schema migrations.
 - [ ] Add safe rolling updates and mixed-version compatibility policy;
   preserve workload identity during member and leader replacement.
 
@@ -139,6 +141,7 @@ orchestrator.
 - [x] Native Prometheus aggregate state endpoint; actual kubectl metrics verified for scaled and deleted workloads.
 - [x] Reconciliation freshness and bounded component error metrics with structured logs.
 
+- [x] Prometheus alert rules, secure scrape example and operator runbook with 10 PromQL scenarios checked by promtool.
 - [ ] Health/readiness endpoints with component state; structured logs,
   Prometheus-compatible metrics and trace context; component dashboards and
   actionable alerts for queue depth, latency, failures and resource pressure.

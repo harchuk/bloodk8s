@@ -78,6 +78,7 @@ for c in components:
 if args.reconcile_degraded:
     assert samples['bloodk8s_reconcile_errors_total{component="node",reason="node_not_ready"}'] > 0
     assert samples['bloodk8s_reconcile_errors_total{component="services",reason="service_sync"}'] > 0
+    assert samples['bloodk8s_reconcile_errors_total{component="kubelet",reason="stage_failed"}'] > 0
     assert samples['bloodk8s_reconcile_errors_total{component="cycle",reason="stage_failed"}'] > 0
     assert samples['bloodk8s_reconcile_successes_total{component="cycle"}'] == 0
 

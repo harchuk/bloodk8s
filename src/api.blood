@@ -17,11 +17,11 @@ fn failure(code:u16,reason:str,message:str)->http.Response {
 fn invalid(message:str)->http.Response {failure(422,"Invalid",message)}
 fn missing(kind:str,name:str)->http.Response {failure(404,"NotFound","$kind/$name not found")}
 fn path_seg(parts:Vec<str>,i:u64)->str {if i<parts.len() {parts[i].clone()} else {""}}
-fn namespaced(kind:str)->bool {kind=="pods" || kind=="services" || kind=="deployments" || kind=="replicasets"}
+fn namespaced(kind:str)->bool {kind=="pods" || kind=="services" || kind=="deployments" || kind=="replicasets" || kind=="roles" || kind=="rolebindings"}
 fn singular(kind:str)->str {
-    match kind { "pods"=>"Pod", "services"=>"Service", "deployments"=>"Deployment", "replicasets"=>"ReplicaSet", "namespaces"=>"Namespace", "nodes"=>"Node", _=>"" }
+    match kind { "pods"=>"Pod", "services"=>"Service", "deployments"=>"Deployment", "replicasets"=>"ReplicaSet", "namespaces"=>"Namespace", "nodes"=>"Node", "roles"=>"Role", "rolebindings"=>"RoleBinding", _=>"" }
 }
-fn version(kind:str)->str {if kind=="deployments" || kind=="replicasets" {"apps/v1"} else {"v1"}}
+fn version(kind:str)->str {if kind=="deployments" || kind=="replicasets" {"apps/v1"} else if kind=="roles" || kind=="rolebindings" {bloodk8s.rbac.VERSION} else {"v1"}}
 fn resource(kind:str,short:str)->std.json.Value {
     let verbs=if kind=="nodes" {arr([t("get"),t("list"),t("watch")])} else {arr([t("get"),t("list"),t("watch"),t("create"),t("update"),t("patch"),t("delete")])}
     let out=set(set(set(set(set(obj(),"name",t(kind)),"singularName",t(kind.strip_suffix("s") ?? kind)),"kind",t(singular(kind))),"shortNames",arr([t(short)])),"verbs",verbs)
@@ -33,16 +33,17 @@ fn subresource(kind:str,name:str)->std.json.Value {
     set(set(out,"kind",t("Pod")),"verbs",arr([t("get")]))
 }
 fn discover(group:str)->http.Response {
-    let resources:Vec<std.json.Value>=if group=="apps/v1" {[resource("deployments","deploy"),resource("replicasets","rs"),subresource("deployments","scale"),subresource("replicasets","scale")]} else {[resource("nodes","no"),resource("namespaces","ns"),resource("pods","po"),resource("services","svc"),subresource("pods","log")]}
+    let resources:Vec<std.json.Value>=if group=="apps/v1" {[resource("deployments","deploy"),resource("replicasets","rs"),subresource("deployments","scale"),subresource("replicasets","scale")]} else if group==bloodk8s.rbac.VERSION {[resource("roles","role"),resource("rolebindings","rolebinding")]} else {[resource("nodes","no"),resource("namespaces","ns"),resource("pods","po"),resource("services","svc"),subresource("pods","log")]}
     json(200,set(set(parse(r#"{"kind":"APIResourceList","apiVersion":"v1"}"#),"groupVersion",t(group)),"resources",arr(resources)))
 }
+const RBAC:str=r#"{"kind":"APIGroup","apiVersion":"v1","name":"rbac.authorization.k8s.io","versions":[{"groupVersion":"rbac.authorization.k8s.io/v1","version":"v1"}],"preferredVersion":{"groupVersion":"rbac.authorization.k8s.io/v1","version":"v1"},"serverAddressByClientCIDRs":[]}"#
 const APPS:str=r#"{"kind":"APIGroup","apiVersion":"v1","name":"apps","versions":[{"groupVersion":"apps/v1","version":"v1"}],"preferredVersion":{"groupVersion":"apps/v1","version":"v1"},"serverAddressByClientCIDRs":[]}"#
 fn query(q:Vec<(str,str)>,key:str)->str {
     for pair in q {let (k,v)=pair; if k==key{return v.clone()}}
     ""
 }
 fn selector_value(value:std.json.Value,key:str,fields:bool)->Option<str> {
-    if !fields {return f(f(f(value,"metadata"),"labels"),key).as_str()}
+    if !fields {return .None}
     match key {
         "metadata.name"=>f(f(value,"metadata"),"name").as_str(),
         "metadata.namespace"=>f(f(value,"metadata"),"namespace").as_str(),
@@ -52,6 +53,7 @@ fn selector_value(value:std.json.Value,key:str,fields:bool)->Option<str> {
     }
 }
 pub fn selector(raw:str,value:std.json.Value,fields:bool)->Option<bool> {
+    if !fields{return bloodk8s.selectors.label(raw,value)}
     if raw==""{return .Some(true)}
     let matched=true
     for item in std.text.split(raw,",") {
@@ -66,7 +68,7 @@ pub fn selector(raw:str,value:std.json.Value,fields:bool)->Option<bool> {
         else {return .None}
         if key=="" || key.contains(" "){return .None}
         if fields && key!="metadata.name" && key!="metadata.namespace" && key!="spec.nodeName" && key!="status.phase"{return .None}
-        let equal=selector_value(value,key,fields)==.Some(expected)
+        let equal=(selector_value(value,key,fields) ?? "")==expected
         if equal==neq {matched=false}
     }
     .Some(matched)
@@ -250,6 +252,7 @@ fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->h
             value=set(value,"spec",allocated)
         } else{value=set(value,"spec",set(set(spec,"clusterIP",t(oldip)),"clusterIPs",arr([t(oldip)])))}
     }
+    if !creating && kind=="rolebindings" && f(value,"roleRef")!=f(previous,"roleRef"){return invalid("RoleBinding roleRef immutable")}
     if creating && kind=="namespaces"{value=set(value,"status",parse(r#"{"phase":"Active"}"#))}
     if creating && kind=="pods"{value=set(value,"status",parse(r#"{"phase":"Pending"}"#))}
     if query(q,"dryRun")!=""{return failure(400,"BadRequest","Dry run unsupported")}
@@ -285,8 +288,10 @@ fn dispatch(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Clock,std
     match path {
         "/version"=>return json(200,parse(r#"{"major":"1","minor":"30","gitVersion":"v1.30.0-bloodk8s","compiler":"blood","platform":"linux/amd64","goVersion":""}"#)),
         "/api"=>return json(200,parse(r#"{"kind":"APIVersions","apiVersion":"v1","versions":["v1"],"serverAddressByClientCIDRs":[]}"#)),
-        "/apis"=>return json(200,set(parse(r#"{"kind":"APIGroupList","apiVersion":"v1"}"#),"groups",arr([parse(APPS)]))),
+        "/apis"=>return json(200,set(parse(r#"{"kind":"APIGroupList","apiVersion":"v1"}"#),"groups",arr([parse(APPS),parse(RBAC)]))),
         "/apis/apps"=>return json(200,parse(APPS)),
+        "/apis/rbac.authorization.k8s.io"=>return json(200,parse(RBAC)),
+        "/apis/rbac.authorization.k8s.io/v1"=>return discover(bloodk8s.rbac.VERSION),
         "/openapi/v2"=>return bloodk8s.openapi.response(req)?,
         "/api/v1"=>return discover("v1"),
         "/apis/apps/v1"=>return discover("apps/v1"),
@@ -304,7 +309,7 @@ fn dispatch(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Clock,std
     let raw=std.bytes.to_str(req.query()) ?? ""
     let .Ok(q)=try http.parse_query_pairs(raw) else{return failure(400,"BadRequest","Malformed query")}
     let parts=std.text.split(path,"/")
-    let base=if path.starts_with("/apis/apps/v1/"){4u64}else{3u64}
+    let base=if path.starts_with("/apis/"){4u64}else{3u64}
     let kind=path_seg(parts,base)
     let ns=""
     let name=path_seg(parts,base+1)
@@ -348,7 +353,7 @@ fn dispatch(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Clock,std
         }
         if kind=="namespaces" {
             if name=="default" || name=="kube-system"{return failure(403,"Forbidden","Reserved namespace")}
-            for k in ["pods","services","deployments","replicasets"]{if bloodk8s.store.list(k,name)?.len()>0{return failure(409,"Conflict","Namespace not empty")}}
+            for k in ["pods","services","deployments","replicasets","roles","rolebindings"]{if bloodk8s.store.list(k,name)?.len()>0{return failure(409,"Conflict","Namespace not empty")}}
         }
         let _=bloodk8s.store.remove(kind,ns,name)?
         return json(200,parse(r#"{"apiVersion":"v1","kind":"Status","status":"Success","code":200}"#))
@@ -358,7 +363,7 @@ fn dispatch(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Clock,std
 pub layer Api: http.App needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio,bloodk8s.reconcile_metrics.Stats} {
     fn routes(mut b:http.RouterBuilder) fails {http.RouteConflict} {
         let id=1u32
-        for path in ["/version","/api","/apis","/apis/apps","/api/v1","/apis/apps/v1","/openapi/v2","/healthz","/livez","/readyz","/metrics"]{b.add(.Get,path,id)?;id+=1}
+        for path in ["/version","/api","/apis","/apis/apps","/api/v1","/apis/apps/v1","/apis/rbac.authorization.k8s.io","/apis/rbac.authorization.k8s.io/v1","/openapi/v2","/healthz","/livez","/readyz","/metrics"]{b.add(.Get,path,id)?;id+=1}
         for kind in ["nodes","namespaces"] {
             let coll="/api/v1/$kind"
             let item=coll.clone();item.push("/{name}")
@@ -369,8 +374,8 @@ pub layer Api: http.App needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.
                 for method in [http.Method.Put,.Patch,.Delete]{b.add(method,item,id)?;id+=1}
             }
         }
-        for kind in ["pods","services","deployments","replicasets"] {
-            let prefix=if version(kind)=="v1"{"/api/v1"}else{"/apis/apps/v1"}
+        for kind in ["pods","services","deployments","replicasets","roles","rolebindings"] {
+            let prefix=if version(kind)=="v1"{"/api/v1"}else if version(kind)=="apps/v1"{"/apis/apps/v1"}else{"/apis/rbac.authorization.k8s.io/v1"}
             b.add(.Get,"$prefix/$kind",id)?;id+=1
             let coll=prefix.clone();coll.push("/namespaces/{ns}/");coll.push(kind)
             let item=coll.clone();item.push("/{name}")
@@ -393,7 +398,10 @@ test "selectors do not silently broaden matching" {
     assert selector("app=nginx,tier!=web",pod,false)==.Some(false)
     assert selector("metadata.name=p,status.phase=Pending",pod,true)==.Some(true)
     assert selector("unknown=value",pod,true).is_none()
-    assert selector("app in (nginx,web)",pod,false).is_none()
+    assert selector("app in (nginx,web)",pod,false)==.Some(true)
+    assert selector("app in (nginx,web",pod,false).is_none()
+    assert selector("spec.nodeName=",pod,true)==.Some(true)
+    assert selector("status.phase in (Running,Pending)",pod,true).is_none()
 }
 test "pod admission refuses unsupported host access" {
     assert bloodk8s.admission.pod(parse(r#"{"containers":[{"name":"app","image":"nginx"}]}"#))
