@@ -53,5 +53,15 @@ test "$(kc -n apply-check get deployment apply-probe -o jsonpath='{.spec.replica
 test "$(kc -n apply-check get deployment apply-probe -o jsonpath='{.metadata.uid}')" = "$uid"
 kc delete -f "$manifest" --wait=false
 if kc -n apply-check get deployment apply-probe >/dev/null 2>&1; then echo "Deployment still exists"; exit 1; fi
+# Deployment deletion is acknowledged before the ownership controller has
+# removed its ReplicaSet/Pods. Wait for real reconciliation, not a fixed sleep.
+apply_children_gone() {
+  kc -n apply-check get pods,replicasets -o json | python3 -c 'import json,sys; assert not json.load(sys.stdin)["items"]'
+}
+for _ in $(seq 1 40); do
+  if apply_children_gone >/dev/null 2>&1; then break; fi
+  sleep 0.25
+done
+apply_children_gone
 kc delete namespace apply-check --wait=false
 echo "PASS: native kubectl client-side apply, keyed strategic merge, repeat, conflicts and delete"
