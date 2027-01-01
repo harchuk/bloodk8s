@@ -72,7 +72,7 @@ fi
 [[ "$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/api)" == 401 ]]
 # Watch and mutation require authentication just like GET. Reject query tokens,
 # malformed/multiple Authorization headers, and invalid credentials.
-for path in /openapi/v2 /api /api/v1/namespaces "/api/v1/namespaces?watch=true" "/api/v1/namespaces?token=invalid" /readyz; do
+for path in /metrics /openapi/v2 /api /api/v1/namespaces "/api/v1/namespaces?watch=true" "/api/v1/namespaces?token=invalid" /readyz; do
     [[ "$(curl --cacert "$work/api.crt" --max-time 5 -sS -o "$work/denied" -w '%{http_code}' "https://127.0.0.1:6443$path")" == 401 ]]
     grep -q '"reason":"Unauthorized"' "$work/denied"
 done
@@ -100,6 +100,7 @@ grep -F 'unknown field "unimplementedField"' "$work/schema-error"
 kc get pods -o json | python3 -c 'import json,sys; assert not json.load(sys.stdin)["items"]'
 kc create deployment nginx --image=nginx --replicas=2
 wait_pods 2
+bash "$root/tests/scoped-auth-live.sh" "$work"
 kc get pods
 kc get pods --field-selector=status.phase=Pending -o json | python3 -c 'import json,sys; assert len(json.load(sys.stdin)["items"])==2'
 kc get pods -l app=wrong -o json | python3 -c 'import json,sys; assert not json.load(sys.stdin)["items"]'
@@ -108,12 +109,53 @@ if kc logs deployment/nginx >"$work/logs" 2>&1; then
 fi
 kc scale deployment nginx --replicas=3
 wait_pods 3
-kc get --raw /metrics | python3 "$root/tests/metrics-check.py" --pods 3 --pending 3 --running 0 --replicas 3 --ready-nodes 0 --deployments 1 --services 0
+kc get --raw /metrics > "$work/metrics-before"
+python3 "$root/tests/metrics-check.py" --pods 3 --pending 3 --running 0 --replicas 3 --ready-nodes 0 --deployments 1 --services 0 --reconcile-degraded < "$work/metrics-before"
+# Native ticker must update the same process-local telemetry seen by API
+# scrapes, and degrade repeatedly against the genuinely absent CRI socket.
+for _ in $(seq 1 20); do
+    kc get --raw /metrics > "$work/metrics-after"
+    if python3 - "$work/metrics-before" "$work/metrics-after" <<'PYTEST'
+import sys
+key = 'bloodk8s_reconcile_errors_total{component="node",reason="node_not_ready"}'
+def value(path):
+    return int(next(line.split()[-1] for line in open(path) if line.startswith(key + " ")))
+sys.exit(0 if value(sys.argv[2]) > value(sys.argv[1]) else 1)
+PYTEST
+    then break; fi
+    sleep 0.2
+done
+python3 - "$work/metrics-before" "$work/metrics-after" <<'PYTEST'
+import sys
+key = 'bloodk8s_reconcile_errors_total{component="node",reason="node_not_ready"}'
+def value(path):
+    return int(next(line.split()[-1] for line in open(path) if line.startswith(key + " ")))
+assert value(sys.argv[2]) > value(sys.argv[1]), "Reconciling native process did not advance its error counter"
+PYTEST
+grep -q 'event=reconciliation_error component=node reason=node_not_ready' "$work/server.log"
+grep -q 'event=reconciliation_error component=services reason=service_sync' "$work/server.log"
 kc expose deployment nginx --port=80
 kc get services
 kc patch service nginx --type=merge -p '{"metadata":{"labels":{"test":"integration"}}}'
 kc get services -l test=integration -o json | python3 -c 'import json,sys; assert len(json.load(sys.stdin)["items"])==1'
 base=https://127.0.0.1:6443
+# Admission is authoritative even for requests bypassing client-side OpenAPI.
+for payload in \
+ '{"apiVersion":"v1","kind":"Pod","metadata":{"name":"invalid-runtime"},"spec":{"containers":[{"name":"probe","image":"nginx"}],"runtimeClassName":"custom"}}' \
+ '{"apiVersion":"v1","kind":"Pod","metadata":{"name":"invalid-limits"},"spec":{"containers":[{"name":"probe","image":"nginx","resources":{"requests":{"cpu":"100m"},"limits":{"cpu":"invalid"}}}]}}' \
+ '{"apiVersion":"v1","kind":"Pod","metadata":{"name":"invalid-label","labels":{"app":false}},"spec":{"containers":[{"name":"probe","image":"nginx"}]}}'; do
+    [[ "$(http_code -X POST -H 'Content-Type: application/json' -d "$payload" "$base/api/v1/namespaces/default/pods")" == 422 ]]
+done
+kc get pods -o json | python3 -c 'import json,sys; assert all(not p["metadata"]["name"].startswith("invalid-") for p in json.load(sys.stdin)["items"])'
+for payload in \
+ '{"spec":{"ports":[{"name":"a","port":80},{"name":"b","port":80}]}}' \
+ '{"spec":{"ipFamilies":["IPv6"]}}' \
+ '{"metadata":{"name":null}}'; do
+    [[ "$(http_code -X PATCH -H 'Content-Type: application/merge-patch+json' -d "$payload" "$base/api/v1/namespaces/default/services/nginx")" == 422 ]]
+done
+[[ "$(http_code -X PATCH -H 'Content-Type: application/merge-patch+json' -d '{"spec":{"replicas":1,"invalid":true}}' "$base/apis/apps/v1/namespaces/default/deployments/nginx/scale")" == 422 ]]
+[[ "$(kc get deployment nginx -o jsonpath='{.spec.replicas}')" == 3 ]]
+kc get service nginx -o json | python3 -c 'import json,sys; s=json.load(sys.stdin)["spec"]; assert len(s["ports"])==1 and s["ports"][0]["port"]==80'
 [[ "$(http_code -X POST -H 'Content-Type: application/json' -d '{"apiVersion":"v1","kind":"Pod","metadata":{"name":"bad"},"spec":{"containers":[]}}' "$base/api/v1/namespaces/default/pods")" == 422 ]]
 [[ "$(http_code -X PATCH -H 'Content-Type: application/merge-patch+json' -d '{"metadata":{"resourceVersion":"0"},"spec":{"replicas":1}}' "$base/apis/apps/v1/namespaces/default/deployments/nginx/scale")" == 409 ]]
 [[ "$(http_code -X PATCH -H 'Content-Type: application/merge-patch+json' -d '{"spec":{"replicas":-1}}' "$base/apis/apps/v1/namespaces/default/deployments/nginx/scale")" == 422 ]]

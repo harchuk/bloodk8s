@@ -12,10 +12,12 @@ p = argparse.ArgumentParser(description=__doc__)
 for field in ("pods", "pending", "running", "replicas", "ready-nodes",
               "services", "deployments", "ready-replicas"):
     p.add_argument("--" + field, type=int)
+p.add_argument("--reconcile-degraded", action="store_true",
+               help="Require real observed missing-runtime and missing-network errors")
 args = p.parse_args()
 
-# This endpoint intentionally emits only integer gauge values and bounded labels.
-sample = re.compile(r"(bloodk8s_[a-z_]+(?:\{[a-z_]+=\"[A-Za-z]+\"\})?) ([0-9]+)")
+# This endpoint intentionally emits only integer samples and bounded labels.
+sample = re.compile(r'(bloodk8s_[a-z_]+(?:\{[a-z_]+="[A-Za-z_]+"(?:,[a-z_]+="[A-Za-z_]+")*\})?) ([0-9]+)')
 family = re.compile(r"(bloodk8s_[a-z_]+)")
 metadata = {}
 samples = {}
@@ -28,7 +30,7 @@ for line in sys.stdin.read().splitlines():
         entry.add("HELP")
     elif line.startswith("# TYPE "):
         _, _, name, kind = line.split(" ", 3)
-        assert kind == "gauge", (name, kind)
+        assert kind == ("counter" if name.endswith("_total") else "gauge"), (name, kind)
         entry = metadata.setdefault(name, set())
         assert "TYPE" not in entry, name
         entry.add("TYPE")
@@ -56,7 +58,29 @@ required = {
     *(f'bloodk8s_deployment_replicas{{state="{s}"}}' for s in
       ("desired", "observed", "ready")),
 }
+components = ("cycle", "node", "controller", "kubelet", "services")
+reasons = ("io", "malformed", "json", "node_not_ready", "service_sync", "stage_failed")
+required.update(f'bloodk8s_reconcile_runs_total{{component="{c}"}}' for c in components)
+required.update(f'bloodk8s_reconcile_successes_total{{component="{c}"}}' for c in components)
+required.update(f'bloodk8s_reconcile_errors_total{{component="{c}",reason="{r}"}}'
+                for c in components for r in reasons)
 assert set(samples) >= required, "Missing samples: " + repr(required - set(samples))
+for c in components:
+    suffix = f'{{component="{c}"}}'
+    runs = samples["bloodk8s_reconcile_runs_total" + suffix]
+    successes = samples["bloodk8s_reconcile_successes_total" + suffix]
+    errors = sum(samples[f'bloodk8s_reconcile_errors_total{{component="{c}",reason="{r}"}}']
+                 for r in reasons)
+    assert runs == successes + errors, (c, runs, successes, errors)
+    assert ("bloodk8s_reconcile_last_completion_age_seconds" + suffix in samples) == (runs > 0)
+    assert ("bloodk8s_reconcile_last_duration_milliseconds" + suffix in samples) == (runs > 0)
+    assert ("bloodk8s_reconcile_last_success_age_seconds" + suffix in samples) == (successes > 0)
+if args.reconcile_degraded:
+    assert samples['bloodk8s_reconcile_errors_total{component="node",reason="node_not_ready"}'] > 0
+    assert samples['bloodk8s_reconcile_errors_total{component="services",reason="service_sync"}'] > 0
+    assert samples['bloodk8s_reconcile_errors_total{component="cycle",reason="stage_failed"}'] > 0
+    assert samples['bloodk8s_reconcile_successes_total{component="cycle"}'] == 0
+
 assert sum(samples[n] for n in required if n.startswith("bloodk8s_pods{")) == samples['bloodk8s_objects{resource="pods"}']
 assert sum(samples[n] for n in required if n.startswith("bloodk8s_nodes{")) == samples['bloodk8s_objects{resource="nodes"}']
 for supplied, name in (

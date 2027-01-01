@@ -1,7 +1,8 @@
 # Control plane metrics
 
 The native Blood API exposes Prometheus text exposition at `GET /metrics`.
-It renders a single durable store snapshot. Scrapes do not launch CRI
+It renders a single durable store snapshot and a process-local reconciliation
+statistics snapshot. Scrapes do not launch CRI
 subprocesses, mutate state, or manufacture readiness. A failed store read
 returns an HTTP error instead of a misleading empty scrape.
 
@@ -21,7 +22,7 @@ endpoint is intended.
 
 ## Metric families
 
-All samples are **gauges** describing the current API state; replica totals
+The cluster-state families below are **gauges** describing current API state; replica totals
 and restart counts can decrease when objects are deleted. These are not
 kube-state-metrics or metrics-server compatibility claims.
 
@@ -42,5 +43,49 @@ Resource, state and condition labels come from a fixed vocabulary. Object
 names, namespaces, image names, arbitrary user labels, and raw errors are
 not emitted; empty series report zero. Node/Pod status reflects the latest
 committed reconciliation, which can be stale if reconciliation stops.
-Request latency, error counters, reconciliation freshness, live CRI resource
-consumption, and audit events remain separate production requirements.
+
+## Reconciliation telemetry
+
+These metrics are updated on actual completed reconciliation calls (not on
+scrape or a synthetic timer). The component labels are `cycle`, `node`,
+`controller`, `kubelet`, and `services`.
+
+| Family | Type | Meaning |
+| --- | --- | --- |
+| `bloodk8s_reconcile_runs_total` | counter | Completed passes since API process start |
+| `bloodk8s_reconcile_successes_total` | counter | Passes that completed without a reported failure |
+| `bloodk8s_reconcile_errors_total` | counter | Failed passes, with bounded `reason` label |
+| `bloodk8s_reconcile_last_completion_age_seconds` | gauge | Whole monotonic seconds since last completed pass |
+| `bloodk8s_reconcile_last_success_age_seconds` | gauge | Whole monotonic seconds since last successful pass |
+| `bloodk8s_reconcile_last_duration_milliseconds` | gauge | Elapsed duration of most recently completed pass |
+
+Reasons are `io`, `malformed`, `json`, `node_not_ready`,
+`service_sync`, and `stage_failed`. The node outcome reflects the real
+CRI runtime/network readiness and node capacity result; failed service synchronization is
+counted explicitly even if its function returned normally. A typed error
+short-circuits the original reconciliation sequence, so later stages
+retain older observation times. A degraded node does not prevent retries
+or controller progress. The full cycle fails if any attempted stage
+reports failure. A structured stderr error event accompanies each failure
+with only component and reason, never raw errors or user input.
+
+A controller or kubelet success currently means that its loop returned
+without a typed failure. It does **not** assert convergence, image pull
+success, or health of each Pod/container: the current kubelet handles
+some CRI failures internally. Monitor the observed Node and Pod status
+gauges alongside these counters. Per-operation CRI failures and retry
+metrics remain future work, not implied by this telemetry.
+
+The Blood clock's monotonic nanoseconds measure durations and elapsed
+ages, so wall-clock/NTP changes do not affect them; subtraction is checked
+to avoid unsigned wrap. Ages and duration are omitted until the relevant
+event actually occurred, and counters reset on process restart. Startup
+bootstrap work before the ticker is excluded. The telemetry uses a
+single short mutex for a coherent metrics snapshot; it does not create
+watch journal events or write storage. While a long synchronous
+reconciliation blocks the reactor, scrapes may be delayed; Prometheus
+`up` and scrape timeouts remain necessary independent liveness indicators.
+
+Request latency, individual CRI operation error counters, live CRI
+resource consumption, and audit events remain separate production
+requirements.

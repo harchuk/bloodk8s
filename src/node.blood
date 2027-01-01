@@ -52,10 +52,10 @@ pub fn bootstrap() needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} fails {std.s
             let _=bloodk8s.store.put("namespaces","",name,namespace_object(name))?
         }
     }
-    reconcile()?
+    let _=reconcile()?
 }
 
-pub fn reconcile() needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+pub fn reconcile()->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let cpu = cpu_count(std.sys.Fs.read_text("/proc/cpuinfo")?)
     let mem = memory_bytes(std.sys.Fs.read_text("/proc/meminfo")?)
     let healthy=false
@@ -67,6 +67,7 @@ pub fn reconcile() needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} fails {std.s
     let condition=set(set(set(obj(),"type",t("Ready")),"status",t(if healthy {"True"} else {"False"})),"reason",t(if healthy {"RuntimeAndNetworkReady"} else {"RuntimeOrNetworkNotReady"}))
     let status=set(set(set(obj(),"capacity",capacity.clone()),"allocatable",capacity),"conditions",bloodk8s.json.array([condition]))
     let _=bloodk8s.store.put("nodes","",NODE_NAME,set(current,"status",status))?
+    healthy
 }
 
 test "node CPU and memory parsing" {

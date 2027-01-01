@@ -41,17 +41,6 @@ fn query(q:Vec<(str,str)>,key:str)->str {
     for pair in q {let (k,v)=pair; if k==key{return v.clone()}}
     ""
 }
-fn valid_name(name:str)->bool {
-    if name.len==0 || name.len>253 {return false}
-    let chars:[u8]=name
-    for i in 0..chars.len() {
-        let c=chars[i]
-        if (c>=97 && c<=122) || (c>=48 && c<=57) {continue}
-        if (c==45 || c==46) && i>0 && i+1<chars.len() {continue}
-        return false
-    }
-    true
-}
 fn selector_value(value:std.json.Value,key:str,fields:bool)->Option<str> {
     if !fields {return f(f(f(value,"metadata"),"labels"),key).as_str()}
     match key {
@@ -166,40 +155,6 @@ fn list_response(kind:str,ns:str,q:Vec<(str,str)>,as_table:bool)->http.Response 
     let out=set(set(set(obj(),"apiVersion",t(version(kind))),"kind",t(listkind)),"metadata",set(obj(),"resourceVersion",t("$revision")))
     json(200,set(out,"items",arr(values)))
 }
-fn validates_labels(selector:std.json.Value,labels:std.json.Value)->bool {
-    if selector is .Object {keys,values} {
-        if keys.len()==0{return false}
-        for i in 0..keys.len(){if f(labels,keys.get(i))!=values.get(i){return false}}
-        return true
-    }
-    false
-}
-fn valid_pod(spec:std.json.Value)->bool {
-    if !spec.is_object(){return false}
-    for key in ["volumes","initContainers","ephemeralContainers","imagePullSecrets","affinity","tolerations","nodeSelector","securityContext","hostAliases"] {
-        let val=f(spec,key)
-        if !val.is_null() && val.len()>0{return false}
-    }
-    for key in ["hostNetwork","hostPID","hostIPC"]{if f(spec,key).as_bool()==.Some(true){return false}}
-    let policy=s(spec,"restartPolicy")
-    if policy!="" && policy!="Always" && policy!="Never" && policy!="OnFailure"{return false}
-    let containers=bloodk8s.json.items(f(spec,"containers"))
-    if containers.len()==0 || containers.len()>32{return false}
-    let names:Vec<str>=[]
-    for c in containers {
-        let name=s(c,"name")
-        if !valid_name(name) || s(c,"image")=="" {return false}
-        for prior in names {if prior==name{return false}}
-        names.push(name)
-        for key in ["volumeMounts","volumeDevices","securityContext","envFrom","livenessProbe","readinessProbe","startupProbe","lifecycle"] {
-            let val=f(c,key)
-            if !val.is_null() && val.len()>0{return false}
-        }
-        for env in bloodk8s.json.items(f(c,"env")){if !f(env,"valueFrom").is_null(){return false}}
-        for port in bloodk8s.json.items(f(c,"ports")){if (f(port,"hostPort").as_u64() ?? 0)!=0 || s(port,"hostIP")!=""{return false}}
-    }
-    bloodk8s.scheduler.requests(set(obj(),"spec",spec)).is_some()
-}
 fn defaults(kind:str,v:std.json.Value)->std.json.Value {
     let spec=f(v,"spec")
     if kind=="deployments" || kind=="replicasets" {
@@ -222,36 +177,6 @@ fn defaults(kind:str,v:std.json.Value)->std.json.Value {
         return set(v,"spec",set(spec,"ports",arr(ports)))
     }
     v.clone()
-}
-fn valid_spec(kind:str,v:std.json.Value)->bool {
-    let spec=f(v,"spec")
-    if kind=="pods"{return valid_pod(spec)}
-    if kind=="services"{
-        if s(spec,"type")!="ClusterIP" || !f(spec,"selector").is_object() || f(spec,"selector").len()==0{return false}
-        if s(spec,"externalName")!="" || f(spec,"externalIPs").len()>0 || s(spec,"loadBalancerIP")!="" || (f(spec,"healthCheckNodePort").as_u64() ?? 0)!=0{return false}
-        if f(spec,"selector") is .Object {keys,values}{for i in 0..keys.len(){if values.get(i).as_str().is_none(){return false}}}
-        let ports=bloodk8s.json.items(f(spec,"ports"))
-        if ports.len()==0{return false}
-        for port in ports {
-            let p=f(port,"port").as_u64() ?? 0
-            let tv=f(port,"targetPort")
-            let target=tv.as_u64() ?? 0
-            let named=tv.as_str() ?? ""
-            let protocol=s(port,"protocol")
-            if p==0 || p>65535 || (named=="" && (target==0 || target>65535)) || (protocol!="TCP" && protocol!="UDP"){return false}
-            if (f(port,"nodePort").as_u64() ?? 0)!=0{return false}
-        }
-        return true
-    }
-    if kind=="deployments" || kind=="replicasets" {
-        let reps=f(spec,"replicas").as_u64() ?? 1025
-        if reps>1024{return false}
-        let tmpl=f(spec,"template")
-        let select=f(spec,"selector")
-        if f(select,"matchExpressions").len()>0 || !validates_labels(f(select,"matchLabels"),f(f(tmpl,"metadata"),"labels")){return false}
-        return s(f(tmpl,"spec"),"restartPolicy")=="Always" && valid_pod(f(tmpl,"spec"))
-    }
-    true
 }
 fn scale_view(v:std.json.Value)->std.json.Value {
     let selector=f(f(f(v,"spec"),"selector"),"matchLabels")
@@ -278,16 +203,19 @@ fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->h
     let creating=method==.Post
     let body_name=s(f(body,"metadata"),"name")
     let actual=if creating {body_name} else {name}
-    if !valid_name(actual) || (body_name!="" && body_name!=actual){return invalid("Invalid or mismatched name")}
+    if !bloodk8s.admission.resource_name(kind,actual) || (body_name!="" && body_name!=actual){return invalid("Invalid or mismatched name")}
     let old=bloodk8s.store.get(kind,ns,actual)?
     if creating && old.is_some(){return failure(409,"AlreadyExists","$kind/$actual already exists")}
     if !creating && old.is_none(){return missing(kind,actual)}
     let previous=old ?? obj()
     let value=if method==.Patch {bloodk8s.json.merge(previous,body)} else {body.clone()}
     if s(value,"kind")!=singular(kind) || s(value,"apiVersion")!=version(kind){return invalid("Unexpected apiVersion or kind")}
+    if !bloodk8s.admission.object(kind,value){return invalid("Unsupported or invalid field in object")}
     let meta=f(value,"metadata")
+    if s(meta,"name")!=actual{return invalid("Metadata.name is required and immutable")}
     if s(meta,"namespace")!="" && s(meta,"namespace")!=ns{return invalid("Namespace mismatch")}
     let rv=s(f(body,"metadata"),"resourceVersion")
+    if creating && rv!=""{return invalid("resourceVersion is server-owned")}
     if !creating && rv!="" && rv!=s(f(previous,"metadata"),"resourceVersion"){return failure(409,"Conflict","Stale resourceVersion")}
     if method==.Put && rv==""{return invalid("Update requires resourceVersion")}
     let oldmeta=f(previous,"metadata")
@@ -308,7 +236,6 @@ fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->h
         meta=set(meta,"generation",num(generation))
     }
     value=defaults(kind,set(value,"metadata",meta))
-    if !valid_spec(kind,value){return invalid("Unsupported or invalid specification")}
     if creating && kind=="pods" && s(f(value,"spec"),"nodeName")!=""{return invalid("Node binding is scheduler-owned")}
     if (kind=="deployments" || kind=="replicasets") && s(f(f(f(value,"spec"),"template"),"spec"),"nodeName")!=""{return invalid("Node binding is scheduler-owned")}
     if !creating && kind=="pods" && f(value,"spec")!=f(previous,"spec"){return invalid("Pod spec immutable")}
@@ -317,6 +244,7 @@ fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->h
         let spec=f(value,"spec")
         let oldip=s(f(previous,"spec"),"clusterIP")
         if s(spec,"clusterIP")!="" && s(spec,"clusterIP")!=oldip{return invalid("ClusterIP is server allocated")}
+        if !f(spec,"clusterIPs").is_null() && (creating || f(spec,"clusterIPs")!=f(f(previous,"spec"),"clusterIPs")){return invalid("ClusterIPs is server allocated")}
         if creating {
             let .Some(allocated)=bloodk8s.services.allocate(spec)? else{return failure(503,"ServiceUnavailable","ClusterIP allocation failed")}
             value=set(value,"spec",allocated)
@@ -333,18 +261,26 @@ fn scale(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->http.Respo
     let content=req.header("Content-Type") ?? ""
     if (req.method()==.Patch && !content.starts_with("application/merge-patch+json")) || (req.method()==.Put && !content.starts_with("application/json")){return failure(415,"UnsupportedMediaType","JSON required")}
     let .Some(body)=parse_body(req) else{return failure(400,"BadRequest","Malformed scale")}
+    if !bloodk8s.admission.scale_body(body){return invalid("Invalid Scale object")}
     let .Some(reps)=f(f(body,"spec"),"replicas").as_u64() else{return invalid("replicas required")}
     if reps>1024{return invalid("Replica limit: 1024")}
     let meta=f(old,"metadata")
+    let incoming=f(body,"metadata")
+    // Scale may round-trip metadata returned by GET, but cannot mutate it.
+    if incoming is .Object {keys,values}{
+        for i in 0..keys.len(){let key=keys.get(i);if key!="resourceVersion" && !values.get(i).is_null() && values.get(i)!=f(meta,key){return invalid("Scale metadata is immutable")}}
+    }
     let rv=s(f(body,"metadata"),"resourceVersion")
     if rv!="" && rv!=s(meta,"resourceVersion"){return failure(409,"Conflict","Stale resourceVersion")}
     if req.method()==.Put && rv==""{return invalid("Update requires resourceVersion")}
+    if !f(body,"status").is_null() && f(body,"status")!=f(scale_view(old),"status"){return invalid("Scale status is server-owned")}
     if query(q,"dryRun")!=""{return failure(400,"BadRequest","Dry run unsupported")}
     let g=f(meta,"generation").as_u64() ?? 1
-    let changed=set(set(old,"spec",set(f(old,"spec"),"replicas",num(reps))),"metadata",set(meta,"generation",num(std.u64.saturating_add(g,1))))
+    let current=f(f(old,"spec"),"replicas").as_u64() ?? 1u64
+    let changed=if current==reps {old.clone()} else{set(set(old,"spec",set(f(old,"spec"),"replicas",num(reps))),"metadata",set(meta,"generation",num(std.u64.saturating_add(g,1))))}
     json(200,scale_view(bloodk8s.store.put(kind,ns,name,changed)?))
 }
-fn dispatch(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+fn dispatch(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio,bloodk8s.reconcile_metrics.Stats} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let path=std.bytes.to_str(req.path()) ?? ""
     match path {
         "/version"=>return json(200,parse(r#"{"major":"1","minor":"30","gitVersion":"v1.30.0-bloodk8s","compiler":"blood","platform":"linux/amd64","goVersion":""}"#)),
@@ -419,7 +355,7 @@ fn dispatch(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Clock,std
     }
     resource_write(req,kind,ns,name,q)?
 }
-pub layer Api: http.App needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio} {
+pub layer Api: http.App needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio,bloodk8s.reconcile_metrics.Stats} {
     fn routes(mut b:http.RouterBuilder) fails {http.RouteConflict} {
         let id=1u32
         for path in ["/version","/api","/apis","/apis/apps","/api/v1","/apis/apps/v1","/openapi/v2","/healthz","/livez","/readyz","/metrics"]{b.add(.Get,path,id)?;id+=1}
@@ -460,14 +396,14 @@ test "selectors do not silently broaden matching" {
     assert selector("app in (nginx,web)",pod,false).is_none()
 }
 test "pod admission refuses unsupported host access" {
-    assert valid_pod(parse(r#"{"containers":[{"name":"app","image":"nginx"}]}"#))
-    assert !valid_pod(parse(r#"{"hostNetwork":true,"containers":[{"name":"app","image":"nginx"}]}"#))
-    assert !valid_pod(parse(r#"{"containers":[{"name":"app","image":"nginx","securityContext":{"privileged":true}}]}"#))
-    assert !valid_pod(parse(r#"{"containers":[{"name":"app","image":"nginx","ports":[{"hostPort":80}]}]}"#))
+    assert bloodk8s.admission.pod(parse(r#"{"containers":[{"name":"app","image":"nginx"}]}"#))
+    assert !bloodk8s.admission.pod(parse(r#"{"hostNetwork":true,"containers":[{"name":"app","image":"nginx"}]}"#))
+    assert !bloodk8s.admission.pod(parse(r#"{"containers":[{"name":"app","image":"nginx","securityContext":{"privileged":true}}]}"#))
+    assert !bloodk8s.admission.pod(parse(r#"{"containers":[{"name":"app","image":"nginx","ports":[{"hostPort":80}]}]}"#))
 }
 test "explicit unsupported service type does not silently become ClusterIP" {
     let service=parse(r#"{"spec":{"type":"LoadBalancer","selector":{"app":"web"},"ports":[{"port":80}]}}"#)
-    assert !valid_spec("services",defaults("services",service))
+    assert !bloodk8s.admission.object("services",set(defaults("services",service),"metadata",obj()))
     let named=parse(r#"{"spec":{"selector":{"app":"web"},"ports":[{"port":53,"protocol":"UDP","targetPort":"dns"}]}}"#)
-    assert valid_spec("services",defaults("services",named))
+    assert bloodk8s.admission.object("services",set(defaults("services",named),"metadata",obj()))
 }

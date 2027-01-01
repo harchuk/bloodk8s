@@ -1,17 +1,38 @@
 namespace bloodk8s
 
-fn cycle() needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
-    node.reconcile()?
-    controller.reconcile()?
-    kubelet.reconcile()?
-    let _=services.reconcile()?
+fn stage_result(stage:reconcile_metrics.Stage)->reconcile_metrics.Outcome needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} {
+    try {
+        match stage {
+            .Node=>if node.reconcile()? {.Success} else {.NodeNotReady},
+            .Controller=>{controller.reconcile()?;.Success},
+            // Legacy kubelet returns unit even when CRI operations fail internally.
+            // A success here denotes a pass that returned normally, not runtime health.
+            .Kubelet=>{kubelet.reconcile()?;.Success},
+            .Services=>if services.reconcile()? {.Success} else {.ServiceSync},
+            .Cycle=>.StageFailed,
+        }
+    } catch {
+        std.sys.IoError {..}=>.Io,
+        std.Malformed {..}=>.Malformed,
+        std.json.Bad {..}=>.Json,
+    }
 }
-fn tick() needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} {
-    let result:Option<()>=try cycle()
-    if result.is_none() {std.sys.Stdio.eprintln("reconciliation failed; will retry")}
+fn tick() needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock,reconcile_metrics.Stats} {
+    let cycle_start=std.sys.Clock.now()
+    let healthy=true
+    for stage in [reconcile_metrics.Stage.Node,.Controller,.Kubelet,.Services] {
+        let start=std.sys.Clock.now()
+        let result=stage_result(stage)
+        reconcile_metrics.report(stage,result,start,std.sys.Clock.now())
+        if !(result is .Success) {healthy=false}
+        // Retain the existing short-circuit on typed/storage errors. An
+        // unhealthy node or failed dataplane sync does not prevent retries.
+        if result is .Io || result is .Malformed || result is .Json {break}
+    }
+    reconcile_metrics.report(.Cycle,if healthy {.Success} else {.StageFailed},cycle_start,std.sys.Clock.now())
 }
 
-layer Reconcile: http.Ticker needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} {
+layer Reconcile: http.Ticker needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock,reconcile_metrics.Stats} {
     fn on_tick(_now_ms:u64)->http.TickAction {
         tick()
         .Continue
@@ -19,7 +40,7 @@ layer Reconcile: http.Ticker needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} {
 }
 
 pub fn main() fails {std.sys.IoError,std.Malformed,std.json.Bad,http.RouteConflict} {
-    provide {std.sys.Host,bloodk8s.api.Api,bloodk8s.watch.Watch,Reconcile,http.SseHub.None,http.WorkerLane.None,http.PipeLane.None} {
+    provide {std.sys.Host,bloodk8s.reconcile_metrics.Memory,bloodk8s.api.Api,bloodk8s.watch.Watch,Reconcile,http.SseHub.None,http.WorkerLane.None,http.PipeLane.None} {
         bloodk8s.auth.require_config()?
         node.bootstrap()?
         let _=services.resync()?

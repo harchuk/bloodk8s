@@ -40,9 +40,11 @@ substitute for the actual acceptance run.
   and a kubeconfig that verifies the cluster CA; no insecure public listener.
 - [ ] Authentication for users, automation and nodes; expiry and rotation,
   revocation, and explicit deny for missing or invalid credentials.
-- [ ] Namespace-scoped RBAC: roles/bindings, cluster roles/bindings, verb and
+- [x] Local independently revocable namespace reader credentials; real TLS kubectl get/list/watch isolation and denied writes verified.
+- [ ] Kubernetes RBAC API: roles/bindings, cluster roles/bindings, verb and
   resource checks including watch, logs, exec and subresources; deny by default.
-- [ ] Admission and workload security checks: privileged/container capability
+- [x] Strict server-side admission for supported fields, immutable fields, resource quantities and ports; negative API tests pass even with client validation disabled.
+- [ ] Expanded admission and workload security checks: privileged/container capability
   requests, host namespaces/paths/devices, service account token scope,
   image trust, non-root defaults and resource limits; constrain explicitly
   unsupported features rather than silently accepting them.
@@ -135,6 +137,7 @@ orchestrator.
 ## P4 — Operations, release engineering and performance
 
 - [x] Native Prometheus aggregate state endpoint; actual kubectl metrics verified for scaled and deleted workloads.
+- [x] Reconciliation freshness and bounded component error metrics with structured logs.
 
 - [ ] Health/readiness endpoints with component state; structured logs,
   Prometheus-compatible metrics and trace context; component dashboards and

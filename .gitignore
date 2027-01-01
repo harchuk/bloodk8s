@@ -40,3 +40,7 @@ api.crt
 api.key
 tls.lock
 .tls.*
+
+auth.readers
+auth-readers.lock
+.auth-readers.*

@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts/state-backup.py"
 FILES = ("cluster.json", "cluster.initialized", "auth.token", "api.crt", "api.key")
 TOKEN = b"1" * 64 + b"\n"
+READER = b"metrics default " + b"2" * 64 + b"\n"
 
 
 def snapshot(name="original", revision=1):
@@ -65,7 +66,7 @@ class StateBackupTests(unittest.TestCase):
                                 capture_output=True, timeout=30)
         self.assertEqual(result.returncode == 0, ok,
                          (result.returncode, result.stdout.decode(), result.stderr.decode()))
-        for secret in (TOKEN.strip(), self.identity["api.key"]):
+        for secret in (TOKEN.strip(), READER.split()[-1], self.identity["api.key"]):
             self.assertNotIn(secret, result.stdout + result.stderr)
         return result
 
@@ -112,7 +113,7 @@ class StateBackupTests(unittest.TestCase):
 
     def test_live_lock_blocks_both_operations(self):
         self.export()
-        for lock in ("cluster.lock", "tls.lock"):
+        for lock in ("cluster.lock", "tls.lock", "auth-readers.lock"):
             with open(self.state / lock, "r+b") as handle:
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 self.call("backup", "--output", self.root / "other.json", ok=False)
@@ -154,6 +155,70 @@ class StateBackupTests(unittest.TestCase):
         self.call("backup", "--output", bad, ok=False)
         self.output.chmod(0o644)
         self.call("restore", "--input", self.output, state=self.restored, ok=False)
+
+    def test_reader_policy_preserved_and_not_rolled_back(self):
+        self.write(self.state / "auth.readers", READER)
+        self.export()
+        self.call("restore", "--input", self.output, state=self.restored)
+        self.assertEqual((self.restored / "auth.readers").read_bytes(), READER)
+        self.assertEqual(stat.S_IMODE((self.restored / "auth.readers").stat().st_mode), 0o600)
+        self.assertFalse((self.restored / "auth-readers.lock").exists())
+        self.call("restore", "--input", self.output, "--replace")
+        self.write(self.state / "auth.readers", b"")
+        self.call("restore", "--input", self.output, "--replace", ok=False)
+        self.assertEqual((self.state / "auth.readers").read_bytes(), b"")
+        (self.state / "auth.readers").unlink()
+        self.call("restore", "--input", self.output, "--replace", ok=False)
+
+    def test_reader_policy_empty_vs_absent(self):
+        self.export()
+        self.write(self.state / "auth.readers", b"")
+        self.call("restore", "--input", self.output, "--replace", ok=False)
+        self.output.unlink()
+        self.export()
+        self.call("restore", "--input", self.output, state=self.restored)
+        self.assertTrue((self.restored / "auth.readers").exists())
+        self.assertEqual((self.restored / "auth.readers").read_bytes(), b"")
+
+    def test_legacy_bundle_without_readers(self):
+        self.export()
+        old = json.loads(self.output.read_bytes())
+        old["format"] = "bloodk8s-backup-v1"
+        self.write(self.output, json.dumps(old).encode())
+        self.call("restore", "--input", self.output, state=self.restored)
+        self.assertFalse((self.restored / "auth.readers").exists())
+        self.call("restore", "--input", self.output, "--replace")
+        self.write(self.state / "auth.readers", READER)
+        self.call("restore", "--input", self.output, "--replace", ok=False)
+        self.assertEqual((self.state / "auth.readers").read_bytes(), READER)
+
+    def test_malformed_reader_policy_rejected_without_leaking(self):
+        variants = [
+            READER[:-1],
+            READER + READER,
+            READER + b"second default " + READER.split()[-1] + b"\n",
+            b"local default " + b"2" * 64 + b"\n",
+            b"reader default " + TOKEN,
+            b"Reader default " + b"2" * 64 + b"\n",
+            b"reader default  " + b"2" * 64 + b"\n",
+        ]
+        for raw in variants:
+            with self.subTest():
+                self.write(self.state / "auth.readers", raw)
+                self.call("backup", "--output", self.output, ok=False)
+                self.assertFalse(self.output.exists())
+        self.write(self.state / "auth.readers", READER)
+        (self.state / "auth.readers").chmod(0o644)
+        self.call("backup", "--output", self.output, ok=False)
+        (self.state / "auth.readers").chmod(0o600)
+        self.export()
+        invalid = json.loads(self.output.read_bytes())
+        raw = b"local default " + b"2" * 64 + b"\n"
+        invalid["files"]["auth.readers"] = {"data": base64.b64encode(raw).decode(),
+                                             "sha256": hashlib.sha256(raw).hexdigest()}
+        self.write(self.output, json.dumps(invalid).encode())
+        self.call("restore", "--input", self.output, state=self.restored, ok=False)
+        self.assertFalse(self.restored.exists())
 
     def test_symlink_lock_and_missing_initialized_snapshot(self):
         self.export()

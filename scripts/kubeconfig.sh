@@ -5,7 +5,15 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 bash "$root/scripts/api-tls.sh"
 state="${BLOODK8S_STATE_DIR:-/var/lib/bloodk8s/control-plane}"
 ca="$(base64 -w0 -- "$state/api.crt")"
-token="$(bash "$root/scripts/auth-token.sh" read)"
+user=local
+namespace=default
+case "$#" in
+    0) token="$(bash "$root/scripts/auth-token.sh" read)" ;;
+    1) user="$1"
+       grant="$(bash "$root/scripts/auth-readers.sh" read "$user")"
+       read -r namespace token <<<"$grant" ;;
+    *) echo "Usage: $0 [reader-name]" >&2; exit 1 ;;
+esac
 cat <<YAML
 apiVersion: v1
 kind: Config
@@ -18,11 +26,11 @@ contexts:
 - name: bloodk8s
   context:
     cluster: bloodk8s
-    user: local
-    namespace: default
+    user: "$user"
+    namespace: "$namespace"
 current-context: bloodk8s
 users:
-- name: local
+- name: "$user"
   user:
     token: "$token"
 YAML

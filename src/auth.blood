@@ -1,9 +1,33 @@
 namespace bloodk8s.auth
 
-// A single local cluster administrator credential. The launch scripts create
-// a 256-bit random token in a private state directory. Do not expose this
-// internal loopback HTTP API; production PKI and multi-principal authorization are separate gates.
+// Local administrative bootstrap and explicit namespace-reader grants.
+// All credentials are 256-bit random bearer tokens in a private state directory.
+// The grant table is a local operator-managed policy, not Kubernetes RBAC.
 const TOKEN_FILE: str = "auth.token"
+const READER_FILE: str = "auth.readers"
+const MAX_READERS:u64=64u64
+
+pub enum Decision { Allow, Unauthorized, Forbidden }
+
+struct Reader { name:str, ns:str, token:str }
+
+fn label(value:str)->bool {
+    if value.len()==0u64 || value.len()>63u64 {return false}
+    let bytes:[u8]=value
+    if bytes[0]==45u8 || bytes[bytes.len()-1u64]==45u8 {return false}
+    for b in bytes {
+        if !(b>=97u8 && b<=122u8) && !(b>=48u8 && b<=57u8) && b!=45u8 {return false}
+    }
+    true
+}
+
+fn object_name(value:str)->bool {
+    if value.len()==0u64 || value.len()>253u64 {return false}
+    for part in std.text.split(value,".") {
+        if !label(part) {return false}
+    }
+    true
+}
 
 fn valid_token(token: str) -> bool {
     if token.len() != 64u64 { return false }
@@ -52,15 +76,69 @@ fn single_authorization(req: http.Request)->bool {
     count==1u64
 }
 
-pub fn authorized(req: http.Request)->bool needs {std.sys.Fs} {
+// A malformed or duplicate grant table conveys no reader privileges.
+// Match every token in constant time and avoid username/header impersonation.
+fn parse_readers(raw:str)->Option<Vec<Reader>> {
+    if raw.len()>12416u64 {return .None}
+    let raw=raw.strip_suffix("\n") ?? raw
+    let rows:Vec<Reader>=[]
+    if raw=="" {return .Some(rows)}
+    for line in std.text.split(raw,"\n") {
+        let parts=std.text.split(line," ")
+        if parts.len()!=3u64 || rows.len()>=MAX_READERS {return .None}
+        let name=parts[0]
+        let ns=parts[1]
+        let token=parts[2]
+        if !label(name) || name=="local" || !label(ns) || !valid_token(token) {return .None}
+        for row in rows {
+            if row.name==name || matches(row.token,token) {return .None}
+        }
+        rows.push(Reader{name:name.clone(),ns:ns.clone(),token:token.clone()})
+    }
+    .Some(rows)
+}
+
+fn reader_scope(path:str,ns:str)->bool {
+    // Exact discovery endpoints are required for an ordinary kubectl client.
+    match path {
+        "/version"|"/api"|"/apis"|"/apis/apps"|"/api/v1"|"/apis/apps/v1"|"/openapi/v2"=>return true,
+        _=>(),
+    }
+    let parts=std.text.split(path,"/")
+    let base=if path.starts_with("/api/v1/"){3u64}else if path.starts_with("/apis/apps/v1/"){4u64}else{return false}
+    if parts.len()<base+2u64 || parts[base]!="namespaces" || parts[base+1u64]!=ns {return false}
+    if base==3u64 && parts.len()==base+2u64 {return true}
+    if parts.len()<base+3u64 || parts.len()>base+4u64 {return false}
+    let kind=parts[base+2u64]
+    if base==3u64 && kind!="pods" && kind!="services" {return false}
+    if base==4u64 && kind!="deployments" && kind!="replicasets" {return false}
+    // No subresources (including logs, scale, proxy, exec), empty item names,
+    // traversal segments, percent escapes, or arbitrary future API routes.
+    parts.len()==base+3u64 || object_name(parts[base+3u64])
+}
+
+pub fn authorize(req: http.Request)->Decision needs {std.sys.Fs} {
     let path=std.bytes.to_str(req.path()) ?? ""
-    // Only static health checks may be accessed without a token. Discovery,
-    // readiness, metrics, logs, mutations and streaming watch all need auth.
-    if req.method()==.Get && (path=="/healthz" || path=="/livez") {return true}
-    if !single_authorization(req) {return false}
-    let .Some(candidate)=req.bearer() else {return false}
-    let .Some(expected)=load() else {return false}
-    matches(expected,candidate)
+    if req.method()==.Get && (path=="/healthz" || path=="/livez") {return .Allow}
+    if !single_authorization(req) {return .Unauthorized}
+    let .Some(candidate)=req.bearer() else {return .Unauthorized}
+    if !valid_token(candidate) {return .Unauthorized}
+    let .Some(expected)=load() else {return .Unauthorized}
+    if matches(expected,candidate) {return .Allow}
+    let .Some(raw):Option<str>=try std.sys.Fs.read_text(READER_FILE) else {return .Unauthorized}
+    let .Some(rows)=parse_readers(raw) else {return .Unauthorized}
+    let ns=""
+    for reader in rows {
+        if matches(reader.token,candidate) {ns=reader.ns.clone()}
+    }
+    if ns=="" {return .Unauthorized}
+    if req.method()==.Get && req.route_id!=http.NO_ROUTE && reader_scope(path,ns) {.Allow} else {.Forbidden}
+}
+
+pub fn forbidden()->http.Response {
+    http.Response.text(403u16,r#"{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Forbidden","message":"Request outside assigned namespace-reader permissions","code":403}"#)
+        .with_content_type("application/json")
+        .with_added_header("Cache-Control","no-store")
 }
 
 pub fn unauthorized()->http.Response {
@@ -91,4 +169,35 @@ test "missing credential and malformed credential fail closed" {
         std.sys.Fs.write_durable(TOKEN_FILE,std.bytes.of_str("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n"),.Stable)?
         assert load().is_some()
     }
+}
+
+
+test "reader route scope denies cross-namespace and all subresources" {
+    assert reader_scope("/api/v1/namespaces/default/pods","default")
+    assert reader_scope("/apis/apps/v1/namespaces/default/deployments/nginx","default")
+    assert reader_scope("/api/v1/namespaces/default","default")
+    assert reader_scope("/openapi/v2","default")
+    assert !reader_scope("/api/v1/pods","default")
+    assert !reader_scope("/api/v1/namespaces","default")
+    assert !reader_scope("/api/v1/namespaces/other/pods","default")
+    assert !reader_scope("/api/v1/namespaces/default/pods/p/log","default")
+    assert !reader_scope("/apis/apps/v1/namespaces/default/deployments/d/scale","default")
+    assert !reader_scope("/api/v1/namespaces/default/pods/..","default")
+    assert !reader_scope("/api/v1/namespaces/default/pods/%2e%2e","default")
+    assert !reader_scope("/api/v1/namespaces/default/pods/","default")
+    assert !reader_scope("/api/v1/namespaces/default/../other/pods","default")
+    assert !reader_scope("/metrics","default")
+    assert !reader_scope("/readyz","default")
+}
+test "reader table validates names, token, duplicates, and reserved admin" {
+    let token="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let other="1123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    assert parse_readers("").is_some()
+    assert parse_readers("alice default ${token}\nbob other ${other}\n").is_some()
+    assert parse_readers("alice default ${token}\nbob other ${token}\n").is_none()
+    assert parse_readers("alice default ${token}\nalice other ${other}\n").is_none()
+    assert parse_readers("local default ${token}\n").is_none()
+    assert parse_readers("alice default invalid\n").is_none()
+    assert parse_readers("alice default ${token}\n\n").is_none()
+    assert parse_readers("alice bad/namespace ${token}\n").is_none()
 }

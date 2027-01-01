@@ -1,0 +1,264 @@
+// Validate the effective object after RFC 7396 merge and before defaults or
+// storage. Unsupported semantics must fail closed even if a client skips OpenAPI.
+namespace bloodk8s.admission
+fn f(v:std.json.Value,k:str)->std.json.Value {bloodk8s.json.field(v,k)}
+fn s(v:std.json.Value,k:str)->str {bloodk8s.json.string(v,k)}
+fn items(v:std.json.Value)->Vec<std.json.Value> {bloodk8s.json.items(v)}
+fn parse(raw:str)->std.json.Value {std.json.Value.parse(raw) ?? .Null}
+
+fn lower_alnum(c:u8)->bool {(c>=97 && c<=122) || (c>=48 && c<=57)}
+fn alnum(c:u8)->bool {lower_alnum(c) || (c>=65 && c<=90)}
+fn dns_label(value:str)->bool {
+    let bytes:[u8]=value
+    if bytes.len()==0 || bytes.len()>63{return false}
+    if !lower_alnum(bytes[0]) || !lower_alnum(bytes[bytes.len()-1]){return false}
+    for c in bytes{if !lower_alnum(c) && c!=45{return false}}
+    true
+}
+fn dns_subdomain(value:str)->bool {
+    if value.len==0 || value.len>253{return false}
+    for label in std.text.split(value,"."){if !dns_label(label){return false}}
+    true
+}
+pub fn resource_name(kind:str,name:str)->bool {
+    if kind=="namespaces"{return dns_label(name)}
+    if kind=="services" {
+        let b:[u8]=name
+        return dns_label(name) && b[0]>=97 && b[0]<=122
+    }
+    dns_subdomain(name)
+}
+fn qualified_part(value:str)->bool {
+    let b:[u8]=value
+    if b.len()==0 || b.len()>63{return false}
+    if !alnum(b[0]) || !alnum(b[b.len()-1]){return false}
+    for c in b{if !alnum(c) && c!=45 && c!=46 && c!=95{return false}}
+    true
+}
+fn qualified_key(key:str)->bool {
+    let parts=std.text.split(key,"/")
+    if parts.len()==1{return qualified_part(parts[0])}
+    parts.len()==2 && dns_subdomain(parts[0]) && qualified_part(parts[1])
+}
+pub fn only(value:std.json.Value,allowed:Vec<str>)->bool {
+    if value is .Object {keys,values} {
+        for i in 0..keys.len() {
+            let found=false
+            for k in allowed{if k==keys.get(i){found=true;break}}
+            if !found{return false}
+        }
+        return true
+    }
+    false
+}
+fn string_fields(value:std.json.Value,fields:Vec<str>)->bool {
+    for key in fields {let v=f(value,key);if !v.is_null() && v.as_str().is_none(){return false}}
+    true
+}
+fn map_strings(value:std.json.Value,labels:bool)->bool {
+    if value is .Object {keys,values} {
+        for i in 0..keys.len(){
+            let key=keys.get(i)
+            let .Some(v)=values.get(i).as_str() else{return false}
+            if !qualified_key(key) || (labels && v!="" && !qualified_part(v)){return false}
+        }
+        return true
+    }
+    false
+}
+fn optional_map(v:std.json.Value,labels:bool)->bool {v.is_null() || map_strings(v,labels)}
+fn string_list(v:std.json.Value)->bool {
+    if v.is_null(){return true}
+    if !v.is_array(){return false}
+    for item in items(v){if item.as_str().is_none(){return false}}
+    true
+}
+fn metadata(v:std.json.Value,template:bool)->bool {
+    if !only(v,if template {["labels","annotations","creationTimestamp"]} else {["name","namespace","labels","annotations","uid","resourceVersion","creationTimestamp","generation","ownerReferences","finalizers","deletionTimestamp"]}){return false}
+    if template && !f(v,"creationTimestamp").is_null(){return false}
+    if !string_fields(v,["name","namespace","uid","resourceVersion","creationTimestamp","deletionTimestamp"]){return false}
+    if !f(v,"generation").is_null() && f(v,"generation").as_u64().is_none(){return false}
+    optional_map(f(v,"labels"),true) && optional_map(f(v,"annotations"),false)
+}
+fn valid_protocol(v:std.json.Value)->bool {
+    v.is_null() || v.as_str()==.Some("TCP") || v.as_str()==.Some("UDP")
+}
+fn port_number(v:std.json.Value)->bool {
+    let p=v.as_u64() ?? 0u64
+    p>0 && p<=65535
+}
+fn port_name(name:str)->bool {
+    if name.len==0 || name.len>15 || !dns_label(name) || name.contains("--"){return false}
+    let b:[u8]=name
+    for c in b{if c>=97 && c<=122{return true}}
+    false
+}
+fn resource_map(v:std.json.Value)->bool {
+    if v.is_null(){return true}
+    if !only(v,["cpu","memory"]){return false}
+    for key in ["cpu","memory"]{
+        let value=f(v,key)
+        if !value.is_null() && bloodk8s.scheduler.quantity(value,key=="cpu").is_none(){return false}
+    }
+    true
+}
+fn resources(v:std.json.Value)->bool {
+    if v.is_null(){return true}
+    if !only(v,["limits","requests"]){return false}
+    let req=f(v,"requests")
+    let lim=f(v,"limits")
+    if !resource_map(req) || !resource_map(lim){return false}
+    for key in ["cpu","memory"]{
+        let r=bloodk8s.scheduler.quantity(f(req,key),key=="cpu")
+        let l=bloodk8s.scheduler.quantity(f(lim,key),key=="cpu")
+        if r.is_some() && l.is_some() && (r ?? 0u64)>(l ?? 0u64){return false}
+    }
+    true
+}
+fn env_name(value:str)->bool {
+    let b:[u8]=value
+    if b.len()==0 || (b[0]>=48 && b[0]<=57) {return false}
+    for c in b{if !alnum(c) && c!=95 && c!=45 && c!=46{return false}}
+    true
+}
+pub fn pod(spec:std.json.Value)->bool {
+    if !only(spec,["containers","restartPolicy","nodeName"]) || !string_fields(spec,["restartPolicy","nodeName"]){return false}
+    let policy=s(spec,"restartPolicy")
+    if policy!="" && policy!="Always" && policy!="Never" && policy!="OnFailure"{return false}
+    let list=f(spec,"containers")
+    if !list.is_array(){return false}
+    let containers=items(list)
+    if containers.len()==0 || containers.len()>32{return false}
+    let names:Vec<str>=[]
+    let port_names:Vec<str>=[]
+    for c in containers {
+        if !only(c,["name","image","imagePullPolicy","command","args","env","workingDir","ports","resources"]){return false}
+        if !string_fields(c,["name","image","imagePullPolicy","workingDir"]){return false}
+        let name=s(c,"name")
+        if !dns_label(name) || s(c,"image").trim()=="" {return false}
+        for prior in names {if prior==name{return false}}
+        names.push(name)
+        let pull=s(c,"imagePullPolicy")
+        if pull!="" && pull!="Always" && pull!="Never" && pull!="IfNotPresent"{return false}
+        let dir=s(c,"workingDir")
+        if dir!="" && !dir.starts_with("/"){return false}
+        if !string_list(f(c,"command")) || !string_list(f(c,"args")) || !resources(f(c,"resources")){return false}
+        let env=f(c,"env")
+        if !env.is_null() && !env.is_array(){return false}
+        for val in items(env){
+            if !only(val,["name","value"]) || !env_name(s(val,"name")) || !string_fields(val,["name","value"]){return false}
+        }
+        let ports=f(c,"ports")
+        if !ports.is_null() && !ports.is_array(){return false}
+        for val in items(ports){
+            if !only(val,["name","containerPort","protocol"]) || !string_fields(val,["name"]) || !port_number(f(val,"containerPort")) || !valid_protocol(f(val,"protocol")){return false}
+            let pname=s(val,"name")
+            if pname!=""{
+                if !port_name(pname){return false}
+                for old in port_names{if old==pname{return false}}
+                port_names.push(pname)
+            }
+        }
+    }
+    bloodk8s.scheduler.requests(bloodk8s.json.set(bloodk8s.json.empty(),"spec",spec)).is_some()
+}
+fn workload(spec:std.json.Value,kind:str)->bool {
+    if !only(spec,if kind=="deployments"{["replicas","selector","template","strategy"]}else{["replicas","selector","template"]}){return false}
+    let reps=f(spec,"replicas")
+    if !reps.is_null() && (reps.as_u64() ?? 1025)>1024{return false}
+    let strategy=f(spec,"strategy")
+    if !strategy.is_null() && !(only(strategy,["type"]) && (strategy.len()==0 || s(strategy,"type")=="Recreate")){return false}
+    let selector=f(spec,"selector")
+    if !only(selector,["matchLabels"]){return false}
+    let match_labels=f(selector,"matchLabels")
+    if !map_strings(match_labels,true) || match_labels.len()==0{return false}
+    let template_=f(spec,"template")
+    if !only(template_,["metadata","spec"]) || !metadata(f(template_,"metadata"),true){return false}
+    let labels=f(f(template_,"metadata"),"labels")
+    if match_labels is .Object{keys,values}{for i in 0..keys.len(){if f(labels,keys.get(i))!=values.get(i){return false}}}
+    let p=f(template_,"spec")
+    let policy=s(p,"restartPolicy")
+    (policy=="" || policy=="Always") && s(p,"nodeName")=="" && pod(p)
+}
+fn service(spec:std.json.Value)->bool {
+    if !only(spec,["type","selector","ports","clusterIP","clusterIPs","ipFamilies","ipFamilyPolicy"]) || !string_fields(spec,["clusterIP","type","ipFamilyPolicy"]){return false}
+    let kind=s(spec,"type")
+    if kind!="" && kind!="ClusterIP"{return false}
+    let families=f(spec,"ipFamilies")
+    if !families.is_null() && families!=parse(r#"["IPv4"]"#){return false}
+    let policy=s(spec,"ipFamilyPolicy")
+    if policy!="" && policy!="SingleStack"{return false}
+    let ips=f(spec,"clusterIPs")
+    if !ips.is_null() && (!ips.is_array() || ips.len()!=1 || (items(ips).get(0) ?? .Null).as_str()!=f(spec,"clusterIP").as_str()){return false}
+    let selector=f(spec,"selector")
+    if !map_strings(selector,true) || selector.len()==0{return false}
+    let ports=f(spec,"ports")
+    if !ports.is_array() || ports.len()==0{return false}
+    let names:Vec<str>=[]
+    let endpoints:Vec<str>=[]
+    for p in items(ports){
+        if !only(p,["name","port","protocol","targetPort"]) || !string_fields(p,["name"]) || !port_number(f(p,"port")) || !valid_protocol(f(p,"protocol")){return false}
+        let name=s(p,"name")
+        // Service port names are DNS labels; named container targets use IANA port names.
+        if (name!="" && !dns_label(name)) || (name=="" && ports.len()>1){return false}
+        for old in names{if old==name{return false}}
+        names.push(name)
+        let protocol=f(p,"protocol").as_str() ?? "TCP"
+        let number=f(p,"port").as_u64() ?? 0u64
+        let endpoint="$protocol/$number"
+        for old in endpoints{if old==endpoint{return false}}
+        endpoints.push(endpoint)
+        let target=f(p,"targetPort")
+        if !target.is_null() && !port_number(target) && !port_name(target.as_str() ?? ""){return false}
+    }
+    true
+}
+pub fn object(kind:str,v:std.json.Value)->bool {
+    if !only(v,["apiVersion","kind","metadata","spec","status"]) || !metadata(f(v,"metadata"),false){return false}
+    let status=f(v,"status")
+    if !status.is_null() && !status.is_object(){return false}
+    let spec=f(v,"spec")
+    match kind {
+        "pods"=>pod(spec),
+        "deployments"|"replicasets"=>workload(spec,kind),
+        "services"=>service(spec),
+        "namespaces"=>spec.is_null() || only(spec,[]),
+        _=>false,
+    }
+}
+pub fn scale_body(v:std.json.Value)->bool{
+    if !only(v,["apiVersion","kind","metadata","spec","status"]) || !string_fields(v,["apiVersion","kind"]){return false}
+    if s(v,"apiVersion")!="" && s(v,"apiVersion")!="autoscaling/v1"{return false}
+    if s(v,"kind")!="" && s(v,"kind")!="Scale"{return false}
+    let meta=f(v,"metadata")
+    if !meta.is_null() && !metadata(meta,false){return false}
+    let spec=f(v,"spec")
+    only(spec,["replicas"]) && f(spec,"replicas").as_u64().is_some()
+}
+
+test "strict nested admission rejects unsupported semantics and malformed types"{
+    assert pod(parse(r#"{"containers":[{"name":"probe","image":"nginx","resources":{"requests":{"cpu":"100m"},"limits":{"cpu":"200m"}}}]}"#))
+    assert !pod(parse(r#"{"containers":[{"name":"probe","image":"nginx","resources":{"limits":{"cpu":"bad"},"requests":{"cpu":"100m"}}}]}"#))
+    assert !pod(parse(r#"{"containers":[{"name":"probe","image":"nginx","resources":{"limits":{"memory":"32Mi"},"requests":{"memory":"64Mi"}}}]}"#))
+    assert !pod(parse(r#"{"containers":[{"name":"probe","image":"nginx","resources":{"requests":{"nvidia.com/gpu":"1"}}}]}"#))
+    assert !pod(parse(r#"{"containers":[{"name":"probe","image":"nginx","env":{"name":"X","value":"y"}}]}"#))
+    assert !pod(parse(r#"{"containers":[{"name":"probe","image":"nginx","ports":[{"containerPort":65536}]}]}"#))
+    assert !pod(parse(r#"{"containers":[{"name":"probe","image":"nginx","imagePullPolicy":"sometimes"}]}"#))
+    assert !pod(parse(r#"{"containers":[{"name":"probe","image":"nginx"}],"hostNetwork":"true"}"#))
+    assert !pod(parse(r#"{"containers":[{"name":"probe","image":"nginx"}],"runtimeClassName":"custom"}"#))
+}
+test "service validates update equally as create"{
+    assert service(parse(r#"{"selector":{"app":"web"},"ports":[{"port":80,"targetPort":"http"}]}"#))
+    assert !service(parse(r#"{"selector":{"app":"web"},"ports":[{"name":"a","port":80},{"name":"b","port":80}]}"#))
+    assert !service(parse(r#"{"selector":{"app":"web"},"ports":[{"port":80}],"ipFamilies":["IPv6"]}"#))
+    assert !service(parse(r#"{"selector":{"app":"web"},"ports":[{"port":80}],"sessionAffinity":"ClientIP"}"#))
+}
+test "resource names and qualified selectors validate Kubernetes syntax"{
+    assert resource_name("pods","demo.worker")
+    assert !resource_name("pods","demo..worker")
+    assert !resource_name("namespaces","demo.worker")
+    assert !resource_name("services","2web")
+    assert map_strings(parse(r#"{"example.org/component":"web_v1","tier":""}"#),true)
+    assert !map_strings(parse(r#"{"app":"not allowed"}"#),true)
+    assert !map_strings(parse(r#"{"app":true}"#),true)
+}

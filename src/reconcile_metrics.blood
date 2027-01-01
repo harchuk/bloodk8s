@@ -1,0 +1,157 @@
+namespace bloodk8s.reconcile_metrics
+
+// Process-local telemetry. Persisting an operational counter in the resource
+// journal would advance resourceVersion on every idle tick. A fresh process
+// starts at zero; last-completion/success ages are absent until observed.
+pub enum Stage { Cycle, Node, Controller, Kubelet, Services }
+pub enum Outcome { Success, Io, Malformed, Json, NodeNotReady, ServiceSync, StageFailed }
+
+fn stage_name(stage:Stage)->str {
+    match stage {.Cycle=>"cycle",.Node=>"node",.Controller=>"controller",.Kubelet=>"kubelet",.Services=>"services"}
+}
+pub fn reason(outcome:Outcome)->str {
+    match outcome {.Success=>"success",.Io=>"io",.Malformed=>"malformed",.Json=>"json",.NodeNotReady=>"node_not_ready",.ServiceSync=>"service_sync",.StageFailed=>"stage_failed"}
+}
+fn stage_index(stage:Stage)->u64 {
+    match stage {.Cycle=>0u64,.Node=>1u64,.Controller=>2u64,.Kubelet=>3u64,.Services=>4u64}
+}
+fn outcome_index(outcome:Outcome)->u64 {
+    match outcome {.Success=>0u64,.Io=>1u64,.Malformed=>2u64,.Json=>3u64,.NodeNotReady=>4u64,.ServiceSync=>5u64,.StageFailed=>6u64}
+}
+
+struct StageStats {
+    counts:Vec<u64>=[0u64,0u64,0u64,0u64,0u64,0u64,0u64],
+    last_completion:Option<u64>=.None,
+    last_success:Option<u64>=.None,
+    last_duration:Option<u64>=.None,
+}
+
+fn elapsed(now:u64,then:u64)->u64 {
+    if now>=then {now-then} else {0u64}
+}
+
+fn fresh()->Vec<StageStats> {
+    [StageStats{},StageStats{},StageStats{},StageStats{},StageStats{},StageStats{}]
+}
+
+fn observe(mut rows:Vec<StageStats>,stage:Stage,outcome:Outcome,start:u64,finish:u64) {
+    let index=stage_index(stage)
+    let stat=rows[index].clone()
+    let oi=outcome_index(outcome)
+    let count=std.u64.saturating_add(stat.counts[oi],1u64)
+    stat.counts.replace(oi,count) catch {std.NotFound{}=>return}
+    stat.last_completion=.Some(finish)
+    if outcome is .Success {stat.last_success=.Some(finish)}
+    stat.last_duration=.Some(elapsed(finish,start))
+    rows.replace(index,stat) catch {std.NotFound{}=>return}
+    ()
+}
+
+fn render(rows:Vec<StageStats>,now:u64)->str {
+    let out="# HELP bloodk8s_reconcile_runs_total Completed reconciliation passes by component.\n# TYPE bloodk8s_reconcile_runs_total counter\n"
+    for stage in [Stage.Cycle,.Node,.Controller,.Kubelet,.Services] {
+        let name=stage_name(stage)
+        let stat=rows[stage_index(stage)]
+        let total=0u64
+        for count in stat.counts {total=std.u64.saturating_add(total,count)}
+        out.push("bloodk8s_reconcile_runs_total{component=\"$name\"} $total\n")
+    }
+    out.push("# HELP bloodk8s_reconcile_successes_total Completed passes without a reported component failure; not workload convergence.\n# TYPE bloodk8s_reconcile_successes_total counter\n")
+    for stage in [Stage.Cycle,.Node,.Controller,.Kubelet,.Services] {
+        let name=stage_name(stage)
+        let count=rows[stage_index(stage)].counts[0u64]
+        out.push("bloodk8s_reconcile_successes_total{component=\"$name\"} $count\n")
+    }
+    out.push("# HELP bloodk8s_reconcile_errors_total Completed reconciliation passes with a reported failure by component and bounded reason.\n# TYPE bloodk8s_reconcile_errors_total counter\n")
+    for stage in [Stage.Cycle,.Node,.Controller,.Kubelet,.Services] {
+        let name=stage_name(stage)
+        let stat=rows[stage_index(stage)]
+        for outcome in [Outcome.Io,.Malformed,.Json,.NodeNotReady,.ServiceSync,.StageFailed] {
+            let count=stat.counts[outcome_index(outcome)]
+            let cause=reason(outcome)
+            out.push("bloodk8s_reconcile_errors_total{component=\"$name\",reason=\"$cause\"} $count\n")
+        }
+    }
+    out.push("# HELP bloodk8s_reconcile_last_completion_age_seconds Elapsed monotonic seconds since last completed pass; absent before first completion.\n# TYPE bloodk8s_reconcile_last_completion_age_seconds gauge\n")
+    for stage in [Stage.Cycle,.Node,.Controller,.Kubelet,.Services] {
+        if rows[stage_index(stage)].last_completion is .Some(then) {
+            let name=stage_name(stage)
+            let age=elapsed(now,then)/1000000000u64
+            out.push("bloodk8s_reconcile_last_completion_age_seconds{component=\"$name\"} $age\n")
+        }
+    }
+    out.push("# HELP bloodk8s_reconcile_last_success_age_seconds Elapsed monotonic seconds since last successful pass; absent until success.\n# TYPE bloodk8s_reconcile_last_success_age_seconds gauge\n")
+    for stage in [Stage.Cycle,.Node,.Controller,.Kubelet,.Services] {
+        if rows[stage_index(stage)].last_success is .Some(then) {
+            let name=stage_name(stage)
+            let age=elapsed(now,then)/1000000000u64
+            out.push("bloodk8s_reconcile_last_success_age_seconds{component=\"$name\"} $age\n")
+        }
+    }
+    out.push("# HELP bloodk8s_reconcile_last_duration_milliseconds Duration of last complete pass measured by monotonic clock; absent before completion.\n# TYPE bloodk8s_reconcile_last_duration_milliseconds gauge\n")
+    for stage in [Stage.Cycle,.Node,.Controller,.Kubelet,.Services] {
+        if rows[stage_index(stage)].last_duration is .Some(ns) {
+            let name=stage_name(stage)
+            let ms=ns/1000000u64
+            out.push("bloodk8s_reconcile_last_duration_milliseconds{component=\"$name\"} $ms\n")
+        }
+    }
+    move out
+}
+
+// A single lock keeps counts, last completion, success and duration coherent
+// on concurrent scrapes. Neither scrape nor update performs I/O under it.
+pub service Stats {
+    fn record(stage:Stage,outcome:Outcome,start:u64,finish:u64);
+    fn exposition(now:u64)->str;
+}
+pub layer Memory: Stats {
+    let stats:std.sync.Mutex<Vec<StageStats>>=std.sync.Mutex.new<Vec<StageStats>>(fresh())
+    fn record(stage:Stage,outcome:Outcome,start:u64,finish:u64) {
+        std.sync.Mutex.with<Vec<StageStats>,()>(stats,|mut rows:Vec<StageStats>|{
+            observe(mut rows,stage,outcome,start,finish)
+        })
+    }
+    fn exposition(now:u64)->str {
+        let snapshot=std.sync.Mutex.with<Vec<StageStats>,Vec<StageStats>>(stats,|mut rows:Vec<StageStats>|{rows.clone()})
+        render(snapshot,now)
+    }
+}
+
+pub fn report(stage:Stage,outcome:Outcome,start:u64,finish:u64) needs {Stats,std.sys.Stdio} {
+    Stats.record(stage,outcome,start,finish)
+    if !(outcome is .Success) {
+        let component=stage_name(stage)
+        let cause=reason(outcome)
+        std.sys.Stdio.eprintln("event=reconciliation_error component=$component reason=$cause")
+    }
+}
+
+test "process-local reconciliation metrics distinguish failures and never invent timestamps" {
+    provide {Memory} {
+        let empty=Stats.exposition(9000000000u64)
+        assert empty.contains("bloodk8s_reconcile_runs_total{component=\"node\"} 0\n")
+        assert !empty.contains("bloodk8s_reconcile_last_success_age_seconds{")
+        assert !empty.contains("bloodk8s_reconcile_last_completion_age_seconds{")
+        Stats.record(.Node,.Io,1000000000u64,1500000000u64)
+        Stats.record(.Node,.Success,2000000000u64,2250000000u64)
+        Stats.record(.Node,.NodeNotReady,4000000000u64,4100000000u64)
+        Stats.record(.Services,.ServiceSync,4000000000u64,4100000000u64)
+        Stats.record(.Cycle,.StageFailed,1000000000u64,4100000000u64)
+        let actual=Stats.exposition(8500000000u64)
+        assert actual.contains("bloodk8s_reconcile_runs_total{component=\"node\"} 3\n")
+        assert actual.contains("bloodk8s_reconcile_successes_total{component=\"node\"} 1\n")
+        assert actual.contains("bloodk8s_reconcile_errors_total{component=\"node\",reason=\"io\"} 1\n")
+        assert actual.contains("bloodk8s_reconcile_errors_total{component=\"node\",reason=\"node_not_ready\"} 1\n")
+        assert actual.contains("bloodk8s_reconcile_errors_total{component=\"services\",reason=\"service_sync\"} 1\n")
+        assert actual.contains("bloodk8s_reconcile_last_completion_age_seconds{component=\"node\"} 4\n")
+        assert actual.contains("bloodk8s_reconcile_last_success_age_seconds{component=\"node\"} 6\n")
+        assert actual.contains("bloodk8s_reconcile_last_duration_milliseconds{component=\"node\"} 100\n")
+        assert !actual.contains("bloodk8s_reconcile_last_success_age_seconds{component=\"services\"}")
+        let backwards=Stats.exposition(0u64)
+        assert backwards.contains("bloodk8s_reconcile_last_completion_age_seconds{component=\"node\"} 0\n")
+    }
+    provide {Memory} {
+        assert Stats.exposition(10000000000u64).contains("bloodk8s_reconcile_runs_total{component=\"node\"} 0\n")
+    }
+}

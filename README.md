@@ -55,7 +55,7 @@ kubectl get services
 kubectl delete deployment nginx
 ```
 
-Use kubectl v1.30.0 as the compatibility baseline. OpenAPI v2 JSON and protobuf schemas describe supported resources; standard kubectl manifest creation and explain use them. Server admission remains authoritative; v3, managed fields and Server-Side Apply are pending. The client API uses TLS 1.3 at `https://127.0.0.1:6443` with a pinned certificate and one local administrator bearer token. The native Blood backend on loopback port 8080 also requires the token. RBAC and production PKI remain release gates; keep both ports isolated. See [local API authentication](docs/local-auth.md).
+Use kubectl v1.30.0 as the compatibility baseline. OpenAPI v2 JSON and protobuf schemas describe supported resources; standard kubectl manifest creation and explain use them. Server admission remains authoritative; v3, managed fields and Server-Side Apply are pending. The client API uses TLS 1.3 at `https://127.0.0.1:6443` with a pinned certificate and private administrator/namespace-reader bearer credentials. The native Blood backend on loopback port 8080 also requires the token. Full Kubernetes RBAC API and production PKI remain release gates; keep both ports isolated. See [local API authentication](docs/local-auth.md).
 
 Stop the foreground control plane with Ctrl-C, then run:
 

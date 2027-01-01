@@ -5,13 +5,10 @@ umask 077
 root="$(cd "$(dirname "$0")/.." && pwd)"
 k="${KUBECTL:-kubectl}"
 [[ ! -e /run/bloodk8s/containerd.sock && ! -L /run/bloodk8s/containerd.sock ]] || { echo "Refusing API-only test with configured runtime" >&2; exit 1; }
-python3 - <<'PY'
-import socket
-for port in (8080,6443):
-    with socket.socket() as s:
-        try: s.bind(("127.0.0.1",port))
-        except OSError: raise SystemExit(f"Refusing test: localhost:{port} already in use")
-PY
+if (echo >/dev/tcp/127.0.0.1/8080) >/dev/null 2>&1 || (echo >/dev/tcp/127.0.0.1/6443) >/dev/null 2>&1; then
+  echo "Refusing test: local API port already occupied" >&2
+  exit 1
+fi
 work="$(mktemp -d)"
 pid=""
 cleanup() {

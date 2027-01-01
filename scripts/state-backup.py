@@ -16,10 +16,14 @@ import stat
 import subprocess
 import sys
 
-FORMAT = "bloodk8s-backup-v1"
+FORMAT = "bloodk8s-backup-v2"
+LEGACY_FORMAT = "bloodk8s-backup-v1"
 MARKER = b"bloodk8s-state-v1"
 FILES = ("cluster.json", "cluster.initialized", "auth.token", "api.crt", "api.key")
 IDENTITY = FILES[1:]
+READERS = "auth.readers"
+LABEL = rb"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+READER_ROW = re.compile(rb"(" + LABEL + rb") (" + LABEL + rb") ([0-9a-f]{64})")
 MAX_SNAPSHOT = 128 * 1024 * 1024
 MAX_BUNDLE = 180 * 1024 * 1024
 MAX_CREDENTIAL = 64 * 1024
@@ -97,7 +101,7 @@ def exists(fd, name):
 @contextlib.contextmanager
 def locks(fd):
     with contextlib.ExitStack() as stack:
-        for name in ("cluster.lock", "tls.lock"):
+        for name in ("cluster.lock", "tls.lock", "auth-readers.lock"):
             lock = os.open(name, os.O_RDWR | os.O_CREAT | NOFOLLOW | CLOEXEC | os.O_NONBLOCK,
                            0o600, dir_fd=fd)
             stack.callback(os.close, lock)
@@ -201,13 +205,33 @@ def quiet_openssl(args, data):
         raise BackupError("TLS certificate/key validation failed") from exc
 
 
+def validate_readers(raw, admin):
+    require(len(raw) <= MAX_CREDENTIAL, "Reader policy exceeds size limit")
+    if not raw:
+        return
+    require(raw.endswith(b"\n"), "Invalid reader policy")
+    rows = raw[:-1].split(b"\n")
+    require(len(rows) <= 64, "Too many reader credentials")
+    names, tokens = set(), {admin.rstrip(b"\n")}
+    for row in rows:
+        match = READER_ROW.fullmatch(row)
+        require(match is not None, "Invalid reader policy")
+        name, _namespace, token = match.groups()
+        require(name != b"local" and name not in names and token not in tokens,
+                "Duplicate or reserved reader credential")
+        names.add(name)
+        tokens.add(token)
+
+
 def validate_files(files):
-    require(set(files) == set(FILES), "Unexpected or missing backup files")
+    require(set(FILES) <= set(files) <= set(FILES) | {READERS}, "Unexpected or missing backup files")
     require(len(files["cluster.json"]) <= MAX_SNAPSHOT, "Snapshot exceeds backup size limit")
     require(all(len(files[name]) <= MAX_CREDENTIAL for name in IDENTITY),
             "Credential exceeds backup size limit")
     require(files["cluster.initialized"] == MARKER, "Invalid initialization marker")
     require(re.fullmatch(rb"[0-9a-f]{64}\n", files["auth.token"]), "Invalid administrator credential")
+    if READERS in files:
+        validate_readers(files[READERS], files["auth.token"])
     cert = files["api.crt"]
     key = files["api.key"]
     require(quiet_openssl(["x509", "-pubkey", "-noout"], cert) ==
@@ -228,9 +252,11 @@ def package(files):
 
 def unpack(data):
     obj = decode_json(data)
-    require(isinstance(obj, dict) and set(obj) == {"format", "files"} and obj["format"] == FORMAT
-            and isinstance(obj["files"], dict) and set(obj["files"]) == set(FILES),
+    require(isinstance(obj, dict) and set(obj) == {"format", "files"} and
+            obj["format"] in (FORMAT, LEGACY_FORMAT) and isinstance(obj["files"], dict),
             "Unknown or invalid backup format")
+    allowed = set(FILES) | ({READERS} if obj["format"] == FORMAT else set())
+    require(set(FILES) <= set(obj["files"]) <= allowed, "Unexpected or missing backup files")
     files = {}
     for name, entry in obj["files"].items():
         require(isinstance(entry, dict) and set(entry) == {"sha256", "data"} and
@@ -249,6 +275,8 @@ def backup(state, output):
         require(not exists(target, output.name), "Backup destination already exists")
         files = {name: read_file(source, name, MAX_SNAPSHOT if name == "cluster.json" else MAX_CREDENTIAL)
                  for name in FILES}
+        if exists(source, READERS):
+            files[READERS] = read_file(source, READERS, MAX_CREDENTIAL)
         rev = validate_files(files)
         data = package(files)
         require(len(data) <= MAX_BUNDLE, "Bundle exceeds backup size limit")
@@ -302,6 +330,13 @@ def restore(state, input_file, replace):
             require(replace, "Destination exists; --replace is required")
             require(all(read_file(dest, name, MAX_CREDENTIAL) == files[name] for name in IDENTITY),
                     "Existing state identity differs; restore to a new directory instead")
+            # Reader revocation/registration is security state, not snapshot
+            # history. In-place rollback must never change it (even absence).
+            require(exists(dest, READERS) == (READERS in files),
+                    "Existing reader policy differs; restore to a new directory instead")
+            if READERS in files:
+                require(read_file(dest, READERS, MAX_CREDENTIAL) == files[READERS],
+                        "Existing reader policy differs; restore to a new directory instead")
             publish_file(dest, "cluster.json", files["cluster.json"], replace=True)
     else:
         restore_new(state, files)

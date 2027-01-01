@@ -1,7 +1,7 @@
 # Offline state recovery
 
 The backup command exports a single committed local control-plane snapshot,
-the initialization marker, administrator token and current TLS certificate/key.
+the initialization marker, administrator token, current TLS certificate/key and optional scoped reader policy.
 It does **not** back up container images, writable layers, persistent volumes,
 runtime/CNI state, or network configuration. The bundle is unencrypted and
 contains credentials and any sensitive data stored in API resources. Restrict
@@ -30,19 +30,25 @@ sudo python3 scripts/state-backup.py --state-dir /var/lib/bloodk8s/recovered \
   restore --input /var/backups/bloodk8s/checkpoint-01.json
 
 # Deliberate in-place snapshot replacement, only after taking another copy.
-# Existing marker, token and TLS CA/key must exactly match the backup:
+# Existing marker, token, TLS CA/key and reader policy must exactly match the backup:
 sudo python3 scripts/state-backup.py restore \
   --input /var/backups/bloodk8s/checkpoint-01.json --replace
 ```
 
 With the cluster and TLS provisioning stopped, backup reads the existing
-single-writer `cluster.lock` and `tls.lock` under exclusive nonblocking locks.
+single-writer `cluster.lock`, `tls.lock` and `auth-readers.lock` under exclusive
+nonblocking locks, in that order.
 Only start/stop through the supported scripts; a direct binary invocation
 bypasses these locks. A fresh restore stages a private sibling directory, flushes
 its files and publishes it atomically via Linux `renameat2(RENAME_NOREPLACE)`.
 An existing destination cannot be replaced without `--replace`, and only its
-snapshot is atomically replaced after identity checks. Existing credentials
-remain unchanged. The operation never overwrites an existing backup file.
+snapshot is atomically replaced after identity checks. Existing credentials remain unchanged, including the presence or absence of
+`auth.readers`. A legacy v1 bundle contains no reader policy; it can restore
+into a fresh directory, but cannot replace state that now has a reader policy.
+Version 2 stores the optional file verbatim and validates its credential
+format. Reader grants/revocations are never silently rolled back in place.
+Review and revoke obsolete credentials before operating a fresh restored
+cluster (including credentials from the checkpoint that were later revoked). The operation never overwrites an existing backup file.
 Derived service state is rebuilt by native startup reconciliation.
 
 The versioned backup format checks hashes and journal/record shape before

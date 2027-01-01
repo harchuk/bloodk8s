@@ -5,6 +5,7 @@ set -Eeuo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 state="${BLOODK8S_STATE_DIR:-/var/lib/bloodk8s/control-plane}"
 bash "$root/scripts/api-tls.sh"
+bash "$root/scripts/auth-readers.sh" check
 api_pid="" tls_pid=""
 cleanup() {
     local rc=$?

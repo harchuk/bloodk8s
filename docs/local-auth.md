@@ -3,7 +3,7 @@
 The supported client endpoint is `https://127.0.0.1:6443`. The transport
 adapter terminates TLS 1.3 using the local pinned certificate and forwards
 HTTP/1.1 to the native Blood Exchange on `127.0.0.1:8080`. The backend is
-loopback-only and enforces the same bearer credential on every API request,
+loopback-only and enforces native bearer authentication and scoped authorization on every API request,
 including discovery, readiness, metrics, logs, mutations and watch streams.
 Only the static GET health/liveness probes are unauthenticated. Forwarded
 identity headers and query-string credentials are not accepted as identity.
@@ -29,11 +29,61 @@ kubectl get nodes
 Do not share the kubeconfig, expose either listener externally, publish
 credential files or use the transport on an untrusted shared host. TLS on
 the client endpoint does not encrypt the internal loopback hop and does not
-create tenant isolation. There is currently a single full-administrator
-identity and no RBAC. This local bootstrap certificate is not a replacement
-for production PKI: production gates include external trust configuration,
-certificate and token rotation, mTLS/OIDC, scoped identity and authorization,
-auditing, transport security review and explicit network isolation.
+create tenant isolation. The bootstrap administrator has unrestricted control-plane access. Scoped
+reader identities can be managed by the local state owner as described below.
+These static grants are not the Kubernetes RBAC API and do not establish
+workload or tenant isolation. The local bootstrap certificate is not a
+replacement for production PKI. Remaining gates include external trust
+configuration, certificate and token rotation, mTLS/OIDC, full Kubernetes
+RBAC, auditing, transport security review and explicit network isolation.
+
+## Namespace readers
+
+Create a unique read-only credential for an existing namespace (select a
+namespace managed by the administrator; the script does not create one):
+
+```sh
+sudo bash scripts/auth-readers.sh add alice default
+umask 077
+sudo bash scripts/kubeconfig.sh alice > alice-kubeconfig
+KUBECONFIG="$PWD/alice-kubeconfig" kubectl get pods
+KUBECONFIG="$PWD/alice-kubeconfig" kubectl get deployments
+```
+
+Each named principal has a separate random bearer credential and exactly one
+explicit namespace. The native Blood request guard permits GET/list/watch
+of Pods, Services, Deployments, and ReplicaSets only within that namespace,
+GET of its Namespace object, and standard API discovery/schema/version.
+Other namespace and cluster-wide resource reads, node/namespace listing,
+metrics/readiness, all mutations, and all subresources (including logs
+and scale) are denied with a Kubernetes Status 403, not silently filtered.
+Missing/invalid credentials return 401. No forwarded headers or query
+parameters change identity. New resource and subresource routes are denied
+unless explicitly added to the scoped policy.
+
+The policy lives in `auth.readers`, a mode-0600 file in private control-plane
+state, limited to 64 principals. The operator scripts lock and atomically
+replace the table; they refuse symlinks, insecure permissions, malformed
+rows, duplicate principal names or credentials. A malformed table cannot
+grant reader permissions. This is a local administrator-managed file, not a
+Role/RoleBinding resource. It stores credentials in plaintext like the
+bootstrap token; keep all state and exported kubeconfigs private. Offline
+cluster backups must include this optional file to preserve reader identities;
+`auth-readers.lock` is transient and must not be restored.
+
+Revoke access to new requests immediately:
+
+```sh
+sudo bash scripts/auth-readers.sh remove alice
+```
+
+Already-open watches remain valid until closed (maximum 600 seconds); stop
+and restart the control plane for immediate termination. A reader does not
+gain fine-grained field-level visibility control within its namespace:
+workload manifests can contain sensitive configuration. Do not assign
+untrusted principals to namespaces containing secrets in workload specs.
+The namespace is identified by name; remove the applicable grants before
+deleting or recreating a namespace with a different trust domain.
 
 If a credential or certificate is compromised or expires, stop the control
 plane first, replace the affected private files as the state owner, restart,
@@ -46,5 +96,8 @@ across clusters.
 Validation: real kubectl CRUD and persistence plus live HTTP watch through
 the TLS endpoint; tests reject missing/wrong/duplicate auth and untrusted TLS,
 and verify a direct unauthenticated backend request fails. Native unit tests
-exercise fail-closed credential reads and constant-time comparison helper.
+exercise fail-closed credential reads, exact reader scope, malformed policy
+and constant-time comparison helper. Tests use separate real kubectl
+identities to verify namespace isolation, watch isolation, deny writes and
+subresources, reject encoded traversal, and revoke individual credentials.
 This does not establish full Kubernetes compatibility or production readiness.
