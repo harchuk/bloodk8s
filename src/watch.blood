@@ -20,6 +20,7 @@ struct WatchState {
     deadline:u64,
     initial:Vec<bloodk8s.store.Record> = [],
     initial_index:u64 = 0u64,
+    credential:Option<bloodk8s.auth.Access> = .None,
 }
 struct Batch {
     text:str = "",
@@ -188,6 +189,7 @@ pub layer Watch: http.Exchange needs {http.App,std.sys.Fs,std.sys.Clock,std.sys.
         let .Some(s)=read_store() else{return failure(503u16,"ServiceUnavailable","Cluster state unavailable")}
         if rv!=0u64 && expired(s,rv) {return failure(410u16,"Expired","Requested resourceVersion no longer retained")}
         let w=initial_state(meta.request_id,sc,q,s,rv,timeout,std.sys.Clock.now())
+        w.credential=.Some(access.clone())
         let added=std.sync.Mutex.with<Vec<WatchState>,bool>(states,|mut rows:Vec<WatchState>|{
             if rows.len()>=MAX_WATCHES{return false}
             rows.push(w.clone())
@@ -208,6 +210,10 @@ pub layer Watch: http.Exchange needs {http.App,std.sys.Fs,std.sys.Clock,std.sys.
             for i in 0u64..rows.len() {
                 if rows[i].id==id {
                     let w=rows[i].clone()
+                    let .Some(credential)=w.credential.clone() else{return Batch{step:.Abort}}
+                    if !bloodk8s.auth.still_valid(credential){
+                        return Batch{text:line("ERROR",status(401u16,"Unauthorized","Watch credential revoked or expired")),step:.Done}
+                    }
                     let b=advance(mut w,s,now)
                     rows.replace(i,w) catch {std.NotFound {}=>return Batch{step:.Abort}}
                     return b

@@ -157,6 +157,7 @@ bash "$root/tests/transport-live.sh" "$work"
 bash "$root/tests/scoped-auth-live.sh" "$work"
 bash "$root/tests/rbac-live.sh" "$work"
 bash "$root/tests/metrics-auth-live.sh" "$work"
+bash "$root/tests/credential-live.sh" "$work"
 kc get pods
 kc get pods --field-selector=status.phase=Pending -o json | python3 -c 'import json,sys; assert len(json.load(sys.stdin)["items"])==2'
 kc get pods -l app=wrong -o json | python3 -c 'import json,sys; assert not json.load(sys.stdin)["items"]'
@@ -253,8 +254,24 @@ if "$k" --kubeconfig "$work/old-kubeconfig" --request-timeout=3s get --raw /api 
 fi
 grep -Eqi 'x509|certificate' "$work/old-trust-error"
 "$k" --kubeconfig "$work/new-reader-kubeconfig" --request-timeout=10s get deployment nginx -o name | grep -Fx deployment.apps/nginx
-bash "$root/scripts/auth-readers.sh" remove tls-reader
 echo "PASS: real TLS trust transition, stale kubeconfig rejected, reader/admin credentials preserved"
+# Offline administrator token rotation is independent of TLS trust and
+# leaves named readers/cluster state intact. Old auth must be revoked.
+cp "$KUBECONFIG" "$work/admin-before-rotation"
+cp "$work/auth-header" "$work/admin-old-header"
+stop
+bash "$root/scripts/auth-token.sh" rotate
+bash "$root/scripts/kubeconfig.sh" > "$KUBECONFIG"
+printf 'Authorization: Bearer %s\n' "$(bash "$root/scripts/auth-token.sh" read)" > "$work/auth-header"
+start
+[[ "$(curl --cacert "$work/api.crt" --header "@$work/admin-old-header" -sS -o /dev/null -w '%{http_code}' "$base/api")" == 401 ]]
+if "$k" --kubeconfig "$work/admin-before-rotation" --request-timeout=5s get --raw /api >"$work/admin-old-error" 2>&1; then
+    echo "Old administrator token unexpectedly remained active" >&2; exit 1
+fi
+kc get --raw /api >/dev/null
+"$k" --kubeconfig "$work/new-reader-kubeconfig" --request-timeout=10s get deployment nginx -o name | grep -Fx deployment.apps/nginx
+bash "$root/scripts/auth-readers.sh" remove tls-reader
+echo "PASS: offline administrator token rotation preserves TLS trust, reader credentials and workload state; old credential denied"
 wait_pods 3
 kc get deployment nginx -o json >"$work/deployment-after.json"
 kc get pods -l app=nginx -o json >"$work/pods-after.json"
@@ -282,4 +299,5 @@ kc delete service nginx
 kc get --raw /metrics | python3 "$root/tests/metrics-check.py" --pods 0 --replicas 0 --ready-nodes 0 --deployments 0 --services 0
 bash "$root/tests/endpoints-live.sh" "$work"
 bash "$root/tests/pagination-live.sh" "$work"
+bash "$root/tests/apply-live.sh" "$work"
 echo "PASS: real kubectl API/reconciliation/persistence test (no runtime; NotReady/Pending; not E2E)"

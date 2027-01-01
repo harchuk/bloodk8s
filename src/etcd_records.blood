@@ -1,0 +1,258 @@
+namespace bloodk8s.etcd_records
+
+// Per-record v1 format: bounded consistent reads, individual object + journal
+// mutation, logical RV and writer epoch in one CAS. No snapshot conversion.
+const FORMAT:str="bloodk8s-records-v1"
+const RECORD_FORMAT:str="bloodk8s-record-v1"
+const EVENT_FORMAT:str="bloodk8s-event-v1"
+const MAX_RECORDS:u64=1024u64
+const JOURNAL:u64=2048u64
+const MAX_ITEM:u64=131072u64
+const MAX_TOTAL:u64=3145728u64
+
+@derive(std.Json)
+struct Envelope {format:str,sha256:str,payload:str}
+pub struct Version {key:str,mod:u64,bytes:u64}
+pub struct Meta {
+    revision_mod:u64=0u64,
+    format_mod:u64=0u64,
+    revision:u64=0u64,
+    object_versions:Vec<Version>=[],
+    oldest_event:Option<Version>=.None,
+    bytes:u64=0u64,
+}
+pub struct View {
+    initialized:bool=false,
+    snapshot:bloodk8s.store.Snapshot,
+    meta:Meta,
+    epoch:Option<bloodk8s.etcd_store.Entry>=.None,
+}
+struct KV {key:str,raw:str,mod:u64}
+fn f(v:std.json.Value,k:str)->std.json.Value {bloodk8s.json.field(v,k)}
+fn s(v:std.json.Value,k:str)->str {bloodk8s.json.string(v,k)}
+fn prefix(c:bloodk8s.etcd_store.Config)->str {bloodk8s.etcd_store.records_prefix(c)}
+fn format_key(c:bloodk8s.etcd_store.Config)->str {"${prefix(c)}format"}
+fn revision_key(c:bloodk8s.etcd_store.Config)->str {"${prefix(c)}revision"}
+fn objects(c:bloodk8s.etcd_store.Config)->str {"${prefix(c)}objects/"}
+fn journal(c:bloodk8s.etcd_store.Config)->str {"${prefix(c)}journal/"}
+fn component(v:str)->str {std.enc.base64_str(std.bytes.of_str(v),.UrlNoPad)}
+fn object_key(c:bloodk8s.etcd_store.Config,r:bloodk8s.store.Record)->str {
+    "${objects(c)}${component(r.kind)}/${component(r.namespace_)}/${component(r.name)}"
+}
+fn event_key(c:bloodk8s.etcd_store.Config,rev:u64)->str {
+    let v="${rev}"
+    let zeros=""
+    for _ in 0u64..(20u64-v.len()) {zeros="${zeros}0"}
+    "${journal(c)}${zeros}${v}"
+}
+fn digest(payload:str)->str {std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(payload)))}
+fn encode(format:str,payload:str)->str {
+    std.json.encode(Envelope{format:format.clone(),sha256:digest(payload),payload:payload.clone()})
+}
+fn unpack(raw:str,format:str)->str fails {std.sys.IoError,std.json.Bad} {
+    if raw.len()>MAX_ITEM {fail std.sys.IoError{kind:.Invalid,path:"etcd record capacity"}}
+    let value=std.json.Value.parse(raw)?
+    if !value.is_object() || value.len()!=3u64 {fail std.sys.IoError{kind:.Invalid,path:"etcd record envelope"}}
+    let item=std.json.decode<Envelope>(raw)?
+    if item.format!=format || item.sha256!=digest(item.payload) {
+        fail std.sys.IoError{kind:.Invalid,path:"etcd record checksum"}
+    }
+    item.payload
+}
+fn range_items(response:std.json.Value,limit:u64)->Vec<KV> fails {std.sys.IoError,std.Malformed} {
+    let range=f(response,"response_range")
+    if !range.is_object() || f(range,"more").as_bool()==.Some(true) {
+        fail std.sys.IoError{kind:.Invalid,path:"etcd range truncated"}
+    }
+    let items=f(range,"kvs")
+    if !items.is_null() && !items.is_array() {fail std.sys.IoError{kind:.Invalid,path:"etcd range shape"}}
+    let out:Vec<KV>=[]
+    let seen=std.Map.new<str,bool>()
+    for item in bloodk8s.json.items(items) {
+        let key=bloodk8s.etcd_store.decoded(s(item,"key"))?
+        let mod=std.num.parse_u64(s(item,"mod_revision")) ?? 0u64
+        if key=="" || mod==0u64 || !f(item,"value").as_str().is_some() || seen.contains_str(key) {
+            fail std.sys.IoError{kind:.Invalid,path:"etcd duplicate or malformed range key"}
+        }
+        seen.insert(key.clone(),true)
+        out.push(KV{key:key,raw:bloodk8s.etcd_store.decoded(s(item,"value"))?,mod:mod})
+    }
+    if out.len()>limit {fail std.sys.IoError{kind:.Invalid,path:"etcd range capacity"}}
+    move out
+}
+fn length_check(total:u64,extra:u64)->u64 fails {std.sys.IoError} {
+    if total>MAX_TOTAL || extra>MAX_TOTAL-total {fail std.sys.IoError{kind:.Invalid,path:"etcd aggregate read capacity"}}
+    total+extra
+}
+pub fn inspect(c:bloodk8s.etcd_store.Config)->View needs {std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    if c.storage_format!="records-v1" {fail std.sys.IoError{kind:.Invalid,path:"etcd storage format"}}
+    let resp=bloodk8s.etcd_store.call(c,bloodk8s.etcd_store.transaction([],[
+        bloodk8s.etcd_store.range_op(bloodk8s.etcd_store.snapshot_key(c)),
+        bloodk8s.etcd_store.range_op(bloodk8s.etcd_store.epoch_key(c)),
+        bloodk8s.etcd_store.range_op(format_key(c)),
+        bloodk8s.etcd_store.range_op(revision_key(c)),
+        bloodk8s.etcd_store.prefix_range(objects(c),MAX_RECORDS),
+        bloodk8s.etcd_store.prefix_range(journal(c),JOURNAL),
+    ]))?
+    let response=f(resp,"responses")
+    if f(resp,"succeeded").as_bool()!=.Some(true) || !response.is_array() || response.len()!=6u64 {
+        fail std.sys.IoError{kind:.Invalid,path:"etcd records read transaction"}
+    }
+    let items=bloodk8s.json.items(response)
+    let snapshot=bloodk8s.etcd_store.entry(items.get(0u64) ?? .Null,bloodk8s.etcd_store.snapshot_key(c))?
+    if snapshot.is_some() {fail std.sys.IoError{kind:.Invalid,path:"etcd snapshot format exists"}}
+    let epoch=bloodk8s.etcd_store.entry(items.get(1u64) ?? .Null,bloodk8s.etcd_store.epoch_key(c))?
+    let fmt=bloodk8s.etcd_store.entry(items.get(2u64) ?? .Null,format_key(c))?
+    let rv=bloodk8s.etcd_store.entry(items.get(3u64) ?? .Null,revision_key(c))?
+    let records=range_items(items.get(4u64) ?? .Null,MAX_RECORDS)?
+    let events=range_items(items.get(5u64) ?? .Null,JOURNAL)?
+    if fmt.is_none() {
+        if epoch.is_some() || rv.is_some() || records.len()!=0u64 || events.len()!=0u64 {
+            fail std.sys.IoError{kind:.Invalid,path:"etcd incomplete records cluster"}
+        }
+        return View{snapshot:bloodk8s.store.Snapshot{},meta:Meta{}}
+    }
+    let .Some(format)=fmt else {fail std.sys.IoError{kind:.Invalid,path:"etcd records format"}}
+    let .Some(revision)=rv else {fail std.sys.IoError{kind:.Invalid,path:"etcd logical revision"}}
+    if format.raw!=FORMAT || epoch.is_none() {fail std.sys.IoError{kind:.Invalid,path:"etcd records format"}}
+    let logical=std.num.parse_u64(revision.raw) ?? 0u64
+    if revision.raw!="${logical}" {fail std.sys.IoError{kind:.Invalid,path:"etcd logical revision"}}
+    let snap=bloodk8s.store.Snapshot{revision:logical}
+    let meta=Meta{revision_mod:revision.mod,format_mod:format.mod,revision:logical}
+    for kv in records {
+        let record=std.json.decode<bloodk8s.store.Record>(unpack(kv.raw,RECORD_FORMAT)?)?
+        if object_key(c,record)!=kv.key {fail std.sys.IoError{kind:.Invalid,path:"etcd record key mismatch"}}
+        meta.bytes=length_check(meta.bytes,kv.raw.len())?
+        meta.object_versions.push(Version{key:kv.key.clone(),mod:kv.mod,bytes:kv.raw.len()})
+        snap.records.push(record)
+    }
+    for kv in events {
+        let event=std.json.decode<bloodk8s.store.Event>(unpack(kv.raw,EVENT_FORMAT)?)?
+        if event_key(c,event.revision)!=kv.key {fail std.sys.IoError{kind:.Invalid,path:"etcd journal key mismatch"}}
+        meta.bytes=length_check(meta.bytes,kv.raw.len())?
+        if meta.oldest_event.is_none() {meta.oldest_event=.Some(Version{key:kv.key.clone(),mod:kv.mod,bytes:kv.raw.len()})}
+        snap.events.push(event)
+    }
+    View{initialized:true,snapshot:snap,meta:meta,epoch:epoch}
+}
+fn verdict(resp:std.json.Value,expected:Vec<str>)->bool fails {std.sys.IoError} {
+    let success=f(resp,"succeeded")
+    let responses=f(resp,"responses")
+    if success.as_bool()==.Some(true) {
+        if !responses.is_array() || responses.len()!=expected.len() {fail std.sys.IoError{kind:.Invalid,path:"etcd records transaction response"}}
+        let items=bloodk8s.json.items(responses)
+        for i in 0u64..expected.len() {
+            let key=expected.get(i) ?? ""
+            let item=f(items.get(i) ?? .Null,key)
+            if !item.is_object() || (key=="response_delete_range" && s(item,"deleted")!="1") {
+                fail std.sys.IoError{kind:.Invalid,path:"etcd records transaction response"}
+            }
+        }
+        return true
+    }
+    if (success.is_null() || success.as_bool()==.Some(false)) &&
+        (responses.is_null() || (responses.is_array() && responses.len()==0u64)) {return false}
+    fail std.sys.IoError{kind:.Invalid,path:"etcd records transaction verdict"}
+}
+pub fn claim(c:bloodk8s.etcd_store.Config,v:View) needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let next=bloodk8s.etcd_store.fresh_epoch()?
+    let compares:Vec<std.json.Value>=[]
+    let ops:Vec<std.json.Value>=[]
+    let expected:Vec<str>=[]
+    if v.initialized {
+        let .Some(epoch)=v.epoch else {fail std.sys.IoError{kind:.Invalid,path:"etcd epoch missing"}}
+        if !bloodk8s.etcd_store.valid_epoch(epoch.raw) {fail std.sys.IoError{kind:.Invalid,path:"etcd epoch invalid"}}
+        compares.push(bloodk8s.etcd_store.mod_eq(revision_key(c),v.meta.revision_mod))
+        compares.push(bloodk8s.etcd_store.mod_eq(format_key(c),v.meta.format_mod))
+        compares.push(bloodk8s.etcd_store.mod_eq(bloodk8s.etcd_store.epoch_key(c),epoch.mod))
+        compares.push(bloodk8s.etcd_store.absent(bloodk8s.etcd_store.snapshot_key(c)))
+    } else {
+        compares.push(bloodk8s.etcd_store.absent(bloodk8s.etcd_store.snapshot_key(c)))
+        compares.push(bloodk8s.etcd_store.absent(bloodk8s.etcd_store.epoch_key(c)))
+        compares.push(bloodk8s.etcd_store.prefix_absent(prefix(c)))
+        ops.push(bloodk8s.etcd_store.put_op(format_key(c),FORMAT))
+        expected.push("response_put")
+        ops.push(bloodk8s.etcd_store.put_op(revision_key(c),"0"))
+        expected.push("response_put")
+    }
+    ops.push(bloodk8s.etcd_store.put_op(bloodk8s.etcd_store.epoch_key(c),next))
+    expected.push("response_put")
+    bloodk8s.etcd_store.pending()?
+    let ok=verdict(bloodk8s.etcd_store.call(c,bloodk8s.etcd_store.transaction(compares,ops))?,expected)?
+    if !ok {bloodk8s.etcd_store.finish()?; fail std.sys.IoError{kind:.Invalid,path:"etcd records writer claim conflict"}}
+    bloodk8s.etcd_store.save_epoch(next)?
+    bloodk8s.etcd_store.finish()?
+}
+pub fn read(c:bloodk8s.etcd_store.Config)->View needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let expected=bloodk8s.etcd_store.active_epoch(c)?
+    let view=inspect(c)?
+    let .Some(epoch)=view.epoch else {fail std.sys.IoError{kind:.Invalid,path:"etcd epoch missing"}}
+    if !view.initialized || epoch.raw!=expected {fail std.sys.IoError{kind:.Invalid,path:"etcd stale records writer"}}
+    view
+}
+struct Plan {request:std.json.Value,expected:Vec<str>}
+fn plan(c:bloodk8s.etcd_store.Config,meta:Meta,event:bloodk8s.store.Event,epoch:str)->Plan fails {std.sys.IoError} {
+    if meta.revision==std.u64.MAX || event.revision!=meta.revision+1u64 ||
+       meta.revision_mod==0u64 || meta.format_mod==0u64 {
+        fail std.sys.IoError{kind:.Invalid,path:"etcd logical revision conflict"}
+    }
+    let key=object_key(c,event.record)
+    let existing:Option<Version>=.None
+    for item in meta.object_versions {if item.key==key {existing=.Some(item.clone());break}}
+    let bytes=meta.bytes
+    let compares:Vec<std.json.Value>=[
+        bloodk8s.etcd_store.mod_eq(revision_key(c),meta.revision_mod),
+        bloodk8s.etcd_store.mod_eq(format_key(c),meta.format_mod),
+        bloodk8s.etcd_store.epoch_eq(bloodk8s.etcd_store.epoch_key(c),epoch),
+        bloodk8s.etcd_store.absent(bloodk8s.etcd_store.snapshot_key(c)),
+        bloodk8s.etcd_store.absent(event_key(c,event.revision)),
+    ]
+    let ops:Vec<std.json.Value>=[]
+    let expected:Vec<str>=[]
+    if event.action=="ADDED" {
+        if existing.is_some() || meta.object_versions.len()>=MAX_RECORDS {fail std.sys.IoError{kind:.Invalid,path:"etcd record create conflict or capacity"}}
+        compares.push(bloodk8s.etcd_store.absent(key))
+    } else {
+        let .Some(old)=existing else {fail std.sys.IoError{kind:.Invalid,path:"etcd record missing"}}
+        compares.push(bloodk8s.etcd_store.mod_eq(key,old.mod))
+        if old.bytes>bytes {fail std.sys.IoError{kind:.Invalid,path:"etcd record accounting"}}
+        bytes-=old.bytes
+    }
+    if event.action=="DELETED" {
+        ops.push(bloodk8s.etcd_store.delete_op(key))
+        expected.push("response_delete_range")
+    } else {
+        if event.action!="ADDED" && event.action!="MODIFIED" {fail std.sys.IoError{kind:.Invalid,path:"etcd event action"}}
+        let value=encode(RECORD_FORMAT,std.json.encode(event.record))
+        if value.len()>MAX_ITEM {fail std.sys.IoError{kind:.Invalid,path:"etcd record capacity"}}
+        bytes=length_check(bytes,value.len())?
+        ops.push(bloodk8s.etcd_store.put_op(key,value))
+        expected.push("response_put")
+    }
+    if event.revision>JOURNAL {
+        let .Some(oldest)=meta.oldest_event else {fail std.sys.IoError{kind:.Invalid,path:"etcd journal compact missing"}}
+        if oldest.key!=event_key(c,event.revision-JOURNAL) || oldest.bytes>bytes {
+            fail std.sys.IoError{kind:.Invalid,path:"etcd journal compact mismatch"}
+        }
+        bytes-=oldest.bytes
+        compares.push(bloodk8s.etcd_store.mod_eq(oldest.key,oldest.mod))
+        ops.push(bloodk8s.etcd_store.delete_op(oldest.key))
+        expected.push("response_delete_range")
+    }
+    let event_value=encode(EVENT_FORMAT,std.json.encode(event))
+    if event_value.len()>MAX_ITEM {fail std.sys.IoError{kind:.Invalid,path:"etcd journal capacity"}}
+    let _next_bytes=length_check(bytes,event_value.len())?
+    ops.push(bloodk8s.etcd_store.put_op(event_key(c,event.revision),event_value))
+    expected.push("response_put")
+    ops.push(bloodk8s.etcd_store.put_op(revision_key(c),"${event.revision}"))
+    expected.push("response_put")
+    Plan{request:bloodk8s.etcd_store.transaction(compares,ops),expected:expected}
+}
+pub fn commit(c:bloodk8s.etcd_store.Config,meta:Meta,event:bloodk8s.store.Event) needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let epoch=bloodk8s.etcd_store.active_epoch(c)?
+    let txn=plan(c,meta,event,epoch)?
+    bloodk8s.etcd_store.pending()?
+    let ok=verdict(bloodk8s.etcd_store.call(c,txn.request)?,txn.expected)?
+    bloodk8s.etcd_store.finish()?
+    if !ok {fail std.sys.IoError{kind:.Invalid,path:"etcd records compare conflict"}}
+}

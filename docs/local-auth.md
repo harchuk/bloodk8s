@@ -34,7 +34,7 @@ reader identities can be managed by the local state owner as described below.
 The static reader grants are separate from the native namespaced RBAC subset
 documented below. Neither establishes workload or tenant isolation. The local bootstrap certificate is not a
 replacement for production PKI. Remaining gates include external trust
-configuration, certificate and token rotation, mTLS/OIDC, full Kubernetes
+configuration, zero-downtime certificate rotation, mTLS/OIDC, full Kubernetes
 RBAC and delegated administration, auditing, transport security review and explicit network isolation.
 
 ## Namespace readers
@@ -77,8 +77,9 @@ Revoke access to new requests immediately:
 sudo bash scripts/auth-readers.sh remove alice
 ```
 
-Already-open watches remain valid until closed (maximum 600 seconds); stop
-and restart the control plane for immediate termination. A reader does not
+Credential removal invalidates new requests immediately and terminates an
+already-open watch before its next data batch (401 ERROR). A previously
+delivered/buffered event cannot be retracted. A reader does not
 gain fine-grained field-level visibility control within its namespace:
 workload manifests can contain sensitive configuration. Do not assign
 untrusted principals to namespaces containing secrets in workload specs.
@@ -136,8 +137,10 @@ username is the Kubernetes User subject. Remove the credential with
 as well before reusing that name for a different person. Delete RoleBindings
 and Roles before deleting a namespace; namespace deletion is refused while
 these objects remain. Role or binding deletion/change affects new requests
-immediately. Existing authorized watch streams may continue for up to 600
-seconds; stop the control plane to force immediate disconnection. Do not
+immediately. Existing streams are rechecked for credential revocation or
+expiry, but a Role/RoleBinding-only change may still allow an already
+authorized watch to continue for up to 600 seconds; revoke/rotate the user
+credential or stop the control plane to force disconnection. Do not
 promise multi-tenant isolation: workload creation rights remain powerful.
 
 The integration suite provisions a real new user, grants exact read/write
@@ -163,6 +166,85 @@ clients; they are not an additional grant. Remove the credential with
 `NAME -- TOKEN` in the same private policy file. Configure private
 Prometheus credential-file access and pinned TLS trust using the
 [monitoring guide](../monitoring/README.md).
+
+## Credential lifecycle: rotate and expire principals
+
+The state owner can rotate any named static reader, RBAC-only User, or
+metrics-only identity while the API is running:
+
+```sh
+sudo bash scripts/auth-readers.sh rotate alice
+sudo bash scripts/auth-readers.sh status alice
+umask 077
+sudo bash scripts/kubeconfig.sh alice > alice-kubeconfig
+```
+
+Rotation generates a new independent random 256-bit token and durably
+replaces the private policy under its stable lock. The principal name, scope
+and Kubernetes RoleBindings are unchanged. The old credential has no
+overlap/grace interval: all new requests fail 401. An already-open watch
+revalidates a SHA-256 credential fingerprint before the next batch and
+terminates with a Kubernetes 401 ERROR when the credential is removed,
+rotated, expires or its scope changes. Previously delivered/buffered data
+cannot be retracted.
+
+Specify an explicit lifetime in seconds when creating or renewing a named
+principal (1–31536000 seconds, at most one year):
+
+```sh
+sudo bash scripts/auth-readers.sh add alice default 2592000
+sudo bash scripts/auth-readers.sh add-rbac casey 2592000
+sudo bash scripts/auth-readers.sh add-metrics prometheus 2592000
+sudo bash scripts/auth-readers.sh rotate prometheus 2592000
+umask 077
+sudo bash scripts/auth-readers.sh metrics-token prometheus > metrics.token
+```
+
+Without a TTL, existing three-column policy rows remain valid,
+non-expiring credentials for compatibility. Rotation without a TTL
+preserves the old expiry and cannot renew an expired identity; provide an
+explicit TTL to renew. New expiring rows carry an optional fourth canonical
+Unix expiry-seconds field after the token. Expiry is enforced by the native
+server's host UTC wall clock; keep it synchronized and protect against
+clock rollback. Expired credentials return 401 and cannot be exported
+through read/kubeconfig/metrics-token. Expired rows remain valid policy
+state for backup and may be renewed or removed by the operator.
+`status NAME` shows scope, expiry (0 means no expiry) and active/expired
+without printing a token.
+
+If publication reports an I/O error, do not assume rollback: the atomic
+rename may already have committed. Inspect the authoritative identity and
+regenerate its private client credential before retrying. Take a fresh
+encrypted backup after rotation. In-place restore refuses a backup with a
+different reader table, so a revoked token is not silently rolled back.
+
+## Rotate the bootstrap administrator credential offline
+
+Administrator rotation is intentionally offline, because the supported
+launcher, TLS provisioning, reader policy and backup must not race it.
+Stop the control plane before running:
+
+```sh
+sudo bash scripts/auth-token.sh rotate
+# Restart using the normal launcher.
+umask 077
+sudo bash scripts/kubeconfig.sh > kubeconfig
+kubectl --kubeconfig kubeconfig get nodes
+```
+
+The operation acquires cluster, TLS and reader-policy locks in backup
+order, validates existing private state, generates a different token that
+cannot collide with any named principal, and atomically publishes/fsyncs it.
+It refuses an active cluster lock or unresolved TLS rotation. It does not
+change the TLS certificate, named credentials, RBAC grants or cluster data.
+Old administrator kubeconfigs and pagination continuation cursors become
+invalid; refresh the kubeconfig rather than weaken authentication.
+Take a new encrypted backup: old administrator identity cannot be restored
+in place over the rotated identity. A failed publication can already have
+committed; regenerate the authoritative kubeconfig and check the result.
+A process killed during staging may leave an owner-only temporary
+`.backup-*` file inside the state directory; inspect/remove stale staging
+files only after the rotation operation and state locks are inactive.
 
 ## Rotate the pinned API certificate
 

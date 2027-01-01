@@ -1,5 +1,9 @@
 # Optional etcd snapshot storage
 
+The remote config defaults to `storage_format: "snapshot-v2"`. The distinct
+[records-v1 backend](etcd-records-store.md) uses individual record/journal
+mutations; the two layouts cannot be silently converted.
+
 The native Blood API can use an explicitly configured remote etcd cluster
 instead of its default local snapshot. This is a single-writer, bounded
 snapshot backend, not a per-object distributed store or an HA control plane.

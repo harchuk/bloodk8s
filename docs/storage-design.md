@@ -28,7 +28,11 @@ Do not introduce a separately committed checksum sidecar.
 
 ## Per-object quorum design (proposed)
 
-A bounded optional [single-writer etcd snapshot store](etcd-snapshot-store.md) is implemented; this section specifies the subsequent individual-resource, multi-writer design.
+A bounded optional [single-writer etcd snapshot store](etcd-snapshot-store.md)
+and [records-v1 backend](etcd-records-store.md) are implemented. The latter
+commits per-record writes and a logical journal atomically but still reads
+the full bounded view. This section specifies the subsequent indexed,
+multi-writer design.
 
 Use an explicitly configured, independently operated three-member etcd cluster
 with mutually authenticated transport. A small, pinned adapter may implement
@@ -102,7 +106,7 @@ stale leaders and runtime side effects before enabling multiple control planes.
 5. Publish measured scale, RTO/RPO, fault-injection and failover evidence before
    claiming HA or production storage support.
 
-No per-object backend, migration code, live-store encryption, or HA capability
+No indexed multi-writer backend, migration code, live-store encryption, or HA capability
 is claimed by this design. Encryption of offline backups is a separate
 implemented improvement.
 

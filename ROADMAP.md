@@ -39,8 +39,8 @@ substitute for the actual acceptance run.
 
 - [x] Offline pinned TLS certificate rotation, expiry check and crash-resume; real old/new kubeconfig trust transition.
 - [ ] HTTPS listener with explicit bind configuration, CA lifecycle and a kubeconfig that verifies cluster CA; no insecure public listener.
-- [ ] Authentication for users, automation and nodes; expiry and rotation,
-  revocation, and explicit deny for missing or invalid credentials.
+- [x] Named user/automation/monitoring credential rotation, expiry, revocation of existing watch streams, offline admin rotation.
+- [ ] Authenticated node identities, short-lived service-account token issuance, full RBAC and central identity integration.
 - [x] Dedicated revocable metrics-only credential, no access to Kubernetes API resources.
 - [x] Local independently revocable namespace reader credentials; real TLS kubectl get/list/watch isolation and denied writes verified.
 - [x] Namespaced Roles and RoleBindings with exact group/resource/verb authorization; real kubectl grants, revocation and denial tested.
@@ -68,7 +68,8 @@ this gate passes.
 - [x] Native LIST/WATCH label and field filtering with selector transitions and malformed input rejection.
 - [x] Consistent current-revision pagination with signed continuation, expiration and real kubectl 409 conflict checks.
 - [ ] Watch bookmarks, cancellation and expanded historical revision/bounded replay semantics.
-- [ ] Declarative apply, patch and ownership; finalizers/deletion propagation,
+- [x] Real kubectl client-side apply with supported keyed strategic merge patch, stable generation and explicit directive rejection.
+- [ ] Server-side apply, field ownership, finalizers/deletion propagation,
   multi-container/restart policies, probes and termination grace periods.
 - [x] Explicit Deployment RollingUpdate subset (one surge, zero unavailable); native, real API and actual containerd rollout tests passed.
 - [x] Namespaced text ConfigMaps CRUD/watch, immutable and RBAC; native required/optional env key resolution.
@@ -113,7 +114,8 @@ scale-down, eviction or deletion.
 - [x] Real three-member etcd transport feasibility: mTLS, transactional CAS, watch/compaction, leader failure and quorum recovery.
 - [x] Optional real etcd snapshot CAS backend: native logical revision/watch, writer fencing, lost-ACK fail-closed recovery, no local fallback.
 - [x] Actual etcd server-side per-prefix ACL isolation over mTLS and private credentials; denied cross-prefix operations and real native API integration.
-- [ ] Scalable per-object quorum storage, transactional multi-writer semantics and expanded watch history.
+- [x] Optional etcd records-v1: per-object/journal/logical revision CAS, real 2048-event compaction and fencing.
+- [ ] Indexed and paged quorum reads, scalable multi-writer transactions and expanded history.
 - [ ] Separate replicated API servers, control-plane leadership and node
   agents; authenticated registration, node heartbeat and fencing.
 - [x] Offline local control-plane backup/restore, verified native API object recovery.
@@ -154,7 +156,7 @@ orchestrator.
 - [x] Pinned release-candidate packaging, normalized archives, SHA-256, CycloneDX SBOM and same-host byte reproducibility.
 - [ ] Signed release artifacts, independent cross-host reproducibility, vulnerability scanning, compiler review and upgrade policy.
 - [x] Foreground supervised systemd units with runtime, DNS and API readiness; verified unit syntax and real API health checks.
-- [ ] Supported Linux/runtime version matrix and real clean-host systemd installation, upgrade, rollback and uninstall validation.
+- [ ] Supported Linux/runtime version matrix and actual packaged systemd acceptance, upgrade/rollback/uninstall results (CI gate added).
 - [ ] CI gates: unit/property tests, real protocol integration, privileged
   single- and multi-node E2E, failure/chaos suites, security checks and
   release regression tests; no test disabling to produce a green release.

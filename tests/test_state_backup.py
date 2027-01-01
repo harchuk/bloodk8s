@@ -1,3 +1,4 @@
+import copy
 import base64
 import fcntl
 import hashlib
@@ -337,6 +338,52 @@ class StateBackupTests(unittest.TestCase):
         self.export()
         self.call("restore", "--input", self.output, state=self.restored)
         self.assertEqual((self.restored / "auth.readers").read_bytes(), reader)
+
+    def test_optional_reader_expiry_roundtrip_and_revocation_not_rolled_back(self):
+        # An expired row remains valid security state for backup/recovery;
+        # native auth, not the backup parser, enforces expiry.
+        reader = b"legacy default " + b"2"*64 + b"\nexpiring - " + b"3"*64 + b" 1\n"
+        self.write(self.state / "auth.readers", reader)
+        self.export()
+        self.call("restore", "--input", self.output, state=self.restored)
+        self.assertEqual((self.restored / "auth.readers").read_bytes(), reader)
+        self.write(self.state / "auth.readers", reader.replace(b"3"*64, b"4"*64))
+        self.call("restore", "--input", self.output, "--replace", ok=False)
+
+    def test_invalid_reader_expiry_refused(self):
+        for expiry in (b"0", b"01", b"-1", b"+1", b"4102444801", b"99999999999"):
+            with self.subTest(expiry=expiry):
+                self.write(self.state / "auth.readers", b"reader default " + b"2"*64 + b" " + expiry + b"\n")
+                self.call("backup", "--output", self.output, ok=False)
+
+    def test_snapshot_structural_identity_and_journal_consistency(self):
+        first = {"kind": "pods", "namespace_": "default", "name": "example",
+                 "value": {"metadata": {"name": "example", "namespace": "default",
+                                         "uid": "bloodk8s-1", "resourceVersion": "1"}}}
+        second = copy.deepcopy(first)
+        second["value"]["metadata"]["resourceVersion"] = "2"
+        valid = {"revision": 2, "records": [second], "events": [
+            {"revision": 1, "action": "ADDED", "record": first},
+            {"revision": 2, "action": "MODIFIED", "record": second, "previous": first}]}
+        self.write(self.state / "cluster.json", json.dumps(valid).encode())
+        self.export()
+        self.output.unlink()
+        cases = []
+        bad = copy.deepcopy(valid); bad["records"].append(copy.deepcopy(second)); cases.append(bad)
+        bad = copy.deepcopy(valid)
+        duplicate_uid = copy.deepcopy(second); duplicate_uid["name"] = "other"; duplicate_uid["value"]["metadata"]["name"] = "other"
+        bad["records"].append(duplicate_uid); cases.append(bad)
+        bad = copy.deepcopy(valid); bad["records"][0]["value"]["metadata"]["namespace"] = "wrong"; cases.append(bad)
+        bad = copy.deepcopy(valid); bad["events"][0]["previous"] = copy.deepcopy(first); cases.append(bad)
+        bad = copy.deepcopy(valid); del bad["events"][1]["previous"]; cases.append(bad)
+        bad = copy.deepcopy(valid); bad["events"][1]["previous"]["value"]["metadata"]["uid"] = "different"; cases.append(bad)
+        bad = copy.deepcopy(valid); bad["records"] = [copy.deepcopy(first)]; cases.append(bad)
+        bad = copy.deepcopy(valid); bad["events"][1]["action"] = "DELETED"; cases.append(bad)
+        bad = copy.deepcopy(valid); bad["records"] = []; cases.append(bad)
+        for index, bad in enumerate(cases):
+            with self.subTest(index=index):
+                self.write(self.state / "cluster.json", json.dumps(bad).encode())
+                self.call("backup", "--output", self.output, ok=False)
 
     def test_v2_snapshot_roundtrip_and_digest_corruption(self):
         raw = snapshot("unicode-☃").decode()

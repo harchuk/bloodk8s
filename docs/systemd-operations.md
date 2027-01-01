@@ -79,7 +79,7 @@ sudo install -m 0755 bin/bloodk8s bin/blood-cri bin/blood-tls "$release/bin/"
 sudo install -m 0755 scripts/run.sh scripts/serve-api.sh scripts/setup-runtime.sh \
     scripts/systemd-health.sh scripts/api-tls.sh scripts/auth-token.sh \
     scripts/auth-readers.sh scripts/kubeconfig.sh scripts/state-backup.py \
-    scripts/api-tls-rotate.py "$release/scripts/"
+    scripts/api-tls-rotate.py scripts/auth-admin-rotate.py "$release/scripts/"
 sudo install -m 0755 network/service-sync.py "$release/network/"
 sudo install -m 0644 network/10-bloodk8s.conflist network/Corefile "$release/network/"
 sudo install -d -m 0755 "$release/systemd"
@@ -291,3 +291,44 @@ processes. Control-plane files, runtime directory and CRI socket retain their
 explicit private modes. Existing snapshots created with an earlier restrictive
 runtime umask may require maintenance and workload recreation; do not
 recursively chmod runtime state or snapshot directories.
+
+## Packaged installation acceptance CI
+
+The [release candidate workflow](../.github/workflows/release-candidate.yml)
+now has a separate privileged systemd acceptance job after candidate build,
+repeatability and checksum/SBOM validation. It downloads the exact candidate
+archive from that same workflow run (not reconstructed binaries), matches
+the full source commit, revalidates all packaged files, and installs the
+root-owned versioned tree and its unit templates on a new GitHub-hosted
+Ubuntu 24.04 VM.
+
+The [acceptance script](../tests/systemd-acceptance.sh) refuses non-disposable,
+non-hosted, non-Ubuntu-24.04 or non-systemd environments and existing
+Bloodk8s directories, interfaces, conflicting routes, API ports and unit
+files. It never runs the legacy PID-file runtime path or stops a distribution
+containerd service. It exercises:
+
+1. Boot target enablement and real foreground unit startup from the archive;
+   authenticated HTTPS, CRI and cluster DNS readiness.
+2. A pinned kubectl client creating two nginx replicas with actual CRI
+   container and sandbox identity verification, a ClusterIP Service
+   and a real BusyBox Pod proving Service DNS and HTTP to a unique marker.
+3. An API-unit restart: runtime and DNS daemon PIDs do not change; actual
+   Pod UIDs, sandbox/container IDs, IPs and restart counts are identical,
+   with working Service DNS and traffic afterwards.
+4. Deletion of test workloads and real runtime resource reclamation,
+   whole target stop/start with durable default Namespace and Node UID
+   preservation, then a final disabled/stopped target.
+
+Only the exact disposable test units and synthetic objects are cleaned up.
+Logs/artifacts are scoped to these units and test resources; credentials,
+kubeconfig, raw runtime inspect/config data and state snapshots are not
+uploaded. Runtime paths and network configuration are deliberately not
+destroyed after failures; the dedicated VM is discarded. The job runs for
+main pushes and explicit workflow dispatch; it is not a tag or published
+release. It tests installed boot-target wiring and cold target startup,
+not a kernel reboot (GitHub-hosted jobs cannot safely resume across a reboot).
+
+The job must execute successfully before claiming packaged systemd
+installation/restart acceptance. Static validation of this script or the
+unit templates alone is not that evidence.

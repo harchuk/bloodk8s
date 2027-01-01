@@ -30,7 +30,7 @@ including validation errors and missing resources, and all 401/403 decisions
 at the guard. It does not log successful reads or stream contents, internal
 reconciliation operations, connections rejected by the TLS proxy before
 reaching the API, malformed HTTP rejected before dispatch, or local operator
-scripts such as credential provisioning and certificate rotation.
+scripts such as credential provisioning, token rotation and certificate rotation.
 
 ## Failure behavior
 

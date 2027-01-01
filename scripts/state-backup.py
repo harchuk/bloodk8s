@@ -25,7 +25,9 @@ FILES = ("cluster.json", "cluster.initialized", "auth.token", "api.crt", "api.ke
 IDENTITY = FILES[1:]
 READERS = "auth.readers"
 LABEL = rb"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
-READER_ROW = re.compile(rb"(" + LABEL + rb") (" + LABEL + rb"|--|-) ([0-9a-f]{64})")
+READER_ROW = re.compile(rb"(" + LABEL + rb") (" + LABEL + rb"|--|-) ([0-9a-f]{64})(?: ([1-9][0-9]{0,9}))?")
+MAX_READER_POLICY = 13200
+MAX_READER_EXPIRY = 4102444800
 MAX_SNAPSHOT = 128 * 1024 * 1024
 MAX_BUNDLE = 180 * 1024 * 1024
 MAX_CMS = MAX_BUNDLE + 64 * 1024
@@ -257,13 +259,16 @@ def publish_file(fd, name, data, replace=False):
 
 def record_revision(record):
     require(isinstance(record, dict) and all(isinstance(record.get(k), str)
-                                             for k in ("kind", "namespace_", "name")),
+                                             for k in ("kind", "namespace_", "name")) and
+            bool(record["kind"]) and bool(record["name"]),
             "Invalid resource record")
     value = record.get("value")
     require(isinstance(value, dict) and isinstance(value.get("metadata"), dict),
             "Invalid resource metadata")
     meta = value["metadata"]
     rev = meta.get("resourceVersion")
+    require(not record["namespace_"] or meta.get("namespace") == record["namespace_"],
+            "Resource namespace mismatch")
     require(meta.get("name") == record["name"] and isinstance(meta.get("uid"), str)
             and bool(meta["uid"]) and isinstance(rev, str) and re.fullmatch(r"[0-9]{1,20}", rev),
             "Invalid resource identity")
@@ -290,18 +295,40 @@ def validate_snapshot(raw, marker):
     rev = data["revision"]
     events = data["events"]
     require(len(events) == min(rev, 2048), "Invalid journal length")
+    def key(record):
+        return tuple(record[k] for k in ("kind", "namespace_", "name"))
+    def uid(record):
+        return record["value"]["metadata"]["uid"]
+
+    latest = {}
     for i, event in enumerate(events, rev - len(events) + 1):
         require(isinstance(event, dict) and type(event.get("revision")) is int and
                 event["revision"] == i and event.get("action") in ("ADDED", "MODIFIED", "DELETED")
                 and record_revision(event.get("record")) == i, "Invalid journal revision")
-        if event.get("previous") is not None:
-            require(0 < record_revision(event["previous"]) < i, "Invalid previous revision")
-    seen = set()
+        record = event["record"]
+        previous = event.get("previous")
+        if event["action"] == "ADDED":
+            require(previous is None, "ADDED event must have no previous record")
+        else:
+            require(previous is not None and 0 < record_revision(previous) < i and
+                    key(previous) == key(record) and uid(previous) == uid(record),
+                    "Invalid previous event identity or revision")
+        latest[key(record)] = event
+    seen = {}
+    uids = set()
     for resource in data["records"]:
         require(0 < record_revision(resource) <= rev, "Invalid snapshot resource revision")
-        key = tuple(resource[k] for k in ("kind", "namespace_", "name"))
-        require(key not in seen, "Duplicate resource identity")
-        seen.add(key)
+        resource_key = key(resource)
+        require(resource_key not in seen and uid(resource) not in uids, "Duplicate resource identity or UID")
+        seen[resource_key] = resource
+        uids.add(uid(resource))
+    # Retained last journal event must agree with materialized state. Older
+    # current records may predate the bounded journal and need no event here.
+    for resource_key, event in latest.items():
+        if event["action"] == "DELETED":
+            require(resource_key not in seen, "Deleted resource still present")
+        else:
+            require(seen.get(resource_key) == event["record"], "Current resource differs from latest journal event")
     return rev
 
 
@@ -314,7 +341,7 @@ def quiet_openssl(args, data):
 
 
 def validate_readers(raw, admin):
-    require(len(raw) <= MAX_CREDENTIAL, "Reader policy exceeds size limit")
+    require(len(raw) <= MAX_READER_POLICY, "Reader policy exceeds size limit")
     if not raw:
         return
     require(raw.endswith(b"\n"), "Invalid reader policy")
@@ -324,7 +351,8 @@ def validate_readers(raw, admin):
     for row in rows:
         match = READER_ROW.fullmatch(row)
         require(match is not None, "Invalid reader policy")
-        name, _namespace, token = match.groups()
+        name, _namespace, token, expiry = match.groups()
+        require(expiry is None or 0 < int(expiry) <= MAX_READER_EXPIRY, "Invalid reader expiry")
         require(name != b"local" and name not in names and token not in tokens,
                 "Duplicate or reserved reader credential")
         names.add(name)

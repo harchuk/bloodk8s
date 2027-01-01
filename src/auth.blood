@@ -6,14 +6,18 @@ namespace bloodk8s.auth
 const TOKEN_FILE: str = "auth.token"
 const READER_FILE: str = "auth.readers"
 const MAX_READERS:u64=64u64
+const MAX_POLICY:u64=13200u64
+const MAX_EXPIRY:u64=4102444800u64
 
 @derive(Copy, Eq)
 pub enum Decision { Allow, Unauthorized, Forbidden }
-pub struct Access { decision:Decision, actor:str, mode:str }
+// Credential proof is only the SHA-256 of a high-entropy bearer, retained
+// transiently by a live watch; audit records actor/mode, never this proof.
+pub struct Access { decision:Decision, actor:str, mode:str, proof:str="", scope:str="" }
 fn access(decision:Decision,actor:str,mode:str)->Access {Access{decision,actor:actor.clone(),mode:mode.clone()}}
 fn anonymous()->Access {access(.Unauthorized,"anonymous","anonymous")}
 
-struct Reader { name:str, ns:str, token:str }
+struct Reader { name:str, ns:str, token:str, expires:u64=0u64 }
 
 fn label(value:str)->bool {
     if value.len()==0u64 || value.len()>63u64 {return false}
@@ -49,6 +53,30 @@ fn matches(expected: str, candidate: str) -> bool {
     std.crypto.ct_eq(a,b)
 }
 
+fn fingerprint(token:str)->str {
+    std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(token)))
+}
+fn credential_access(decision:Decision,actor:str,mode:str,scope:str,token:str)->Access {
+    Access{decision,actor:actor.clone(),mode:mode.clone(),proof:fingerprint(token),scope:scope.clone()}
+}
+fn parse_expiry(raw:str)->Option<u64> {
+    if raw.len()==0u64 || raw.len()>10u64 {return .None}
+    let bytes:[u8]=raw
+    if bytes[0]==48u8{return .None}
+    for b in bytes{if b<48u8 || b>57u8{return .None}}
+    let .Some(n):Option<u64>=try std.num.parse_u64(raw) else{return .None}
+    if n==0u64 || n>MAX_EXPIRY{.None}else{.Some(n)}
+}
+fn wall_seconds()->Option<u64> needs {std.sys.Clock} {
+    let now=std.sys.Clock.wall().ns
+    if now<=0i64{return .None}
+    .Some((now/1000000000i64).to_u64())
+}
+fn active_at(expires:u64,now:Option<u64>)->bool {
+    if expires==0u64{return true}
+    let .Some(second)=now else{return false}
+    second<expires
+}
 fn load() -> Option<str> needs {std.sys.Fs} {
     let .Some(raw):Option<str> = try std.sys.Fs.read_text(TOKEN_FILE) else { return .None }
     let token = raw.strip_suffix("\n") ?? raw
@@ -83,21 +111,26 @@ fn single_authorization(req: http.Request)->bool {
 // A malformed or duplicate grant table conveys no reader privileges.
 // Match every token in constant time and avoid username/header impersonation.
 fn parse_readers(raw:str)->Option<Vec<Reader>> {
-    if raw.len()>12416u64 {return .None}
+    if raw.len()>MAX_POLICY {return .None}
     let raw=raw.strip_suffix("\n") ?? raw
     let rows:Vec<Reader>=[]
     if raw=="" {return .Some(rows)}
     for line in std.text.split(raw,"\n") {
         let parts=std.text.split(line," ")
-        if parts.len()!=3u64 || rows.len()>=MAX_READERS {return .None}
+        if (parts.len()!=3u64 && parts.len()!=4u64) || rows.len()>=MAX_READERS {return .None}
         let name=parts[0]
         let ns=parts[1]
         let token=parts[2]
+        let expires=0u64
+        if parts.len()==4u64 {
+            let .Some(expiry)=parse_expiry(parts[3u64]) else{return .None}
+            expires=expiry
+        }
         if !label(name) || name=="local" || (ns!="-" && ns!="--" && !label(ns)) || !valid_token(token) {return .None}
         for row in rows {
             if row.name==name || matches(row.token,token) {return .None}
         }
-        rows.push(Reader{name:name.clone(),ns:ns.clone(),token:token.clone()})
+        rows.push(Reader{name:name.clone(),ns:ns.clone(),token:token.clone(),expires})
     }
     .Some(rows)
 }
@@ -134,34 +167,50 @@ fn metrics_query(req:http.Request)->bool {
     let (key,value)=q[0u64]
     key=="timeout" && value!=""
 }
-pub fn authorize(req: http.Request)->Access needs {std.sys.Fs,std.sys.Process} {
+pub fn authorize(req: http.Request)->Access needs {std.sys.Fs,std.sys.Process,std.sys.Clock} {
     let path=std.bytes.to_str(req.path()) ?? ""
     if req.method()==.Get && (path=="/healthz" || path=="/livez") {return access(.Allow,"public","public")}
     if !single_authorization(req) {return anonymous()}
     let .Some(candidate)=req.bearer() else {return anonymous()}
     if !valid_token(candidate) {return anonymous()}
     let .Some(expected)=load() else {return anonymous()}
-    if matches(expected,candidate) {return access(.Allow,"local","admin")}
+    if matches(expected,candidate) {return credential_access(.Allow,"local","admin","",candidate)}
     let .Some(raw):Option<str>=try std.sys.Fs.read_text(READER_FILE) else {return anonymous()}
     let .Some(rows)=parse_readers(raw) else {return anonymous()}
     let ns=""
     let user=""
+    let now=wall_seconds()
     for reader in rows {
-        if matches(reader.token,candidate) {ns=reader.ns.clone();user=reader.name.clone()}
+        if matches(reader.token,candidate) && active_at(reader.expires,now){ns=reader.ns.clone();user=reader.name.clone()}
     }
     if ns=="" {return anonymous()}
     if ns=="--" {
         let decision:Decision=if req.method()==.Get && req.route_id!=http.NO_ROUTE && path=="/metrics" && metrics_query(req) {.Allow}else{.Forbidden}
-        return access(decision,user,"metrics")
+        return credential_access(decision,user,"metrics",ns,candidate)
     }
     if ns=="-" {
-        if req.route_id==http.NO_ROUTE{return access(.Forbidden,user,"rbac")}
-        if req.method()==.Get && discovery(path){return access(.Allow,user,"rbac")}
+        if req.route_id==http.NO_ROUTE{return credential_access(.Forbidden,user,"rbac",ns,candidate)}
+        if req.method()==.Get && discovery(path){return credential_access(.Allow,user,"rbac",ns,candidate)}
         let decision:Decision=if bloodk8s.rbac.permitted(user,req){.Allow}else{.Forbidden}
-        return access(decision,user,"rbac")
+        return credential_access(decision,user,"rbac",ns,candidate)
     }
     let decision:Decision=if req.method()==.Get && req.route_id!=http.NO_ROUTE && reader_scope(path,ns) {.Allow} else {.Forbidden}
-    access(decision,user,"reader")
+    credential_access(decision,user,"reader",ns,candidate)
+}
+
+// A streaming watch is checked before each new data batch. An old,
+// removed, expired or scope-changed credential cannot keep its stream alive.
+pub fn still_valid(a:Access)->bool needs {std.sys.Fs,std.sys.Clock} {
+    if a.decision!=.Allow || !valid_token(a.proof){return false}
+    let .Some(admin)=load() else{return false}
+    if a.mode=="admin"{return a.actor=="local" && matches(fingerprint(admin),a.proof)}
+    let .Some(raw):Option<str>=try std.sys.Fs.read_text(READER_FILE) else{return false}
+    let .Some(rows)=parse_readers(raw) else{return false}
+    let now=wall_seconds()
+    for row in rows {
+        if row.name==a.actor && row.ns==a.scope && active_at(row.expires,now) && matches(fingerprint(row.token),a.proof){return true}
+    }
+    false
 }
 
 pub fn forbidden()->http.Response {
@@ -239,4 +288,34 @@ test "endpoint reader discovery is namespace scoped" {
     assert !reader_scope("/api/v1/namespaces/other/endpoints","default")
     assert !reader_scope("/apis/discovery.k8s.io/v1/endpointslices","default")
     assert !reader_scope("/apis/discovery.k8s.io/v1/namespaces/other/endpointslices","default")
+}
+
+
+test "optional principal expiry is strict and legacy rows remain non-expiring" {
+    let token="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let .Some(rows)=parse_readers("alice default ${token} 2000000000\n") else{assert false;return}
+    assert rows[0].expires==2000000000u64
+    assert active_at(rows[0].expires,.Some(1999999999u64))
+    assert !active_at(rows[0].expires,.Some(2000000000u64))
+    assert !active_at(rows[0].expires,.None)
+    assert active_at(0u64,.None)
+    for exp in ["0","01","-1","+1","4102444801","999999999999","bad"]{
+        assert parse_readers("alice default ${token} ${exp}\n").is_none()
+    }
+    assert parse_readers("alice default ${token} 1\n").is_some()
+}
+test "watch credential proof is not a bearer and rotation invalidates old identity" {
+    provide {std.sys.MemFs,std.sys.Clock.Live} {
+        let admin="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        let old="1123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        let fresh="2123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        std.sys.Fs.write_durable(TOKEN_FILE,std.bytes.of_str("${admin}\n"),.Stable)?
+        std.sys.Fs.write_durable(READER_FILE,std.bytes.of_str("alice default ${old}\n"),.Stable)?
+        let a=credential_access(.Allow,"alice","reader","default",old)
+        assert a.proof!=old
+        assert still_valid(a)
+        std.sys.Fs.write_durable(READER_FILE,std.bytes.of_str("alice default ${fresh}\n"),.Stable)?
+        assert !still_valid(a)
+        assert still_valid(credential_access(.Allow,"alice","reader","default",fresh))
+    }
 }

@@ -8,6 +8,11 @@ die() { echo "$*" >&2; exit 1; }
 if [[ "${1:-}" == init ]]; then mkdir -p -- "$state"; fi
 [[ -d "$state" && ! -L "$state" ]] || die "Missing or invalid state directory"
 [[ "$(stat -c '%u:%a' -- "$state")" == "$EUID:700" ]] || die "State directory must be owned by the control-plane user and mode 0700"
+if [[ "${1:-}" == rotate ]]; then
+    [[ $# == 1 ]] || die "Usage: $0 init|read|rotate"
+    root="$(cd "$(dirname "$0")/.." && pwd)"
+    exec python3 "$root/scripts/auth-admin-rotate.py" --state-dir "$state"
+fi
 file="$state/auth.token"
 if [[ "${1:-}" == init && ! -e "$file" && ! -L "$file" ]]; then
     tmp="$(mktemp -- "$state/.auth-token.XXXXXX")"
@@ -27,5 +32,5 @@ token="$(cat -- "$file")"
 case "${1:-}" in
     init) ;;
     read) printf '%s\n' "$token" ;;
-    *) die "Usage: $0 init|read" ;;
+    *) die "Usage: $0 init|read|rotate" ;;
 esac

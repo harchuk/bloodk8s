@@ -26,6 +26,12 @@ INT_OR_STRING = {"format": "int-or-string", "description": "Numeric port or name
 def array(item):
     return {"type": "array", "items": item}
 
+def merge_array(item, key):
+    return {**array(item), "x-kubernetes-patch-strategy": "merge", "x-kubernetes-patch-merge-key": key}
+
+def retain_keys(schema):
+    return {**schema, "x-kubernetes-patch-strategy": "retainKeys"}
+
 def mapping(item):
     return {"type": "object", "additionalProperties": item}
 
@@ -52,9 +58,9 @@ capabilities=define("Capabilities",record({"drop":array(S)},["drop"],"Only drop:
 security_common={"runAsUser":I,"runAsGroup":I,"runAsNonRoot":B,"seccompProfile":seccomp_profile}
 pod_security=define("PodSecurityContext",record(security_common,description="Restrictive numeric UID/GID defaults inherited by workload containers. runAsNonRoot requires explicit effective positive UID."))
 container_security=define("SecurityContext",record({**security_common,"privileged":B,"allowPrivilegeEscalation":B,"readOnlyRootFilesystem":B,"capabilities":capabilities},description="Restrictive subset: positive UID/GID, privileged false, privilege escalation false, read-only rootfs true, all capabilities dropped and runtime-default seccomp."))
-container = define("Container", record({"name":S,"image":S,"imagePullPolicy":S,"command":array(S),"args":array(S),"env":array(env),"workingDir":S,"ports":array(container_port),"resources":resources,"securityContext":container_security},["name","image"],"Container image, command, environment and resource settings."))
+container = define("Container", record({"name":S,"image":S,"imagePullPolicy":S,"command":array(S),"args":array(S),"env":merge_array(env,"name"),"workingDir":S,"ports":merge_array(container_port,"containerPort"),"resources":resources,"securityContext":container_security},["name","image"],"Container image, command, environment and resource settings."))
 toleration = define("Toleration", record({"key":S,"operator":S,"value":S,"effect":S},description="Equal (default) or Exists for NoSchedule; omitted effect matches all supported taint effects."))
-pod_spec = define("PodSpec",record({"containers":array(container),"restartPolicy":S,"nodeName":S,"nodeSelector":labelmap,"tolerations":array(toleration),"securityContext":pod_security},["containers"],"Single-node Pod specification. nodeName is scheduler-owned; nodeSelector matches exact labels."))
+pod_spec = define("PodSpec",record({"containers":merge_array(container,"name"),"restartPolicy":S,"nodeName":S,"nodeSelector":labelmap,"tolerations":array(toleration),"securityContext":pod_security},["containers"],"Single-node Pod specification. nodeName is scheduler-owned; nodeSelector matches exact labels."))
 condition = define("Condition", record({"type": S,"status": S,"reason":S,"message":S,"lastTransitionTime":S,"lastHeartbeatTime":S,"lastProbeTime":S,"lastUpdateTime":S}))
 container_state = define("ContainerState", record({"running":record({"startedAt":S}),"waiting":record({"reason":S,"message":S}),"terminated":record({"exitCode":I,"reason":S,"message":S,"startedAt":S,"finishedAt":S,"containerID":S,"signal":I})}))
 container_status = define("ContainerStatus", record({"name":S,"image":S,"imageID":S,"containerID":S,"ready":B,"restartCount":I,"state":container_state,"lastState":container_state}))
@@ -62,10 +68,10 @@ pod_status = define("PodStatus", record({"phase":S,"podIP":S,"hostIP":S,"podIPs"
 template = define("PodTemplateSpec", record({"metadata":meta,"spec":pod_spec}, ["spec"]))
 selector = define("LabelSelector", record({"matchLabels":labelmap},["matchLabels"]))
 workload_spec = define("WorkloadSpec",record({"replicas":I,"selector":selector,"template":template},["selector","template"],"Replica count and Pod template; the selector must match template labels."))
-deployment_spec = define("DeploymentSpec",record({"replicas":I,"selector":selector,"template":template,"strategy":record({"type":S,"rollingUpdate":record({"maxSurge":I,"maxUnavailable":I},["maxSurge","maxUnavailable"])},description="Recreate by default; explicit RollingUpdate requires maxSurge=1 and maxUnavailable=0.")},["selector","template"]))
+deployment_spec = define("DeploymentSpec",record({"replicas":I,"selector":selector,"template":template,"strategy":retain_keys(record({"type":S,"rollingUpdate":record({"maxSurge":I,"maxUnavailable":I},["maxSurge","maxUnavailable"])},description="Recreate by default; explicit RollingUpdate requires maxSurge=1 and maxUnavailable=0."))},["selector","template"]))
 workload_status = define("WorkloadStatus",record({"observedGeneration":I,"replicas":I,"fullyLabeledReplicas":I,"updatedReplicas":I,"readyReplicas":I,"availableReplicas":I,"unavailableReplicas":I,"conditions":array(condition)}))
 service_port = define("ServicePort",record({"name":S,"port":PORT,"targetPort":INT_OR_STRING,"protocol":S},["port"]))
-service_spec = define("ServiceSpec",record({"type":S,"selector":labelmap,"ports":array(service_port),"clusterIP":S,"clusterIPs":array(S),"ipFamilies":array(S),"ipFamilyPolicy":S},["selector","ports"],"ClusterIP Services; allocation is server-owned."))
+service_spec = define("ServiceSpec",record({"type":S,"selector":labelmap,"ports":merge_array(service_port,"port"),"clusterIP":S,"clusterIPs":array(S),"ipFamilies":array(S),"ipFamilyPolicy":S},["selector","ports"],"ClusterIP Services; allocation is server-owned."))
 service_status = define("ServiceStatus",record({"loadBalancer":record({})}))
 namespace_spec = define("NamespaceSpec",record({}))
 namespace_status = define("NamespaceStatus",record({"phase":S}))
@@ -132,7 +138,7 @@ def operation(path, method, group, kind, result, body=None):
         "summary":method.upper()+" "+kind, "parameters":params,
         "produces":["application/json"],"responses":{"201" if method=="post" else "200":{"description":"Success","schema":result},"default":{"description":"Kubernetes Status error","schema":status}},
         GVK:dict(group=group,version="v1",kind=kind)}
-    if body is not None: op["consumes"]=["application/merge-patch+json" if method=="patch" else "application/json"]
+    if body is not None: op["consumes"]=(["application/merge-patch+json"] + ([] if kind=="Scale" else ["application/strategic-merge-patch+json"])) if method=="patch" else ["application/json"]
     paths.setdefault(path,{})[method]=op
 
 for group, kind, plural, namespaced, writable in [
@@ -189,7 +195,8 @@ def schema(s):
     if "type" in s: out+=wire(22,wire(1,s["type"]))
     if "items" in s: out+=wire(23,wire(1,schema(s["items"])))
     if "properties" in s: out+=wire(25,b"".join(wire(1,named(k,schema(v))) for k,v in s["properties"].items()))
-    if GVK in s: out+=wire(31,ext(GVK,s[GVK]))
+    for key in (GVK,"x-kubernetes-patch-strategy","x-kubernetes-patch-merge-key"):
+        if key in s: out+=wire(31,ext(key,s[key]))
     return out
 def parameter(p):
     if p["in"]=="body":

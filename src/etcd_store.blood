@@ -20,6 +20,7 @@ pub struct Config {
     etcd_cluster_id:str,
     initialize:bool,
     auth_file:str="",
+    storage_format:str="snapshot-v2",
 }
 pub struct Entry { raw:str, mod:u64 }
 pub struct View { snapshot:Option<Entry>, epoch:Option<Entry> }
@@ -29,11 +30,15 @@ fn t(v:str)->std.json.Value {bloodk8s.json.text(v)}
 fn f(v:std.json.Value,k:str)->std.json.Value {bloodk8s.json.field(v,k)}
 fn s(v:std.json.Value,k:str)->str {bloodk8s.json.string(v,k)}
 fn set(v:std.json.Value,k:str,x:std.json.Value)->std.json.Value {bloodk8s.json.set(v,k,x)}
-fn b64(v:str)->str {std.enc.base64_str(std.bytes.of_str(v),.Standard)}
-fn decoded(v:str)->str fails {std.Malformed} {std.bytes.to_str(std.enc.base64_decode_vec(v,.Standard)?)?}
-fn snapshot_key(c:Config)->str {"/bloodk8s/${c.cluster}/snapshot"}
-fn epoch_key(c:Config)->str {"/bloodk8s/${c.cluster}/writer-epoch"}
-fn marker(c:Config)->str {"bloodk8s-etcd-v1:\n${c.cluster}\n${c.etcd_cluster_id}"}
+pub fn b64(v:str)->str {std.enc.base64_str(std.bytes.of_str(v),.Standard)}
+pub fn decoded(v:str)->str fails {std.Malformed} {std.bytes.to_str(std.enc.base64_decode_vec(v,.Standard)?)?}
+pub fn snapshot_key(c:Config)->str {"/bloodk8s/${c.cluster}/snapshot"}
+pub fn epoch_key(c:Config)->str {"/bloodk8s/${c.cluster}/writer-epoch"}
+fn marker(c:Config)->str {
+    let format=if c.storage_format=="records-v1" {"bloodk8s-etcd-records-v1:"}else{"bloodk8s-etcd-v1:"}
+    "${format}\n${c.cluster}\n${c.etcd_cluster_id}"
+}
+pub fn records_prefix(c:Config)->str {"/bloodk8s/${c.cluster}/records-v1/"}
 
 fn private_text(path:str,limit:u64)->str needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed} {
     let st=std.sys.Fs.lstat(path)?
@@ -72,7 +77,8 @@ pub fn config()->Option<Config> needs {std.sys.Fs} fails {std.sys.IoError,std.Ma
     if !label(c.cluster) || (std.num.parse_u64(c.etcd_cluster_id) ?? 0u64)==0u64 ||
         !std.text.starts_with(c.endpoint.clone(),"https://") || !absolute(c.ca) ||
         !absolute(c.certificate) || !absolute(c.private_key) || !absolute(c.gateway) ||
-        (c.auth_file!="" && !absolute(c.auth_file)) {
+        (c.auth_file!="" && !absolute(c.auth_file)) ||
+        (c.storage_format!="snapshot-v2" && c.storage_format!="records-v1") {
         fail std.sys.IoError{kind:.Invalid,path:CONFIG}
     }
     if std.sys.Fs.exists(AUTH_REQUIRED)? &&
@@ -92,7 +98,7 @@ pub fn begin(c:Config)->bool needs {std.sys.Fs} fails {std.sys.IoError,std.Malfo
     }
     fresh
 }
-fn call(c:Config,request:std.json.Value)->std.json.Value needs {std.sys.Process} fails {std.sys.IoError,std.json.Bad} {
+pub fn call(c:Config,request:std.json.Value)->std.json.Value needs {std.sys.Process} fails {std.sys.IoError,std.json.Bad} {
     // Explicit Process capability is threaded through storage callers. Local
     // MemFs tests provide Process.Test and never invoke the remote transport.
     {
@@ -117,21 +123,32 @@ fn call(c:Config,request:std.json.Value)->std.json.Value needs {std.sys.Process}
         response
     }
 }
-fn transaction(compares:Vec<std.json.Value>,success:Vec<std.json.Value>)->std.json.Value {
+pub fn transaction(compares:Vec<std.json.Value>,success:Vec<std.json.Value>)->std.json.Value {
     set(set(set(obj(),"compare",bloodk8s.json.array(compares)),"success",bloodk8s.json.array(success)),
         "failure",bloodk8s.json.array([]))
 }
-fn range_op(key:str)->std.json.Value {set(obj(),"request_range",set(obj(),"key",t(b64(key))))}
-fn put_op(key:str,value:str)->std.json.Value {
+pub fn range_op(key:str)->std.json.Value {set(obj(),"request_range",set(obj(),"key",t(b64(key))))}
+pub fn put_op(key:str,value:str)->std.json.Value {
     set(obj(),"request_put",set(set(obj(),"key",t(b64(key))),"value",t(b64(value))))
 }
 fn cmp(key:str,target:str,field:str,value:str)->std.json.Value {
     set(set(set(set(obj(),"key",t(b64(key))),"target",t(target)),"result",t("EQUAL")),field,t(value))
 }
-fn mod_eq(key:str,revision:u64)->std.json.Value {cmp(key,"MOD","mod_revision","${revision}")}
-fn absent(key:str)->std.json.Value {cmp(key,"VERSION","version","0")}
-fn epoch_eq(key:str,value:str)->std.json.Value {cmp(key,"VALUE","value",b64(value))}
-fn entry(response:std.json.Value,key:str)->Option<Entry> fails {std.sys.IoError,std.Malformed} {
+pub fn mod_eq(key:str,revision:u64)->std.json.Value {cmp(key,"MOD","mod_revision","${revision}")}
+pub fn absent(key:str)->std.json.Value {cmp(key,"VERSION","version","0")}
+fn prefix_end(prefix:str)->str {"${prefix.strip_suffix("/") ?? prefix}0"}
+pub fn prefix_range(prefix:str,limit:u64)->std.json.Value {
+    set(obj(),"request_range",set(set(set(set(set(obj(),"key",t(b64(prefix))),"range_end",t(b64(prefix_end(prefix)))),"limit",t("${limit}")),"sort_order",t("ASCEND")),"sort_target",t("KEY")))
+}
+pub fn prefix_absent(prefix:str)->std.json.Value {
+    set(absent(prefix),"range_end",t(b64(prefix_end(prefix))))
+}
+pub fn delete_op(key:str)->std.json.Value {set(obj(),"request_delete_range",set(obj(),"key",t(b64(key))))}
+pub fn save_epoch(epoch:str) needs {std.sys.Fs} fails {std.sys.IoError} {
+    std.sys.Fs.write_durable(EPOCH,std.bytes.of_str(epoch),.Stable)?
+}
+pub fn epoch_eq(key:str,value:str)->std.json.Value {cmp(key,"VALUE","value",b64(value))}
+pub fn entry(response:std.json.Value,key:str)->Option<Entry> fails {std.sys.IoError,std.Malformed} {
     let range=f(response,"response_range")
     if !range.is_object() {fail std.sys.IoError{kind:.Invalid,path:"etcd range response"}}
     let kv=f(range,"kvs")
@@ -147,34 +164,39 @@ fn entry(response:std.json.Value,key:str)->Option<Entry> fails {std.sys.IoError,
     .Some(Entry{raw:decoded(s(item,"value"))?,mod:mod})
 }
 pub fn inspect(c:Config)->View needs {std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
-    let resp=call(c,transaction([],[range_op(snapshot_key(c)),range_op(epoch_key(c))]))?
+    if c.storage_format!="snapshot-v2" {fail std.sys.IoError{kind:.Invalid,path:"etcd storage format"}}
+    let resp=call(c,transaction([],[range_op(snapshot_key(c)),range_op(epoch_key(c)),prefix_range(records_prefix(c),1u64)]))?
     let responses=f(resp,"responses")
-    if f(resp,"succeeded").as_bool()!=.Some(true) || !responses.is_array() || responses.len()!=2u64 {
+    if f(resp,"succeeded").as_bool()!=.Some(true) || !responses.is_array() || responses.len()!=3u64 {
         fail std.sys.IoError{kind:.Invalid,path:"etcd read transaction"}
     }
     let items=bloodk8s.json.items(responses)
+    let other=f(items.get(2u64) ?? .Null,"response_range")
+    if !other.is_object() || f(other,"kvs").len()!=0u64 || f(other,"more").as_bool()==.Some(true) {
+        fail std.sys.IoError{kind:.Invalid,path:"etcd records prefix exists"}
+    }
     let snap=entry(items.get(0u64) ?? .Null,snapshot_key(c))?
     let epoch=entry(items.get(1u64) ?? .Null,epoch_key(c))?
     if snap.is_some()!=epoch.is_some() {fail std.sys.IoError{kind:.Invalid,path:"etcd incomplete cluster"}}
     if snap is .Some(v) {if v.raw.len()>MAX_ENVELOPE {fail std.sys.IoError{kind:.Invalid,path:"etcd capacity"}}}
     View{snapshot:snap,epoch:epoch}
 }
-fn fresh_epoch()->str needs {std.sys.Random} fails {std.sys.IoError} {
+pub fn fresh_epoch()->str needs {std.sys.Random} fails {std.sys.IoError} {
     {
         let bytes=std.sys.Random.bytes(32u64) catch {_=>fail std.sys.IoError{kind:.Invalid,path:EPOCH}}
         std.enc.hex_str(bytes)
     }
 }
-fn valid_epoch(value:str)->bool {
+pub fn valid_epoch(value:str)->bool {
     if value.len()!=64u64 {return false}
     let raw:[u8]=value
     for b in raw {if !(b>=48u8 && b<=57u8) && !(b>=97u8 && b<=102u8) {return false}}
     true
 }
-fn pending() needs {std.sys.Fs} fails {std.sys.IoError} {
+pub fn pending() needs {std.sys.Fs} fails {std.sys.IoError} {
     std.sys.Fs.write_durable(BLOCKED,std.bytes.of_str("transaction outcome pending"),.Stable)?
 }
-fn finish() needs {std.sys.Fs} fails {std.sys.IoError} {std.sys.Fs.remove(BLOCKED)?}
+pub fn finish() needs {std.sys.Fs} fails {std.sys.IoError} {std.sys.Fs.remove(BLOCKED)?}
 fn committed(resp:std.json.Value,expected:u64)->bool fails {std.sys.IoError} {
     let v=f(resp,"succeeded")
     // etcd's proto JSON omits default false. A genuine success must carry true.
@@ -203,6 +225,7 @@ pub fn claim(c:Config,v:View,initial:Option<str>) needs {std.sys.Fs,std.sys.Proc
         if payload.len()>MAX_ENVELOPE {fail std.sys.IoError{kind:.Invalid,path:"etcd capacity"}}
         compares.push(absent(snapshot_key(c)))
         compares.push(absent(epoch_key(c)))
+        compares.push(prefix_absent(records_prefix(c)))
         ops.push(put_op(snapshot_key(c),payload))
     }
     ops.push(put_op(epoch_key(c),next))
@@ -210,10 +233,10 @@ pub fn claim(c:Config,v:View,initial:Option<str>) needs {std.sys.Fs,std.sys.Proc
     let expected=ops.len()
     let ok=committed(call(c,transaction(compares,ops))?,expected)?
     if !ok {finish()?; fail std.sys.IoError{kind:.Invalid,path:"etcd writer claim conflict"}}
-    std.sys.Fs.write_durable(EPOCH,std.bytes.of_str(next),.Stable)?
+    save_epoch(next)?
     finish()?
 }
-fn active_epoch(c:Config)->str needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed} {
+pub fn active_epoch(c:Config)->str needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed} {
     if !std.sys.Fs.exists(BACKEND)? || private_text(BACKEND,1024u64)?!=marker(c) ||
        std.sys.Fs.exists(BLOCKED)? {
         fail std.sys.IoError{kind:.Invalid,path:"etcd backend blocked; restart required"}
@@ -249,4 +272,5 @@ pub fn commit(c:Config,observed_mod:u64,payload:str) needs {std.sys.Fs,std.sys.P
 test "legacy remote config does not invent an authentication file" {
     let cfg=std.json.decode<Config>(r#"{"endpoint":"https://localhost:2379","ca":"/ca","certificate":"/client","private_key":"/key","gateway":"/gateway","cluster":"legacy","etcd_cluster_id":"1","initialize":false}"#)?
     assert cfg.auth_file==""
+    assert cfg.storage_format=="snapshot-v2"
 }

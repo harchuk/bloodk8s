@@ -45,3 +45,38 @@ jobs:
           path: build/candidate-a/
           if-no-files-found: error
           retention-days: 14
+
+  systemd-acceptance:
+    # Privileged acceptance is for the exact candidate on main or explicitly
+    # dispatched runs, not untrusted pull-request builds or self-hosted runners.
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bloodk8s-linux-amd64-candidate-${{ github.sha }}
+          path: ${{ runner.temp }}/bloodk8s-candidate
+      - name: Install validation prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y jq curl ca-certificates openssl iproute2
+      - name: Verify and install exact candidate on disposable systemd VM
+        run: |
+          set -euo pipefail
+          diag="$RUNNER_TEMP/bloodk8s-systemd-logs"
+          mkdir -m 0755 "$diag"
+          sudo env BLOODK8S_SYSTEMD_DISPOSABLE=1 \
+            BLOODK8S_SYSTEMD_ARTIFACTS="$diag" \
+            GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" GITHUB_SHA="$GITHUB_SHA" \
+            bash tests/systemd-acceptance.sh "$RUNNER_TEMP"/bloodk8s-candidate/*.tar.gz
+      - name: Upload scoped systemd acceptance diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bloodk8s-systemd-acceptance-${{ github.sha }}
+          path: ${{ runner.temp }}/bloodk8s-systemd-logs/
+          if-no-files-found: warn
+          retention-days: 14

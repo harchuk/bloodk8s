@@ -1,0 +1,247 @@
+namespace bloodk8s.strategic
+
+fn f(v:std.json.Value,k:str)->std.json.Value {bloodk8s.json.field(v,k)}
+fn set(v:std.json.Value,k:str,p:std.json.Value)->std.json.Value {bloodk8s.json.set(v,k,p)}
+fn items(v:std.json.Value)->Vec<std.json.Value>{bloodk8s.json.items(v)}
+fn arr(v:Vec<std.json.Value>)->std.json.Value{bloodk8s.json.array(v)}
+fn empty()->std.json.Value{bloodk8s.json.empty()}
+fn merge_key(kind:str,path:str)->str {
+    if (kind=="pods" && path=="spec.containers") || ((kind=="deployments" || kind=="replicasets" || kind=="jobs") && path=="spec.template.spec.containers"){return "name"}
+    if (kind=="pods" && path=="spec.containers.env") || ((kind=="deployments" || kind=="replicasets" || kind=="jobs") && path=="spec.template.spec.containers.env"){return "name"}
+    if (kind=="pods" && path=="spec.containers.ports") || ((kind=="deployments" || kind=="replicasets" || kind=="jobs") && path=="spec.template.spec.containers.ports"){return "containerPort"}
+    if kind=="services" && path=="spec.ports"{return "port"}
+    ""
+}
+fn child(path:str,key:str)->str {if path==""{key.clone()}else{"$path.$key"}}
+fn has(v:std.json.Value,k:str)->bool{(try v.get(k)) is .Ok(_)}
+fn at(v:Vec<std.json.Value>,i:u64)->std.json.Value{v.get(i) ?? .Null}
+fn index(v:Vec<std.json.Value>,key:str,id:std.json.Value)->Option<u64>{
+    for i in 0..v.len(){if f(at(v,i),key)==id{return .Some(i)}}
+    .None
+}
+fn valid_key(v:std.json.Value,key:str)->bool {
+    if !v.is_object(){return false}
+    if key=="name"{return (f(v,key).as_str() ?? "")!=""}
+    f(v,key).as_u64().is_some()
+}
+fn valid_keys(v:Vec<std.json.Value>,key:str)->bool {
+    let seen:Vec<std.json.Value>=[]
+    for i in 0..v.len(){
+        let item=at(v,i)
+        if !valid_key(item,key) || index(seen,key,f(item,key)).is_some(){return false}
+        seen.push(item.clone())
+    }
+    true
+}
+fn remove(v:Vec<std.json.Value>,key:str,id:std.json.Value)->Vec<std.json.Value>{
+    let out:Vec<std.json.Value>=[]
+    for i in 0..v.len(){if f(at(v,i),key)!=id{out.push(at(v,i))}}
+    move out
+}
+fn is_list(v:std.json.Value)->bool{v is .List {items:_}}
+fn contains(v:Vec<str>,s:str)->bool{for item in v{if item==s{return true}};false}
+fn clean(v:std.json.Value)->bool {
+    if v is .Object{keys,values}{
+        for i in 0..keys.len(){if keys.get(i).starts_with("$") || !clean(values.get(i)){return false}}
+    }
+    if is_list(v){for item in items(v){if !clean(item){return false}}}
+    true
+}
+fn merge_list(kind:str,path:str,old:std.json.Value,p:std.json.Value,order:std.json.Value)->Option<std.json.Value>{
+    let key=merge_key(kind,path)
+    if key==""{if !order.is_null() || !clean(p){return .None};return .Some(p.clone())}
+    if !is_list(p){return .None}
+    let live=items(old)
+    let out=items(old)
+    let patches=items(p)
+    let start:u64=0
+    if patches.len()>0 && f(at(patches,0),"$$patch").as_str()==.Some("replace"){
+        if at(patches,0).len()!=1 || !order.is_null(){return .None}
+        out=[]
+        start=1
+    }
+    if !valid_keys(out,key){return .None}
+    let seen:Vec<std.json.Value>=[]
+    let patch_order:Vec<std.json.Value>=[]
+    for i in start..patches.len(){
+        let item=at(patches,i)
+        if !valid_key(item,key){return .None}
+        let id=f(item,key)
+        if index(seen,key,id).is_some(){return .None}
+        seen.push(item.clone())
+        let idx=index(out,key,id)
+        if f(item,"$$patch").as_str()==.Some("delete"){
+            if item.len()!=2{return .None}
+            out=remove(out,key,id)
+        } else {
+            let previous=if idx is .Some(n){at(out,n)}else{empty()}
+            let .Some(next)=merge_value(kind,path,previous,item) else{return .None}
+            if !valid_key(next,key) || f(next,key)!=id{return .None}
+            let replaced:Vec<std.json.Value>=[]
+            for j in 0..out.len(){replaced.push(if idx==.Some(j){next.clone()}else{at(out,j)})}
+            if idx.is_none(){replaced.push(next.clone())}
+            out=move replaced
+            patch_order.push(next)
+        }
+    }
+    if order.is_null(){return .Some(arr(out))}
+    if !is_list(order){return .None}
+    let ordered=items(order)
+    if !valid_keys(ordered,key){return .None}
+    let last:u64=0
+    for item in ordered {if item.len()!=1{return .None}}
+    // Patch non-delete items must occur in the declared relative order.
+    for item in patch_order{
+        let .Some(n)=index(ordered,key,f(item,key)) else{return .None}
+        if n<last{return .None}
+        last=n+1
+    }
+    let desired:Vec<std.json.Value>=[]
+    for item in ordered {
+        if index(out,key,f(item,key)) is .Some(n){desired.push(at(out,n))}
+    }
+    let other:Vec<std.json.Value>=[]
+    for item in out{if index(ordered,key,f(item,key)).is_none(){other.push(item.clone())}}
+    // Preserve server-only items in their relative live order where possible.
+    let result:Vec<std.json.Value>=[]
+    let j:u64=0
+    for item in desired{
+        while j<other.len(){
+            let a=index(live,key,f(at(other,j),key))
+            let b=index(live,key,f(item,key))
+            if a is .Some(ai) && b is .Some(bi) && ai<bi{result.push(at(other,j));j=j+1}
+            else{break}
+        }
+        result.push(item.clone())
+    }
+    while j<other.len(){result.push(at(other,j));j=j+1}
+    .Some(arr(result))
+}
+// JSON object order is not part of resource semantics. Preserve the live
+// representation whenever a subtree did not change; no spurious rollout.
+fn equal(a:std.json.Value,b:std.json.Value)->bool {
+    if a is .Object{keys,values}{
+        if !b.is_object() || a.len()!=b.len(){return false}
+        for i in 0..keys.len(){
+            let key=keys.get(i)
+            if !has(b,key) || !equal(values.get(i),f(b,key)){return false}
+        }
+        return true
+    }
+    if is_list(a){
+        if !is_list(b) || a.len()!=b.len(){return false}
+        let aa=items(a);let bb=items(b)
+        for i in 0..aa.len(){if !equal(at(aa,i),at(bb,i)){return false}}
+        return true
+    }
+    a==b
+}
+fn merge_value(kind:str,path:str,old:std.json.Value,p:std.json.Value)->Option<std.json.Value>{
+    let .Some(next)=merge_value_inner(kind,path,old,p) else{return .None}
+    if equal(old,next){return .Some(old.clone())}
+    .Some(next)
+}
+fn merge_value_inner(kind:str,path:str,old:std.json.Value,p:std.json.Value)->Option<std.json.Value>{
+    if p is .Object{keys,values}{
+        let out=if old.is_object(){old.clone()}else{empty()}
+        if has(p,"$$patch"){
+            let directive=f(p,"$$patch").as_str() ?? ""
+            if directive=="delete"{if path=="" || p.len()!=1{return .None};return .Some(.Null)}
+            if directive!="replace"{return .None}
+            out=empty()
+        }
+        if has(p,"$$retainKeys"){
+            if kind!="deployments" || path!="spec.strategy" || !is_list(f(p,"$$retainKeys")){return .None}
+            let retain:Vec<str>=[]
+            for item in items(f(p,"$$retainKeys")){
+                let .Some(k)=item.as_str() else{return .None}
+                if k=="" || contains(retain,k){return .None}
+                retain.push(k.clone())
+            }
+            for i in 0..keys.len(){let k=keys.get(i);if !k.starts_with("$") && !contains(retain,k){return .None}}
+            let retained=out.clone()
+            if retained is .Object{keys:oldkeys,values:_}{
+                for i in 0..oldkeys.len(){let k=oldkeys.get(i);if !contains(retain,k){out=bloodk8s.json.unset(out,k)}}
+            }
+        }
+        for i in 0..keys.len(){
+            let k=keys.get(i)
+            let v=values.get(i)
+            if k=="$$patch" || k=="$$retainKeys"{continue}
+            if k.starts_with("$$setElementOrder/"){continue}
+                if values.get(i).is_null(){return .None}
+            if k.starts_with("$"){return .None}
+            let sub=child(path,k)
+            let directive="$$setElementOrder/$k"
+            let order=f(p,directive)
+            if has(p,directive) && order.is_null(){return .None}
+            let next=if is_list(v){merge_list(kind,sub,f(out,k),v,order)}else{
+                if has(p,directive){return .None}
+                merge_value(kind,sub,f(out,k),v)
+            }
+            let .Some(value)=next else{return .None}
+            if value.is_null(){out=bloodk8s.json.unset(out,k)}else{out=set(out,k,value)}
+        }
+        for i in 0..keys.len(){
+            let k=keys.get(i)
+            if k.starts_with("$$setElementOrder/"){
+                if values.get(i).is_null(){return .None}
+                // resolve only explicit supported merge-keyed child fields.
+                let matched=false
+                for field in ["containers","env","ports"] {
+                    if k=="$$setElementOrder/$field" && merge_key(kind,child(path,field))!=""{
+                        matched=true
+                        if !has(p,field){
+                            let .Some(next)=merge_list(kind,child(path,field),f(out,field),arr([]),values.get(i)) else{return .None}
+                            out=set(out,field,next)
+                        }
+                    }
+                }
+                if !matched{return .None}
+            }
+        }
+        return .Some(move out)
+    }
+    if is_list(p){return merge_list(kind,path,old,p,.Null)}
+    .Some(p.clone())
+}
+pub fn merge(kind:str,old:std.json.Value,p:std.json.Value)->Option<std.json.Value>{
+    if !p.is_object(){return .None}
+    merge_value(kind,"",old,p)
+}
+
+test "keyed container and env merge with deletion and order" {
+    let old=std.json.Value.parse(r#"{"spec":{"containers":[{"name":"main","image":"a","env":[{"name":"A","value":"a"},{"name":"B","value":"b"},{"name":"live","value":"x"}]},{"name":"helper","image":"b"}]}}"#)?
+    let p=std.json.Value.parse(r#"{"spec":{"$setElementOrder/containers":[{"name":"main"}],"containers":[{"name":"main","image":"c","$setElementOrder/env":[{"name":"C"},{"name":"B"}],"env":[{"name":"C","value":"c"},{"name":"B","value":"new"},{"name":"A","$patch":"delete"}]},{"name":"helper","$patch":"delete"}]}}"#)?
+    let expected=std.json.Value.parse(r#"{"spec":{"containers":[{"name":"main","image":"c","env":[{"name":"C","value":"c"},{"name":"B","value":"new"},{"name":"live","value":"x"}]}]}}"#)?
+    assert merge("pods",old,p)==.Some(expected)
+}
+test "unsupported directives and ambiguous keys rejected" {
+    let old=std.json.Value.parse(r#"{"spec":{"containers":[{"name":"main","image":"a"}]}}"#)?
+    for s in [r#"{"spec":{"$unknown":true}}"#,r#"{"spec":{"containers":[{"image":"a"}]}}"#,r#"{"spec":{"containers":[{"name":"main"},{"name":"main"}]}}"#,r#"{"spec":{"$setElementOrder/containers":[{"name":"main"}],"containers":[{"name":"another","image":"x"}]}}"#,r#"{"spec":{"$setElementOrder/args":[]}}"#]{
+        let p=std.json.Value.parse(s)?
+        assert merge("pods",old,p).is_none()
+    }
+}
+
+test "replace and retain directives apply only to supported fields" {
+    let old=std.json.Value.parse(r#"{"spec":{"strategy":{"type":"RollingUpdate","rollingUpdate":{"maxSurge":1,"maxUnavailable":0}},"template":{"spec":{"containers":[{"name":"x","image":"a"}]}}}}"#)?
+    let p=std.json.Value.parse(r#"{"spec":{"strategy":{"$retainKeys":["type"],"type":"Recreate"},"template":{"spec":{"containers":[{"$patch":"replace"},{"name":"y","image":"b"}]}}}}"#)?
+    let expected=std.json.Value.parse(r#"{"spec":{"strategy":{"type":"Recreate"},"template":{"spec":{"containers":[{"name":"y","image":"b"}]}}}}"#)?
+    let actual=merge("deployments",old,p) ?? .Null
+    assert equal(actual,expected)
+}
+test "reordered object fields preserve live representation" {
+    let old=std.json.Value.parse(r#"{"spec":{"containers":[{"name":"main","image":"x","env":[{"name":"A","value":"a"}]}]}}"#)?
+    let p=std.json.Value.parse(r#"{"spec":{"containers":[{"image":"x","name":"main","env":[{"value":"a","name":"A"}]}]}}"#)?
+    assert merge("pods",old,p)==.Some(old)
+}
+test "service ports merge numeric keys and reject ambiguous live list" {
+    let old=std.json.Value.parse(r#"{"spec":{"ports":[{"port":80,"targetPort":8080},{"port":443,"targetPort":8443}]}}"#)?
+    let p=std.json.Value.parse(r#"{"spec":{"ports":[{"port":80,"targetPort":8081}]}}"#)?
+    let expected=std.json.Value.parse(r#"{"spec":{"ports":[{"port":80,"targetPort":8081},{"port":443,"targetPort":8443}]}}"#)?
+    let actual=merge("services",old,p) ?? .Null
+    assert equal(actual,expected)
+    let ambiguous=std.json.Value.parse(r#"{"spec":{"ports":[{"port":80,"protocol":"TCP"},{"port":80,"protocol":"UDP"}]}}"#)?
+    assert merge("services",ambiguous,p).is_none()
+}

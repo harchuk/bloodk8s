@@ -28,8 +28,10 @@ are documented in [control-plane metrics](../docs/metrics.md).
 
   Adapt the owner/group and state directory to your installation. Copy only
   the public certificate, never `api.key`. To revoke, use
-  `sudo bash scripts/auth-readers.sh remove prometheus`; generate a new
-  dedicated identity/credential file and reload Prometheus when rotating.
+  `sudo bash scripts/auth-readers.sh remove prometheus`. For rotation preserving
+  the same principal, use `sudo bash scripts/auth-readers.sh rotate prometheus 2592000`,
+  then privately replace the metrics credential file and reload Prometheus.
+  The old token immediately stops authorizing scrapes.
 - Validate before reloading. These checks do not start a server or require
   a running cluster. `promtool check config --syntax-only` checks the example
   without needing the private credential files. A full configuration check on

@@ -22,7 +22,7 @@ REQUIRED = {
     "adapter/etcd/gateway.py", "adapter/etcd/README.md",
     "scripts/run.sh", "scripts/serve-api.sh", "scripts/setup-runtime.sh", "scripts/systemd-health.sh",
     "scripts/api-tls.sh", "scripts/auth-token.sh", "scripts/auth-readers.sh", "scripts/kubeconfig.sh",
-    "scripts/state-backup.py", "scripts/api-tls-rotate.py", "network/service-sync.py", "network/10-bloodk8s.conflist",
+    "scripts/state-backup.py", "scripts/api-tls-rotate.py", "scripts/auth-admin-rotate.py", "network/service-sync.py", "network/10-bloodk8s.conflist",
     "network/Corefile", "network/README.md", "monitoring/README.md",
     "monitoring/prometheus.yml.example", "monitoring/alerts.yml", "monitoring/alerts.test.yml",
     "packaging/systemd/bloodk8s.target", "packaging/systemd/bloodk8s-api.service",

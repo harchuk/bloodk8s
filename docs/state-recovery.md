@@ -108,7 +108,11 @@ snapshot is atomically replaced after identity checks. Existing credentials rema
 `auth.readers`. A legacy v1 bundle contains no reader policy; it can restore
 into a fresh directory, but cannot replace state that now has a reader policy.
 Version 2 stores the optional file verbatim and validates its credential
-format. Reader grants/revocations are never silently rolled back in place.
+format. Reader grants/revocations are never silently rolled back in place. Optional
+principal expiry timestamps are preserved exactly, including expired rows;
+native authentication enforces them. Named or administrator credential
+rotation changes backup identity and requires a fresh encrypted backup for
+future in-place restore.
 Review and revoke obsolete credentials before operating a fresh restored
 cluster (including credentials from the checkpoint that were later revoked). The operation never overwrites an existing backup file.
 Derived service state is rebuilt by native startup reconciliation.

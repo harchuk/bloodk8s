@@ -289,7 +289,10 @@ fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->h
     if ns!="" && bloodk8s.store.get("namespaces","",ns)?.is_none(){return missing("namespaces",ns)}
     let method=req.method()
     let content=req.header("Content-Type") ?? ""
-    if (method==.Patch && !content.starts_with("application/merge-patch+json")) || (method!=.Patch && !content.starts_with("application/json")){return failure(415,"UnsupportedMediaType","JSON and JSON merge patch only")}
+    let strategic=content=="application/strategic-merge-patch+json" || content.starts_with("application/strategic-merge-patch+json;")
+    let merge=content=="application/merge-patch+json" || content.starts_with("application/merge-patch+json;")
+    let json_body=content=="application/json" || content.starts_with("application/json;")
+    if (method==.Patch && !merge && !strategic) || (method!=.Patch && !json_body){return failure(415,"UnsupportedMediaType","JSON, JSON merge patch and supported strategic merge patch only")}
     let .Some(body)=parse_body(req) else{return failure(400,"BadRequest","Malformed JSON")}
     if !body.is_object(){return invalid("Object required")}
     let creating=method==.Post
@@ -306,7 +309,10 @@ fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->h
     if creating && rv!=""{return invalid("resourceVersion is server-owned")}
     if !creating && rv!="" && rv!=s(f(previous,"metadata"),"resourceVersion"){return failure(409,"Conflict","Stale resourceVersion")}
     if method==.Put && rv==""{return invalid("Update requires resourceVersion")}
-    let value=if method==.Patch {bloodk8s.json.merge(previous,body)} else {body.clone()}
+    let value=if method==.Patch && strategic {
+        let .Some(patched)=bloodk8s.strategic.merge(kind,previous,body) else{return invalid("Unsupported or invalid strategic merge patch")}
+        patched
+    } else if method==.Patch {bloodk8s.json.merge(previous,body)} else {body.clone()}
     if s(value,"kind")!=singular(kind) || s(value,"apiVersion")!=version(kind){return invalid("Unexpected apiVersion or kind")}
     if !bloodk8s.admission.object(kind,value){return invalid("Unsupported or invalid field in object")}
     let meta=f(value,"metadata")

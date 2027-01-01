@@ -45,24 +45,53 @@ fn snapshot_shape(raw: std.json.Value) -> bool {
 }
 fn record_revision(r: Record) -> u64 {
     let meta = bloodk8s.json.field(r.value,"metadata")
-    if bloodk8s.json.string(meta,"name") != r.name ||
-        bloodk8s.json.string(meta,"uid") == "" { return 0u64 }
+    if r.kind=="" || r.name=="" || bloodk8s.json.string(meta,"name") != r.name ||
+        bloodk8s.json.string(meta,"uid") == "" ||
+        (r.namespace_!="" && bloodk8s.json.string(meta,"namespace")!=r.namespace_) { return 0u64 }
     std.num.parse_u64(bloodk8s.json.string(meta,"resourceVersion")) ?? 0u64
 }
+fn identity(r:Record)->str {
+    "${std.enc.base64_str(r.kind,.UrlNoPad)}/${std.enc.base64_str(r.namespace_,.UrlNoPad)}/${std.enc.base64_str(r.name,.UrlNoPad)}"
+}
+fn uid(r:Record)->str {bloodk8s.json.string(bloodk8s.json.field(r.value,"metadata"),"uid")}
 fn valid_snapshot(s: Snapshot) -> bool {
     // One event per committed revision, compacted only by dropping an old
     // prefix. A gap or mismatching object revision breaks watch replay.
     if s.events.len() != std.num.min<u64>(JOURNAL_LIMIT,s.revision) { return false }
     if s.revision == 0u64 && s.records.len() != 0u64 { return false }
     let previous = s.revision - s.events.len()
+    let last=std.Map.new<str,Event>()
     for e in s.events {
         if e.revision != previous + 1u64 || record_revision(e.record) != e.revision { return false }
-        if e.action != "ADDED" && e.action != "MODIFIED" && e.action != "DELETED" { return false }
+        if e.action=="ADDED" {
+            if e.previous.is_some() {return false}
+        } else {
+            if e.action!="MODIFIED" && e.action!="DELETED" {return false}
+            let .Some(old)=e.previous else {return false}
+            let prior=record_revision(old)
+            if prior==0u64 || prior>=e.revision || identity(old)!=identity(e.record) || uid(old)!=uid(e.record) {return false}
+        }
+        last.insert(identity(e.record),e.clone())
         previous = e.revision
     }
+    let keys=std.Map.new<str,bool>()
+    let uids=std.Map.new<str,bool>()
     for r in s.records {
-        let rv = record_revision(r)
-        if rv == 0u64 || rv > s.revision { return false }
+        let rv=record_revision(r)
+        let key=identity(r)
+        let id=uid(r)
+        if rv==0u64 || rv>s.revision || keys.contains_str(key) || uids.contains_str(id) {return false}
+        keys.insert(key.clone(),true)
+        uids.insert(id,true)
+        if last.get_cloned_str(key) is .Some(e) {
+            if e.action=="DELETED" || e.record!=r {return false}
+        }
+    }
+    for e in s.events {
+        let key=identity(e.record)
+        if last.get_cloned_str(key) is .Some(latest) {
+            if latest.revision==e.revision && e.action!="DELETED" && !keys.contains_str(key) {return false}
+        }
     }
     true
 }
@@ -121,9 +150,15 @@ struct Observed {
     snapshot:Snapshot,
     remote:Option<bloodk8s.etcd_store.Config>=.None,
     mod:u64=0u64,
+    records:Option<bloodk8s.etcd_records.Meta>=.None,
 }
 fn observe()->Observed needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     if bloodk8s.etcd_store.config()? is .Some(c) {
+        if c.storage_format=="records-v1" {
+            let v=bloodk8s.etcd_records.read(c)?
+            if !valid_snapshot(v.snapshot) {fail std.sys.IoError{kind:.Invalid,path:"etcd records invariants"}}
+            return Observed{snapshot:v.snapshot,remote:.Some(c),records:.Some(v.meta)}
+        }
         let e=bloodk8s.etcd_store.read(c)?
         return Observed{snapshot:decode_snapshot(e.raw,MARKER_V2)?,remote:.Some(c),mod:e.mod}
     }
@@ -141,13 +176,30 @@ fn write(s: Snapshot) needs { std.sys.Fs } fails { std.sys.IoError,std.Malformed
         std.sys.Fs.write_durable(INITIALIZED,std.bytes.of_str(MARKER_V2),.Stable)?
     }
 }
-fn commit(s:Snapshot,remote:Option<bloodk8s.etcd_store.Config>,mod:u64) needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
-    if remote is .Some(c) {bloodk8s.etcd_store.commit(c,mod,encode_snapshot(s))?}
-    else {write(s)?}
+fn commit(s:Snapshot,remote:Option<bloodk8s.etcd_store.Config>,mod:u64,records:Option<bloodk8s.etcd_records.Meta>) needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    if remote is .Some(c) {
+        if c.storage_format=="records-v1" {
+            let .Some(meta)=records else {fail std.sys.IoError{kind:.Invalid,path:"etcd records observation missing"}}
+            if s.events.len()==0u64 {fail std.sys.IoError{kind:.Invalid,path:"etcd journal event missing"}}
+            let event=s.events.get(s.events.len()-1u64) catch {_=>fail std.sys.IoError{kind:.Invalid,path:"etcd journal event missing"}}
+            bloodk8s.etcd_records.commit(c,meta,event)?
+        } else {bloodk8s.etcd_store.commit(c,mod,encode_snapshot(s))?}
+    } else {write(s)?}
 }
 pub fn migrate() needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     if bloodk8s.etcd_store.config()? is .Some(c) {
         let fresh=bloodk8s.etcd_store.begin(c)?
+        if c.storage_format=="records-v1" {
+            let v=bloodk8s.etcd_records.inspect(c)?
+            if v.initialized {
+                if fresh && c.initialize {fail std.sys.IoError{kind:.Invalid,path:"etcd records prefix already initialized"}}
+                if !valid_snapshot(v.snapshot) {fail std.sys.IoError{kind:.Invalid,path:"etcd records invariants"}}
+            } else {
+                if !fresh || !c.initialize {fail std.sys.IoError{kind:.Invalid,path:"etcd records missing"}}
+            }
+            bloodk8s.etcd_records.claim(c,v)?
+            return
+        }
         let view=bloodk8s.etcd_store.inspect(c)?
         let initial:Option<str>=.None
         if view.snapshot is .Some(entry) {
@@ -188,6 +240,7 @@ pub fn put(kind: str, ns: str, name: str, value: std.json.Value) -> std.json.Val
     let observed=observe()?
     let remote=observed.remote
     let mod=observed.mod
+    let records=observed.records
     let s=observed.snapshot
     let existing: Option<Record> = .None
     let idx = 0u64
@@ -216,13 +269,14 @@ pub fn put(kind: str, ns: str, name: str, value: std.json.Value) -> std.json.Val
     if action == "ADDED" { s.records.push(rec.clone()) }
     else { s.records.replace(idx,rec.clone()) catch { std.NotFound {} => fail std.sys.IoError {kind:.Invalid,path:SNAPSHOT} } }
     append(mut s,action,rec,existing)
-    commit(s,remote,mod)?
+    commit(s,remote,mod,records)?
     move v
 }
 pub fn remove(kind: str, ns: str, name: str) -> bool needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let observed=observe()?
     let remote=observed.remote
     let mod=observed.mod
+    let records=observed.records
     let s=observed.snapshot
     let idx = 0u64
     for r in s.records {
@@ -234,7 +288,7 @@ pub fn remove(kind: str, ns: str, name: str) -> bool needs {std.sys.Fs,std.sys.P
             deleted.value = bloodk8s.json.set(deleted.value,"metadata",bloodk8s.json.set(bloodk8s.json.field(deleted.value,"metadata"),"resourceVersion",bloodk8s.json.text("${s.revision}")))
             s.records.remove(idx) catch { std.NotFound {} => fail std.sys.IoError {kind:.Invalid,path:SNAPSHOT} }
             append(mut s,"DELETED",deleted,.Some(previous))
-            commit(s,remote,mod)?
+            commit(s,remote,mod,records)?
             return true
         }
         idx += 1
@@ -337,5 +391,34 @@ test "digest rejects structurally valid payload modification" {
         try {migrate()?} catch {std.sys.IoError {..}=>{denied=true}, _=>?}
         assert denied
         assert std.sys.Fs.read_text(SNAPSHOT)?==corrupt
+    }
+}
+
+test "snapshot refuses duplicate current keys and duplicate UIDs" {
+    provide {std.sys.MemFs,std.sys.Process.Test} {
+        let v=std.json.Value.parse(r#"{"kind":"Pod","metadata":{"name":"demo"}}"#)?
+        let _=put("pods","default","demo",v)?
+        let snap=read()?
+        assert valid_snapshot(snap)
+        let rec=snap.records.get(0u64)?
+        snap.records.push(rec.clone())
+        assert !valid_snapshot(snap)
+        let other=read()?
+        let value=bloodk8s.json.set(rec.value,"metadata",bloodk8s.json.set(bloodk8s.json.field(rec.value,"metadata"),"name",bloodk8s.json.text("other")))
+        other.records.push(Record{kind:rec.kind,namespace_:rec.namespace_,name:"other",value:value})
+        assert !valid_snapshot(other)
+    }
+}
+test "snapshot refuses malformed previous-event identity" {
+    provide {std.sys.MemFs,std.sys.Process.Test} {
+        let v=std.json.Value.parse(r#"{"kind":"Pod","metadata":{"name":"demo"}}"#)?
+        let _=put("pods","default","demo",v)?
+        let changed=bloodk8s.json.set(v,"spec",bloodk8s.json.empty())
+        let _=put("pods","default","demo",changed)?
+        let good=read()?
+        assert valid_snapshot(good)
+        let e=good.events.get(1u64)?
+        good.events.replace(1u64,Event{revision:e.revision,action:e.action,record:e.record,previous:.None})?
+        assert !valid_snapshot(good)
     }
 }
