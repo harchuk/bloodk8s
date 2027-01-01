@@ -197,7 +197,7 @@ def narrow_owned_hook(table,parent,rule):
     vip=str(SERVICES)
     if table=="filter":
         if parent=="FORWARD":
-            if rule in [{"-i":WG,"-j":FWD},{"-o":WG,"-j":FWD}]:return True
+            if rule in [{"-i":WG,"-j":FWD},{"-o":WG,"-j":FWD},{"-i":BRIDGE,"-o":BRIDGE,"-j":FWD}]:return True
             if rule=={"-i":BRIDGE,"-d":vip,"-j":"BLOODK8S-MESH-BLOCK"}:return True
             for direction in ("-i","-o"):
                 if rule=={direction:BRIDGE,"-m":"conntrack","--ctstate":"DNAT","--ctorigdst":vip,"-j":"BLOODK8S-MESH-FENCE"}:return True
@@ -249,24 +249,27 @@ def ensure_hook(table,parent,match,chain):
 def hook(parent,match,chain):
     ensure_hook("filter",parent,match,chain)
 
-def forward_rules(local,peers):
-    rules=[]
+def forward_rules(local,peers,active=True):
+    if not active:return [["-j","DROP"]]
+    scopes=[]
     for p in peers:
-        for ingress,egress,src,dst in ((WG,BRIDGE,p["podCIDR"],local["podCIDR"]),(BRIDGE,WG,local["podCIDR"],p["podCIDR"])):
-            exact=["-i",ingress,"-o",egress,"-s",src,"-d",dst]
-            # A translated Service packet never gets the direct peer ACCEPT.
-            # Valid VIP-DNAT returns to exact Service tuple fencing; other
-            # translated traffic drops even when an unrelated host accepts.
-            rules.append([*exact,"-m","conntrack","--ctstate","DNAT","--ctorigdst",str(SERVICES),"-j","RETURN"])
-            rules.append([*exact,"-m","conntrack","--ctstate","DNAT","-j","DROP"])
-            # Actual encrypted peer scope and valid connection state only;
-            # host default FORWARD policy therefore need not be weakened.
-            rules.append([*exact,"-m","conntrack","--ctstate","NEW,ESTABLISHED,RELATED","-j","ACCEPT"])
+        scopes.extend(((WG,BRIDGE,p["podCIDR"],local["podCIDR"]),(BRIDGE,WG,local["podCIDR"],p["podCIDR"])))
+    if active:
+        # Same worker direct Pod traffic is independently CNI source-bound
+        # and requires its own timed kernel bridge gate. Never accept a
+        # translated packet via the raw forwarding permission.
+        scopes.append((BRIDGE,BRIDGE,local["podCIDR"],local["podCIDR"]))
+    rules=[]
+    for ingress,egress,src,dst in scopes:
+        exact=["-i",ingress,"-o",egress,"-s",src,"-d",dst]
+        rules.append([*exact,"-m","conntrack","--ctstate","DNAT","--ctorigdst",str(SERVICES),"-j","RETURN"])
+        rules.append([*exact,"-m","conntrack","--ctstate","DNAT","-j","DROP"])
+        rules.append([*exact,"-m","conntrack","--ctstate","NEW,ESTABLISHED,RELATED","-j","ACCEPT"])
     return [*rules,["-j","DROP"]]
 
-def firewall(local,peers):
+def firewall(local,peers,active=True):
     lines=["*filter",f":{FWD} - [0:0]",f":{HOST} - [0:0]",f"-F {FWD}",f"-F {HOST}"]
-    lines.extend(f"-A {FWD} "+" ".join(args) for args in forward_rules(local,peers))
+    lines.extend(f"-A {FWD} "+" ".join(args) for args in forward_rules(local,peers,active))
     lines += [f"-A {HOST} -j DROP","COMMIT",""]
     run("iptables-restore","-w","5","--noflush",data="\n".join(lines))
 
@@ -304,6 +307,7 @@ def ensure_service_boundary():
 
 def mesh_hook_specs():
     return (("FORWARD",["-i",WG],FWD),("FORWARD",["-o",WG],FWD),
+            ("FORWARD",["-i",BRIDGE,"-o",BRIDGE],FWD),
             ("INPUT",["-i",WG],HOST),("OUTPUT",["-o",WG],HOST),
             *[("FORWARD",[direction,BRIDGE,"-m","conntrack","--ctstate","DNAT","--ctorigdst",str(SERVICES)],SERVICE_FENCE) for direction in ("-i","-o")])
 
@@ -352,7 +356,7 @@ def apply(data,state,keyfile):
             run("ip","link","set",WG,"alias","bloodk8s-mesh:"+data["clusterID"])
         try:
             ensure_chain(FWD);ensure_chain(HOST)
-            firewall(local,[]);install_hooks()
+            firewall(local,[],False);install_hooks()
             if not any(owned(r) and r.get("dst")==str(POOL) for r in routes):
                 run("ip","-4","route","add","blackhole",str(POOL),"proto",str(PROTO),"metric",str(METRIC))
             # Remove only stale, exact owned routes. The encompassing blackhole
@@ -417,7 +421,7 @@ def quarantine(state):
         if len(matching)!=1 or matching[0].get("ifalias")!="bloodk8s-mesh:"+cluster or matching[0].get("linkinfo",{}).get("info_kind")!="wireguard":
             raise ValueError("refusing to alter non-owned interface")
         run("ip","link","set",WG,"down")
-        firewall(old["local"],[])
+        firewall(old["local"],[],False)
         install_hooks()
         old["applied"]=False
         durable(receipt,old)

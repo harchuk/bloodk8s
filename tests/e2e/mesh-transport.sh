@@ -145,8 +145,10 @@ request "$pa" 10.244.2.2 | grep -Fxq 'node-b real HTTP'
 lease_gate "$a" close;lease_gate "$b" close
 if request "$pa" 10.244.2.2 >/dev/null 2>&1;then echo 'withdrawn kernel peer lease allowed traffic';exit 1;fi
 # Delete only test-owned table inside private disposable netns.
-ip netns exec "$a" nft delete table inet bloodk8s_peer_lease_v1
-ip netns exec "$b" nft delete table inet bloodk8s_peer_lease_v1
+for namespace in "$a" "$b";do
+  ip netns exec "$namespace" nft delete table inet bloodk8s_peer_lease_v1
+  ip netns exec "$namespace" nft delete table inet bloodk8s_local_lease_v1
+done
 echo 'PASS: kernel direct peer lease initial deny, real traffic, renewal, userland exit/SIGKILL expiry, exact recovery and withdrawal'
 # Real ClusterIP and headless DNS using the cross-node explicit binding
 # transport. These are actual namespace backends, not a Kubernetes worker E2E.

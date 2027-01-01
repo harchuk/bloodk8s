@@ -23,14 +23,16 @@ def receipt(data,seen=None):
 class MeshTest(unittest.TestCase):
     def test_peer_acceptance_only_exact_non_dnat_scope(self):
         rules=mesh.forward_rules(A,[B])
-        self.assertEqual(len(rules),7)
-        for offset,ingress,egress,src,dst in ((0,mesh.WG,mesh.BRIDGE,B["podCIDR"],A["podCIDR"]),(3,mesh.BRIDGE,mesh.WG,A["podCIDR"],B["podCIDR"])):
+        self.assertEqual(len(rules),10)
+        for offset,ingress,egress,src,dst in ((0,mesh.WG,mesh.BRIDGE,B["podCIDR"],A["podCIDR"]),(3,mesh.BRIDGE,mesh.WG,A["podCIDR"],B["podCIDR"]),(6,mesh.BRIDGE,mesh.BRIDGE,A["podCIDR"],A["podCIDR"])):
             scope=["-i",ingress,"-o",egress,"-s",src,"-d",dst]
             self.assertEqual(rules[offset],[*scope,"-m","conntrack","--ctstate","DNAT","--ctorigdst",str(mesh.SERVICES),"-j","RETURN"])
             self.assertEqual(rules[offset+1],[*scope,"-m","conntrack","--ctstate","DNAT","-j","DROP"])
             self.assertEqual(rules[offset+2],[*scope,"-m","conntrack","--ctstate","NEW,ESTABLISHED,RELATED","-j","ACCEPT"])
         self.assertEqual(rules[-1],["-j","DROP"])
-        self.assertEqual(mesh.forward_rules(A,[]),[["-j","DROP"]])
+        self.assertEqual(mesh.forward_rules(A,[],False),[["-j","DROP"]])
+        self.assertEqual(mesh.forward_rules(A,[B],False),[["-j","DROP"]])
+        self.assertIn(("FORWARD",["-i",mesh.BRIDGE,"-o",mesh.BRIDGE],mesh.FWD),mesh.mesh_hook_specs())
         self.assertEqual(mesh.normalized_forward(rules[2]),mesh.normalized_forward([word if word!="NEW,ESTABLISHED,RELATED" else "RELATED,NEW,ESTABLISHED" for word in rules[2]]))
         self.assertEqual({spec[1][0] for spec in mesh.mesh_hook_specs() if spec[2]==mesh.SERVICE_FENCE},{"-i","-o"})
     def test_strict_plan(self):

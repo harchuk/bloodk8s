@@ -38,7 +38,7 @@ class LeaseTest(unittest.TestCase):
             with self.assertRaises(ValueError):k.remaining_ms(at+int(delta*k.SECOND),at)
         with mock.patch.object(k,"verify") as verify,mock.patch.object(k,"nft") as nft,mock.patch.object(k.time,"monotonic_ns",return_value=at):
             k.arm(at+int(12.5*k.SECOND))
-            self.assertEqual(nft.call_args.kwargs["data"],f'flush set inet {k.TABLE} {k.SET}\nadd element inet {k.TABLE} {k.SET} {{ "{k.IFACE}" timeout 9s }}\n')
+            self.assertEqual(nft.call_args.kwargs["data"],"".join(f'flush set inet {table} {k.SET}\nadd element inet {table} {k.SET} {{ "{k.iface(table)}" timeout 9s }}\n' for table in k.TABLES))
             verify.assert_called_with(True)
     def test_kernel_exact_owned_table_and_timeout_proof(self):
         k=m.kernel
@@ -55,6 +55,25 @@ class LeaseTest(unittest.TestCase):
         wrong=copy.deepcopy(active);wrong[4]["rule"]["expr"]=[{"return":None}]
         with self.assertRaises(ValueError):k.check_rows(wrong,True)
         with self.assertRaises(ValueError):k.check_rows(copy.deepcopy(active[:-1]),True)
+    def test_kernel_local_scope_and_dual_lease_cannot_diverge(self):
+        k=m.kernel;table=k.LOCAL_TABLE
+        fixture=[{"metainfo":{}},{"table":{"family":"inet","name":table}},
+            {"set":{"family":"inet","table":table,"name":k.SET,"type":"ifname","flags":["timeout"],"timeout":30}},
+            {"chain":{"family":"inet","table":table,"name":k.CHAIN,"type":"filter","hook":"forward","prio":-150,"policy":"accept"}}]
+        fixture.extend({"rule":{"family":"inet","table":table,"chain":k.CHAIN,"expr":expr}} for expr in k.expected_rules(table))
+        self.assertFalse(k.check_rows(copy.deepcopy(fixture),False,table))
+        active=copy.deepcopy(fixture);active[2]["set"]["elem"]=[{"elem":{"val":k.LOCAL_IFACE,"timeout":12,"expires":4}}]
+        self.assertTrue(k.check_rows(copy.deepcopy(active),True,table))
+        wrong=copy.deepcopy(active);wrong[4]["rule"]["expr"].pop(1)
+        with self.assertRaises(ValueError):k.check_rows(wrong,True,table)
+        with mock.patch.object(k,"verify_shapes",return_value=[True,False]):
+            with self.assertRaises(ValueError):k.verify()
+        # Startup/upgrade may see former peer active and new local closed.
+        # Withdraw both owned sets in ONE transaction before verifying.
+        with mock.patch.object(k,"exists",return_value=True),mock.patch.object(k,"verify_shapes"),mock.patch.object(k,"verify") as verify,mock.patch.object(k,"nft") as nft:
+            k.prepare_closed()
+            nft.assert_called_once_with("-f","-",data="".join(f"flush set inet {table} {k.SET}\n" for table in k.TABLES))
+            verify.assert_called_once_with(False)
     def test_live_watcher_record_requires_exact_pid_start_group_and_private_file(self):
         pid=os.getpid();group=os.getpgid(pid)
         proc=Path("/proc")/str(pid);raw=(proc/"stat").read_text()

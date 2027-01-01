@@ -11,7 +11,7 @@ slot=${BLOODK8S_GUARD_TEST_SLOT:-0}
 cidr="10.244.$slot.0/24"; gateway="10.244.$slot.1"; spoof="10.244.$slot.253"
 cluster=$(printf 'c%.0s' {1..64}); epoch=$(printf 'e%.0s' {1..64})
 if [[ ${1:-} != --inside ]]; then
-  if [[ $slot != 0 ]];then modprobe wireguard;fi
+  if [[ $slot != 0 ]];then modprobe wireguard;modprobe br_netfilter;fi
   # Download and verify while the outer runner still has network access.
   # The test's private host netns is deliberately disconnected from uplinks.
   assets=$(mktemp -d)
@@ -31,7 +31,9 @@ prefix=bkg-$$
 server="$prefix-server"
 client="$prefix-client"
 server_pid=
+gate_pid=
 cleanup() {
+  [[ -z $gate_pid ]] || kill -KILL "$gate_pid" 2>/dev/null || true
   [[ -z $server_pid ]] || kill "$server_pid" 2>/dev/null || true
   for ns in "$server" "$client"; do
     if [[ -f "$tmp/$ns-config.json" ]]; then
@@ -47,6 +49,18 @@ mkdir -p "$tmp/bin" "$tmp/ipam"
 install -d -m 0700 "$tmp/receipts"
 tar -xzf "$2" -C "$tmp/bin"
 verify_args=()
+local_gate(){
+  python3 - "$REPO/network/mesh-lease-kernel.py" "$@" <<'PY'
+import importlib.util,sys,time
+spec=importlib.util.spec_from_file_location("kernel",sys.argv[1]);k=importlib.util.module_from_spec(spec);spec.loader.exec_module(k)
+op=sys.argv[2]
+if op=="close":k.prepare_closed()
+elif op=="arm":k.arm(time.monotonic_ns()+int(sys.argv[3])*k.SECOND)
+elif op=="active":k.verify(True)
+elif op=="inactive":k.verify(False)
+else:raise ValueError("unknown test operation")
+PY
+}
 if [[ $slot != 0 ]];then
   # Actual mesh mechanism receipt, not a synthetic "applied" fixture.
   ip link add mesh-underlay type dummy
@@ -55,6 +69,11 @@ if [[ $slot != 0 ]];then
   ip link add blood0 type bridge
   ip addr add "$gateway/24" dev blood0
   ip link set blood0 up
+  ip link set dev blood0 type bridge nf_call_iptables 1
+  [[ $(cat /sys/class/net/blood0/bridge/nf_call_iptables) == 1 ]]
+  sysctl -w net.ipv4.ip_forward=1 >/dev/null
+  iptables -w 5 -P FORWARD DROP
+  local_gate close
   (umask 077; wg genkey > "$tmp/mesh-key")
   pub=$(wg pubkey < "$tmp/mesh-key")
   jq -n --arg cluster "$cluster" --arg epoch "$epoch" --arg cidr "$cidr" --arg pub "$pub"     '{clusterID:$cluster,generation:7,local:{nodeName:"node-seven",nodeUID:"uid-seven",epoch:$epoch,podCIDR:$cidr,transportIPv4:"192.168.50.2",transportPort:51820,publicKey:$pub},peers:[]}' > "$tmp/mesh-plan"
@@ -95,6 +114,44 @@ printf 'guard real IPv4 HTTP\n' > "$tmp/index.html"
 ip netns exec "$server" python3 -m http.server 8080 --bind "$server_ip" --directory "$tmp" > "$tmp/http.log" 2>&1 &
 server_pid=$!
 request() { ip netns exec "$client" curl --noproxy '*' -fsS --connect-timeout 1 --max-time 2 "$@" "http://$server_ip:8080/"; }
+if [[ $slot != 0 ]];then
+  # Confirm actual application before proving denial, not merely a dead
+  # listener. Both Pod veths were created and checked by pinned real CNI.
+  for _ in {1..30};do
+    if ip netns exec "$server" curl --noproxy '*' -fsS --connect-timeout 1 --max-time 2 "http://$server_ip:8080/" | grep -Fxq 'guard real IPv4 HTTP';then break;fi
+    sleep .2
+  done
+  ip netns exec "$server" curl --noproxy '*' -fsS --connect-timeout 1 --max-time 2 "http://$server_ip:8080/" | grep -Fxq 'guard real IPv4 HTTP'
+  local_gate inactive
+  if request >/dev/null 2>&1;then echo 'raw same-worker Pod traffic before kernel grant';exit 1;fi
+  # Mechanism-only fixture; actual native worker authorizes the same
+  # atomic grant only after verified authenticated ACK. Kill the actual
+  # grant process while valid, with no cleanup or watchdog running.
+  python3 -c 'import importlib.util,sys,time,pathlib
+spec=importlib.util.spec_from_file_location("kernel",sys.argv[1]);k=importlib.util.module_from_spec(spec);spec.loader.exec_module(k)
+k.arm(time.monotonic_ns()+10*k.SECOND);pathlib.Path(sys.argv[2]).touch();time.sleep(120)' "$REPO/network/mesh-lease-kernel.py" "$tmp/local-gate-armed" & gate_pid=$!
+  for _ in {1..30};do [[ -f "$tmp/local-gate-armed" ]] && break;sleep .1;done
+  [[ -f "$tmp/local-gate-armed" ]];local_gate active
+  request | grep -Fx 'guard real IPv4 HTTP'
+  kill -KILL "$gate_pid";wait "$gate_pid" || true;gate_pid=
+  sleep 8
+  local_gate inactive
+  if request >/dev/null 2>&1;then echo 'expired raw local kernel gate allowed direct traffic';exit 1;fi
+  # Actual guard receipt and mesh remain, so denial is the traffic lease,
+  # not disappearing veth or synthetic runtime status.
+  python3 "$REPO/network/bloodk8s-guard" --verify-receipt "$tmp/receipts" "$client" "$client_ip" "${verify_args[@]}"
+  python3 "$REPO/network/bloodk8s-guard" --verify-receipt "$tmp/receipts" "$server" "$server_ip" "${verify_args[@]}"
+  local_gate arm 15
+  request | grep -Fx 'guard real IPv4 HTTP'
+  local_gate close
+  if request >/dev/null 2>&1;then echo 'withdrawn raw local kernel gate allowed traffic';exit 1;fi
+  # Remaining legacy mechanism guard checks own the entire disposable
+  # namespace and do not run a native worker ACK. Remove only test-owned
+  # timed tables after proving both fences; keep FORWARD policy DROP.
+  nft delete table inet bloodk8s_peer_lease_v1
+  nft delete table inet bloodk8s_local_lease_v1
+  echo 'PASS: actual same-worker guarded raw Pod-to-Pod HTTP under restrictive FORWARD, both atomic kernel gates, SIGKILL expiry with real CNI intact, recovery and withdrawal'
+fi
 for _ in {1..30}; do
   if request >/dev/null 2>&1; then break; fi
   sleep .2
