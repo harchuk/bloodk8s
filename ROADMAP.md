@@ -21,6 +21,7 @@ merely an etcd quorum. Workstreams proceed in parallel with strict gates:
   denial. Report observed CRI state only; do not manufacture Ready nodes.
 - [ ] Multi-node scheduling with real registered node capacity, taints,
   selectors, reservations, deterministic placement and isolated binding/status.
+- [ ] Native monotonic node CIDR ledger and WireGuard mesh transport isolated; native/renderer tests passed, privileged namespace transport CI required.
 - [ ] Actual separate node agents and multi-node CNI/Service/DNS, partition
   and IP ownership/fencing safety; workload recovery after node loss.
 - [ ] Real multi-machine end-to-end, repeated leader/etcd/node failures under

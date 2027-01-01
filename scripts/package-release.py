@@ -32,7 +32,7 @@ SUPPORT = (
     "scripts/auth-readers.sh", "scripts/kubeconfig.sh", "scripts/state-backup.py", "scripts/remote-backup.py",
     "scripts/api-tls-rotate.py", "scripts/auth-admin-rotate.py", "scripts/storage-keys.py",
     "network/10-bloodk8s.conflist", "network/Corefile", "network/README.md",
-    "network/service-sync.py", "network/bloodk8s-guard",
+    "network/service-sync.py", "network/mesh-sync.py", "network/bloodk8s-guard",
     "monitoring/README.md", "monitoring/alerts.yml", "monitoring/alerts.test.yml",
     "monitoring/prometheus.yml.example", "monitoring/grafana-dashboard.json",
     "packaging/systemd/bloodk8s.target", "packaging/systemd/bloodk8s-network.service",
@@ -317,7 +317,7 @@ def main():
         support.update(str(path.relative_to(stage)) for path in (stage / "docs").glob("*.md"))
         for name in sorted(support):
             data = checked_file(stage / name)
-            mode = 0o755 if name.startswith("scripts/") or name in ("network/service-sync.py", "network/bloodk8s-guard", "adapter/etcd/gateway.py") else 0o644
+            mode = 0o755 if name.startswith("scripts/") or name in ("network/service-sync.py", "network/mesh-sync.py", "network/bloodk8s-guard", "adapter/etcd/gateway.py") else 0o644
             files[name] = (data, mode)
         bom, provenance = sbom_and_provenance(stage, files, commit, epoch, env, blood_tool)
         files["sbom.cdx.json"] = (bom, 0o644)

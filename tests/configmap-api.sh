@@ -77,7 +77,12 @@ kc create -f - <<'JSON'
 {"apiVersion":"v1","kind":"Pod","metadata":{"name":"cm-refs-api"},"spec":{"containers":[{"name":"probe","image":"busybox:1.36.1","env":[{"name":"REQUIRED","valueFrom":{"configMapKeyRef":{"name":"unknown","key":"key"}}},{"name":"OPTIONAL","valueFrom":{"configMapKeyRef":{"name":"unknown","key":"key","optional":true}}}]}]}}
 JSON
 kc delete pod cm-refs-api
-for bad in '{"secretKeyRef":{"name":"secret","key":"a"}}' '{"configMapKeyRef":{"name":"config","key":"a","optional":"yes"}}' '{"configMapKeyRef":{"name":"config","key":"a","namespace":"other"}}'; do
+# Required Secret refs are now recognized but must be refused on this plaintext cluster.
+if printf '%s\n' '{"apiVersion":"v1","kind":"Pod","metadata":{"name":"cm-invalid"},"spec":{"containers":[{"name":"probe","image":"busybox:1.36.1","env":[{"name":"ENV","valueFrom":{"secretKeyRef":{"name":"secret","key":"a"}}}]}]}}' | kc create --validate=false -f - >"$state/cm-secret-reject.log" 2>&1; then
+  echo 'Plaintext Secret consumer unexpectedly admitted' >&2; exit 1
+fi
+grep -F 'Secret consumer authorization or storage unavailable' "$state/cm-secret-reject.log"
+for bad in '{"configMapKeyRef":{"name":"config","key":"a","optional":"yes"}}' '{"configMapKeyRef":{"name":"config","key":"a","namespace":"other"}}'; do
   printf '{"apiVersion":"v1","kind":"Pod","metadata":{"name":"cm-invalid"},"spec":{"containers":[{"name":"probe","image":"busybox:1.36.1","env":[{"name":"ENV","valueFrom":%s}]}]}}\n' "$bad" | reject kc create --validate=false -f -
 done
 echo 'PASS: ConfigMap CRUD, discovery, watch, namespace isolation and strict admission via real kubectl'

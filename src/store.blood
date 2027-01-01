@@ -477,7 +477,19 @@ fn append(mut s: Snapshot, action: str, r: Record, previous: Option<Record>) {
     s.events.push(Event {revision:s.revision,action:action.clone(),record:r.clone(),previous:previous.clone()})
     if s.events.len() > JOURNAL_LIMIT { s.events = s.events.slice(s.events.len()-JOURNAL_LIMIT, s.events.len()) }
 }
+struct ExpectedRecord {uid:str,rv:str}
 pub fn put(kind: str, ns: str, name: str, value: std.json.Value) -> std.json.Value needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let .Some(v)=put_checked(kind,ns,name,value,.None)? else{fail std.sys.IoError{kind:.Invalid,path:"store put result"}}
+    v
+}
+// Exact optimistic guard against the same observed state used by the native
+// global/object/epoch CAS. Missing or replaced UID/RV causes no write or RV.
+pub fn put_if_version(kind:str,ns:str,name:str,expected_uid:str,expected_rv:str,value:std.json.Value)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let revision=std.num.parse_u64(expected_rv) ?? 0u64
+    if expected_uid=="" || revision==0u64 || expected_rv!="${revision}"{return .None}
+    put_checked(kind,ns,name,value,.Some(ExpectedRecord{uid:expected_uid.clone(),rv:expected_rv.clone()}))?
+}
+fn put_checked(kind:str,ns:str,name:str,value:std.json.Value,expected:Option<ExpectedRecord>)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     if kind=="secrets" || bloodk8s.json.string(value,"kind")=="Secret" {
         if kind!="secrets" || !secrets_enabled() || ns=="" || !bloodk8s.admission.resource_name("namespaces",ns) || !bloodk8s.admission.resource_name("secrets",name) || !bloodk8s.secret.valid_stored(value) {
             fail std.sys.IoError{kind:.Invalid,path:"Secret storage policy"}
@@ -495,6 +507,12 @@ pub fn put(kind: str, ns: str, name: str, value: std.json.Value) -> std.json.Val
             break }
         idx += 1
     }
+    if expected is .Some(want) {
+        if existing is .Some(old) {
+            let previous=bloodk8s.json.field(old.value,"metadata")
+            if bloodk8s.json.string(previous,"uid")!=want.uid || bloodk8s.json.string(previous,"resourceVersion")!=want.rv {return .None}
+        } else {return .None}
+    }
     let meta = bloodk8s.json.field(value,"metadata")
     meta = bloodk8s.json.set(meta,"name",bloodk8s.json.text(name))
     if ns != "" { meta = bloodk8s.json.set(meta,"namespace",bloodk8s.json.text(ns)) }
@@ -504,7 +522,7 @@ pub fn put(kind: str, ns: str, name: str, value: std.json.Value) -> std.json.Val
         let previous = bloodk8s.json.field(old.value,"metadata")
         meta = bloodk8s.json.set(meta,"uid",bloodk8s.json.field(previous,"uid"))
         meta = bloodk8s.json.set(meta,"resourceVersion",bloodk8s.json.field(previous,"resourceVersion"))
-        if bloodk8s.json.set(value,"metadata",meta) == old.value { return old.value.clone() }
+        if bloodk8s.json.set(value,"metadata",meta) == old.value { return .Some(old.value.clone()) }
         action = "MODIFIED"
     }
     if s.revision == std.u64.MAX { fail std.sys.IoError { kind:.Other {code:75}, path:SNAPSHOT } }
@@ -518,7 +536,7 @@ pub fn put(kind: str, ns: str, name: str, value: std.json.Value) -> std.json.Val
     else { s.records.replace(idx,rec.clone()) catch { std.NotFound {} => fail std.sys.IoError {kind:.Invalid,path:SNAPSHOT} } }
     append(mut s,action,rec,existing)
     commit(s,remote,mod,records)?
-    move v
+    .Some(v)
 }
 pub fn remove(kind: str, ns: str, name: str) -> bool needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let observed=observe()?
@@ -691,5 +709,26 @@ test "plain store rejects Secret write and retained deleted history" {
         let activation_denied=false
         try {check_local_encryption_source()?} catch {std.sys.IoError {..}=>{activation_denied=true}, _=>?}
         assert activation_denied
+    }
+}
+
+test "conditional update checks the actual UID and RV without mutating on mismatch" {
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed} {
+        let created=put("pods","default","probe",std.json.Value.parse(r#"{"kind":"Pod","metadata":{"name":"probe"}}"#)?)?
+        let meta=bloodk8s.json.field(created,"metadata")
+        let uid=bloodk8s.json.string(meta,"uid")
+        let rv=bloodk8s.json.string(meta,"resourceVersion")
+        let changed=bloodk8s.json.set(created,"status",std.json.Value.parse(r#"{"phase":"Pending"}"#)?)
+        assert put_if_version("pods","default","probe","wrong",rv,changed)?.is_none()
+        assert put_if_version("pods","default","probe",uid,"999",changed)?.is_none()
+        assert revision()?==1u64
+        let .Some(updated)=put_if_version("pods","default","probe",uid,rv,changed)? else{assert false;return}
+        assert bloodk8s.json.string(bloodk8s.json.field(updated,"metadata"),"uid")==uid
+        assert revision()?==2u64
+        assert put_if_version("pods","default","probe",uid,rv,created)?.is_none()
+        assert revision()?==2u64
+        assert remove("pods","default","probe")?
+        assert put_if_version("pods","default","probe",uid,"2",changed)?.is_none()
+        assert revision()?==3u64
     }
 }

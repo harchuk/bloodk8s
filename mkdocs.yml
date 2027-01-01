@@ -91,6 +91,7 @@ nav:
     - Guarded runtime: guarded-runtime.md
     - Guarded activation: guarded-activation.md
     - IP reuse: network-ip-reuse.md
+    - Multi-node mesh transport: mesh-transport.md
     - Metrics: metrics.md
     - Health and readiness: readiness.md
     - Release packaging: release-packaging.md
@@ -112,5 +113,6 @@ nav:
     - Contributing and tests: developer-guide.md
     - Validation evidence: validation.md
     - API benchmarks: api-benchmark.md
+    - Single-node comparison: single-node-comparison.md
     - Authenticated etcd pacing: benchmarks/authenticated-etcd-pacing.md
     - Roadmap: roadmap.md

@@ -189,15 +189,15 @@ def exercise_compaction(api):
     api.write_config()
     api.start()
     state = records(cluster)
-    # Exactly one native MODIFIED per legacy Namespace, then exactly one
-    # native Node ADDED. Every atomic mutation advances logical RV by one
-    # and compacts precisely one oldest event, not an approximate >= check.
-    startup = 2048 + len(legacy_names) + 1
+    # Exactly one native MODIFIED per legacy Namespace, then the builtin
+    # retained local StorageClass ADDED and the native Node ADDED. Each
+    # transaction advances RV by one and compacts exactly one oldest event.
+    startup = 2048 + len(legacy_names) + 2
     assert int(state[RV][0]) == startup, (int(state[RV][0]), startup)
     journal = {k for k in state if k.startswith(JOURNAL)}
     assert journal == {event_key(r) for r in range(startup - 2048 + 1, startup + 1)}
     migrated = set()
-    for revision in range(2049, startup):
+    for revision in range(2049, startup - 1):
         event = unpack(state[event_key(revision)][0], "bloodk8s-event-v1")
         record = event["record"]
         prior = event["previous"]
@@ -215,6 +215,15 @@ def exercise_compaction(api):
         assert unpack(state[key][0], "bloodk8s-record-v1") == record
         assert state[key][1] == state[event_key(revision)][1]
     assert migrated == set(legacy_names)
+    storage = unpack(state[event_key(startup - 1)][0], "bloodk8s-event-v1")
+    storage_record = storage["record"]
+    assert storage["action"] == "ADDED" and storage_record["kind"] == "storageclasses"
+    assert storage_record["name"] == "bloodk8s-local" and storage_record["namespace_"] == ""
+    assert storage_record["value"]["provisioner"] == "bloodk8s.io/local"
+    assert storage_record["value"]["reclaimPolicy"] == "Retain"
+    storage_key = key_for("storageclasses", "", "bloodk8s-local")
+    assert state[storage_key][1] == state[event_key(startup - 1)][1]
+    assert unpack(state[storage_key][0], "bloodk8s-record-v1") == storage_record
     added = unpack(state[event_key(startup)][0], "bloodk8s-event-v1")
     assert added["action"] == "ADDED" and added["record"]["kind"] == "nodes"
     assert added["record"]["name"] == "bloodk8s"
@@ -230,7 +239,7 @@ def exercise_compaction(api):
     assert state[RV][1] == state[event_key(deleted_rv)][1]
     deleted = unpack(state[event_key(deleted_rv)][0], "bloodk8s-event-v1")
     assert deleted["action"] == "DELETED" and deleted["previous"]["value"]["metadata"]["uid"] == "bloodk8s-5"
-    print("PASS legacy Namespace normalization + native Node create + DELETE exact atomic compaction at 2048-event boundary", flush=True)
+    print("PASS legacy Namespace normalization + builtin StorageClass and native Node create + DELETE exact atomic compaction at 2048-event boundary", flush=True)
 
 
 def main():

@@ -24,3 +24,5 @@ bash tests/encryption-live.sh
 
 python3 -m unittest discover -s tests -p test_runtime_guard.py
 python3 -m unittest discover -s tests -p test_local_volume.py
+
+python3 -m unittest discover -s tests -p test_single_node_comparison.py

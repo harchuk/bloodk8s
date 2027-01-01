@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# Actual encrypted routed traffic in a disposable host's PRIVATE netns only.
+# Not a multi-node Kubernetes cluster test or a claim of worker integration.
+set -Eeuo pipefail
+REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+[[ ${BLOODK8S_E2E_DISPOSABLE:-} == 1 && $EUID == 0 ]] || { echo 'Requires disposable rootful Linux VM'; exit 1; }
+if [[ ${1:-} != --inside ]]; then
+  command -v wg >/dev/null || { echo 'Install wireguard-tools'; exit 1; }
+  modprobe wireguard
+  exec unshare --mount --net --propagation private bash "$0" --inside
+fi
+mount -t sysfs sysfs /sys
+tmp=$(mktemp -d); chmod 700 "$tmp"
+prefix=bkmesh-$$
+a=$prefix-a; b=$prefix-b; pa=$prefix-pa; pb=$prefix-pb
+pids=()
+cleanup(){
+  for p in "${pids[@]}";do kill "$p" 2>/dev/null || true;done
+  for ns in "$pa" "$pb" "$a" "$b";do ip netns del "$ns" 2>/dev/null || true;done
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
+for ns in "$a" "$b" "$pa" "$pb";do ip netns add "$ns";ip -n "$ns" link set lo up;done
+ip link add under-a netns "$a" type veth peer name under-b netns "$b"
+ip -n "$a" addr add 192.168.50.2/24 dev under-a
+ip -n "$b" addr add 192.168.50.3/24 dev under-b
+ip -n "$a" link set under-a up;ip -n "$b" link set under-b up
+make_node(){
+  local node=$1 pod=$2 slot=$3
+  ip -n "$node" link add blood0 type bridge
+  ip -n "$node" addr add "10.244.$slot.1/24" dev blood0
+  ip -n "$node" link set blood0 up
+  ip link add "vp-$slot" netns "$node" type veth peer name pod0 netns "$pod"
+  ip -n "$node" link set "vp-$slot" master blood0 up
+  ip -n "$pod" addr add "10.244.$slot.2/24" dev pod0
+  ip -n "$pod" link set pod0 up
+  ip -n "$pod" route add default via "10.244.$slot.1"
+  ip netns exec "$node" sysctl -w net.ipv4.ip_forward=1 >/dev/null
+}
+make_node "$a" "$pa" 1
+make_node "$b" "$pb" 2
+umask 077
+wg genkey > "$tmp/key-a"; wg genkey > "$tmp/key-b"
+pub_a=$(wg pubkey < "$tmp/key-a"); pub_b=$(wg pubkey < "$tmp/key-b")
+one=$(jq -n --arg pub "$pub_a" '{nodeName:"node-a",nodeUID:"uid-a",epoch:("a"*64),podCIDR:"10.244.1.0/24",transportIPv4:"192.168.50.2",transportPort:51820,publicKey:$pub}')
+two=$(jq -n --arg pub "$pub_b" '{nodeName:"node-b",nodeUID:"uid-b",epoch:("b"*64),podCIDR:"10.244.2.0/24",transportIPv4:"192.168.50.3",transportPort:51820,publicKey:$pub}')
+plan(){
+  jq -n --argjson local "$1" --argjson peers "$2" --argjson gen "$3" '{clusterID:("c"*64),generation:$gen,local:$local,peers:$peers}'
+}
+plan "$one" "[$two]" 2 > "$tmp/a-v2"
+plan "$two" "[$one]" 2 > "$tmp/b-v2"
+apply(){
+  local ns=$1 key=$2 file=$3
+  ip netns exec "$ns" python3 "$REPO/network/mesh-sync.py" "$file" --state-dir "$tmp/state-$key" --private-key "$tmp/key-$key"
+}
+apply "$a" a "$tmp/a-v2"
+apply "$b" b "$tmp/b-v2"
+jq -e '.applied and .generation==2' "$tmp/state-a/receipt.json"
+jq -e '.applied and .generation==2' "$tmp/state-b/receipt.json"
+ip -n "$a" route show 10.244.2.0/24 | grep -q 'dev bloodwg0'
+ip -n "$b" route show 10.244.1.0/24 | grep -q 'dev bloodwg0'
+# Host underlay routes are unchanged.
+ip -n "$a" route show 192.168.50.0/24 | grep -q 'dev under-a'
+mkdir -m 755 "$tmp/web"
+echo 'node-b real HTTP' > "$tmp/web/index.html"
+ip netns exec "$pb" python3 -m http.server 8080 --bind 10.244.2.2 --directory "$tmp/web" > "$tmp/http-b" 2>&1 & pids+=("$!")
+ip netns exec "$pa" python3 -m http.server 8080 --bind 10.244.1.2 --directory "$tmp/web" > "$tmp/http-a" 2>&1 & pids+=("$!")
+request(){ ip netns exec "$1" curl --noproxy '*' -fsS --connect-timeout 2 --max-time 3 "http://$2:8080/"; }
+for _ in {1..20};do if request "$pa" 10.244.2.2 | grep -Fxq 'node-b real HTTP';then break;fi;sleep 1;done
+request "$pa" 10.244.2.2 | grep -Fxq 'node-b real HTTP'
+request "$pb" 10.244.1.2 | grep -Fxq 'node-b real HTTP'
+# Prove actual encrypted peer handshake and transferred bytes.
+ip netns exec "$a" wg show bloodwg0 latest-handshakes | awk '$2>0 {ok=1} END {exit !ok}'
+ip netns exec "$b" wg show bloodwg0 transfer | awk '$2>0 && $3>0 {ok=1} END {exit !ok}'
+# Spoofed source CIDR must not transit from a local node into a remote Pod.
+ip -n "$pa" addr add 10.244.3.2/32 dev pod0
+if ip netns exec "$pa" curl --noproxy '*' --interface 10.244.3.2 -fsS --connect-timeout 1 --max-time 2 http://10.244.2.2:8080/ > /dev/null 2>&1; then
+  echo 'spoofed Pod CIDR reached remote node' >&2;exit 1
+fi
+ip -n "$pa" addr del 10.244.3.2/32 dev pod0
+# A losing worker can explicitly quarantine its own WireGuard interface
+# while retaining the generation floor. A fresh exact plan recovers.
+ip netns exec "$a" python3 "$REPO/network/mesh-sync.py" --quarantine --state-dir "$tmp/state-a"
+jq -e '.applied==false and .generation==2' "$tmp/state-a/receipt.json"
+if request "$pa" 10.244.2.2 >/dev/null 2>&1;then echo 'quarantined worker still forwards';exit 1;fi
+apply "$a" a "$tmp/a-v2"
+request "$pa" 10.244.2.2 | grep -Fxq 'node-b real HTTP'
+# Same generation cannot change content.
+plan "$one" '[]' 2 > "$tmp/a-conflict"
+if apply "$a" a "$tmp/a-conflict";then echo 'conflicting generation accepted';exit 1;fi
+request "$pa" 10.244.2.2 | grep -Fxq 'node-b real HTTP'
+# Retirement removes the cryptographic peer and route; the pool blackhole
+# prevents the removed node CIDR leaking to an underlay/default route.
+plan "$one" '[]' 3 > "$tmp/a-v3"
+apply "$a" a "$tmp/a-v3"
+[[ -z $(ip netns exec "$a" wg show bloodwg0 peers) ]]
+[[ -z $(ip -n "$a" route show 10.244.2.0/24) ]]
+ip -n "$a" route show 10.244.0.0/16 | grep -q blackhole
+if request "$pa" 10.244.2.2 >/dev/null 2>&1;then echo 'retired peer remains reachable';exit 1;fi
+if request "$pb" 10.244.1.2 >/dev/null 2>&1;then echo 'retired peer still authenticates';exit 1;fi
+if apply "$a" a "$tmp/a-v2";then echo 'stale generation accepted';exit 1;fi
+plan "$one" "[$two]" 4 > "$tmp/a-retired"
+if apply "$a" a "$tmp/a-retired";then echo 'retired exact peer resurrected';exit 1;fi
+reused=$(jq '.nodeUID="uid-new"|.epoch=("d"*64)' <<< "$two")
+plan "$one" "[$reused]" 4 > "$tmp/a-reuse"
+if apply "$a" a "$tmp/a-reuse";then echo 'retired CIDR/key reused';exit 1;fi
+jq -e '.applied and .generation==3 and (.peers|length)==0' "$tmp/state-a/receipt.json"
+echo 'PASS: real per-node routed encrypted Pod traffic, spoof denial, peer retirement and durable anti-rollback'
