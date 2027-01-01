@@ -11,7 +11,8 @@ The availability goal includes the control plane and actual node agents, not
 merely an etcd quorum. Workstreams proceed in parallel with strict gates:
 
 - [x] Real three-member etcd transport/quorum, authenticated storage, epoch
-  fencing, encrypted snapshots/records and independent cross-cluster DR.
+  fencing, encrypted snapshots/records and independent cross-cluster DR; explicit
+  idle lease heartbeat with every read still verifying linearizable epoch/lease.
 - [ ] Active/passive control-plane election, explicit active-only readiness,
   fencing under paused/partitioned leader, recovery with stable resource
   UID/RV/watch, and a documented load-balancer endpoint. Do not allow a stale

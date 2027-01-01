@@ -21,7 +21,8 @@ standby has liveness but no authority to read, watch or mutate resources
 and cannot preempt the live leased epoch. The leader probe uses an
 independently issued `add-leader`/`leader-token` least-privilege credential;
 its resource reads and mutations must return 403. Unauthenticated probe
-access is denied and admin probe semantics independently verified. A bounded writer and independent readers exercise actual
+access is denied and admin probe semantics independently verified (`ok` or
+`not leader`, with `Cache-Control: no-store`). A bounded writer and independent readers exercise actual
 operations before fault injection and readers continue through the fault.
 
 Fault modes (separate fresh clusters/runs):
@@ -35,9 +36,11 @@ Fault modes (separate fresh clusters/runs):
   Close all active relay sockets and refuse forwarding new connections,
   leaving all etcd members/standby reachable. No HTTP/gRPC responses or
   TLS certificates are forged. After replacement acquisition, restore
-  the real old connection, verify the surviving former writer's auth
+  the real old connection, attempt an immediate stale mutation (native storage/role
+  denial and no persisted object), then verify the surviving former writer's auth
   leader probe is not active and its API reads/mutations are actually
-  denied with real HTTP 503 while `/livez` is 200, and that stale supervisor
+  denied with real native HTTP 503 `Status/ServiceUnavailable` and
+  message `Control-plane writer unavailable` while `/livez` is 200, and that stale supervisor
   stop cannot revoke the new lease. Both fault modes restart the same former-
   active state and verify that live fenced instance still denies access.
   This is a control-plane-to-datastore connectivity fault, not a physical

@@ -219,7 +219,9 @@ pub fn claim(c:bloodk8s.etcd_store.Config,v:View) needs {std.sys.Fs,std.sys.Proc
     bloodk8s.etcd_store.finish()?
 }
 pub fn read(c:bloodk8s.etcd_store.Config)->View needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
-    let expected=bloodk8s.etcd_store.active_owner(c)?
+    // The single records read transaction includes the actual leased epoch.
+    // Compare it below; never trust the local identity by itself.
+    let expected=bloodk8s.etcd_store.owner_identity(c)?
     let view=inspect(c)?
     let .Some(epoch)=view.epoch else {fail std.sys.IoError{kind:.Invalid,path:"etcd epoch missing"}}
     if !view.initialized || epoch.raw!=expected.epoch || epoch.lease!=expected.lease {fail std.sys.IoError{kind:.Invalid,path:"etcd stale records writer"}}

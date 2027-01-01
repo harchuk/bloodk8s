@@ -57,3 +57,38 @@ TLS proxy, kubeconfig and API fixture to avoid other tests. Check the
 `errors` array before drawing a conclusion. Repeat with an identical host,
 workload, source and no competing etcd or compiler processes. Compare
 histograms and actual operations, not just averages or process size.
+
+
+## Explicit heartbeat and read-RPC optimization
+
+A subsequent matched trial on the same isolated paced baseline added only
+the verified heartbeat patch (owner identity retained on reads, actual
+linearizable leased-epoch proof still mandatory; explicit monotonic
+heartbeat, fresh lease renewal unchanged on mutations and runtime side
+effects). Same real three-member authenticated snapshot backend, same
+workload, kubectl deadlines, port substitutions and native binaries built
+without overlapping heavyweight compilation during this trial.
+
+| Observed measure | Before pacing | Paced | Paced + heartbeat |
+|---|---:|---:|---:|
+| Acknowledged label updates | 0/4 (timeout) | 4/4 | 4/4 |
+| Label wall max/p95 | 32.05 s (timeout) | 12.37 s | 6.03 s |
+| Concurrent list p95 (8 samples) | 24.17 s | 9.17 s | 1.43 s |
+| Concurrent `/livez` p95 (8 samples) | 24.27 s | 9.23 s | 4.36 s |
+| Metrics scrape (1 sample) | 23.53 s | 9.27 s | 0.324 s |
+| TLS successful GET handler mean | 14.48 s | 2.60 s | 0.821 s |
+| Native successful GET handler mean | 76 ms | 179 ms | 87 ms |
+| Controller stage mean | 9.40 s | 8.67 s | 4.22 s |
+| Failed-runtime cycle wall mean | 12.40 s | 13.89 s | 8.49 s |
+
+The heartbeat trial had **zero client-operation errors** and verified all
+label changes. The durable snapshot size was exactly the same as the paced
+trial (9,079 bytes). Successful read TLS mean decreased another 68%;
+controller stage mean decreased 51%. The heartbeat run observed only two
+completed cycles and eight list/read samples; these are evidence of this
+particular matched experiment, not statistically established production
+performance. Startup and client retry 5xx remain in raw evidence; don't
+interpret their counts as lost acknowledged operations. This profile
+was API-only with no CRI socket, not a runtime scale or failover benchmark.
+
+Raw third trial: [after heartbeat](ab34-etcd-after-heartbeat.json).

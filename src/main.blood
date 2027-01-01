@@ -15,25 +15,64 @@ fn stage_result(stage:reconcile_metrics.Stage)->reconcile_metrics.Outcome needs 
         std.json.Bad {..}=>.Json,
     }
 }
+struct HeartbeatResult {
+    interval:Option<u64>=.None,
+    failure:Option<reconcile_metrics.Outcome>=.None,
+}
+fn heartbeat_result()->HeartbeatResult needs {std.sys.Fs,std.sys.Process} {
+    try {HeartbeatResult{interval:etcd_store.heartbeat()?}} catch {
+        std.sys.IoError {..}=>HeartbeatResult{failure:.Some(.Io)},
+        std.Malformed {..}=>HeartbeatResult{failure:.Some(.Malformed)},
+        std.json.Bad {..}=>HeartbeatResult{failure:.Some(.Json)},
+    }
+}
+fn finish_stage(c:reconcile_cycle.Cursor,result:reconcile_metrics.Outcome,start:u64,finish:u64)->reconcile_cycle.Cursor needs {std.sys.Clock,std.sys.Stdio,reconcile_metrics.Stats} {
+    reconcile_metrics.report(c.stage,result,start,finish)
+    let step=reconcile_cycle.complete(c,result,start,finish)
+    if step.cycle is .Some(outcome) {
+        reconcile_metrics.report(.Cycle,outcome,step.cycle_start,std.sys.Clock.now())
+    }
+    // Report/metric work is part of the callback too; the gap starts
+    // after it, not from an earlier sampled reactor or stage timestamp.
+    reconcile_cycle.defer_after(step.next,std.sys.Clock.now())
+}
 layer Reconcile: http.Ticker needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock,reconcile_metrics.Stats,runtime_retry.Retry,probe.Probes,services.SyncClock,std.sys.Random} {
     let cursor:std.sync.Mutex<reconcile_cycle.Cursor>=std.sync.Mutex.new<reconcile_cycle.Cursor>(reconcile_cycle.Cursor{})
+    let heartbeat_at:std.sync.Mutex<u64>=std.sync.Mutex.new<u64>(0u64)
     fn on_tick(_now_ms:u64)->http.TickAction {
         // The callback is serial; never run controller/kubelet/store mutation
         // concurrently. A skipped callback releases the reactor immediately.
         let c=std.sync.Mutex.with<reconcile_cycle.Cursor,reconcile_cycle.Cursor>(cursor,
             |mut value:reconcile_cycle.Cursor|{value.clone()})
+        let now=std.sys.Clock.now()
+        if !reconcile_cycle.due(c,now) {return .Continue}
+        let due=std.sync.Mutex.with<u64,u64>(heartbeat_at,|mut value:u64|{value})
+        if now>=due {
+            let heartbeat=heartbeat_result()
+            let after=std.sys.Clock.now()
+            if heartbeat.failure is .Some(failure) {
+                // Failed prerequisite aborts this stage and cycle, including
+                // any later CRI/CNI actions. Retry only the same lease, never
+                // silently acquire a new writer or fall back to local state.
+                std.sync.Mutex.with<u64,()>(heartbeat_at,|mut value:u64|{value=0u64;()})
+                let next=finish_stage(c,failure,now,after)
+                std.sync.Mutex.with<reconcile_cycle.Cursor,()>(cursor,|mut value:reconcile_cycle.Cursor|{value=next.clone();()})
+                return .Continue
+            }
+            let interval=heartbeat.interval ?? 1000000000u64
+            std.sync.Mutex.with<u64,()>(heartbeat_at,|mut value:u64|{value=std.u64.saturating_add(after,interval);()})
+            if heartbeat.interval.is_some() {
+                // A real gateway operation also consumes a socket reactor turn;
+                // preserve the API breathing gap before the pending stage.
+                let next=reconcile_cycle.defer_after(c,after)
+                std.sync.Mutex.with<reconcile_cycle.Cursor,()>(cursor,|mut value:reconcile_cycle.Cursor|{value=next.clone();()})
+                return .Continue
+            }
+        }
         let start=std.sys.Clock.now()
-        if !reconcile_cycle.due(c,start) {return .Continue}
         let result=stage_result(c.stage)
         let finish=std.sys.Clock.now()
-        reconcile_metrics.report(c.stage,result,start,finish)
-        let step=reconcile_cycle.complete(c,result,start,finish)
-        if step.cycle is .Some(outcome) {
-            reconcile_metrics.report(.Cycle,outcome,step.cycle_start,std.sys.Clock.now())
-        }
-        // Report/metric work is part of the callback too; the gap starts
-        // after it, not from an earlier sampled reactor or stage timestamp.
-        let next=reconcile_cycle.defer_after(step.next,std.sys.Clock.now())
+        let next=finish_stage(c,result,start,finish)
         std.sync.Mutex.with<reconcile_cycle.Cursor,()>(cursor,|mut value:reconcile_cycle.Cursor|{value=next.clone();()})
         .Continue
     }

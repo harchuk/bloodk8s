@@ -383,7 +383,11 @@ pub fn claim(c:Config,v:View,initial:Option<str>) needs {std.sys.Fs,std.sys.Proc
     save_owner(next,lease)?
     finish()?
 }
-pub fn active_owner(c:Config)->Owner needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+// Local identity is only a prerequisite. Read callers MUST compare both
+// epoch value and lease association with the same linearizable data txn.
+// This avoids a redundant gateway/Authenticate/keepalive subprocess on each
+// read without accepting local timestamps or stale ownership as proof.
+pub fn owner_identity(c:Config)->Owner needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed} {
     if !std.sys.Fs.exists(BACKEND)? || private_text(BACKEND,1024u64)?!=marker(c) ||
        std.sys.Fs.exists(BLOCKED)? {
         fail std.sys.IoError{kind:.Invalid,path:"etcd backend blocked; restart required"}
@@ -391,10 +395,14 @@ pub fn active_owner(c:Config)->Owner needs {std.sys.Fs,std.sys.Process} fails {s
     let epoch=private_text(EPOCH,128u64)?
     let lease=private_text(LEASE_FILE,128u64)?
     if !valid_epoch(epoch) || !valid_lease(lease) {fail std.sys.IoError{kind:.Invalid,path:"etcd writer ownership"}}
-    // Renew against the actual leader-backed lease service. A missing/expired
-    // lease cannot be refreshed by local timestamps or a new automatic claim.
-    renew(c,lease)?
     Owner{epoch:epoch,lease:lease}
+}
+pub fn active_owner(c:Config)->Owner needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let owner=owner_identity(c)?
+    // Mutations still renew against the actual leader-backed lease service.
+    // Expired leases never become new ownership through local timestamps.
+    renew(c,owner.lease)?
+    owner
 }
 // External side effects cannot be rolled back with an etcd transaction. Recheck
 // the actual epoch and lease immediately before each newly launched mutation.
@@ -404,6 +412,17 @@ pub fn assert_current_owner(c:Config) needs {std.sys.Fs,std.sys.Process} fails {
     if f(response,"succeeded").as_bool()!=.Some(true) {
         fail std.sys.IoError{kind:.Invalid,path:"etcd runtime writer fenced"}
     }
+}
+pub fn heartbeat_interval(ttl:u64)->u64 {
+    std.num.clamp<u64>(ttl/3u64,1u64,5u64)*1000000000u64
+}
+// The serial paced reactor invokes this explicit heartbeat independently of
+// API reads or no-op object puts. It renews and verifies the actual remote
+// epoch+lease via a linearizable compare-only transaction. No reacquire.
+pub fn heartbeat()->Option<u64> needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let .Some(c)=config()? else{return .None}
+    assert_current_owner(c)?
+    .Some(heartbeat_interval(c.lease_ttl_seconds))
 }
 pub fn release_owned(c:Config) needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     if !std.sys.Fs.exists(LEASE_FILE)? || !std.sys.Fs.exists(EPOCH)? {return}
@@ -425,7 +444,7 @@ pub fn release_owned(c:Config) needs {std.sys.Fs,std.sys.Process} fails {std.sys
     }
 }
 pub fn read(c:Config)->Entry needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
-    let expected=active_owner(c)?
+    let expected=owner_identity(c)?
     let v=inspect(c)?
     let .Some(epoch)=v.epoch else {fail std.sys.IoError{kind:.Invalid,path:EPOCH}}
     let .Some(snapshot)=v.snapshot else {fail std.sys.IoError{kind:.Invalid,path:"etcd snapshot missing"}}
@@ -455,4 +474,10 @@ test "legacy remote config does not invent an authentication file" {
     assert cfg.storage_format=="snapshot-v2"
     assert cfg.lease_ttl_seconds==300u64
     assert cfg.storage_encryption=="none"
+}
+
+test "heartbeat cadence leaves explicit renewal margin" {
+    assert heartbeat_interval(5u64)==1000000000u64
+    assert heartbeat_interval(10u64)==3000000000u64
+    assert heartbeat_interval(300u64)==5000000000u64
 }

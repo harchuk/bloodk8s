@@ -78,6 +78,8 @@ class Instance:
         try:
             conn.request(method,path,body,headers);response=conn.getresponse();raw=response.read(4*1024*1024+1)
             require(len(raw)<=4*1024*1024,'oversized real API response')
+            if path=='/leaderz' and (response.status,raw.strip()) in ((200,b'ok'),(503,b'not leader')):
+                require('no-store' in (response.getheader('Cache-Control') or ''),'native leader probe is cacheable')
             return response.status,raw
         except (OSError,http.client.HTTPException):return 0,b''
         finally:conn.close()
@@ -98,16 +100,35 @@ class Instance:
         self.process=None
 
 
+def native_fenced(response,*,during_transition=False):
+    code,raw=response
+    if code!=503:return False
+    try:status=json.loads(raw)
+    except (ValueError,UnicodeError):return False
+    messages={'Control-plane writer unavailable'}
+    if during_transition:messages.add('Cluster state unavailable')
+    return status.get('kind')=='Status' and status.get('reason')=='ServiceUnavailable' and status.get('message') in messages
+
+
+def native_leader(response,expected):
+    code,raw=response
+    return code==expected and raw.strip()==(b'ok' if expected==200 else b'not leader')
+
+
 def await_leader(instance,expected,deadline=60):
     until=time.monotonic()+deadline
     while time.monotonic()<until:
-        if instance.req('GET','/leaderz',leader_probe=True)[0]==expected:return
+        response=instance.req('GET','/leaderz',leader_probe=True)
+        if native_leader(response,expected):return
         time.sleep(.2)
     raise AssertionError(f'actual leader endpoint never returned {expected}')
 
 
+def namespace_body(name):return {'apiVersion':'v1','kind':'Namespace','metadata':{'name':name}}
+
+
 def create(instance,name):
-    code,raw=instance.req('POST','/api/v1/namespaces',{'apiVersion':'v1','kind':'Namespace','metadata':{'name':name}},timeout=8)
+    code,raw=instance.req('POST','/api/v1/namespaces',namespace_body(name),timeout=8)
     if code!=201:return code,None
     m=json.loads(raw)['metadata'];require(m['name']==name and m['uid'] and int(m['resourceVersion'])>0,'invalid acknowledged resource identity')
     return code,{'name':name,'uid':m['uid'],'rv':m['resourceVersion']}
@@ -144,13 +165,13 @@ def exercise(work,cluster,mode,layout):
         standby.start();await_leader(standby,503);require(owner(cluster)==first_owner,'standby preempted live owner')
         for instance,expected in ((primary,200),(standby,503)):
             require(instance.req('GET','/leaderz',authenticated=False)[0] in (401,403),'leader status leaked without auth')
-            require(instance.req('GET','/leaderz')[0]==expected,'actual admin leader probe mismatch')
+            require(native_leader(instance.req('GET','/leaderz'),expected),'actual admin leader probe mismatch')
             require(instance.req('GET','/api/v1/namespaces',leader_probe=True)[0]==403,'leader probe credential gained resource access')
             body={'apiVersion':'v1','kind':'Namespace','metadata':{'name':'ha-probe-must-not-write'}}
             require(instance.req('POST','/api/v1/namespaces',body,leader_probe=True)[0]==403,'leader probe credential gained mutation access')
-        require(create(standby,'ha-standby-must-not-write')[0]==503,'standby accepted write')
-        require(standby.req('GET','/api/v1/namespaces')[0]==503,'standby accepted resource read')
-        require(standby.req('GET','/api/v1/namespaces?watch=true&timeoutSeconds=1')[0]==503,'standby accepted watch')
+        require(native_fenced(standby.req('POST','/api/v1/namespaces',namespace_body('ha-standby-must-not-write'))),'standby did not return native fenced write denial')
+        require(native_fenced(standby.req('GET','/api/v1/namespaces')),'standby did not return native fenced read denial')
+        require(native_fenced(standby.req('GET','/api/v1/namespaces?watch=true&timeoutSeconds=1')),'standby did not return native fenced watch denial')
         code,anchor=create(primary,'ha-anchor');require(code==201,'primary anchor creation failed')
         require(json.loads(primary.kc('get','namespace','ha-anchor','-o','json'))['metadata']['uid']==anchor['uid'],'stock kubectl identity mismatch')
         def writer():
@@ -191,7 +212,7 @@ def exercise(work,cluster,mode,layout):
         # immediately when an acknowledged replacement-owner write arrives.
         deadline=fault+MAX_RTO;leader_ms=None;write_ms=None;ack=None;attempts=[]
         while time.monotonic()<deadline:
-            if standby.req('GET','/leaderz',leader_probe=True,timeout=3)[0]==200:
+            if native_leader(standby.req('GET','/leaderz',leader_probe=True,timeout=3),200):
                 if leader_ms is None:leader_ms=(time.monotonic()-fault)*1000
                 name=f'ha-failover-{len(attempts)}';code,ack=create(standby,name);attempts.append(code)
                 if code==201:write_ms=(time.monotonic()-fault)*1000;break
@@ -218,14 +239,22 @@ def exercise(work,cluster,mode,layout):
         def stale_fenced(name):
             require(primary.req('GET','/livez',authenticated=False)[0]==200,'former active is not actually process-live')
             await_leader(primary,503)
-            require(create(primary,name)[0]==503,'former writer did not return actual native mutation denial')
-            require(get(primary,'ha-anchor')[0]==503,'former writer did not return actual native read denial')
-            require(primary.req('GET','/api/v1/namespaces?watch=true&timeoutSeconds=1')[0]==503,'former writer did not return actual native watch denial')
+            deadline=time.monotonic()+30
+            while time.monotonic()<deadline:
+                if native_fenced(primary.req('GET','/api/v1/namespaces/ha-anchor')):break
+                time.sleep(.2)
+            else:raise AssertionError('actual durable former-writer role fence not observed')
+            require(native_fenced(primary.req('POST','/api/v1/namespaces',namespace_body(name))),'former writer did not return actual native mutation denial')
+            require(native_fenced(primary.req('GET','/api/v1/namespaces/ha-anchor')),'former writer did not return actual native read denial')
+            require(native_fenced(primary.req('GET','/api/v1/namespaces?watch=true&timeoutSeconds=1')),'former writer did not return actual native watch denial')
             require(owner(cluster)==new_owner and get(standby,name)[0]==404,'former writer altered ownership/data')
             primary.stop()
             require(owner(cluster)==new_owner,'stale supervisor shutdown revoked live replacement lease')
         if mode=='transport-partition':
-            gate.heal();stale_fenced('ha-stale-must-not-write');stale_denied=True
+            gate.heal()
+            require(native_fenced(primary.req('POST','/api/v1/namespaces',namespace_body('ha-healed-immediate-must-not-write')),during_transition=True),'immediate healed stale writer did not return actual native storage/role denial')
+            require(get(standby,'ha-healed-immediate-must-not-write')[0]==404,'immediate healed stale write persisted')
+            stale_fenced('ha-stale-must-not-write');stale_denied=True
         else:stale_denied=None  # a SIGKILLed process cannot itself be resumed
         # Same previously-active local state must never become a fresh contender
         # on restart while the replacement is active. Real liveness + 503 only.

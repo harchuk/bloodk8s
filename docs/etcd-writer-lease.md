@@ -20,10 +20,12 @@ journal remain durable independently of leadership.
   Competing claims can grant separate leases but only one CAS succeeds; an
   unused lease is revoked best effort or expires unused.
 - The local private `etcd.lease` and `etcd.writer` files record the successful
-  ownership association. Every remote read/mutation performs a real lease
-  keepalive (positive TTL and exact ID required), then checks epoch value and
-  lease association or atomically compares them on its transaction. The
-  current epoch is never reclaimed automatically in a live process after
+  ownership association. Every remote read checks epoch value and its lease
+  association in the same actual linearizable data transaction; writes and
+  external runtime mutations perform a fresh real keepalive and compare both
+  in their transaction. The independently paced heartbeat renews and verifies
+  the current epoch even when there are no writes. The current epoch is
+  never reclaimed automatically in a live process after
   ownership loss. No local fallback, no guessed TTL and no automatic retry
   of an ambiguous mutation.
 - The durable pending marker still fences unknown transaction acknowledgement.
@@ -31,9 +33,9 @@ journal remain durable independently of leadership.
   Local/remote layout and authentication markers remain enforced.
 - The transport launches a short-lived authenticated process for each lease
   renewal and storage transaction. This is intentionally a bounded
-  single-writer implementation, with extra RPC/auth overhead. A long-lived
-  heartbeat path and indexed queries need separate performance/availability
-  verification.
+  single-writer implementation, with RPC/auth overhead. Explicit heartbeat
+  removes per-read keepalive subprocess churn; persistent transport
+  connections and indexed queries need separate performance verification.
 
 ## Shutdown, crash and controlled transfer
 
@@ -79,3 +81,42 @@ API fixture tests competing server refusal, paused-process expiry and API
 denial, deliberate restart retaining UID/RV, graceful release, and legacy
 same-directory upgrade for both storage modes. These are process/network
 integration tests, not physical power-loss or runtime fencing evidence.
+
+## Explicit heartbeat and read path
+
+Ordinary remote reads no longer renew the lease on every storage call. They
+first load and validate the private local owner/backend identity (including
+the uncertain-commit marker), then obtain the current data and its writer
+epoch/lease in the **same actual linearizable etcd transaction**. A read
+fails if the epoch value or lease ID is absent or differs; local identity
+alone is not authorization. Writes and every new external CRI/CNI mutation
+still require a fresh real keepalive and their existing epoch+lease CAS.
+
+The paced native reactor explicitly renews and verifies its real writer
+ownership independently of reads and no-op puts. At a stage boundary, when
+a monotonic heartbeat is due, it calls the lease service and a linearizable
+compare-only epoch+lease transaction, then allows the API breathing interval
+before the pending stage. The interval is TTL/3 clamped to 1–5 seconds.
+Heartbeat failure is a typed failed stage/cycle prerequisite: later runtime
+mutations do not run, and neither reads nor heartbeat can acquire a new
+lease or fall back to local storage. Another operator cannot claim while
+the current epoch is leased. A long blocking stage exceeding the lease TTL
+can still expire ownership; this is fail-closed by design, and short TTLs
+must not be selected for workloads with longer blocking operations.
+There is no concurrent or separate heartbeat daemon granting a stale
+process indefinite ownership.
+
+The real remote lease fixture now proves >2 configured TTLs of idle
+operation with unchanged logical revision and epoch, actual explicit
+keepalive+fence pairs, no per-read renewals in that interval, a new actual
+write with fresh keepalive, then paused native process expiry, read/write
+refusal and explicit restart without UID/RV loss, in both storage layouts.
+
+Measured in the disposable three-member mTLS integration fixture (not an
+SLA): snapshot-v2 recorded 152 reads and 5 explicit renew/fence pairs;
+records-v1 recorded 115 reads and 4 pairs, with no logical writes during
+the idle >2 TTL window. The authenticated concurrent read/write fixture
+completed 57 requests (p50 1.184s, p95 7.017s, max 8.309s) within the
+existing request deadlines. Earlier paced-only fixture recorded 53
+requests (p50 2.538s, p95 13.522s, max 14.609s); run counts vary with
+the background reader, so these are observational, not a matched SLA.
