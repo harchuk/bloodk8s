@@ -63,7 +63,7 @@ JSON
   wait_for 180 'restored get grant permits real replacement container with updated Secret' secret_restarted
   # Controlled Deployment creates a child Pod with namespace/actor provenance.
   secret_writer create -f - <<'JSON'
-{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"secret-env-controlled"},"spec":{"replicas":1,"selector":{"matchLabels":{"app":"secret-env-controlled"}},"template":{"metadata":{"labels":{"app":"secret-env-controlled"}},"spec":{"containers":[{"name":"probe","image":"docker.io/library/busybox:1.36.1","command":["sleep","3600"],"env":[{"name":"REQUIRED","valueFrom":{"secretKeyRef":{"name":"env-runtime","key":"required"}}},{"name":"EMPTY","valueFrom":{"secretKeyRef":{"name":"env-runtime","key":"empty"}}}]}]}}}
+{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"secret-env-controlled"},"spec":{"replicas":1,"selector":{"matchLabels":{"app":"secret-env-controlled"}},"template":{"metadata":{"labels":{"app":"secret-env-controlled"}},"spec":{"containers":[{"name":"probe","image":"docker.io/library/busybox:1.36.1","command":["sleep","3600"],"env":[{"name":"REQUIRED","valueFrom":{"secretKeyRef":{"name":"env-runtime","key":"required"}}},{"name":"EMPTY","valueFrom":{"secretKeyRef":{"name":"env-runtime","key":"empty"}}}]}]}}}}
 JSON
   controlled_running() {
     local name
