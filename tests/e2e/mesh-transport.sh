@@ -136,7 +136,7 @@ DNS
   fresh_plan(){
     local revision=$1 deadline=$(( $(date +%s)+12 ))
     jq --argjson rv "$revision" --argjson expires "$deadline" '.stateRevision=$rv|.expiresAt=$expires' "$tmp/svc-plan" > "$tmp/worker-a/next"
-    chmod 600 "$tmp/worker-a/next";mv "$tmp/worker-a/next" "$spool"
+    chmod 600 "$tmp/worker-a/next"
   }
   fixture(){ ip netns exec "$a" python3 "$REPO/tests/e2e/worker-services-fixture.py" "$1" "$tmp/state-a" "$tmp/service-a" "$spool" "$tmp/worker-coredns"; }
   wait_worker(){
@@ -149,18 +149,37 @@ DNS
   }
   fresh_plan 5
   ip netns exec "$a" python3 "$REPO/tests/e2e/worker-services-fixture.py" watch "$tmp/state-a" "$tmp/service-a" "$spool" "$tmp/worker-coredns" > "$tmp/worker-watch.log" 2>&1 & watch_pid=$!;pids+=("$watch_pid")
+  for _ in {1..30};do [[ -f "$tmp/service-a/watcher.json" ]] && break;sleep .1;done
+  fixture apply < "$tmp/worker-a/next" | jq -e '.applied and .dnsReady and .stateRevision==5'
   wait_worker 5
   vip | grep -Fxq 'node-b real HTTP'
   dns web.default.svc.cluster.local A | grep -Fxq 10.96.0.2
+  # Routine applied plan renewals retain the exact owned CoreDNS PID and
+  # prove an actual changed SOA serial before allowing Pod DNS again.
+  dns_pid_token=$(jq -c . "$tmp/service-a/dns-process.json")
+  fresh_plan 6
+  fixture apply < "$tmp/worker-a/next" | jq -e '.applied and .dnsReady and .stateRevision==6'
+  wait_worker 6
+  [[ $(jq -c . "$tmp/service-a/dns-process.json") == "$dns_pid_token" ]]
+  dns web.default.svc.cluster.local A | grep -Fxq 10.96.0.2
+  # Explicit withdrawal closes actual firewall/DNS and leaves live watcher.
+  fixture withdraw
+  kill -0 "$watch_pid"
+  [[ ! -e "$spool" ]]
+  if vip >/dev/null 2>&1;then echo 'withdrawn worker Service still accessible';exit 1;fi
+  fresh_plan 7
+  fixture apply < "$tmp/worker-a/next" | jq -e '.applied and .dnsReady and .stateRevision==7'
+  wait_worker 7
   # Expiry without a renewed spool automatically withdraws Service/DNS,
   # including live conntrack; stale file cannot replay.
   deadline=$(jq -er .expiresAt "$spool")
   remain=$(( deadline-$(date +%s)+2 ));if (( remain>0 ));then sleep "$remain";fi
   if vip >/dev/null 2>&1;then echo 'expired worker Service still accessible';exit 1;fi
   if dns web.default.svc.cluster.local A | grep -Fxq 10.96.0.2;then echo 'expired worker DNS still serves stale record';exit 1;fi
-  jq -e '.applied==false and .dnsReady==false and .stateRevision==5' "$tmp/service-a/worker-services.json"
-  fresh_plan 6
-  wait_worker 6
+  jq -e '.applied==false and .dnsReady==false and .stateRevision==7' "$tmp/service-a/worker-services.json"
+  fresh_plan 8
+  fixture apply < "$tmp/worker-a/next" | jq -e '.applied and .dnsReady and .stateRevision==8'
+  wait_worker 8
   vip | grep -Fxq 'node-b real HTTP'
   # Kill supervisor itself without cleanup; kernel deadline and child
   # parent-death fence must prevent stale VIP/DNS even after crash.
@@ -174,14 +193,15 @@ DNS
   ip netns exec "$a" python3 "$REPO/tests/e2e/worker-services-fixture.py" watch "$tmp/state-a" "$tmp/service-a" "$spool" "$tmp/worker-coredns" >> "$tmp/worker-watch.log" 2>&1 & watch_pid=$!;pids+=("$watch_pid")
   sleep .7
   if fixture verify > /dev/null 2>&1;then echo 'stale plan replayed after restart';exit 1;fi
-  fresh_plan 7
-  wait_worker 7
+  fresh_plan 9
+  fixture apply < "$tmp/worker-a/next" | jq -e '.applied and .dnsReady and .stateRevision==9'
+  wait_worker 9
   vip | grep -Fxq 'node-b real HTTP'
   fixture quarantine
   wait "$watch_pid"
-  jq -e '.applied==false and .dnsReady==false and .stateRevision==7' "$tmp/service-a/worker-services.json"
+  jq -e '.applied==false and .dnsReady==false and  .stateRevision==9' "$tmp/service-a/worker-services.json"
   if vip >/dev/null 2>&1;then echo 'quarantined supervisor Service still accessible';exit 1;fi
-  echo 'PASS: real dedicated CoreDNS + Service worker proof, lease expiry, crash-time kernel deadline, no stale replay, exact recovery and quarantine'
+  echo 'PASS: real dedicated CoreDNS + Service worker proof, lease expiry, crash-time kernel deadline, no stale replay, exact recovery, renewal, withdrawal and quarantine'
 
 # Spoofed source CIDR must not transit from a local node into a remote Pod.
 ip -n "$pa" addr add 10.244.3.2/32 dev pod0

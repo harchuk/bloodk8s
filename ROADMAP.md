@@ -16,7 +16,7 @@ merely an etcd quorum. Workstreams proceed in parallel with strict gates:
 - [x] Active/passive API-only control-plane election, exact active-only readiness,
   real leader SIGKILL and transport partition/heal, stable resource UID/RV/watch,
   former writer and stale restart fencing, shared client policy (both encrypted
-  etcd layouts, four actual local three-member scenarios).
+  etcd layouts, four actual local three-member scenarios and CI 53139851567 all four matrix jobs passed).
 - [x] Actual records-v1 committed-but-unacknowledged mutation HA test: exact
   object/journal commit, lost response, old writer fenced, one recovered
   ambiguous object, retry conflict, no acknowledged loss/duplicate.

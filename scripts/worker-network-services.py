@@ -34,12 +34,18 @@ def read_json(path,limit=MAX_PLAN):
         st=os.fstat(source.fileno())
         require(stat.S_ISREG(st.st_mode) and st.st_uid==0 and st.st_nlink==1 and stat.S_IMODE(st.st_mode)==0o600 and 0<st.st_size<=limit,"unsafe worker Service JSON")
         raw=source.read(limit+1);require(len(raw)<=limit,"worker plan exceeds bound")
+    return parse_json(raw,limit)
+
+def parse_json(raw,limit=MAX_PLAN):
+    require(0<len(raw)<=limit,"worker plan size invalid")
     def unique(pairs):
         out={}
         for key,value in pairs:
             require(key not in out,"duplicate plan key");out[key]=value
         return out
-    return json.loads(raw,object_pairs_hook=unique)
+    value=json.loads(raw,object_pairs_hook=unique)
+    require(isinstance(value,dict),"worker plan must be an object")
+    return value
 
 def legacy_conflict():
     # No legacy IP tables chains may coexist with an assigned-node plan.
@@ -192,17 +198,24 @@ class Supervisor:
         service.apply(data,self.mesh_state,self.state)
         applied=read_json(self.state/"receipt.json")
         require(applied.get("applied") is True and applied.get("digest")==mesh.digest(data) and applied.get("stateRevision")==data["stateRevision"] and applied.get("meshGeneration")==data["meshGeneration"],"actual Service receipt mismatch")
-        # Restart owned DNS for each plan to avoid stale zone on delayed reload.
-        self.close_dns()
+        # Reuse the actual owned same-gateway DNS process on routine
+        # plan updates. Pod DNS remains closed until its authoritative SOA
+        # proves the exact newly rendered zone has reloaded.
         owned_binary(self.binary)
         config=self.state/"Corefile"
-        fd=os.open(config,os.O_WRONLY|os.O_CREAT|os.O_TRUNC|os.O_NOFOLLOW|os.O_CLOEXEC,0o600)
-        with os.fdopen(fd,"w") as out:out.write(corefile(self.state,self.gateway));out.flush();os.fsync(out.fileno())
-        fd=os.open(self.state/"coredns.log",os.O_WRONLY|os.O_CREAT|os.O_APPEND|os.O_NOFOLLOW|os.O_CLOEXEC,0o600)
-        self.log=os.fdopen(fd,"ab")
-        parent=os.getpid()
-        self.proc=subprocess.Popen(self.dns_argv(),stdout=self.log,stderr=subprocess.STDOUT,preexec_fn=lambda:pdeath(parent))
-        mesh.durable(self.dns_record,process_token(self.proc.pid,self.dns_argv()))
+        wanted=corefile(self.state,self.gateway)
+        reusable=(self.proc is not None and self.proc.poll() is None and
+                  config.exists() and mesh.secure_file(config)==wanted and
+                  self.dns_record.exists() and signal_owned(read_json(self.dns_record,4096),self.dns_argv(),0))
+        if not reusable:
+            self.close_dns()
+            fd=os.open(config,os.O_WRONLY|os.O_CREAT|os.O_TRUNC|os.O_NOFOLLOW|os.O_CLOEXEC,0o600)
+            with os.fdopen(fd,"w") as out:out.write(wanted);out.flush();os.fsync(out.fileno())
+            fd=os.open(self.state/"coredns.log",os.O_WRONLY|os.O_CREAT|os.O_APPEND|os.O_NOFOLLOW|os.O_CLOEXEC,0o600)
+            self.log=os.fdopen(fd,"ab")
+            parent=os.getpid()
+            self.proc=subprocess.Popen(self.dns_argv(),stdout=self.log,stderr=subprocess.STDOUT,preexec_fn=lambda:pdeath(parent))
+            mesh.durable(self.dns_record,process_token(self.proc.pid,self.dns_argv()))
         serial=zone_serial(self.state);stop=min(self.deadline,time.monotonic()+4)
         while time.monotonic()<stop and time.time()<expires:
             require(self.proc.poll() is None,"dedicated CoreDNS exited")
@@ -229,6 +242,16 @@ class Supervisor:
                     self.proc is None or self.proc.poll() is not None):self.fence()
         if not self.plan.exists():
             if self.current:self.fence()
+            # A root-owned nonce ACK proves this live watcher observed the
+            # withdrawal after completing any in-flight application.
+            request=self.plan.parent/"withdraw-request.json"
+            if request.exists():
+                value=read_json(request,4096)
+                require(set(value)=={"nonce"} and isinstance(value["nonce"],str) and re.fullmatch(r"[0-9a-f]{64}",value["nonce"]),"invalid withdrawal nonce")
+                ack=self.state/"withdraw-ack.json"
+                if not ack.exists() or read_json(ack,4096)!=value:
+                    self.fence()
+                    mesh.durable(ack,value)
             return
         data=read_json(self.plan);digest=mesh.digest(data)
         if self.rejected==digest:return
@@ -351,6 +374,67 @@ def verify(mesh_state,state,plan,binary,owner_check,argv):
             time.time()<expires and time.monotonic_ns()<result["monotonicDeadlineNs"],"Service proof changed or expired")
     return {k:v for k,v in result.items() if k not in ("bootID","monotonicDeadlineNs")}
 
+def apply_spool(data,mesh_state,state,plan,binary,owner_check,watcher_argv):
+    """Authenticated worker publishes a plan, not a receipt or a status."""
+    owner_check();legacy_conflict();mesh.secure_dir(mesh_state);mesh.secure_dir(state);mesh.secure_dir(plan.parent)
+    receipt=read_json(mesh_state/"receipt.json",262144)
+    _,_,_,expires=service.validate(data,receipt,int(time.time()))
+    digest=mesh.digest(data)
+    fd=os.open(plan.parent/"service-plan.lock",os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW|os.O_CLOEXEC,0o600)
+    try:
+        info=os.fstat(fd);require(stat.S_ISREG(info.st_mode) and info.st_uid==0 and info.st_nlink==1 and stat.S_IMODE(info.st_mode)==0o600,"unsafe plan spool lock")
+        fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        if plan.exists():
+            old=read_json(plan)
+            require(old.get("clusterID")==data["clusterID"] and old.get("local")==data["local"] and
+                    type(old.get("stateRevision")) is int and old["stateRevision"]<=data["stateRevision"] and
+                    (old["stateRevision"]<data["stateRevision"] or mesh.digest(old)==digest),"stale or foreign Service spool plan")
+        mesh.durable(plan,data)
+        stop=min(time.monotonic()+8,time.monotonic()+max(0,expires-time.time()))
+        while time.monotonic()<stop and time.time()<expires:
+            owner_check()
+            try:
+                proof=verify(mesh_state,state,plan,binary,owner_check,watcher_argv)
+                if proof["servicePlanDigest"]==digest:return proof
+            except (OSError,ValueError,RuntimeError,subprocess.SubprocessError,KeyError,TypeError,struct.error):pass
+            time.sleep(.1)
+        # Failed/unapplied plan is not retained as desired input. The live
+        # watchdog observes withdrawal and closes any old state; kernel
+        # deadline remains independently enforced.
+        if plan.exists() and mesh.digest(read_json(plan))==digest:plan.unlink()
+        raise ValueError("actual Service/DNS application unavailable before lease")
+    finally:os.close(fd)
+
+def withdraw(mesh_state,state,plan,binary,owner_check,watcher_argv):
+    """Withdraw desired input and await owned watcher's actual fence ACK."""
+    owner_check();mesh.secure_dir(mesh_state);mesh.secure_dir(state);mesh.secure_dir(plan.parent)
+    fd=os.open(plan.parent/"service-plan.lock",os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW|os.O_CLOEXEC,0o600)
+    try:
+        info=os.fstat(fd);require(stat.S_ISREG(info.st_mode) and info.st_uid==0 and info.st_nlink==1 and stat.S_IMODE(info.st_mode)==0o600,"unsafe plan spool lock")
+        fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        nonce={"nonce":secrets.token_hex(32)}
+        mesh.durable(plan.parent/"withdraw-request.json",nonce)
+        if plan.exists():
+            read_json(plan);plan.unlink()
+        stop=time.monotonic()+8
+        while time.monotonic()<stop:
+            owner_check()
+            require(signal_owned(read_json(state/"watcher.json",4096),watcher_argv,0),"Service watcher not alive")
+            ack=state/"withdraw-ack.json"
+            if ack.exists() and read_json(ack,4096)==nonce:
+                result=read_json(state/"worker-services.json")
+                require(result.get("applied") is False and result.get("dnsReady") is False and not (state/"dns-process.json").exists(),"withdraw ACK did not fence worker DNS")
+                receipt=state/"receipt.json"
+                if receipt.exists():
+                    prior=read_json(receipt);require(prior.get("applied") is False,"withdraw ACK left Service applied")
+                    check_rules("filter",service.FENCE,[["-j","DROP"]])
+                    gateway=address(prior["local"])
+                    check_rules("filter",DNS_CHAIN,[["-i","lo","-s",gateway+"/32","-j","ACCEPT"],["-j","DROP"]])
+                return
+            time.sleep(.1)
+        raise ValueError("actual Service/DNS withdrawal unavailable")
+    finally:os.close(fd)
+
 def expected_watcher(state):
     record=read_json(state/"watcher.json",4096)
     candidate=record["argv"]
@@ -366,6 +450,12 @@ def main():
         actual=[os.fsdecode(v) for v in Path("/proc/self/cmdline").read_bytes().rstrip(b"\0").split(b"\0")]
         require(len(actual)==3 and Path(shutil.which(actual[0]) or actual[0]).resolve()==Path(sys.executable).resolve() and Path(actual[1]).resolve()==Path(__file__).resolve() and actual[2]=="watch","canonical supervisor invocation required")
         Supervisor(MESH,STATE,PLAN,BINARY,worker.host_guard,actual).watch()
+    elif sys.argv[1:]==["apply"]:
+        data=parse_json(sys.stdin.buffer.read(MAX_PLAN+1))
+        proof=apply_spool(data,MESH,STATE,PLAN,BINARY,worker.host_guard,expected_watcher(STATE))
+        print(json.dumps(proof,sort_keys=True,separators=(",",":")))
+    elif sys.argv[1:]==["withdraw"]:
+        withdraw(MESH,STATE,PLAN,BINARY,worker.host_guard,expected_watcher(STATE))
     elif sys.argv[1:]==["verify"]:
         print(json.dumps(verify(MESH,STATE,PLAN,BINARY,worker.host_guard,expected_watcher(STATE)),sort_keys=True,separators=(",",":")))
     elif sys.argv[1:]==["quarantine"]:
@@ -375,5 +465,5 @@ def main():
         rec=STATE/"watcher.json"
         if rec.exists():argv=expected_watcher(STATE)
         quarantine(MESH,STATE,PLAN,BINARY,worker.host_guard,argv)
-    else:raise ValueError("usage: worker-network-services.py watch|verify|quarantine")
+    else:raise ValueError("usage: worker-network-services.py watch|apply|verify|withdraw|quarantine")
 if __name__=="__main__":main()

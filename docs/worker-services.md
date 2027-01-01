@@ -7,7 +7,10 @@ CRI sandbox observation. The root-private atomic spool is
 `/var/lib/bloodk8s/worker/service-plan.json`; no user or Pod may write it.
 
 `scripts/worker-network-services.py watch` is a dedicated child of the
-native worker runtime supervisor. Production paths are fixed; CLI requires
+native worker runtime supervisor. The native authenticated refresh child passes the returned
+plan on stdin to `worker-network-services.py apply`, which atomically writes
+the private spool and waits only for the matching actual verification proof;
+it never fabricates a receipt or starts a watchdog. Production paths are fixed; CLI requires
 real dedicated worker marker, runtime-owner lock proof and owned runtime
 socket, root-owned state and binary. The worker must retain its runtime
 owner lock across child supervision, kill the child process group before
@@ -23,8 +26,8 @@ CoreDNS bound to the assigned local bridge gateway (`10.244.<slot>.1:53`).
 Cluster zone only; no external forwarding is configured by this helper.
 Dedicated DNS firewall rules allow only local Pod CIDR DNS at that gateway
 during the lease, and the node-local readiness probe. No unrelated host
-rules or process are changed. CoreDNS output is root-private. Actual
-authoritative SOA serial, not merely a running process, proves the exact
+rules or process are changed. CoreDNS output is root-private. Routine same-gateway renewals reuse the owned DNS process. Actual
+authoritative SOA serial after reload, not merely a running process, proves the exact
 rendered zone was loaded before DNS access opens. PIDFD, actual process
 start time, executable, argv and parent-death signal prevent stopping
 unrelated processes and stale owned DNS.
@@ -56,3 +59,5 @@ real pinned CoreDNS, exact verified worker proof, live cross-node ClusterIP,
 autonomous lease expiration, SIGKILL supervisor crash and kernel deadline,
 stale spool refusal, fresh recovery and explicit owned quarantine. These
 are actual dataplane/socket tests, not a full multi-node CRI/API cluster.
+
+The native refresh process invokes `withdraw` on unavailable/expired plans. It atomically removes desired spool input under the same exclusive lock as `apply`, then requires a fresh nonce ACK from the live owned watcher after actual Service and DNS fencing. The watcher remains alive. A failed or missing ACK is a supervisor failure, not successful withdrawal. Routine plans keep the same owned CoreDNS PID only after exact new authoritative SOA verification.

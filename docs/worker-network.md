@@ -68,3 +68,18 @@ The watchdog kills the worker process group before withdrawing publication
 and the mesh. An operator/service manager must restart or quarantine if the
 whole watchdog service itself is killed. This mode does not launch or start
 Pods, make remote Nodes Ready or enable their scheduling.
+
+## Guarded assigned-runtime executor
+
+The explicit `--mesh --execute-assigned` path starts separate supervised
+native reconciliation, observation, and Service/DNS loops after an actual
+mesh receipt and active bounded ACK lease. Every CRI operation is gated by
+the current exact assignment, the same worker session and mesh digest, a
+conservative monotonic lease deadline, and current actual CNI/Service proofs.
+A slow image pull does not block heartbeat/lease renewal. Expiry or child
+failure stops the process group and quarantines the data path.
+
+This path is not enabled by default and does not create scheduling-ready
+nodes. End-to-end actual authenticated assignment, sandbox report, Service
+plan and DNS, container start/logs and cleanup must pass before enabling
+ordinary scheduling of workloads on remote nodes.

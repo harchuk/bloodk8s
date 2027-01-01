@@ -259,3 +259,338 @@ test "GC requires complete identity-scoped list, never removes an old epoch or f
     assert gc_candidates(.Null,session,"bloodk8s-2",[own_.clone()]).is_none()
     assert gc_candidates(empty,session,"bloodk8s-2",[own_.clone(),own_]).is_none()
 }
+
+// Actual remote execution primitives. They are not wired into a daemon or
+// scheduler until the independently supervised runtime loop is enabled.
+pub struct Gate {plan:std.json.Value,ack:std.json.Value}
+fn gate_digest(g:Gate)->str{s(g.ack,"receiptDigest")}
+fn gate_node(g:Gate)->str{s(g.ack,"nodeUID")}
+fn gate_epoch(g:Gate)->str{s(g.ack,"epoch")}
+fn gate_cidr(g:Gate)->str{s(f(g.plan,"local"),"podCIDR")}
+fn gate_clock(g:Gate)->std.json.Value{set(set(obj(),"digest",f(g.ack,"receiptDigest")),"sequence",f(g.ack,"sequence"))}
+fn gate_binding(g:Gate,work:std.json.Value)->bool{nodeuid(work)==gate_node(g) && epoch(work)==gate_epoch(g)}
+pub fn active_gate(session:bloodk8s.worker.Session)->Option<Gate> needs {std.sys.Fs,std.sys.Process}{
+    let path="worker-mesh-active.json"
+    let .Some(info):Option<std.sys.Stat>=try std.sys.Fs.stat(path) else{return .None}
+    if info.kind!=.File || info.len>262144u64 || info.nlink>1u64 || (info.mode!=0u16 && (info.mode & 511u16)!=384u16){return .None}
+    let .Some(raw):Option<str>=try std.sys.Fs.read_text(path) else{return .None}
+    let .Some(v):Option<std.json.Value>=try std.json.Value.parse(raw) else{return .None}
+    if !only(v,["plan","ack"]){return .None}
+    let g=Gate{plan:f(v,"plan"),ack:f(v,"ack")}
+    let local=f(g.plan,"local")
+    if s(local,"nodeName")!=session.node || gate_epoch(g)!=session.epoch || s(local,"epoch")!=session.epoch ||
+      s(g.ack,"enrollmentUid")!=session.uid || f(g.ack,"enrollmentGeneration").as_u64()!=.Some(session.generation) ||
+      !uid_valid(gate_node(g)) || s(local,"nodeUID")!=gate_node(g) || slot(gate_cidr(g)).is_none() ||
+      f(g.ack,"clusterID")!=f(g.plan,"clusterID") || f(g.ack,"meshGeneration")!=f(g.plan,"generation") ||
+      gate_digest(g)!=std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(bloodk8s.mesh_protocol.canonical_plan(g.plan)))) ||
+      !bloodk8s.worker.mesh_clock("check",gate_clock(g)){return .None}
+    .Some(g)
+}
+fn current_gate(session:bloodk8s.worker.Session,prior:Gate)->Option<Gate> needs {std.sys.Fs,std.sys.Process}{
+    let .Some(g)=active_gate(session) else{return .None}
+    if gate_digest(g)!=gate_digest(prior) || gate_node(g)!=gate_node(prior) || gate_epoch(g)!=gate_epoch(prior){return .None}
+    .Some(g)
+}
+fn current_work(config:str,session:bloodk8s.worker.Session,prior:std.json.Value)->Option<std.json.Value> needs {std.sys.Process}{
+    let .Some(view)=inspect(config,session) else{return .None}
+    for work in view.specs {
+        if uid(work)==uid(prior) && name(work)==name(prior) && ns(work)==ns(prior) && binding(work)==binding(prior) &&
+          f(work,"spec")==f(prior,"spec"){return .Some(work.clone())}
+    }
+    .None
+}
+fn guarded_call(session:bloodk8s.worker.Session,prior:Gate,op:str,body:std.json.Value)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
+    if current_gate(session,prior).is_none(){return .None}
+    bloodk8s.kubelet.call(op,body)
+}
+fn reqid(key:str,value:str)->std.json.Value{set(obj(),key,t(value))}
+fn guard_receipt(g:Gate,sandbox:std.json.Value)->bool needs {std.sys.Process}{
+    let id=s(sandbox,"id");let ip=s(f(sandbox,"network"),"ip")
+    if !bloodk8s.etcd_store.valid_epoch(id) || !in_cidr(gate_cidr(g),ip){return false}
+    let cmd=std.sys.command("/usr/local/lib/bloodk8s/cni/bloodk8s-guard")
+    for arg in ["--verify-receipt","/var/lib/bloodk8s/network/guard-receipts",id,ip,gate_cidr(g),s(g.ack,"clusterID"),gate_node(g),gate_epoch(g)]{std.sys.arg(mut cmd,arg)}
+    std.sys.timeout(mut cmd,5000000000u64)
+    let .Some(out):Option<std.sys.Output>=try std.sys.Process.run_status(cmd) else{return false}
+    out.status==(.Code{code:0u8})
+}
+fn sandbox_status(g:Gate,work:std.json.Value,id:str)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
+    let .Some(out)=bloodk8s.kubelet.call("sandbox-status",reqid("podSandboxId",id)) else{return .None}
+    let status=f(out,"status")
+    if !sandbox_observed(work,status,gate_cidr(g)) || s(status,"id")!=id || !guard_receipt(g,status){return .None}
+    .Some(status)
+}
+fn owned_sandbox(work:std.json.Value)->Option<str> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
+    // Exact labels are a hint; fresh status confirms the real UID and CNI.
+    let query=set(obj(),"filter",set(obj(),"labelSelector",set(obj(),"io.kubernetes.pod.uid",t(uid(work)))))
+    let .Some(out)=bloodk8s.kubelet.call("list-sandboxes",query) else{return .None}
+    let rows=f(out,"items")
+    if !rows.is_array(){return .None}
+    let id=""
+    for row in items(rows){
+        if id!="" || !own(work,row) || !bloodk8s.etcd_store.valid_epoch(s(row,"id")){return .None}
+        let m=meta(row)
+        if s(m,"name")!=name(work) || s(m,"namespace")!=ns(work) || s(m,"uid")!=uid(work){return .None}
+        id=s(row,"id")
+    }
+    .Some(id)
+}
+pub fn reserve_actual(config:str,session:bloodk8s.worker.Session,prior:Gate,work:std.json.Value)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
+    let .Some(g)=current_gate(session,prior) else{return .None}
+    if !gate_binding(g,work) || current_work(config,session,work).is_none(){return .None}
+    let .Some(id)=owned_sandbox(work) else{return .None}
+    if id==""{
+        let .Some(cfg)=sandbox_config(work,gate_cidr(g)) else{return .None}
+        let dir:Option<()>=try std.sys.Fs.make_dir_all(s(cfg,"logDirectory"))
+        if dir.is_none(){return .None}
+        let .Some(out)=guarded_call(session,g,"run-sandbox",set(obj(),"config",cfg)) else{return .None}
+        id=s(out,"podSandboxId")
+        if !bloodk8s.etcd_store.valid_epoch(id){return .None}
+    }
+    if current_gate(session,g).is_none(){return .None}
+    sandbox_status(g,work,id)
+}
+pub fn service_proof_matches(g:Gate,work:std.json.Value,sandbox:std.json.Value,p:std.json.Value)->bool{
+    let local=f(p,"local")
+    if f(p,"applied").as_bool()!=.Some(true) || f(p,"dnsReady").as_bool()!=.Some(true) ||
+      s(p,"meshReceiptDigest")!=gate_digest(g) || f(p,"meshGeneration")!=f(g.ack,"meshGeneration") ||
+      f(p,"clusterID")!=f(g.ack,"clusterID") || s(local,"nodeUID")!=gate_node(g) || s(local,"epoch")!=gate_epoch(g) ||
+      s(local,"podCIDR")!=gate_cidr(g) || !bloodk8s.etcd_store.valid_epoch(s(p,"servicePlanDigest")) ||
+      !f(p,"podBindings").is_array(){return false}
+    let exact=0u64
+    for b in items(f(p,"podBindings")){
+        if s(b,"podUID")==uid(work){
+            if s(b,"nodeUID")!=gate_node(g) || s(b,"epoch")!=gate_epoch(g) || s(b,"sandboxID")!=s(sandbox,"id") ||
+              s(b,"ip")!=s(f(sandbox,"network"),"ip"){return false}
+            exact+=1u64
+        }
+    }
+    exact==1u64
+}
+fn service_allowed(g:Gate,work:std.json.Value,sandbox:std.json.Value)->bool needs {std.sys.Process}{
+    let .Some(p)=bloodk8s.worker.mesh_helper("BLOODK8S_WORKER_SERVICE_HELPER","verify","",obj(),10000000000u64) else{return false}
+    service_proof_matches(g,work,sandbox,p)
+}
+fn actual_containers(work:std.json.Value,sandbox:str)->Option<Vec<std.json.Value>> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
+    let .Some(out)=bloodk8s.kubelet.call("list-containers",set(obj(),"filter",reqid("podSandboxId",sandbox))) else{return .None}
+    let rows=f(out,"containers")
+    if !rows.is_array(){return .None}
+    let ids:Vec<str>=[];let statuses:Vec<std.json.Value>=[]
+    for row in items(rows){
+        let id=s(row,"id")
+        if !bloodk8s.etcd_store.valid_epoch(id) || s(row,"podSandboxId")!=sandbox || !own(work,row){return .None}
+        for prior in ids{if prior==id{return .None}}
+        ids.push(id.clone())
+        let .Some(reply)=bloodk8s.kubelet.call("container-status",reqid("containerId",id)) else{return .None}
+        let status=f(reply,"status")
+        if s(status,"id")!=id || !own(work,status) || s(meta(status),"name")!=s(meta(row),"name") || f(meta(status),"attempt")!=f(meta(row),"attempt"){return .None}
+        let found=false
+        for c in items(f(f(work,"spec"),"containers")){if s(c,"name")==s(meta(status),"name") && !(container_action(work,c,status) is .Refuse){found=true}}
+        if !found{return .None}
+        statuses.push(status)
+    }
+    .Some(statuses)
+}
+fn latest_container(work:std.json.Value,c:std.json.Value,statuses:Vec<std.json.Value>)->Option<std.json.Value>{
+    let latest:std.json.Value=.Null
+    let best=0u64
+    for row in statuses{
+        if s(meta(row),"name")!=s(c,"name"){continue}
+        if container_action(work,c,row) is .Refuse{return .None}
+        let .Some(attempt)=f(meta(row),"attempt").as_u64() else{return .None}
+        if attempt>4294967295u64{return .None}
+        if latest.is_null(){latest=row.clone();best=attempt;continue}
+        if best==attempt{return .None}
+        if attempt>best{
+            if s(latest,"state")!="CONTAINER_EXITED"{return .None}
+            latest=row.clone();best=attempt
+        }else if s(row,"state")!="CONTAINER_EXITED"{return .None}
+    }
+    .Some(latest.clone())
+}
+fn start_authorized(config:str,session:bloodk8s.worker.Session,prior:Gate,work:std.json.Value,sandbox:std.json.Value)->Option<Gate> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
+    let .Some(g)=current_gate(session,prior) else{return .None}
+    if current_work(config,session,work).is_none(){return .None}
+    let .Some(observed)=sandbox_status(g,work,s(sandbox,"id")) else{return .None}
+    if s(f(observed,"network"),"ip")!=s(f(sandbox,"network"),"ip") || !service_allowed(g,work,observed){return .None}
+    current_gate(session,g)
+}
+pub fn container_step_actual(config:str,session:bloodk8s.worker.Session,prior:Gate,work:std.json.Value,sandbox:std.json.Value,c:std.json.Value)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
+    let .Some(g)=start_authorized(config,session,prior,work,sandbox) else{return false}
+    let id=s(sandbox,"id")
+    let .Some(statuses)=actual_containers(work,id) else{return false}
+    let .Some(status)=latest_container(work,c,statuses) else{return false}
+    let action=container_action(work,c,status)
+    if action is .Running || action is .Completed || action is .Failed{return true}
+    if action is .Refuse{return false}
+    if action is .Start{
+        let .Some(current)=start_authorized(config,session,g,work,sandbox) else{return false}
+        return guarded_call(session,current,"start-container",reqid("containerId",s(status,"id"))).is_some()
+    }
+    // The expensive image pull runs in the independent executor process.
+    // Recheck current exact desired state and network gate after it completes.
+    let image=set(obj(),"image",reqid("image",s(c,"image")))
+    let policy=s(c,"imagePullPolicy")
+    let .Some(existing)=bloodk8s.kubelet.call("image-status",image) else{return false}
+    let present=s(f(existing,"image"),"id")!=""
+    if policy=="Never" && !present{return false}
+    if policy!="Never" && (policy=="Always" || !present){
+        if guarded_call(session,g,"pull-image",image).is_none(){return false}
+    }
+    let .Some(current)=start_authorized(config,session,g,work,sandbox) else{return false}
+    let attempt=if action is .Restart{(f(meta(status),"attempt").as_u64() ?? 4294967295u64)+1u64}else{0u64}
+    if attempt>4294967295u64{return false}
+    let .Some(cfg)=container_config(work,c,attempt) else{return false}
+    let .Some(sb_cfg)=sandbox_config(work,gate_cidr(current)) else{return false}
+    // Keep exited previous attempt until the replacement exists so crashes
+    // cannot reset restart accounting. Starting occurs on a fresh next pass.
+    let req=set(set(reqid("podSandboxId",id),"config",cfg),"sandboxConfig",sb_cfg)
+    guarded_call(session,current,"create-container",req).is_some()
+}
+pub fn actual_report(config:str,session:bloodk8s.worker.Session,prior:Gate,work:std.json.Value,sandbox:std.json.Value)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
+    let .Some(g)=current_gate(session,prior) else{return false}
+    let .Some(observed)=sandbox_status(g,work,s(sandbox,"id")) else{return false}
+    let .Some(statuses)=actual_containers(work,s(observed,"id")) else{return false}
+    let .Some(view)=inspect(config,session) else{return false}
+    let row:std.json.Value=.Null
+    for candidate in items(f(view.assignments,"items")){if uid(candidate)==uid(work) && binding(candidate)==binding(work) && name(candidate)==name(work) && ns(candidate)==ns(work){row=candidate.clone()}}
+    if row.is_null() || s(row,"desiredState")!="Assigned"{return false}
+    let matched=false
+    for candidate in view.specs{if uid(candidate)==uid(work) && f(candidate,"spec")==f(work,"spec"){matched=true}}
+    if !matched{return false}
+    let seq=f(row,"reportSequence").as_u64() ?? 9007199254740991u64
+    if seq>=9007199254740991u64{return false}
+    let containers:Vec<std.json.Value>=[]
+    for c in items(f(f(work,"spec"),"containers")){
+        let .Some(status)=latest_container(work,c,statuses.clone()) else{return false}
+        let entry=reqid("name",s(c,"name"))
+        if status.is_null(){entry=set(set(entry,"state",t("ABSENT")),"restartCount",n(0u64))}
+        else{
+            let .Some(attempt)=f(meta(status),"attempt").as_u64() else{return false}
+            let state=match s(status,"state"){"CONTAINER_RUNNING"=>"RUNNING","CONTAINER_CREATED"=>"CREATED","CONTAINER_EXITED"=>"EXITED",_=>""}
+            if state==""{return false}
+            entry=set(set(set(entry,"id",f(status,"id")),"state",t(state)),"restartCount",n(attempt))
+            if state=="EXITED"{let .Some(code)=f(status,"exitCode").as_u64() else{return false};if code>255u64{return false};entry=set(entry,"exitCode",n(code))}
+        }
+        containers.push(entry)
+    }
+    if current_gate(session,g).is_none() || !guard_receipt(g,observed){return false}
+    let body=set(set(set(set(set(set(set(obj(),"uid",t(uid(row))),"resourceVersion",t(rv(row))),"sequence",n(seq+1u64)),"meshGeneration",f(g.ack,"meshGeneration")),"receiptDigest",f(g.ack,"receiptDigest")),"sandbox",set(reqid("id",s(observed,"id")),"podIP",f(f(observed,"network"),"ip"))),"containers",arr(containers))
+    let path=set(set(set(set(obj(),"epoch",t(session.epoch)),"namespace",t(ns(row))),"pod",t(name(row))),"report",body)
+    success(bloodk8s.worker.request(config,"runtime-status",path)).is_some()
+}
+test "remote Service and DNS proof must include exact current reserved sandbox and mesh tuple"{
+    let digest="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let epoch_="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    let cluster="cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    let sid="dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+    let g=Gate{plan:set(obj(),"local",set(obj(),"podCIDR",t("10.244.7.0/24"))),ack:set(set(set(set(set(obj(),"receiptDigest",t(digest)),"nodeUID",t("bloodk8s-2")),"epoch",t(epoch_)),"meshGeneration",n(4u64)),"clusterID",t(cluster))}
+    let work=set(obj(),"metadata",set(obj(),"uid",t("bloodk8s-3")))
+    let sb=set(reqid("id",sid),"network",reqid("ip","10.244.7.25"))
+    let p=set(set(set(set(set(set(set(set(obj(),"applied",.Bool{value:true}),"dnsReady",.Bool{value:true}),"meshReceiptDigest",t(digest)),"meshGeneration",n(4u64)),"clusterID",t(cluster)),"servicePlanDigest",t(cluster)),"local",set(set(reqid("nodeUID","bloodk8s-2"),"epoch",t(epoch_)),"podCIDR",t("10.244.7.0/24"))),"podBindings",arr([set(set(set(set(reqid("nodeUID","bloodk8s-2"),"epoch",t(epoch_)),"podUID",t("bloodk8s-3")),"sandboxID",t(sid)),"ip",t("10.244.7.25"))]))
+    assert service_proof_matches(g,work,sb,p)
+    assert !service_proof_matches(g,work,sb,set(p,"meshGeneration",n(5u64)))
+    assert !service_proof_matches(g,work,sb,set(p,"podBindings",arr([])))
+    assert !service_proof_matches(g,work,set(sb,"network",reqid("ip","10.244.7.26")),p)
+    assert !service_proof_matches(g,work,sb,set(p,"dnsReady",.Bool{value:false}))
+}
+
+fn runtime_list()->Option<Vec<std.json.Value>> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
+    let .Some(out)=bloodk8s.kubelet.call("list-sandboxes",set(obj(),"filter",set(obj(),"labelSelector",reqid("bloodk8s.io/worker-managed","true")))) else{return .None}
+    if !f(out,"items").is_array(){return .None}
+    .Some(items(f(out,"items")))
+}
+fn gc_still_current(config:str,session:bloodk8s.worker.Session,prior:Gate,id:str)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
+    let .Some(g)=current_gate(session,prior) else{return .None}
+    let .Some(view)=inspect(config,session) else{return .None}
+    let .Some(rows)=runtime_list() else{return .None}
+    let .Some(candidates)=gc_candidates(view.assignments,session,gate_node(g),rows.clone()) else{return .None}
+    let found=false
+    for c in candidates{if c==id{found=true}}
+    if !found{return .None}
+    for row in rows{if s(row,"id")==id{
+        let .Some(out)=bloodk8s.kubelet.call("sandbox-status",reqid("podSandboxId",id)) else{return .None}
+        let actual=f(out,"status")
+        if s(actual,"id")!=id || f(actual,"labels")!=f(row,"labels") || f(actual,"metadata")!=f(row,"metadata"){return .None}
+        return .Some(actual)
+    }}
+    .None
+}
+pub fn gc_actual(config:str,session:bloodk8s.worker.Session,prior:Gate,id:str)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
+    let .Some(sb)=gc_still_current(config,session,prior,id) else{return false}
+    let .Some(out)=bloodk8s.kubelet.call("list-containers",set(obj(),"filter",reqid("podSandboxId",id))) else{return false}
+    if !f(out,"containers").is_array(){return false}
+    // Validate all children before touching any. Foreign or old-epoch
+    // objects inside a sandbox require operator fencing, never implicit GC.
+    let verified:Vec<str>=[]
+    for row in items(f(out,"containers")){
+        let cid=s(row,"id");let labels_=f(row,"labels")
+        if !bloodk8s.etcd_store.valid_epoch(cid) || s(row,"podSandboxId")!=id{return false}
+        for old in verified{if old==cid{return false}}
+        for k in ["bloodk8s.io/managed","bloodk8s.io/worker-managed","bloodk8s.io/worker-node-uid","bloodk8s.io/worker-epoch","bloodk8s.io/worker-spec-hash","io.kubernetes.pod.uid","io.kubernetes.pod.name","io.kubernetes.pod.namespace"]{
+            if f(labels_,k)!=f(f(sb,"labels"),k) || s(labels_,k)==""{return false}
+        }
+        let .Some(reply)=bloodk8s.kubelet.call("container-status",reqid("containerId",cid)) else{return false}
+        let actual=f(reply,"status")
+        if s(actual,"id")!=cid || f(actual,"labels")!=labels_ || f(actual,"metadata")!=f(row,"metadata"){return false}
+        verified.push(cid)
+    }
+    for cid in verified{
+        if gc_still_current(config,session,prior,id).is_none(){return false}
+        if guarded_call(session,prior,"stop-container",set(reqid("containerId",cid),"timeout",n(2u64))).is_none(){return false}
+        if gc_still_current(config,session,prior,id).is_none(){return false}
+        if guarded_call(session,prior,"remove-container",reqid("containerId",cid)).is_none(){return false}
+    }
+    if gc_still_current(config,session,prior,id).is_none(){return false}
+    if guarded_call(session,prior,"stop-sandbox",reqid("podSandboxId",id)).is_none(){return false}
+    if gc_still_current(config,session,prior,id).is_none(){return false}
+    guarded_call(session,prior,"remove-sandbox",reqid("podSandboxId",id)).is_some()
+}
+pub fn runtime_tick(config:str,session:bloodk8s.worker.Session,observe:bool,offset:u64) needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
+    let .Some(g)=active_gate(session) else{return}
+    let .Some(view)=inspect(config,session) else{return}
+    if observe{
+        // Reporting is independent of the potentially minutes-long pull/start
+        // executor. Read-only actual observation cannot mutate the runtime.
+        for i in 0u64..view.specs.len(){
+            let work=view.specs[(offset+i)%view.specs.len()]
+            if !gate_binding(g,work) {continue}
+            if owned_sandbox(work) is .Some(id){
+                if id!=""{if sandbox_status(g,work,id) is .Some(sb){let _=actual_report(config,session,g,work,sb)}}
+            }
+        }
+        return
+    }
+    // One workload per pass, rotate; reserve and asynchronously observe
+    // sandbox proof before the independently published Service/DNS gate.
+    if view.specs.len()>0u64{
+        let work=view.specs[offset%view.specs.len()]
+        if gate_binding(g,work){
+            if reserve_actual(config,session,g,work) is .Some(sb){
+                for c in items(f(f(work,"spec"),"containers")){let _=container_step_actual(config,session,g,work,sb,c)}
+            }
+        }
+    }
+    if runtime_list() is .Some(rows){
+        if gc_candidates(view.assignments,session,gate_node(g),rows) is .Some(ids){
+            if ids.len()>0u64{let _=gc_actual(config,session,g,ids[0])}
+        }
+    }
+}
+pub fn service_tick(config:str,session:bloodk8s.worker.Session) needs {std.sys.Fs,std.sys.Process}{
+    let .Some(g)=active_gate(session) else{return}
+    let .Some(plan)=success(bloodk8s.worker.request(config,"service-plan",reqid("epoch",session.epoch))) else{
+        let _=bloodk8s.worker.mesh_helper("BLOODK8S_WORKER_SERVICE_HELPER","withdraw","",obj(),10000000000u64)
+        return
+    }
+    let local=f(plan,"local")
+    if f(plan,"clusterID")!=f(g.ack,"clusterID") || f(plan,"meshGeneration")!=f(g.ack,"meshGeneration") ||
+      s(plan,"meshReceiptDigest")!=gate_digest(g) || s(local,"nodeUID")!=gate_node(g) || s(local,"epoch")!=gate_epoch(g) ||
+      s(local,"podCIDR")!=gate_cidr(g) || current_gate(session,g).is_none(){
+        let _=bloodk8s.worker.mesh_helper("BLOODK8S_WORKER_SERVICE_HELPER","withdraw","",obj(),10000000000u64)
+        return
+    }
+    // The narrow actual host helper validates the complete plan, applies
+    // it via the independently supervised watcher and checks actual DNS,
+    // kernel rules and expiry before it emits a proof for app start.
+    let _=bloodk8s.worker.mesh_helper("BLOODK8S_WORKER_SERVICE_HELPER","apply","",plan,12000000000u64)
+}

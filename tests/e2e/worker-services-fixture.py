@@ -15,10 +15,14 @@ def main():
     if action=="watch":
         argv=[os.fsdecode(v) for v in Path("/proc/self/cmdline").read_bytes().rstrip(b"\0").split(b"\0")]
         worker.Supervisor(mesh,state,plan,binary,owner_fixture,argv).watch()
-    elif action in ("verify","quarantine"):
+    elif action in ("apply","verify","withdraw","quarantine"):
         record=worker.read_json(state/"watcher.json",4096)
         argv=record["argv"]
         if action=="verify":print(json.dumps(worker.verify(mesh,state,plan,binary,owner_fixture,argv)))
+        elif action=="apply":
+            data=worker.parse_json(sys.stdin.buffer.read(worker.MAX_PLAN+1))
+            print(json.dumps(worker.apply_spool(data,mesh,state,plan,binary,owner_fixture,argv)))
+        elif action=="withdraw":worker.withdraw(mesh,state,plan,binary,owner_fixture,argv)
         else:worker.quarantine(mesh,state,plan,binary,owner_fixture,argv)
     else:raise RuntimeError("invalid fixture operation")
 if __name__=="__main__":main()

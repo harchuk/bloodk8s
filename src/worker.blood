@@ -83,7 +83,7 @@ pub fn request(config:str,op:str,body:std.json.Value)->Option<std.json.Value> ne
     std.sys.arg(mut cmd,op)
     std.sys.timeout(mut cmd,9000000000u64)
     let raw=if op=="session"{""}else{body.encode()}
-    if raw.len()>4096u64{return .None}
+    if raw.len()>(if op=="runtime-status"{17408u64}else{4096u64}){return .None}
     let .Some(out):Option<std.sys.Output>=try invoke(cmd,raw) else{return .None}
     if out.status!=(.Code{code:0u8}) || out.stdout.len()>270336u64{return .None}
     let .Some(envelope):Option<std.json.Value>=try std.json.Value.parse(out.stdout) else{return .None}
@@ -206,21 +206,21 @@ fn mesh_ack_valid(payload:std.json.Value,reply:std.json.Value)->Option<u64>{
     if observed==0u64 || until<=observed || until-observed>30u64 || ttl<3u64 || ttl>until-observed{return .None}
     .Some(ttl)
 }
-fn mesh_helper(var:str,op:str,arg:str,body:std.json.Value,timeout:u64)->Option<std.json.Value> needs {std.sys.Process}{
+pub fn mesh_helper(var:str,op:str,arg:str,body:std.json.Value,timeout:u64)->Option<std.json.Value> needs {std.sys.Process}{
     let helper=env(var)
     if helper==""{return .None}
     let cmd=std.sys.command("python3");std.sys.arg(mut cmd,helper);std.sys.arg(mut cmd,op)
     if arg!=""{std.sys.arg(mut cmd,arg)}
     std.sys.timeout(mut cmd,timeout)
     let .Some(out):Option<std.sys.Output>=try invoke(cmd,body.encode()) else{return .None}
-    if out.status!=(.Code{code:0u8}) || out.stdout.len()>4096u64{return .None}
+    if out.status!=(.Code{code:0u8}) || out.stdout.len()>(if var=="BLOODK8S_WORKER_SERVICE_HELPER"{262144u64}else{4096u64}){return .None}
     try std.json.Value.parse(out.stdout)
 }
-fn mesh_clock(op:str,body:std.json.Value)->bool needs {std.sys.Process}{
+pub fn mesh_clock(op:str,body:std.json.Value)->bool needs {std.sys.Process}{
     let .Some(result)=mesh_helper("BLOODK8S_WORKER_LEASE_HELPER",op,"",body,5000000000u64) else{return false}
     mesh_exact(result,["accepted"]) && f(result,"accepted").as_bool()==.Some(true)
 }
-fn mesh_cycle(config:str,state:Session,prior:str)->Option<str> needs {std.sys.Process}{
+fn mesh_cycle(config:str,state:Session,prior:str)->Option<str> needs {std.sys.Process,std.sys.Fs}{
     let .Some(reply)=mesh_body(request(config,"mesh-plan",set(obj(),"epoch",t(state.epoch)))) else{return .None}
     if !mesh_reply_valid(state,reply){return .None}
     let digest=s(reply,"receiptDigest");let plan=f(reply,"plan")
@@ -239,6 +239,11 @@ fn mesh_cycle(config:str,state:Session,prior:str)->Option<str> needs {std.sys.Pr
     let .Some(ack)=mesh_body(request(config,"mesh-ack",payload)) else{return .None}
     let .Some(ttl)=mesh_ack_valid(payload,ack) else{return .None}
     if !mesh_clock("confirm",set(clock,"leaseSeconds",n(ttl))){return .None}
+    // Private handoff to an independently supervised runtime process. A
+    // stale file is harmless: every reader must check the active clock.
+    let active=set(set(obj(),"plan",plan),"ack",ack)
+    let saved:Option<()>=try std.sys.Fs.write_durable("worker-mesh-active.json",std.bytes.of_str(active.encode()),.Stable)
+    if saved.is_none(){return .None}
     .Some(digest)
 }
 pub fn main() fails {std.sys.IoError,std.Malformed,std.json.Bad}{
@@ -253,8 +258,20 @@ pub fn main() fails {std.sys.IoError,std.Malformed,std.json.Bad}{
         let name=s(cfg,"nodeName")
         let count=f(cfg,"maxPods").as_u64() ?? 0u64
         if !bloodk8s.admission.resource_name("namespaces",name) || name=="bloodk8s" || count==0u64 || count>250u64{fail bad("invalid worker identity or pod capacity")}
-        let once=false;let replace=false;let inspect=false;let mesh_mode=false
-        for i in 1u64..args.len(){match args[i]{"--once"=>once=true,"--replace-session"=>replace=true,"--inspect-assignments"=>inspect=true,"--mesh"=>mesh_mode=true,_=>fail bad("unknown worker option")}}
+        let once=false;let replace=false;let inspect=false;let mesh_mode=false;let runtime_mode="";
+        for i in 1u64..args.len(){match args[i]{"--once"=>once=true,"--replace-session"=>replace=true,"--inspect-assignments"=>inspect=true,"--mesh"=>mesh_mode=true,"--runtime-reconcile"=>runtime_mode="reconcile","--runtime-observe"=>runtime_mode="observe","--runtime-network"=>runtime_mode="network",_=>fail bad("unknown worker option")}}
+        if runtime_mode!=""{
+            if mesh_mode || once || inspect || replace || env("BLOODK8S_WORKER_SUPERVISOR_TOKEN")==""{fail bad("runtime mode requires independent worker supervisor")}
+            let offset=0u64
+            while true{
+                if load()? is .Some(session){
+                    if session.node!=name || session.nonce!=""{fail bad("runtime session is not established")}
+                    if runtime_mode=="network"{bloodk8s.worker_runtime.service_tick(config,session)}else{bloodk8s.worker_runtime.runtime_tick(config,session,runtime_mode=="observe",offset)}
+                    offset=std.u64.saturating_add(offset,1u64)
+                }
+                std.sys.Clock.sleep(std.time.seconds(2))
+            }
+        }
         if mesh_mode && (once || inspect || env("BLOODK8S_WORKER_SUPERVISOR_TOKEN")==""){fail bad("mesh mode requires independent supervised lease watchdog")}
         if inspect && !once{fail bad("assignment inspection must use --once")}
         let state=initialize(config,name,replace)?

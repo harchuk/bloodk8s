@@ -23,6 +23,9 @@ for arg in "$@"; do
     [[ "$key" == /* && -f "$key" && ! -L "$key" && "$(stat -c '%u:%a:%h' "$key")" == 0:600:1 && "$(realpath "$key")" == "$key" ]] || { echo 'Mesh mode requires a canonical root-private WireGuard key file' >&2;exit 1; }
     export BLOODK8S_WORKER_MESH_HELPER="$root/scripts/worker-network.py"
     export BLOODK8S_WORKER_LEASE_HELPER="$root/scripts/worker-lease.py"
+    export BLOODK8S_RUNTIME_GUARD="$root/scripts/runtime-guard.py"
+    export BLOODK8S_WORKER_GUARD=/usr/local/lib/bloodk8s/cni/bloodk8s-guard
+    export BLOODK8S_WORKER_SERVICE_HELPER="$root/scripts/worker-network-services.py"
     exec flock -n -F "$state/worker.lock" python3 "$root/scripts/runtime-guard.py" launch python3 "$root/scripts/worker-lease.py" supervise "$root/bin/bloodk8s-worker" "$config" "$@"
   fi
 done

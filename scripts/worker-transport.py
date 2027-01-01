@@ -14,7 +14,7 @@ MAX_CONFIG = 16384
 MAX_BODY = 4096
 MAX_REPLY = 131072
 NODE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
-OPERATIONS = {"session": "GET", "register": "POST", "heartbeat": "POST", "workloads": "GET", "runtime-spec": "GET", "mesh-plan":"GET", "mesh-ack":"POST"}
+OPERATIONS = {"session": "GET", "register": "POST", "heartbeat": "POST", "workloads": "GET", "runtime-spec": "GET", "mesh-plan":"GET", "mesh-ack":"POST", "service-plan":"GET", "runtime-status":"POST", "waiting-status":"POST"}
 EPOCH = re.compile(r"[0-9a-f]{64}")
 SUBDOMAIN = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*")
 UID = re.compile(r"bloodk8s-[1-9][0-9]{0,19}")
@@ -25,10 +25,18 @@ def path_for(name,op,body):
     if op in ("session","register","heartbeat"):
         return f"{base}/{op}"
     require(isinstance(body,dict) and isinstance(body.get("epoch"),str) and EPOCH.fullmatch(body["epoch"]))
+    if op=="service-plan":
+        require(set(body)=={"epoch"})
+        return f"{base}/session/{body['epoch']}/service-plan"
     if op in ("mesh-plan","mesh-ack"):
         require(set(body)=={"epoch"} if op=="mesh-plan" else set(body)=={"epoch","nodeUID","enrollmentUid","enrollmentGeneration","clusterID","meshGeneration","receiptDigest","sequence","applied"})
         return f"{base}/session/{body['epoch']}/mesh-plan"+("/ack" if op=="mesh-ack" else "")
     suffix=f"/session/{body['epoch']}/workloads"
+    if op in ("runtime-status","waiting-status"):
+        require(set(body)=={"epoch","namespace","pod","report"} and isinstance(body["report"],dict))
+        ns,pod=body["namespace"],body["pod"]
+        require(isinstance(ns,str) and isinstance(pod,str) and NODE.fullmatch(ns) and len(pod)<=253 and SUBDOMAIN.fullmatch(pod))
+        return f"{base}{suffix}/{ns}/{pod}/"+("runtime-status" if op=="runtime-status" else "status")
     if op=="workloads":
         require(set(body)=={"epoch"})
         return base+suffix
@@ -101,10 +109,16 @@ def request(config,op,raw):
         body=None
         headers={}
     else:
-        require(0<len(raw)<=MAX_BODY)
-        require(isinstance(json.loads(raw,object_pairs_hook=unique),dict))
-        params=json.loads(raw,object_pairs_hook=unique) if op=="mesh-ack" else {}
-        body=raw
+        require(0<len(raw)<=(17408 if op=="runtime-status" else MAX_BODY))
+        parsed=json.loads(raw,object_pairs_hook=unique)
+        require(isinstance(parsed,dict))
+        params=parsed if op in ("mesh-ack","runtime-status","waiting-status") else {}
+        if op in ("runtime-status","waiting-status"):
+            require(isinstance(parsed.get("report"),dict))
+            body=json.dumps(parsed["report"],separators=(",",":")).encode()
+            require(len(body)<=(16384 if op=="runtime-status" else MAX_BODY))
+        else:
+            body=raw
         headers={"Content-Type":"application/json"}
     path=path_for(cfg["nodeName"],op,params)
     # Direct pinned TLS. http.client neither reads proxy env nor follows redirects.
@@ -112,7 +126,7 @@ def request(config,op,raw):
     try:
         conn.request(method,path,body=body,headers=headers)
         reply=conn.getresponse()
-        limit=262144 if op=="mesh-plan" else (MAX_REPLY if op=="workloads" else (65536 if op=="runtime-spec" else 4096))
+        limit=262144 if op in ("mesh-plan","service-plan") else (MAX_REPLY if op=="workloads" else (65536 if op=="runtime-spec" else 4096))
         data=reply.read(limit+1)
         require(len(data)<=limit)
         # Raw error bodies/credentials never cross into worker logs/state.
@@ -125,7 +139,7 @@ def request(config,op,raw):
 if __name__=="__main__":
     try:
         require(len(sys.argv)==3)
-        body=sys.stdin.buffer.read(MAX_BODY+1)
+        body=sys.stdin.buffer.read(17409 if sys.argv[2]=="runtime-status" else MAX_BODY+1)
         envelope=json.dumps(request(sys.argv[1],sys.argv[2],body),separators=(",",":"),ensure_ascii=False)
         require(len(envelope.encode("utf-8"))<=270336)
         print(envelope)

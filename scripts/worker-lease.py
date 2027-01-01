@@ -48,6 +48,11 @@ def deadline(start,seconds):
     return start+(seconds-2)*SECOND
 def command(op,v,raw,at):
     require(at<v["deadline"])
+    if op=="check":
+        require(v["phase"]=="active" and set(raw)=={"digest","sequence"}
+                and raw["digest"]==v["digest"] and raw["sequence"]==v["sequence"]
+                and at+SECOND<v["deadline"])
+        return v
     if op=="begin":
         require(set(raw)=={"digest","sequence"} and valid_token(raw["digest"]) and type(raw["sequence"]) is int and 1<=raw["sequence"]<=9007199254740991)
         require(v["phase"] in ("startup","active"))
@@ -78,21 +83,33 @@ def supervise(argv):
     at=now()
     write({"token":token,"deadline":at+30*SECOND,"start":at,"phase":"startup","digest":"","sequence":0})
     env={**os.environ,TOKEN:token}
-    child=subprocess.Popen(argv,env=env,start_new_session=True)
+    execute="--execute-assigned" in argv
+    if execute:
+        require(argv.count("--execute-assigned")==1 and "--mesh" in argv and len(argv)>=3)
+        argv=[a for a in argv if a!="--execute-assigned"]
+    child=subprocess.Popen(argv,env=env,process_group=0)
+    siblings=[]
     status=1
     try:
-        while child.poll() is None:
+        while child.poll() is None and all(p.poll() is None for p in siblings):
             try:v=read(token)
             except (OSError,ValueError,KeyError,TypeError):break
             if now()>=v["deadline"]:break
+            if execute and not siblings and v["phase"]=="active":
+                # Separate native mutation and observation loops share one
+                # supervisor-owned process group, never block mesh renewal.
+                siblings.append(subprocess.Popen([sys.executable,str(ROOT/"scripts/worker-network-services.py"),"watch"],env=env,process_group=child.pid))
+                for flag in ("--runtime-reconcile","--runtime-observe","--runtime-network"):
+                    siblings.append(subprocess.Popen([argv[0],argv[1],flag],env=env,process_group=child.pid))
             time.sleep(.1)
-        if child.poll() is not None:status=child.returncode
+        if child.poll() is not None and not execute:status=child.returncode
     finally:
         # Stop all descendants before network withdrawal, so an expired ACK
         # or late mutation cannot open a path after quarantine.
         try:os.killpg(child.pid,signal.SIGKILL)
         except ProcessLookupError:pass
         child.wait(timeout=5)
+        for sibling in siblings:sibling.wait(timeout=5)
         quarantine()
         STATE.unlink(missing_ok=True)
     return status
@@ -106,7 +123,8 @@ if __name__=="__main__":
         token=os.environ.get(TOKEN,"");require(valid_token(token))
         data=sys.stdin.buffer.read(1025);require(0<len(data)<=1024)
         raw=json.loads(data);require(isinstance(raw,dict))
-        value=command(sys.argv[1],read(token),raw,now());write(value)
+        value=command(sys.argv[1],read(token),raw,now())
+        if sys.argv[1]!="check":write(value)
         print('{"accepted":true}')
     except (OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError):
         print("worker lease mechanism refused operation",file=sys.stderr);sys.exit(1)
