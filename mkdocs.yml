@@ -1,4 +1,5 @@
 site_name: bloodk8s — Kubernetes-compatible orchestration in Blood
+site_url: https://bloodk8s.readthedocs.io/en/latest/
 site_description: Independent Kubernetes-compatible container orchestrator written in Blood.
 repo_url: https://github.com/harchuk/bloodk8s
 repo_name: harchuk/bloodk8s

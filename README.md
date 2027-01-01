@@ -2,6 +2,8 @@
 
 An independent Kubernetes-compatible container orchestrator written in [Blood](https://github.com/anomalyco/blood). The control plane is built from scratch; it does not embed Kubernetes, K3s or another orchestrator.
 
+[Documentation & operator manual](https://bloodk8s.readthedocs.io/en/latest/) · [Roadmap](ROADMAP.md) · [CI](https://github.com/harchuk/bloodk8s/actions)
+
 **Release status:** development is progressing toward a hardened, production-ready Kubernetes-compatible platform. The current single-node implementation has verified native compilation, kubectl discovery/CRUD/scale, live watch, and persistent API state on Linux amd64. CI has also verified actual containerd CRI readiness and CoreDNS on a dedicated runner. Full container lifecycle and networking acceptance results are tracked in [validation evidence](docs/validation.md). The production release gates are in [ROADMAP.md](ROADMAP.md).
 
 ## Scope
