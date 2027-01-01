@@ -1,0 +1,227 @@
+#!/usr/bin/env bash
+# Dedicated, single-node runtime. Run only on an isolated Linux development VM.
+set -euo pipefail
+umask 077
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+REPO=$PWD
+HOME_DIR=/var/lib/bloodk8s/network
+RUN=/run/bloodk8s
+LIB=/usr/local/lib/bloodk8s
+BRIDGE=blood0
+DNS=10.244.0.1
+PATH="$LIB/bin:$PATH"
+export PATH
+if [[ $(uname -s):$(uname -m) != Linux:x86_64 ]]; then
+  echo "Linux amd64 required" >&2; exit 1
+fi
+if (( EUID != 0 )); then
+  echo "Run as root on a dedicated Linux VM (requires CAP_NET_ADMIN and container runtime privileges)." >&2
+  exit 1
+fi
+
+download() {
+  local url=$1 sha=$2 file=$3
+  curl --fail --silent --show-error --location --retry 3 "$url" -o "$file"
+  printf '%s  %s\n' "$sha" "$file" | sha256sum -c -
+}
+
+install_deps() (
+  # Never replace a pre-existing containerd, runc, kubectl or crictl installation.
+  local pkgs=()
+  for entry in 'containerd:containerd' 'runc:runc' 'iptables:iptables' 'iptables-restore:iptables' 'ip:iproute2' 'python3:python3' 'jq:jq' 'curl:curl'; do
+    local cmd=${entry%%:*} pkg=${entry#*:}
+    command -v "$cmd" >/dev/null || pkgs+=("$pkg")
+  done
+  if (( ${#pkgs[@]} )); then
+    command -v apt-get >/dev/null || { echo "Install containerd, runc, iptables, iproute2, Python3, jq, curl first." >&2; exit 1; }
+    apt-get update
+    DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates "${pkgs[@]}"
+  fi
+  install -d -m 0755 "$LIB/bin" "$LIB/cni"
+  local tmp
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  if [[ ! -x $LIB/cni/bridge || ! -x $LIB/cni/host-local || ! -x $LIB/cni/loopback ]]; then
+    download "https://github.com/containernetworking/plugins/releases/download/v1.7.1/cni-plugins-linux-amd64-v1.7.1.tgz" \
+      1a28a0506bfe5bcdc981caf1a49eeab7e72da8321f1119b7be85f22621013098 "$tmp/cni.tgz"
+    tar -xzf "$tmp/cni.tgz" -C "$LIB/cni"
+  fi
+  if [[ ! -x $LIB/bin/coredns ]]; then
+    download "https://github.com/coredns/coredns/releases/download/v1.12.4/coredns_1.12.4_linux_amd64.tgz" \
+      46dcee6d9b406310a2dbf793e414c4a999317ddacbdfc307215a006144592f8f "$tmp/coredns.tgz"
+    tar -xzf "$tmp/coredns.tgz" -C "$LIB/bin" coredns
+  fi
+  if ! command -v kubectl >/dev/null; then
+    download "https://dl.k8s.io/release/v1.30.0/bin/linux/amd64/kubectl" \
+      7c3807c0f5c1b30110a2ff1e55da1d112a6d0096201f1beb81b269f582b5d1c5 "$tmp/kubectl"
+    install -m 0755 "$tmp/kubectl" /usr/local/bin/kubectl
+  fi
+  if ! command -v crictl >/dev/null; then
+    download "https://github.com/kubernetes-sigs/cri-tools/releases/download/v1.32.0/crictl-v1.32.0-linux-amd64.tar.gz" \
+      f050b71d3a73a91a4e0990b90143ed04dcd100cc66f953736fcb6a2730e283c4 "$tmp/crictl.tgz"
+    tar -xzf "$tmp/crictl.tgz" -C "$tmp" crictl
+    install -m 0755 "$tmp/crictl" /usr/local/bin/crictl
+  fi
+)
+
+runtime_config() {
+  install -d -m 0700 "$HOME_DIR" "$HOME_DIR/cni" "$RUN" /var/lib/bloodk8s/containerd
+  install -m 0644 network/10-bloodk8s.conflist "$HOME_DIR/cni/"
+  install -m 0644 network/Corefile "$HOME_DIR/Corefile"
+  local defaults major bin_setting
+  defaults=$(containerd config default)
+  major=$(sed -n 's/^version = \([0-9]*\).*$/\1/p' <<<"$defaults" | head -1)
+  # Dedicated config and socket; never edit /etc/containerd/config.toml.
+  case "$major" in
+    2)
+      cat > "$HOME_DIR/containerd.toml" <<EOF
+version = 2
+root = "/var/lib/bloodk8s/containerd"
+state = "$RUN/containerd-state"
+[grpc]
+  address = "$RUN/containerd.sock"
+  uid = 0
+  gid = 0
+[plugins."io.containerd.grpc.v1.cri"]
+  sandbox_image = "registry.k8s.io/pause:3.10"
+  [plugins."io.containerd.grpc.v1.cri".cni]
+    conf_dir = "$HOME_DIR/cni"
+    bin_dir = "$LIB/cni"
+    max_conf_num = 1
+EOF
+      ;;
+    3)
+      if grep -q 'bin_dirs =' <<<"$defaults"; then
+        bin_setting="bin_dirs = [\"$LIB/cni\"]"
+      else
+        bin_setting="bin_dir = \"$LIB/cni\""
+      fi
+      cat > "$HOME_DIR/containerd.toml" <<EOF
+version = 3
+root = "/var/lib/bloodk8s/containerd"
+state = "$RUN/containerd-state"
+[grpc]
+  address = "$RUN/containerd.sock"
+  uid = 0
+  gid = 0
+[plugins."io.containerd.cri.v1.images".pinned_images]
+  sandbox = "registry.k8s.io/pause:3.10"
+[plugins."io.containerd.cri.v1.runtime".cni]
+  conf_dir = "$HOME_DIR/cni"
+  $bin_setting
+  max_conf_num = 1
+EOF
+      ;;
+    *) echo "Unsupported containerd config version: $major (requires 1.7+ or 2.x)" >&2; exit 1 ;;
+  esac
+  containerd --config "$HOME_DIR/containerd.toml" config dump > /dev/null
+}
+
+ensure_bridge() {
+  if ! ip link show "$BRIDGE" > /dev/null 2>&1; then
+    ip link add "$BRIDGE" type bridge
+  else
+    ip -d link show "$BRIDGE" | grep -q 'bridge ' || { echo "$BRIDGE exists but is not a bridge" >&2; exit 1; }
+  fi
+  ip address replace "$DNS/24" dev "$BRIDGE"
+  ip link set "$BRIDGE" up
+  sysctl -w net.ipv4.ip_forward=1 >/dev/null
+}
+
+owns_pid() {
+  local pidfile=$1 marker=$2 pid
+  [[ -s $pidfile ]] || return 1
+  pid=$(cat "$pidfile")
+  [[ $pid =~ ^[0-9]+$ && -r /proc/$pid/cmdline ]] || return 1
+  kill -0 "$pid" 2>/dev/null && tr '\0' '\n' </proc/"$pid"/cmdline | grep -Fxq -- "$marker"
+}
+start_daemon() {
+  local pidfile=$1 marker=$2 logfile=$3; shift 3
+  if owns_pid "$pidfile" "$marker"; then return 0; fi
+  nohup "$@" </dev/null >>"$logfile" 2>&1 &
+  echo $! > "$pidfile"
+}
+stop_daemon() {
+  local pidfile=$1 marker=$2 pid
+  if owns_pid "$pidfile" "$marker"; then
+    pid=$(cat "$pidfile")
+    kill -TERM "$pid"
+    for _ in {1..40}; do
+      if ! owns_pid "$pidfile" "$marker"; then break; fi
+      sleep .25
+    done
+    if owns_pid "$pidfile" "$marker"; then echo "Process $pid did not stop; inspect manually" >&2; return 1; fi
+  fi
+  rm -f "$pidfile"
+}
+
+start_runtime() {
+  local new_runtime=0 new_dns=0
+  runtime_config
+  ensure_bridge
+  # Do not clear existing state on restart; reconciliation updates the snapshot.
+  if [[ -f $HOME_DIR/services.json ]]; then
+    python3 "$REPO/network/service-sync.py" "$HOME_DIR/services.json"
+  elif [[ ! -f $HOME_DIR/db.cluster.local ]]; then
+    printf '{"services":[]}\n' | python3 "$REPO/network/service-sync.py" -
+  fi
+  owns_pid "$RUN/containerd.pid" "$HOME_DIR/containerd.toml" || new_runtime=1
+  start_daemon "$RUN/containerd.pid" "$HOME_DIR/containerd.toml" "$HOME_DIR/containerd.log" \
+    containerd --config "$HOME_DIR/containerd.toml"
+  for _ in {1..60}; do
+    if owns_pid "$RUN/containerd.pid" "$HOME_DIR/containerd.toml" &&
+       crictl --timeout 2s --runtime-endpoint "unix://$RUN/containerd.sock" info 2>/dev/null |
+      jq -e '[.status.conditions[] | select(.type == "RuntimeReady" or .type == "NetworkReady")] | length == 2 and all(.[]; .status == true)' >/dev/null; then
+      break
+    fi
+    sleep 1
+  done
+  if ! owns_pid "$RUN/containerd.pid" "$HOME_DIR/containerd.toml" ||
+     ! crictl --timeout 2s --runtime-endpoint "unix://$RUN/containerd.sock" info |
+       jq -e '[.status.conditions[] | select(.type == "RuntimeReady" or .type == "NetworkReady")] | length == 2 and all(.[]; .status == true)' >/dev/null; then
+    echo "Dedicated CRI did not become ready; inspect $HOME_DIR/containerd.log" >&2
+    tail -n 100 "$HOME_DIR/containerd.log" >&2
+    if (( new_runtime )); then stop_daemon "$RUN/containerd.pid" "$HOME_DIR/containerd.toml"; fi
+    return 1
+  fi
+  chmod 0600 "$RUN/containerd.sock"
+  owns_pid "$RUN/coredns.pid" "$HOME_DIR/Corefile" || new_dns=1
+  start_daemon "$RUN/coredns.pid" "$HOME_DIR/Corefile" "$HOME_DIR/coredns.log" \
+    "$LIB/bin/coredns" -conf "$HOME_DIR/Corefile"
+  sleep 1
+  if ! owns_pid "$RUN/coredns.pid" "$HOME_DIR/Corefile"; then
+    tail -n 100 "$HOME_DIR/coredns.log" >&2
+    if (( new_dns )); then stop_daemon "$RUN/coredns.pid" "$HOME_DIR/Corefile"; fi
+    if (( new_runtime )); then stop_daemon "$RUN/containerd.pid" "$HOME_DIR/containerd.toml"; fi
+    return 1
+  fi
+  # DNS check directly on the actual UDP listener (not a process-only check).
+  if ! python3 - <<'PY'
+import socket, struct
+hdr = struct.pack("!6H", 0x1234, 0x0100, 1, 0, 0, 0)
+question = b"\x02ns\x07cluster\x05local\x00" + struct.pack("!2H", 1, 1)
+sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+sock.settimeout(5); sock.sendto(hdr + question, ("10.244.0.1", 53))
+resp = sock.recv(4096)
+id, flags, qd, an, *_ = struct.unpack("!6H", resp[:12])
+assert id == 0x1234 and flags & 0xf == 0 and an >= 1, "CoreDNS did not resolve cluster DNS"
+PY
+  then
+    echo "DNS readiness check failed" >&2
+    if (( new_dns )); then stop_daemon "$RUN/coredns.pid" "$HOME_DIR/Corefile"; fi
+    if (( new_runtime )); then stop_daemon "$RUN/containerd.pid" "$HOME_DIR/containerd.toml"; fi
+    return 1
+  fi
+  echo "CRI ready: unix://$RUN/containerd.sock; DNS ready: $DNS:53"
+}
+
+case "${1:-setup}" in
+  install) install_deps ;;
+  setup) install_deps; start_runtime ;;
+  start) start_runtime ;;
+  stop)
+    stop_daemon "$RUN/coredns.pid" "$HOME_DIR/Corefile"
+    stop_daemon "$RUN/containerd.pid" "$HOME_DIR/containerd.toml"
+    ;;
+  *) echo "Usage: $0 [setup|install|start|stop]" >&2; exit 2 ;;
+esac

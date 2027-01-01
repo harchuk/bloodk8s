@@ -1,0 +1,272 @@
+namespace bloodk8s.watch
+
+// Native HTTP/1.1 chunked watch streams. The durable store is the same source
+// as LIST, and PullStep.Wait yields control to the reactor rather than waiting
+// in a request handler. No synthetic runtime state is generated.
+const MAX_WATCHES:u64=32u64
+const MAX_TIMEOUT:u64=600u64
+const MAX_BATCH:u64=32u64
+const MAX_BATCH_BYTES:u64=65536u64
+
+struct Scope {
+    kind:str,
+    ns:str,
+}
+struct WatchState {
+    id:u64,
+    scope:Scope,
+    query:Vec<(str,str)>,
+    cursor:u64,
+    deadline:u64,
+    initial:Vec<bloodk8s.store.Record> = [],
+    initial_index:u64 = 0u64,
+}
+struct Batch {
+    text:str = "",
+    step:http.PullStep = .Wait,
+}
+fn f(v:std.json.Value,k:str)->std.json.Value {bloodk8s.json.field(v,k)}
+fn t(v:str)->std.json.Value {bloodk8s.json.text(v)}
+fn set(v:std.json.Value,k:str,x:std.json.Value)->std.json.Value {bloodk8s.json.set(v,k,x)}
+fn obj()->std.json.Value {bloodk8s.json.empty()}
+fn status(code:u16,reason:str,message:str)->std.json.Value {
+    let v=std.json.Value.parse(r#"{"apiVersion":"v1","kind":"Status","status":"Failure"}"#) ?? obj()
+    v=set(v,"reason",t(reason))
+    v=set(v,"message",t(message))
+    set(v,"code",std.json.Value.from_u64(code.to_u64()))
+}
+fn failure(code:u16,reason:str,message:str)->http.Outcome {
+    .Reply(http.Response.text(code,status(code,reason,message).encode()).with_content_type("application/json"))
+}
+fn line(action:str,value:std.json.Value)->str {
+    let v=set(set(obj(),"type",t(action)),"object",value)
+    "${v.encode()}\n"
+}
+fn query(q:Vec<(str,str)>,key:str)->str {
+    for pair in q {let (k,v)=pair; if k==key{return v.clone()}}
+    ""
+}
+fn parse_scope(path:str)->Option<Scope> {
+    let parts=std.text.split(path,"/")
+    let base=if path.starts_with("/apis/apps/v1/"){4u64}else if path.starts_with("/api/v1/"){3u64}else{return .None}
+    let kind=parts.get(base) ?? ""
+    let ns=""
+    if parts.len()==base+3 && kind=="namespaces" {
+        kind=parts.get(base+2) ?? ""
+        ns=parts.get(base+1) ?? ""
+        if ns=="" {return .None}
+    } else if parts.len()!=base+1 {return .None}
+    if base==4 {
+        if kind!="deployments" && kind!="replicasets" {return .None}
+    } else {
+        if kind!="pods" && kind!="services" && kind!="nodes" && kind!="namespaces" {return .None}
+        if ns!="" && (kind=="nodes" || kind=="namespaces") {return .None}
+    }
+    .Some(Scope{kind,ns})
+}
+fn matches(r:bloodk8s.store.Record,w:WatchState)->bool {
+    r.kind==w.scope.kind && (w.scope.ns=="" || r.namespace_==w.scope.ns) && bloodk8s.api.selected(r.value,w.query)
+}
+fn expired(s:bloodk8s.store.Snapshot,cursor:u64)->bool {
+    cursor < s.revision && (s.events.len()==0 || std.u64.saturating_add(cursor,1u64)<s.events[0].revision)
+}
+fn initial_state(id:u64,sc:Scope,q:Vec<(str,str)>,s:bloodk8s.store.Snapshot,rv:u64,timeout:u64,now:u64)->WatchState {
+    let cursor=if rv==0u64 {s.revision} else {rv}
+    let w=WatchState{id,scope:sc.clone(),query:q.clone(),cursor,deadline:std.u64.saturating_add(now,timeout*1000000000u64)}
+    if rv==0u64 {
+        for r in s.records {
+            if matches(r,w) {w.initial.push(r.clone())}
+        }
+    }
+    move w
+}
+fn event_line(e:bloodk8s.store.Event,w:WatchState)->str {
+    let new_match=matches(e.record,w)
+    if e.action=="MODIFIED" && e.previous is .Some(old) {
+        let old_match=matches(old,w)
+        if old_match && !new_match {
+            // On selector exit, emit the old matching representation but
+            // advance its metadata resourceVersion to the committed change.
+            let meta=set(f(old.value,"metadata"),"resourceVersion",t("${e.revision}"))
+            return line("DELETED",set(old.value,"metadata",meta))
+        }
+        if !old_match && new_match {return line("ADDED",e.record.value)}
+    }
+    if new_match {return line(e.action,e.record.value)}
+    ""
+}
+fn advance(mut w:WatchState,s:bloodk8s.store.Snapshot,now:u64)->Batch {
+    if now>=w.deadline {return Batch{step:.Done}}
+    let output=""
+    let count=0u64
+    while w.initial_index<w.initial.len() {
+        output.push(line("ADDED",w.initial[w.initial_index].value))
+        w.initial_index+=1u64
+        count+=1u64
+        if count>=MAX_BATCH || output.len>=MAX_BATCH_BYTES{return Batch{text:move output,step:.More}}
+    }
+    // Release snapshot records as soon as initial state has been delivered.
+    if w.initial.len()>0u64 {w.initial=[]; w.initial_index=0u64}
+    if expired(s,w.cursor) {
+        output.push(line("ERROR",status(410u16,"Expired","Requested resourceVersion no longer retained")))
+        return Batch{text:move output,step:.Done}
+    }
+    for e in s.events {
+        if e.revision<=w.cursor {continue}
+        w.cursor=e.revision
+        let l=event_line(e,w)
+        if l!="" {
+            output.push(l)
+            count+=1u64
+            if count>=MAX_BATCH || output.len>=MAX_BATCH_BYTES{return Batch{text:move output,step:.More}}
+        }
+    }
+    // If no relevant events exist the cursor still advances over the whole
+    // global journal; this prevents unnecessary expiry on unrelated churn.
+    if output!="" {Batch{text:move output,step:.More}} else {Batch{step:.Wait}}
+}
+fn read_store()->Option<bloodk8s.store.Snapshot> needs {std.sys.Fs} {
+    (try bloodk8s.store.read()).ok()
+}
+
+pub layer Watch: http.Exchange needs {http.App,std.sys.Fs,std.sys.Clock} {
+    let states:std.sync.Mutex<Vec<WatchState>>=std.sync.Mutex.new<Vec<WatchState>>([])
+    fn routes(mut b:http.RouterBuilder) fails {http.RouteConflict} {
+        http.App.routes(mut b)?
+    }
+    fn handle(meta:http.RequestMeta, mut req:http.Request, _body:http.CompletedBody)->http.Outcome {
+        if req.method()!=.Get || req.route_id==http.NO_ROUTE {return .Reply(http.App.handle(mut req))}
+        let raw=std.bytes.to_str(req.query()) ?? ""
+        let .Ok(q)=try http.parse_query_pairs(raw) else{return .Reply(http.App.handle(mut req))}
+        let watch=query(q,"watch")
+        if watch!="true" && watch!="1" {return .Reply(http.App.handle(mut req))}
+        let path=std.bytes.to_str(req.path()) ?? ""
+        let .Some(sc)=parse_scope(path) else{return failure(400u16,"BadRequest","Watch requires a resource collection")}
+        if bloodk8s.api.selector(query(q,"labelSelector"),obj(),false).is_none() || bloodk8s.api.selector(query(q,"fieldSelector"),obj(),true).is_none(){return failure(400u16,"BadRequest","Unsupported selector")}
+        if query(q,"continue")!="" || query(q,"sendInitialEvents")!="" || query(q,"resourceVersionMatch")!="" {return failure(400u16,"BadRequest","Unsupported watch query")}
+        let rvstr=query(q,"resourceVersion")
+        let rv=0u64
+        if rvstr!="" {
+            let .Some(parsed):Option<u64>=try std.num.parse_u64(rvstr) else{return failure(400u16,"BadRequest","Invalid resourceVersion")}
+            rv=parsed
+        }
+        let timeoutstr=query(q,"timeoutSeconds")
+        let timeout=300u64
+        if timeoutstr!="" {
+            let .Some(parsed):Option<u64>=try std.num.parse_u64(timeoutstr) else{return failure(400u16,"BadRequest","Invalid timeoutSeconds")}
+            if parsed>0u64 {timeout=std.num.min<u64>(MAX_TIMEOUT,parsed)}
+        }
+        let .Some(s)=read_store() else{return failure(503u16,"ServiceUnavailable","Cluster state unavailable")}
+        if rv!=0u64 && expired(s,rv) {return failure(410u16,"Expired","Requested resourceVersion no longer retained")}
+        let w=initial_state(meta.request_id,sc,q,s,rv,timeout,std.sys.Clock.now())
+        let added=std.sync.Mutex.with<Vec<WatchState>,bool>(states,|mut rows:Vec<WatchState>|{
+            if rows.len()>=MAX_WATCHES{return false}
+            rows.push(w.clone())
+            true
+        })
+        if !added {return failure(429u16,"TooManyRequests","Watch capacity exhausted")}
+        let head=http.ResponseHead.ok().with_content_type("application/json") ?? http.ResponseHead.ok()
+        .Pull{head,flight:http.FlightId.new(meta.request_id)}
+    }
+    fn pull(_meta:http.RequestMeta,flight:http.FlightId,mut out:std.bytes.Bytes)->http.PullStep {
+        let .Some(s)=read_store() else{
+            out.push_str(line("ERROR",status(503u16,"ServiceUnavailable","Cluster state unavailable")))
+            return .Done
+        }
+        let now=std.sys.Clock.now()
+        let id=flight.raw()
+        let batch=std.sync.Mutex.with<Vec<WatchState>,Batch>(states,|mut rows:Vec<WatchState>|{
+            for i in 0u64..rows.len() {
+                if rows[i].id==id {
+                    let w=rows[i].clone()
+                    let b=advance(mut w,s,now)
+                    rows.replace(i,w) catch {std.NotFound {}=>return Batch{step:.Abort}}
+                    return b
+                }
+            }
+            Batch{step:.Abort}
+        })
+        out.push_str(batch.text)
+        batch.step
+    }
+    fn on_close(meta:http.RequestMeta,_reason:http.StreamCloseReason) {
+        let _=std.sync.Mutex.with<Vec<WatchState>,bool>(states,|mut rows:Vec<WatchState>|{
+            for i in 0u64..rows.len() {
+                if rows[i].id==meta.request_id {
+                    rows.remove(i) catch {std.NotFound {}=>return false}
+                    return true
+                }
+            }
+            false
+        })
+    }
+}
+
+test "watch scope accepts only actual resource collections" {
+    let .Some(s)=parse_scope("/api/v1/namespaces/default/pods") else{assert false;return}
+    assert s.kind=="pods"
+    assert s.ns=="default"
+    let .Some(a)=parse_scope("/apis/apps/v1/deployments") else{assert false;return}
+    assert a.kind=="deployments"
+    assert a.ns==""
+    assert parse_scope("/api/v1/namespaces/default/pods/name").is_none()
+    assert parse_scope("/api/v1/namespaces/default/nodes").is_none()
+    assert parse_scope("/api/v1/deployments").is_none()
+    assert parse_scope("/api/v2/pods").is_none()
+}
+test "watch resumes from durable revision and returns Wait when caught up" {
+    provide {std.sys.MemFs} {
+        let pod=std.json.Value.parse(r#"{"kind":"Pod","metadata":{"name":"demo","labels":{"app":"x"}}}"#)?
+        let _=bloodk8s.store.put("pods","default","demo",pod)?
+        let start=bloodk8s.store.read()?
+        let sc=Scope{kind:"pods",ns:"default"}
+        let w=initial_state(1u64,sc,[],start,1u64,300u64,0u64)
+        let pending=advance(mut w,start,10u64)
+        assert pending.step==.Wait
+        assert pending.text==""
+        let _=bloodk8s.store.put("pods","other","ignored",pod)?
+        let _=bloodk8s.store.put("pods","default","second",pod)?
+        let snap=bloodk8s.store.read()?
+        let b=advance(mut w,snap,20u64)
+        assert b.step==.More
+        assert b.text.contains("\"type\":\"ADDED\"")
+        assert b.text.contains("\"name\":\"second\"")
+        assert !b.text.contains("ignored")
+        assert w.cursor==snap.revision
+        let c=advance(mut w,snap,30u64)
+        assert c.step==.Wait
+        assert c.text==""
+        let _=bloodk8s.store.remove("pods","default","second")?
+        let d=advance(mut w,bloodk8s.store.read()?,40u64)
+        assert d.text.contains("\"type\":\"DELETED\"")
+        assert advance(mut w,bloodk8s.store.read()?,300000000000u64).step==.Done
+    }
+}
+test "watch initial snapshot and matching selector transitions" {
+    provide {std.sys.MemFs} {
+        let p=std.json.Value.parse(r#"{"kind":"Pod","metadata":{"labels":{"app":"x"}}}"#)?
+        let n=std.json.Value.parse(r#"{"kind":"Pod","metadata":{"labels":{"app":"y"}}}"#)?
+        let _=bloodk8s.store.put("pods","default","a",p)?
+        let _=bloodk8s.store.put("pods","default","b",n)?
+        let sc=Scope{kind:"pods",ns:"default"}
+        let q:Vec<(str,str)>=[("labelSelector","app=x")]
+        let w=initial_state(2u64,sc,q,bloodk8s.store.read()?,0u64,300u64,0u64)
+        let _=bloodk8s.store.put("pods","default","a",n)?
+        let _=bloodk8s.store.put("pods","default","b",p)?
+        let b=advance(mut w,bloodk8s.store.read()?,1u64)
+        assert b.text.contains("\"name\":\"a\"")
+        assert b.text.contains("\"name\":\"b\"")
+        assert b.text.contains("\"type\":\"DELETED\"")
+        assert b.text.contains("\"type\":\"ADDED\"")
+        assert w.cursor==4u64
+        assert advance(mut w,bloodk8s.store.read()?,2u64).step==.Wait
+    }
+}
+test "watch reports expired gaps rather than silently skipping events" {
+    let sc=Scope{kind:"pods",ns:"default"}
+    let w=initial_state(3u64,sc,[],bloodk8s.store.Snapshot{revision:1u64},1u64,300u64,0u64)
+    let b=advance(mut w,bloodk8s.store.Snapshot{revision:100u64},1u64)
+    assert b.step==.Done
+    assert b.text.contains("\"type\":\"ERROR\"")
+    assert b.text.contains("\"code\":410")
+}

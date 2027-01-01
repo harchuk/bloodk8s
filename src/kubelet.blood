@@ -1,0 +1,225 @@
+namespace bloodk8s.kubelet
+
+pub fn call(op: str, input: std.json.Value) -> Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} {
+    let payload = std.json.Value.encode(input)
+    let written: Option<()> = try std.sys.write_text("cri-request.json", payload)
+    if written.is_none() { return .None }
+    let cmd = std.sys.command("blood-cri")
+    std.sys.arg(mut cmd,"--request-file")
+    std.sys.arg(mut cmd,"cri-request.json")
+    std.sys.arg(mut cmd,op)
+    std.sys.timeout(mut cmd,180000000000u64)
+    let result: Option<std.sys.Output> = try std.sys.Process.run_status(cmd)
+    if result is .Some(out) {
+        if out.status == (.Code {code:0u8}) { return try std.json.Value.parse(out.stdout) }
+        std.sys.Stdio.eprintln("CRI $op failed: ${out.stderr}")
+    }
+    .None
+}
+fn f(v:std.json.Value,k:str)->std.json.Value {bloodk8s.json.field(v,k)}
+fn s(v:std.json.Value,k:str)->str {bloodk8s.json.string(v,k)}
+fn t(v:str)->std.json.Value {bloodk8s.json.text(v)}
+fn obj()->std.json.Value {bloodk8s.json.empty()}
+fn set(v:std.json.Value,k:str,x:std.json.Value)->std.json.Value {bloodk8s.json.set(v,k,x)}
+fn own(uid:str) -> std.json.Value {
+    set(set(obj(),"bloodk8s.io/managed",t("true")),"io.kubernetes.pod.uid",t(uid))
+}
+fn pod_labels(p:std.json.Value)->std.json.Value {
+    let m=f(p,"metadata")
+    let l=own(s(m,"uid"))
+    l=set(l,"io.kubernetes.pod.name",t(s(m,"name")))
+    set(l,"io.kubernetes.pod.namespace",t(s(m,"namespace")))
+}
+fn reqid(key:str,id:str)->std.json.Value {set(obj(),key,t(id))}
+fn sandbox_config(p:std.json.Value)->std.json.Value {
+    let m=f(p,"metadata")
+    let ns=s(m,"namespace")
+    let name=s(m,"name")
+    let uid=s(m,"uid")
+    let metadata=set(set(set(set(obj(),"name",t(name)),"namespace",t(ns)),"uid",t(uid)),"attempt",std.json.Value.from_u64(0))
+    let dns=std.json.Value.parse(r#"{"servers":["10.244.0.1"],"searches":[],"options":["ndots:5"]}"#) ?? obj()
+    dns=set(dns,"searches",bloodk8s.json.array([t("$ns.svc.cluster.local"),t("svc.cluster.local"),t("cluster.local")]))
+    let linux=std.json.Value.parse(r#"{"securityContext":{"namespaceOptions":{"network":"POD","pid":"CONTAINER","ipc":"POD"}}}"#) ?? obj()
+    set(set(set(set(set(set(obj(),"metadata",metadata),"hostname",t(name)),"labels",pod_labels(p)),"logDirectory",t("/var/log/bloodk8s/$uid")),"dnsConfig",dns),"linux",linux)
+}
+fn run_sandbox(p:std.json.Value)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} {
+    let config=sandbox_config(p)
+    let ready:Option<()> = try std.sys.Fs.make_dir_all(s(config,"logDirectory"))
+    if ready.is_none() {return .None}
+    let r=call("run-sandbox",set(obj(),"config",config))
+    if r is .Some(answer) { return .Some(set(set(obj(),"id",f(answer,"podSandboxId")),"config",config)) }
+    .None
+}
+fn clear_container(id:str) -> bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} {
+    let _=call("stop-container",set(reqid("containerId",id),"timeout",std.json.Value.from_u64(2)))
+    call("remove-container",reqid("containerId",id)).is_some()
+}
+fn cleanup_sandbox(id:str) needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} {
+    if call("list-containers",set(obj(),"filter",reqid("podSandboxId",id))) is .Some(result) {
+        for c in bloodk8s.json.items(f(result,"containers")) {let _=clear_container(s(c,"id"))}
+    }
+    let _=call("stop-sandbox",reqid("podSandboxId",id))
+    let _=call("remove-sandbox",reqid("podSandboxId",id))
+}
+pub fn linux_resources(c:std.json.Value)->std.json.Value {
+    let res=f(c,"resources")
+    let requests=f(res,"requests")
+    let limits=f(res,"limits")
+    let cpu_req=bloodk8s.scheduler.quantity(f(requests,"cpu"),true) ?? (bloodk8s.scheduler.quantity(f(limits,"cpu"),true) ?? 0u64)
+    let cpu_lim=bloodk8s.scheduler.quantity(f(limits,"cpu"),true) ?? 0u64
+    let mem_lim=bloodk8s.scheduler.quantity(f(limits,"memory"),false) ?? 0u64
+    let out=obj()
+    if cpu_req>0 {
+        let shares=std.num.clamp<u64>(cpu_req*1024/1000,2,262144)
+        out=set(out,"cpuShares",t("$shares"))
+    }
+    if cpu_lim>0 {
+        let quota=std.num.max<u64>(1000,cpu_lim*100)
+        out=set(set(out,"cpuPeriod",t("100000")),"cpuQuota",t("$quota"))
+    }
+    if mem_lim>0 {out=set(out,"memoryLimitInBytes",t("$mem_lim"))}
+    move out
+}
+fn create_container(p:std.json.Value,c:std.json.Value,sandbox:str,attempt:u64)->Option<str> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} {
+    let cname=s(c,"name")
+    let image=s(c,"image")
+    if image=="" || cname=="" {return .None}
+    let image_spec=reqid("image",image)
+    let policy=s(c,"imagePullPolicy")
+    let present=false
+    if call("image-status",set(obj(),"image",image_spec)) is .Some(image_status) {
+        present=!f(image_status,"image").is_null() && s(f(image_status,"image"),"id")!=""
+    }
+    if policy=="Never" && !present {return .None}
+    if policy!="Never" && (policy=="Always" || !present) {
+        if call("pull-image",set(obj(),"image",image_spec)).is_none() {return .None}
+    }
+    let m=set(reqid("name",cname),"attempt",std.json.Value.from_u64(attempt))
+    let labels=set(pod_labels(p),"io.kubernetes.container.name",t(cname))
+    let config=set(set(set(set(obj(),"metadata",m),"image",image_spec),"labels",labels),"logPath",t("$cname-$attempt.log"))
+    if !f(c,"command").is_null() {config=set(config,"command",f(c,"command"))}
+    if !f(c,"args").is_null() {config=set(config,"args",f(c,"args"))}
+    if !f(c,"env").is_null() {config=set(config,"envs",f(c,"env"))}
+    if s(c,"workingDir")!="" {config=set(config,"workingDir",f(c,"workingDir"))}
+    let linux=std.json.Value.parse(r#"{"securityContext":{"namespaceOptions":{"network":"POD","pid":"CONTAINER","ipc":"POD"}}}"#) ?? obj()
+    config=set(config,"linux",set(linux,"resources",linux_resources(c)))
+    let req=set(set(reqid("podSandboxId",sandbox),"config",config),"sandboxConfig",sandbox_config(p))
+    if call("create-container",req) is .Some(result) {
+        let id=s(result,"containerId")
+        if id!="" && call("start-container",reqid("containerId",id)).is_some() {return .Some(id)}
+    }
+    .None
+}
+fn owned_filter() -> std.json.Value {set(obj(),"filter",set(obj(),"labelSelector",set(obj(),"bloodk8s.io/managed",t("true"))))}
+fn mark_unknown(p:std.json.Value) needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    if s(f(p,"spec"),"nodeName")=="" {return}
+    let meta=f(p,"metadata")
+    let conditions=std.json.Value.parse(r#"[{"type":"Ready","status":"Unknown","reason":"RuntimeStatusUnavailable"},{"type":"PodScheduled","status":"True"}]"#) ?? .Null
+    let status=set(set(f(p,"status"),"phase",t("Unknown")),"conditions",conditions)
+    let _=bloodk8s.store.put("pods",s(meta,"namespace"),s(meta,"name"),set(p,"status",status))?
+}
+pub fn reconcile() needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let pods=bloodk8s.store.list("pods","")?
+    let .Some(sand_result)=call("list-sandboxes",owned_filter()) else {
+        for p in pods {mark_unknown(p)?}
+        return
+    }
+    let sandboxes=bloodk8s.json.items(f(sand_result,"items"))
+    for sb in sandboxes {
+        let uid=s(f(sb,"labels"),"io.kubernetes.pod.uid")
+        let exists=false
+        for p in pods { if s(f(p,"metadata"),"uid")==uid {exists=true} }
+        if !exists {cleanup_sandbox(s(sb,"id"))}
+    }
+    for p in pods {
+        let spec=f(p,"spec")
+        if s(spec,"nodeName")!="bloodk8s" {continue}
+        let meta=f(p,"metadata")
+        let uid=s(meta,"uid")
+        let sandbox=""
+        for sb in sandboxes {if s(f(sb,"labels"),"io.kubernetes.pod.uid")==uid {
+            let id=s(sb,"id")
+            if s(sb,"state")=="SANDBOX_READY" && sandbox=="" {sandbox=id}
+            else {cleanup_sandbox(id)}
+        }}
+        if sandbox=="" {
+            let .Some(created)=run_sandbox(p) else {mark_unknown(p)?;continue}
+            sandbox=s(created,"id")
+        }
+        let .Some(sb_status)=call("sandbox-status",reqid("podSandboxId",sandbox)) else {mark_unknown(p)?;continue}
+        let current=f(sb_status,"status")
+        let ip=s(f(current,"network"),"ip")
+        let .Some(cont_list)=call("list-containers",set(obj(),"filter",reqid("podSandboxId",sandbox))) else {mark_unknown(p)?;continue}
+        let containers=bloodk8s.json.items(f(cont_list,"containers"))
+        let statuses:Vec<std.json.Value>=[]
+        let all_running=true
+        let any_failed=false
+        let any_pending=false
+        let old_statuses=bloodk8s.json.items(f(f(p,"status"),"containerStatuses"))
+        for c in bloodk8s.json.items(f(spec,"containers")) {
+            let cname=s(c,"name")
+            let id=""
+            let attempts=0u64
+            for old in old_statuses {if s(old,"name")==cname {attempts=f(old,"restartCount").as_u64() ?? 0}}
+            let found_attempt=0u64
+            for actual in containers {if s(f(actual,"metadata"),"name")==cname {
+                let candidate=f(f(actual,"metadata"),"attempt").as_u64() ?? 0u64
+                if id=="" || candidate>=found_attempt {
+                    if id!="" {let _=clear_container(id)}
+                    id=s(actual,"id")
+                    found_attempt=candidate
+                } else {let _=clear_container(s(actual,"id"))}
+            }}
+            attempts=std.num.max<u64>(attempts,found_attempt)
+            let observed=obj()
+            if id!="" {
+                if call("container-status",reqid("containerId",id)) is .Some(r) {observed=f(r,"status")}
+            }
+            let state=s(observed,"state")
+            let restart=s(spec,"restartPolicy")
+            if state=="CONTAINER_EXITED" && (restart=="" || restart=="Always" || (restart=="OnFailure" && (f(observed,"exitCode").as_i64() ?? 0)!=0)) {
+                if clear_container(id) {
+                    id=""
+                    attempts+=1
+                }
+            }
+            if id=="" {
+                if create_container(p,c,sandbox,attempts) is .Some(new_id) {
+                    id=new_id
+                    if call("container-status",reqid("containerId",id)) is .Some(r) {observed=f(r,"status")}
+                } else {observed=obj()}
+            } else if state=="CONTAINER_CREATED" {let _=call("start-container",reqid("containerId",id))}
+            let running=s(observed,"state")=="CONTAINER_RUNNING"
+            let terminated=s(observed,"state")=="CONTAINER_EXITED"
+            if !running {all_running=false}
+            if terminated && (f(observed,"exitCode").as_i64() ?? 0)!=0 {any_failed=true}
+            if !running && !terminated {any_pending=true}
+            let detail=if running {set(obj(),"running",obj())} else if terminated {set(obj(),"terminated",set(obj(),"exitCode",f(observed,"exitCode")))} else {set(obj(),"waiting",reqid("reason","ContainerCreating"))}
+            let st=set(set(set(set(set(set(set(obj(),"name",t(cname)),"image",f(c,"image")),"imageID",f(observed,"imageRef")),"containerID",t(if id=="" {""} else {"containerd://$id"})),"ready",.Bool {value:running}),"restartCount",std.json.Value.from_u64(attempts)),"state",detail)
+            statuses.push(st)
+        }
+        let phase=if all_running && ip!="" {"Running"} else if any_pending || ip=="" {"Pending"} else if any_failed {"Failed"} else {"Succeeded"}
+        let conditions=if phase=="Running" {std.json.Value.parse(r#"[{"type":"Ready","status":"True"},{"type":"ContainersReady","status":"True"},{"type":"PodScheduled","status":"True"}]"#) ?? .Null} else {std.json.Value.parse(r#"[{"type":"Ready","status":"False"},{"type":"PodScheduled","status":"True"}]"#) ?? .Null}
+        let status=set(set(set(set(obj(),"phase",t(phase)),"podIP",t(ip)),"containerStatuses",bloodk8s.json.array(statuses)),"conditions",conditions)
+        let _=bloodk8s.store.put("pods",s(meta,"namespace"),s(meta,"name"),set(p,"status",status))?
+    }
+}
+pub fn logs(p:std.json.Value,container:str)->Option<str> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} {
+    for c in bloodk8s.json.items(f(f(p,"status"),"containerStatuses")) {
+        if container=="" || s(c,"name")==container {
+            let id=s(c,"containerID")
+            if id.starts_with("containerd://") {
+                if call("logs",reqid("containerId",id[13..id.len()])) is .Some(r) {return .Some(s(r,"log"))}
+            }
+        }
+    }
+    .None
+}
+
+test "CRI Linux resources use standard integer quantities" {
+    let c=std.json.Value.parse(r#"{"resources":{"requests":{"cpu":"500m"},"limits":{"cpu":"1","memory":"64Mi"}}}"#)?
+    let r=linux_resources(c)
+    assert s(r,"cpuShares")=="512"
+    assert s(r,"cpuQuota")=="100000"
+    assert s(r,"memoryLimitInBytes")=="67108864"
+}

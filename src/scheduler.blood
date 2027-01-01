@@ -1,0 +1,255 @@
+// Resource-aware scheduler; no runtime assumptions are made here.
+namespace bloodk8s.scheduler
+
+@derive(Eq)
+pub struct Resources {
+    cpu_milli: u64 = 0,
+    memory_bytes: u64 = 0,
+}
+
+// Kubernetes resource quantities are nonnegative decimal numbers with SI or binary suffixes.
+// Reject values that cannot be represented exactly enough for conservative integer accounting.
+// For a single node the 2^53 bound is larger than any practical CPU or memory capacity.
+pub fn quantity(value: std.json.Value, cpu: bool) -> Option<u64> {
+    if value.is_null() { return .None }
+    let s = if value.is_number() { value.encode() } else { value.as_str() ?? "" }
+    if s.len() == 0 { return .None }
+    let suffix = ""
+    let multiplier: f64 = if cpu { 1000.0 } else { 1.0 }
+    if cpu {
+        if s.ends_with("m") { suffix = "m"; multiplier = 1.0 }
+        else if s.ends_with("u") { suffix = "u"; multiplier = 0.001 }
+        else if s.ends_with("n") { suffix = "n"; multiplier = 0.000001 }
+    } else {
+        if s.ends_with("Ki") { suffix = "Ki"; multiplier = 1024.0 }
+        else if s.ends_with("Mi") { suffix = "Mi"; multiplier = 1048576.0 }
+        else if s.ends_with("Gi") { suffix = "Gi"; multiplier = 1073741824.0 }
+        else if s.ends_with("Ti") { suffix = "Ti"; multiplier = 1099511627776.0 }
+        else if s.ends_with("Pi") { suffix = "Pi"; multiplier = 1125899906842624.0 }
+        else if s.ends_with("Ei") { return .None }
+        else if s.ends_with("k") || s.ends_with("K") {
+            suffix = if s.ends_with("k") { "k" } else { "K" }
+            multiplier = 1000.0
+        }
+        else if s.ends_with("M") { suffix = "M"; multiplier = 1000000.0 }
+        else if s.ends_with("G") { suffix = "G"; multiplier = 1000000000.0 }
+        else if s.ends_with("T") { suffix = "T"; multiplier = 1000000000000.0 }
+        else if s.ends_with("P") { suffix = "P"; multiplier = 1000000000000000.0 }
+        else if s.ends_with("E") { return .None }
+        else if s.ends_with("m") { suffix = "m"; multiplier = 0.001 }
+        else if s.ends_with("u") { suffix = "u"; multiplier = 0.000001 }
+        else if s.ends_with("n") { suffix = "n"; multiplier = 0.000000001 }
+    }
+    let raw = s.strip_suffix(suffix) ?? ""
+    let val = std.num.parse_f64(raw) ?? -1.0
+    let units = val * multiplier
+    if !std.f64.is_finite(units) || units < 0.0 || units >= 9007199254740992.0 { return .None }
+    .Some(std.f64.ceil(units).to_u64())
+}
+
+fn resource_value(requests: std.json.Value, limits: std.json.Value, key: str, cpu: bool) -> Option<u64> {
+    let declared = bloodk8s.json.field(requests, key)
+    let val = if declared.is_null() { bloodk8s.json.field(limits, key) } else { declared.clone() }
+    if val.is_null() { .Some(0u64) } else { quantity(val, cpu) }
+}
+
+fn container_requests(c: std.json.Value) -> Option<Resources> {
+    let res = bloodk8s.json.field(c, "resources")
+    let requests = bloodk8s.json.field(res, "requests")
+    let limits = bloodk8s.json.field(res, "limits")
+    let .Some(cpu) = resource_value(requests, limits, "cpu", true) else { return .None }
+    let .Some(memory) = resource_value(requests, limits, "memory", false) else { return .None }
+    .Some(Resources { cpu_milli: cpu, memory_bytes: memory })
+}
+
+fn add(a: Resources, b: Resources) -> Resources {
+    Resources {
+        cpu_milli: std.u64.saturating_add(a.cpu_milli, b.cpu_milli),
+        memory_bytes: std.u64.saturating_add(a.memory_bytes, b.memory_bytes)
+    }
+}
+fn max(a: Resources, b: Resources) -> Resources {
+    Resources {
+        cpu_milli: std.num.max<u64>(a.cpu_milli, b.cpu_milli),
+        memory_bytes: std.num.max<u64>(a.memory_bytes, b.memory_bytes)
+    }
+}
+
+pub fn requests(pod: std.json.Value) -> Option<Resources> {
+    let spec = bloodk8s.json.field(pod, "spec")
+    let requested = Resources {}
+    for c in bloodk8s.json.items(bloodk8s.json.field(spec, "containers")) {
+        let .Some(req) = container_requests(c) else { return .None }
+        requested = add(requested, req)
+    }
+    // Init containers are sequential. Restartable init containers and application-level init
+    // sidecars are intentionally excluded from this MVP; reject rather than undercount.
+    for c in bloodk8s.json.items(bloodk8s.json.field(spec, "initContainers")) {
+        if bloodk8s.json.string(c, "restartPolicy") == "Always" { return .None }
+        let .Some(req) = container_requests(c) else { return .None }
+        requested = max(requested, req)
+    }
+    let pod_req = bloodk8s.json.field(bloodk8s.json.field(spec, "resources"), "requests")
+    let cpu = bloodk8s.json.field(pod_req, "cpu")
+    if !cpu.is_null() {
+        let .Some(value) = quantity(cpu, true) else { return .None }
+        requested.cpu_milli = std.num.max<u64>(requested.cpu_milli, value)
+    }
+    let mem = bloodk8s.json.field(pod_req, "memory")
+    if !mem.is_null() {
+        let .Some(value) = quantity(mem, false) else { return .None }
+        requested.memory_bytes = std.num.max<u64>(requested.memory_bytes, value)
+    }
+    let overhead = bloodk8s.json.field(spec, "overhead")
+    let .Some(cpu_extra) = resource_value(overhead, .Null, "cpu", true) else { return .None }
+    let .Some(mem_extra) = resource_value(overhead, .Null, "memory", false) else { return .None }
+    .Some(add(requested, Resources { cpu_milli: cpu_extra, memory_bytes: mem_extra }))
+}
+
+pub fn fits(capacity: Resources, used: Resources, requested: Resources) -> bool
+    ensures { accepted => !accepted || (used.cpu_milli <= capacity.cpu_milli &&
+        used.memory_bytes <= capacity.memory_bytes &&
+        requested.cpu_milli <= capacity.cpu_milli - used.cpu_milli &&
+        requested.memory_bytes <= capacity.memory_bytes - used.memory_bytes) } {
+    if used.cpu_milli > capacity.cpu_milli || used.memory_bytes > capacity.memory_bytes { return false }
+    requested.cpu_milli <= capacity.cpu_milli - used.cpu_milli &&
+        requested.memory_bytes <= capacity.memory_bytes - used.memory_bytes
+}
+
+fn allocatable(node: std.json.Value) -> std.json.Value {
+    let status = bloodk8s.json.field(node, "status")
+    let actual = bloodk8s.json.field(status, "allocatable")
+    if actual.is_null() { bloodk8s.json.field(status, "capacity") } else { actual.clone() }
+}
+
+fn capacity(node: std.json.Value) -> Option<Resources> {
+    let effective = allocatable(node)
+    let .Some(cpu) = quantity(bloodk8s.json.field(effective, "cpu"), true) else { return .None }
+    let .Some(mem) = quantity(bloodk8s.json.field(effective, "memory"), false) else { return .None }
+    .Some(Resources { cpu_milli: cpu, memory_bytes: mem })
+}
+
+fn node_ready(node: std.json.Value) -> bool {
+    if bloodk8s.json.field(bloodk8s.json.field(node, "spec"), "unschedulable").as_bool() == .Some(true) { return false }
+    for condition in bloodk8s.json.items(bloodk8s.json.field(bloodk8s.json.field(node, "status"), "conditions")) {
+        if bloodk8s.json.string(condition, "type") == "Ready" && bloodk8s.json.string(condition, "status") == "True" { return true }
+    }
+    false
+}
+
+fn selector_matches(pod: std.json.Value, node: std.json.Value) -> bool {
+    let selector = bloodk8s.json.field(bloodk8s.json.field(pod, "spec"), "nodeSelector")
+    if selector.is_null() { return true }
+    let labels = bloodk8s.json.field(bloodk8s.json.field(node, "metadata"), "labels")
+    if selector is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let expected = values.get(i)
+            if expected.as_str().is_none() || bloodk8s.json.field(labels, keys.get(i)) != expected { return false }
+        }
+        return true
+    }
+    false
+}
+
+pub fn terminal(pod: std.json.Value) -> bool {
+    let phase = bloodk8s.json.string(bloodk8s.json.field(pod, "status"), "phase")
+    phase == "Failed" || phase == "Succeeded"
+}
+
+pub fn choose_node(pod: std.json.Value, pods: Vec<std.json.Value>, nodes: Vec<std.json.Value>) -> Option<str> {
+    let .Some(want) = requests(pod) else { return .None }
+    for node in nodes {
+        if !node_ready(node) || !selector_matches(pod, node) { continue }
+        let node_name = bloodk8s.json.string(bloodk8s.json.field(node, "metadata"), "name")
+        if node_name.len() == 0 { continue }
+        let .Some(cap) = capacity(node) else { continue }
+        let used = Resources {}
+        let pod_capacity = bloodk8s.json.field(allocatable(node), "pods")
+        let max_pods = if pod_capacity.is_null() { std.u64.MAX } else { quantity(pod_capacity, false) ?? 0u64 }
+        let used_pods = 0u64
+        let valid = true
+        for existing in pods {
+            if bloodk8s.json.string(bloodk8s.json.field(existing, "spec"), "nodeName") == node_name && !terminal(existing) {
+                if requests(existing) is .Some(res) { used = add(used, res); used_pods += 1 }
+                else { valid = false; break }
+            }
+        }
+        if valid && used_pods < max_pods && fits(cap, used, want) { return .Some(node_name.clone()) }
+    }
+    .None
+}
+
+pub fn bind_pending() needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let nodes = bloodk8s.store.list("nodes", "")?
+    let pending = bloodk8s.store.list("pods", "")?
+    for pod in pending {
+        let spec = bloodk8s.json.field(pod, "spec")
+        if bloodk8s.json.string(spec, "nodeName") != "" || terminal(pod) { continue }
+        let meta = bloodk8s.json.field(pod, "metadata")
+        if !bloodk8s.json.field(meta, "deletionTimestamp").is_null() { continue }
+        // Reload the reservations after each successful binding, so the next Pod sees
+        // all of the CPU/RAM consumed by Pods assigned during this scheduler pass.
+        let live = bloodk8s.store.list("pods", "")?
+        if choose_node(pod, live, nodes) is .Some(chosen) {
+            let bound_spec = bloodk8s.json.set(spec, "nodeName", bloodk8s.json.text(chosen))
+            let bound = bloodk8s.json.set(pod, "spec", bound_spec)
+            let _ = bloodk8s.store.put("pods", bloodk8s.json.string(meta, "namespace"), bloodk8s.json.string(meta, "name"), bound)?
+        }
+    }
+}
+
+test "CPU and memory quantities" {
+    assert quantity(bloodk8s.json.text("250m"), true) == .Some(250u64)
+    assert quantity(bloodk8s.json.text("1.5"), true) == .Some(1500u64)
+    assert quantity(bloodk8s.json.text("2"), true) == .Some(2000u64)
+    assert quantity(bloodk8s.json.text("128Mi"), false) == .Some(134217728u64)
+    assert quantity(bloodk8s.json.text("1.5Gi"), false) == .Some(1610612736u64)
+    assert quantity(bloodk8s.json.text("-10"), true) == .None
+    assert quantity(bloodk8s.json.text("typo"), false) == .None
+    assert quantity(bloodk8s.json.text("NaN"), false) == .None
+}
+test "requests account for sum, limit defaults, init and overhead" {
+    let p = std.json.Value.parse(r#"{"spec":{"containers":[{"resources":{"requests":{"cpu":"200m","memory":"100Mi"}}},{"resources":{"limits":{"cpu":"300m","memory":"50Mi"}}}],"initContainers":[{"resources":{"requests":{"cpu":"750m","memory":"20Mi"}}}],"overhead":{"cpu":"10m","memory":"1Mi"}}}"#)?
+    assert requests(p) == .Some(Resources { cpu_milli: 760, memory_bytes: 158334976 })
+}
+test "scheduler refuses CPU or memory overcommit" {
+    let cap = Resources { cpu_milli: 2000, memory_bytes: 1000 }
+    let used = Resources { cpu_milli: 1500, memory_bytes: 500 }
+    assert fits(cap, used, Resources { cpu_milli: 500, memory_bytes: 500 })
+    assert !fits(cap, used, Resources { cpu_milli: 501, memory_bytes: 1 })
+    assert !fits(cap, used, Resources { cpu_milli: 1, memory_bytes: 501 })
+    assert !fits(cap, Resources { cpu_milli: 2001 }, Resources {})
+}
+test "scheduler includes assigned nonterminal pods and excludes terminal ones" {
+    let node = std.json.Value.parse(r#"{"metadata":{"name":"node"},"status":{"allocatable":{"cpu":"1","memory":"1Gi"},"conditions":[{"type":"Ready","status":"True"}]}}"#)?
+    let pending = std.json.Value.parse(r#"{"spec":{"containers":[{"resources":{"requests":{"cpu":"600m","memory":"1Mi"}}}]}}"#)?
+    let occupied = std.json.Value.parse(r#"{"spec":{"nodeName":"node","containers":[{"resources":{"requests":{"cpu":"500m","memory":"1Mi"}}}]},"status":{"phase":"Pending"}}"#)?
+    assert choose_node(pending, [occupied.clone()], [node.clone()]) == .None
+    let done = bloodk8s.json.set(occupied, "status", std.json.Value.parse(r#"{"phase":"Succeeded"}"#)?)
+    assert choose_node(pending, [done], [node]) == .Some("node")
+}
+
+// Property of the resource admission rule: fitting requests cannot create an
+// allocation above either resource limit. The compiler also checks the postcondition
+// on fits; the generated cases exercise the executable implementation.
+test "property: successful admission never exceeds node resources" (seed: u64, mut random: std.Tape) {
+    let cap = Resources { cpu_milli: random.pick(1000000), memory_bytes: random.pick(1000000) }
+    let used = Resources { cpu_milli: random.pick(1000000), memory_bytes: random.pick(1000000) }
+    let req = Resources { cpu_milli: random.pick(1000000), memory_bytes: random.pick(1000000) }
+    if fits(cap, used, req) {
+        assert used.cpu_milli + req.cpu_milli <= cap.cpu_milli
+        assert used.memory_bytes + req.memory_bytes <= cap.memory_bytes
+    }
+}
+
+test "scheduler respects node labels, Ready and max Pod capacity" {
+    let node = std.json.Value.parse(r#"{"metadata":{"name":"n","labels":{"kubernetes.io/arch":"amd64"}},"status":{"allocatable":{"cpu":"2","memory":"1Gi","pods":"1"},"conditions":[{"type":"Ready","status":"True"}]}}"#)?
+    let good = std.json.Value.parse(r#"{"spec":{"nodeSelector":{"kubernetes.io/arch":"amd64"}}}"#)?
+    let bad = std.json.Value.parse(r#"{"spec":{"nodeSelector":{"kubernetes.io/arch":"arm64"}}}"#)?
+    let bound = std.json.Value.parse(r#"{"spec":{"nodeName":"n"},"status":{"phase":"Pending"}}"#)?
+    assert choose_node(good, [], [node.clone()]) == .Some("n")
+    assert choose_node(bad, [], [node.clone()]) == .None
+    assert choose_node(good, [bound], [node.clone()]) == .None
+    let cordoned = bloodk8s.json.set(node, "spec", std.json.Value.parse(r#"{"unschedulable":true}"#)?)
+    assert choose_node(good, [], [cordoned]) == .None
+}

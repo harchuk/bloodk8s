@@ -1,0 +1,56 @@
+namespace bloodk8s.json
+
+pub fn field(v: std.json.Value, key: str) -> std.json.Value { v.get(key) ?? .Null }
+pub fn string(v: std.json.Value, key: str) -> str { field(v, key).as_str() ?? "" }
+pub fn text(v: str) -> std.json.Value { .Str { value: v.clone() } }
+pub fn empty() -> std.json.Value { std.json.object().finish() }
+pub fn array(values: Vec<std.json.Value>) -> std.json.Value { .List { items: values.items.clone() } }
+pub fn items(v: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    for i in 0..v.len() {
+        if (try v.at(i)) is .Ok(item) { out.push(move item) }
+    }
+    move out
+}
+pub fn set(v: std.json.Value, key: str, value: std.json.Value) -> std.json.Value {
+    let b = std.json.object()
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys.get(i) != key { b.push(keys.get(i), values.get(i)) }
+        }
+    }
+    b.push(key, value)
+    b.finish()
+}
+pub fn unset(v: std.json.Value, key: str) -> std.json.Value {
+    let b = std.json.object()
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys.get(i) != key { b.push(keys.get(i), values.get(i)) }
+        }
+    }
+    b.finish()
+}
+// RFC 7396 JSON merge patch; arrays are replaced, null removes a member.
+pub fn merge(v: std.json.Value, patch: std.json.Value) -> std.json.Value {
+    if patch is .Object { keys, values } {
+        let out = if v.is_object() { v.clone() } else { empty() }
+        for i in 0..keys.len() {
+            let k = keys.get(i)
+            let p = values.get(i)
+            if p.is_null() { out = unset(out, k) }
+            else { out = set(out, k, merge(field(out, k), p)) }
+        }
+        return move out
+    }
+    patch.clone()
+}
+
+test "merge patch deletes and replaces" {
+    let left = std.json.Value.parse(r#"{"a":1,"b":{"x":2,"y":3}}"#)?
+    let patch = std.json.Value.parse(r#"{"a":null,"b":{"x":4}}"#)?
+    let result = merge(left, patch)
+    assert field(result, "a").is_null()
+    assert field(field(result,"b"),"x").as_u64() == .Some(4u64)
+    assert field(field(result,"b"),"y").as_u64() == .Some(3u64)
+}

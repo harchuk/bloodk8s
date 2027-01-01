@@ -1,0 +1,254 @@
+#!/usr/bin/env bash
+# Real, destructive-to-the-test-cluster checks. Never run against an existing cluster.
+set -Eeuo pipefail
+cd "$(dirname "$0")/../.."
+[[ "$(uname -s)/$(uname -m)" == Linux/x86_64 ]] || { echo "E2E requires Linux amd64" >&2; exit 1; }
+[[ "${BLOODK8S_E2E_DISPOSABLE:-}" == 1 ]] || { echo 'Set BLOODK8S_E2E_DISPOSABLE=1 only on a dedicated disposable Linux host.' >&2; exit 1; }
+[[ $EUID -eq 0 ]] || { echo 'Run E2E as root on a dedicated disposable host.' >&2; exit 1; }
+
+for tool in kubectl crictl jq curl timeout; do command -v "$tool" >/dev/null || { echo "Missing required tool: $tool" >&2; exit 1; }; done
+for script in scripts/run.sh scripts/kubeconfig.sh; do [[ -f "$script" ]] || { echo "Missing $script" >&2; exit 1; }; done
+endpoint="${BLOODK8S_CRI_ENDPOINT:-unix:///run/bloodk8s/containerd.sock}"
+[[ "$endpoint" == unix:///run/bloodk8s/* ]] || { echo 'Refusing to run destructive E2E on a non-dedicated CRI socket.' >&2; exit 1; }
+artifacts="${BLOODK8S_E2E_ARTIFACTS:-$PWD/tests/e2e/artifacts}"
+mkdir -p "$artifacts"
+artifacts="$(realpath "$artifacts")"
+state_dir="$(mktemp -d /tmp/bloodk8s-e2e-state.XXXXXX)"
+export BLOODK8S_STATE_DIR="$state_dir"
+export KUBECONFIG="$artifacts/kubeconfig"
+export BLOODK8S_CRI_ENDPOINT="$endpoint"
+bash scripts/kubeconfig.sh > "$KUBECONFIG"
+chmod 600 "$KUBECONFIG"
+kubectl --kubeconfig="$KUBECONFIG" config view --raw -o json | jq -e '.clusters | length==1 and .[0].cluster.server=="http://127.0.0.1:8080"' >/dev/null || { echo "Refusing non-local kubeconfig" >&2; exit 1; }
+if curl -fsS --max-time 2 http://127.0.0.1:8080/version >/dev/null; then echo "API port already in use" >&2; exit 1; fi
+kubec() { kubectl --kubeconfig="$KUBECONFIG" --request-timeout=15s "$@"; }
+cri() { crictl --runtime-endpoint="$endpoint" --image-endpoint="$endpoint" "$@"; }
+die() { echo "FAIL: $*" >&2; exit 1; }
+check() { printf '\n==> %s\n' "$*"; }
+# Diagnostics on failure; no suppression of test failures.
+pid=""
+watch_pid=""
+finish() {
+  original_rc=$?
+  trap - EXIT
+  set +e
+  if [[ -n "$watch_pid" ]]; then kill -TERM "$watch_pid" 2>/dev/null; wait "$watch_pid" 2>/dev/null; fi
+  kubec get pods,deployments,replicasets,services -A -o yaml > "$artifacts/final-api.yaml" 2>&1
+  cri pods -o json > "$artifacts/final-runtime-pods.json" 2>&1
+  cri ps -a -o json > "$artifacts/final-runtime-containers.json" 2>&1
+  if [[ -n "$pid" ]]; then kill -TERM "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; fi
+  if (( original_rc != 0 )); then echo "E2E failed; logs in $artifacts" >&2; else echo 'PASS: all real runtime E2E checks'; fi
+  # Don't upload kubeconfig; may contain credentials. Clean only this test's private state.
+  rm -f "$KUBECONFIG"
+  rm -rf -- "$state_dir"
+  exit "$original_rc"
+}
+trap finish EXIT
+wait_for() {
+  local seconds="$1" label="$2"; shift 2
+  local end=$((SECONDS + seconds))
+  until "$@" >/dev/null 2>&1; do
+    (( SECONDS < end )) || die "timeout waiting for $label"
+    sleep 2
+  done
+  echo "PASS: $label"
+}
+start_server() {
+  local phase="$1"
+  bash scripts/run.sh > "$artifacts/server-$phase.log" 2>&1 &
+  pid=$!
+  wait_for 60 "API server startup ($phase)" kubec get --raw /version
+  kill -0 "$pid" || die 'server launcher must remain in foreground'
+}
+stop_server() {
+  [[ -n "$pid" ]] || die "no server process"
+  kill -TERM "$pid"
+  local end=$((SECONDS + 30))
+  while kill -0 "$pid" 2>/dev/null && [[ "$(ps -o stat= -p "$pid" 2>/dev/null)" != Z* ]]; do
+    (( SECONDS < end )) || die 'server failed to stop gracefully'
+    sleep 1
+  done
+  wait "$pid" || [[ $? -eq 143 ]] || die 'server returned unexpected exit code'
+  pid=""
+}
+api_pods() { kubec get pods -n default -l app=nginx -o json; }
+runtime_containers() { cri ps -a -o json; }
+runtime_pods() { cri pods -o json; }
+nginx_runtime_running() {
+  local pods="$1"
+  runtime_containers | jq -e --argjson n "$pods" '
+    [(.containers // [])[] | select(.state == "CONTAINER_RUNNING" and
+      .labels["io.kubernetes.pod.namespace"]=="default" and
+      (.labels["io.kubernetes.pod.name"] // "" | startswith("nginx-")))] | length==$n'
+}
+container_id() {
+  kubec get pod "$1" -n default -o json | jq -er '
+    .status.containerStatuses[] | select(.name=="nginx" or .name=="probe") |
+    .containerID | select(startswith("containerd://")) | ltrimstr("containerd://")'
+}
+runtime_running() {
+  local id="$1"
+  cri inspect "$id" | jq -e --arg id "$id" '.status.id==$id and .status.state=="CONTAINER_RUNNING"'
+}
+real_nginx() {
+  local n="$1" listing pod id pods
+  listing="$(api_pods)" || return 1
+  jq -e --argjson n "$n" '.items | length==$n and all(.[]; .status.phase=="Running" and ((.status.podIP // "") | length>0))' <<<"$listing" || return 1
+  nginx_runtime_running "$n" || return 1
+  pods="$(jq -r '.items[].metadata.name' <<<"$listing")" || return 1
+  for pod in $pods; do
+    id="$(container_id "$pod")" || return 1
+    runtime_running "$id" || return 1
+    # Check advertised Pod IP against the address assigned to the real CRI sandbox.
+    local uid ip sid
+    uid="$(jq -er --arg name "$pod" '.items[] | select(.metadata.name==$name) | .metadata.uid' <<<"$listing")" || return 1
+    ip="$(jq -er --arg name "$pod" '.items[] | select(.metadata.name==$name) | .status.podIP' <<<"$listing")" || return 1
+    sid="$(runtime_pods | jq -er --arg uid "$uid" '.items[] | select(.metadata.uid==$uid and .state=="SANDBOX_READY") | .id')" || return 1
+    cri inspectp "$sid" | jq -e --arg ip "$ip" '.status.network.ip==$ip' || return 1
+  done
+}
+saved_ids() {
+  api_pods | jq -r '.items | sort_by(.metadata.name) | .[] | [.metadata.name,.metadata.uid] | @tsv'
+}
+no_runtime_nginx() {
+  runtime_containers | jq -e '[(.containers // [])[] | select(.labels["io.kubernetes.pod.namespace"]=="default" and (.labels["io.kubernetes.pod.name"] // "" | startswith("nginx-")))] | length==0' &&
+  runtime_pods | jq -e '[(.items // [])[] | select(.metadata.namespace=="default" and (.metadata.name | startswith("nginx-")))] | length==0'
+}
+
+check 'Real CRI v1 and clean test runtime'
+cri version | tee "$artifacts/cri-version.txt"
+cri info | jq -e '.status.conditions[] | select(.type=="RuntimeReady" and .status==true)' >/dev/null || die "CRI RuntimeReady not true"
+cri info | jq -e '.status.conditions[] | select(.type=="NetworkReady" and .status==true)' >/dev/null || die "CRI NetworkReady not true"
+cri pods -o json | jq -e '(.items // [])|length==0' || die "dedicated test runtime must initially contain no pods"
+
+check 'Discovery / nodes / namespaces'
+start_server initial
+kubec get nodes
+kubec get namespaces
+kubec get --raw /api/v1 | jq -e '[.resources[].name] | contains(["nodes","namespaces","pods","services"])'
+kubec get --raw /apis/apps/v1 | jq -e '[.resources[].name] | contains(["deployments","replicasets","deployments/scale"])'
+kubec get nodes -o json | jq -e '.items | length==1 and all(.[]; any(.status.conditions[]; .type=="Ready" and .status=="True"))'
+kubec get namespaces -o json | jq -e 'any(.items[]; .metadata.name=="default")'
+kubec get pods -A -o json | jq -e '.items|length==0' || die 'API state is not fresh'
+
+check 'Scheduler rejects an impossible CPU/RAM request without starting a real container'
+kubec create -f tests/e2e/oversized.yaml
+unschedulable() {
+  kubec get pod impossible-request -o json |
+    jq -e '.status.phase=="Pending" and ((.spec.nodeName // "")=="") and any(.status.conditions[]; .type=="PodScheduled" and .status=="False" and .reason=="Unschedulable")' &&
+  runtime_pods | jq -e '[(.items // [])[] | select(.metadata.name=="impossible-request")]|length==0'
+}
+wait_for 30 'oversized request remains genuinely unscheduled' unschedulable
+kubec delete pod impossible-request --wait=false
+
+check 'kubectl create deployment and two actual nginx containers'
+kubec create deployment nginx --image=nginx --replicas=2
+wait_for 240 'two actual Running Pods with assigned CRI IPs' real_nginx 2
+kubec get pods
+kubec get replicasets
+kubec logs deployment/nginx | tee "$artifacts/nginx.log"
+[[ -s "$artifacts/nginx.log" ]] || die 'nginx log output unexpectedly empty'
+logs_match() {
+  local pod id
+  for pod in $(api_pods | jq -r '.items[].metadata.name'); do
+    id="$(container_id "$pod")" || return 1
+    cri logs "$id" > "$artifacts/runtime-$pod.log" 2>&1 || continue
+    # kubectl and crictl may place stderr differently; compare a real, nonempty
+    # log line from the runtime rather than requiring exact stream ordering.
+    if grep -Fxf "$artifacts/runtime-$pod.log" "$artifacts/nginx.log" | grep '[^[:space:]]' >/dev/null; then return 0; fi
+  done
+  return 1
+}
+wait_for 30 'kubectl logs overlap real CRI log lines' logs_match
+
+check 'Deletion and watch: controller restores deleted Pod'
+old_name="$(api_pods | jq -er '.items[0].metadata.name')"
+old_uid="$(kubec get pod "$old_name" -o json | jq -er '.metadata.uid')"
+resource_version="$(api_pods | jq -er '.metadata.resourceVersion')"
+# Raw watch request must contain event envelopes, not a synthetic success message.
+(timeout 60s kubectl --kubeconfig="$KUBECONFIG" get --raw "/api/v1/namespaces/default/pods?watch=true&resourceVersion=$resource_version" > "$artifacts/pod-watch.jsonl") &
+watch_pid=$!
+sleep 1
+kubec delete pod "$old_name" --wait=false
+wait_for 180 'two real Running Pods restored' real_nginx 2
+wait_for 30 'deleted Pod UID absent and new UID present' bash -c '
+  kubectl --request-timeout=10s get pods -l app=nginx -o json |
+  jq -e --arg old "$1" "[.items[].metadata.uid]|length==2 and index(\$old)==null"
+' _ "$old_uid"
+watch_recovered() {
+  jq -es --arg uid "$old_uid" 'any(.[]; .type=="DELETED" and .object.metadata.uid==$uid) and any(.[]; .type=="ADDED" and .object.metadata.uid!=$uid)' "$artifacts/pod-watch.jsonl"
+}
+wait_for 60 'watch reports real DELETED and ADDED events' watch_recovered
+kill -TERM "$watch_pid" 2>/dev/null || true
+wait "$watch_pid" 2>/dev/null || true
+watch_pid=""
+
+check 'Crash recovery using actual container process'
+crash_pod="$(api_pods | jq -er '.items[0].metadata.name')"
+crash_uid="$(kubec get pod "$crash_pod" -o json | jq -er '.metadata.uid')"
+old_container="$(container_id "$crash_pod")"
+old_restarts="$(kubec get pod "$crash_pod" -o json | jq -er '.status.containerStatuses[]|select(.name=="nginx")|.restartCount')"
+host_pid="$(cri inspect "$old_container" | jq -er '.info.pid | tonumber')"
+[[ "$host_pid" =~ ^[0-9]+$ && "$host_pid" -gt 1 ]] || die 'invalid container PID'
+# Ensure PID belongs to this exact container before signaling it, not a host daemon.
+grep -Fq "$old_container" "/proc/$host_pid/cgroup" || die 'container PID ownership could not be verified; refusing to signal'
+kill -KILL "$host_pid"
+restarted_container() {
+  local new_id
+  new_id="$(container_id "$crash_pod")" || return 1
+  [[ "$new_id" != "$old_container" ]] || return 1
+  runtime_running "$new_id" &&
+    kubec get pod "$crash_pod" -o json | jq -e --arg uid "$crash_uid" --argjson restarts "$old_restarts" '
+      .metadata.uid==$uid and .status.phase=="Running" and any(.status.containerStatuses[]; .name=="nginx" and .restartCount>$restarts)'
+}
+wait_for 180 'same Pod UID, new real running container, restartCount advanced' restarted_container
+
+check 'Scale to three actual containers'
+kubec scale deployment nginx --replicas=3
+wait_for 180 'three actual Running Pods' real_nginx 3
+
+check 'Service, Pod-to-Pod, ClusterIP, and DNS through real busybox container'
+kubec expose deployment nginx --port=80
+kubec get services
+cluster_ip="$(kubec get service nginx -o json | jq -er '.spec.clusterIP | select(length>0 and .!="None")')"
+kubec create -f tests/e2e/probe.yaml
+probe_running() {
+  kubec get pod dns-probe -o json | jq -e '.status.phase=="Running"' &&
+    runtime_running "$(container_id dns-probe)"
+}
+wait_for 180 'actual network-probe container running' probe_running
+probe_id="$(container_id dns-probe)"
+nginx_ip="$(api_pods | jq -er '.items[0].status.podIP')"
+probe_http() { cri exec --sync "$probe_id" wget -qO- -T 5 "$1" | grep -qi 'Welcome to nginx'; }
+probe_dns() { cri exec --sync "$probe_id" nslookup nginx.default.svc.cluster.local | grep -Fq "$cluster_ip"; }
+wait_for 60 'Pod-to-Pod HTTP' probe_http "http://$nginx_ip/"
+wait_for 60 'ClusterIP HTTP from Pod' probe_http "http://$cluster_ip/"
+wait_for 60 'Service DNS resolves allocated ClusterIP' probe_dns
+wait_for 60 'Service DNS name routes to working Pod' probe_http http://nginx.default.svc.cluster.local/
+
+check 'Persist state and reconcile after cold process restart'
+before_ids="$(saved_ids)"
+before_deploy_uid="$(kubec get deployment nginx -o json | jq -er '.metadata.uid')"
+before_service_uid="$(kubec get service nginx -o json | jq -er '.metadata.uid')"
+stop_server
+start_server restarted
+wait_for 120 'three real Pods after server restart' real_nginx 3
+[[ "$(saved_ids)" == "$before_ids" ]] || die 'Pod object identities changed across restart'
+kubec get deployment nginx -o json | jq -e --arg uid "$before_deploy_uid" '.metadata.uid==$uid and .spec.replicas==3'
+kubec get service nginx -o json | jq -e --arg uid "$before_service_uid" --arg ip "$cluster_ip" '.metadata.uid==$uid and .spec.clusterIP==$ip'
+probe_id="$(container_id dns-probe)"
+wait_for 60 'Service DNS still routes after state recovery' probe_http http://nginx.default.svc.cluster.local/
+
+check 'Deployment deletion cleans API and actual runtime resources'
+kubec delete deployment nginx
+wait_for 180 'all nginx runtime containers and sandboxes removed' no_runtime_nginx
+wait_for 120 'Pods and ReplicaSets removed' bash -c '
+ kubectl get pods,replicasets -l app=nginx -o json | jq -e ".items|length==0"
+'
+kubec delete service nginx --wait=false
+kubec delete pod dns-probe --wait=false
+probe_gone() {
+  runtime_pods | jq -e '[(.items // [])[] | select(.metadata.name=="dns-probe" and .metadata.namespace=="default")]|length==0' &&
+  runtime_containers | jq -e '[(.containers // [])[]|select(.labels["io.kubernetes.pod.name"]=="dns-probe")]|length==0'
+}
+wait_for 180 'probe cleanup' probe_gone

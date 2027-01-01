@@ -1,0 +1,312 @@
+// Single-writer reconciliation. API, scheduler and kubelet ticks run serially.
+// The controller owns workload relationships, never administrative or runtime status.
+namespace bloodk8s.controller
+
+fn metadata(v: std.json.Value) -> std.json.Value { bloodk8s.json.field(v, "metadata") }
+fn spec(v: std.json.Value) -> std.json.Value { bloodk8s.json.field(v, "spec") }
+fn name(v: std.json.Value) -> str { bloodk8s.json.string(metadata(v), "name") }
+fn ns(v: std.json.Value) -> str { bloodk8s.json.string(metadata(v), "namespace") }
+fn uid(v: std.json.Value) -> str { bloodk8s.json.string(metadata(v), "uid") }
+fn wanted(v: std.json.Value) -> u64 {
+    let replicas = bloodk8s.json.field(spec(v), "replicas")
+    if replicas.is_null() { 1u64 } else { replicas.as_u64() ?? 0u64 }
+}
+fn deleted(v: std.json.Value) -> bool { !bloodk8s.json.field(metadata(v), "deletionTimestamp").is_null() }
+
+fn controller_ref(v: std.json.Value, kind: str) -> std.json.Value {
+    for reference in bloodk8s.json.items(bloodk8s.json.field(metadata(v), "ownerReferences")) {
+        if bloodk8s.json.string(reference, "kind") == kind &&
+            bloodk8s.json.field(reference, "controller").as_bool() == .Some(true) {
+            return reference.clone()
+        }
+    }
+    .Null
+}
+
+fn owned(v: std.json.Value, parent: std.json.Value, kind: str) -> bool {
+    let reference = controller_ref(v, kind)
+    let owner_uid = bloodk8s.json.string(reference, "uid")
+    owner_uid != "" && owner_uid == uid(parent) && ns(v) == ns(parent)
+}
+
+fn owner_exists(v: std.json.Value, parent_kind: str, plural: str) -> bool
+    needs {std.sys.Fs} fails {std.sys.IoError, std.Malformed, std.json.Bad} {
+    let reference = controller_ref(v, parent_kind)
+    // Directly created resources have no controller owner and must survive.
+    if reference.is_null() { return true }
+    if bloodk8s.store.get(plural, ns(v), bloodk8s.json.string(reference, "name"))? is .Some(parent) {
+        return !deleted(parent) && owned(v, parent, parent_kind)
+    }
+    false
+}
+
+fn owner_refs(parent: std.json.Value, kind: str) -> std.json.Value {
+    let ref = std.json.object()
+    ref.push("apiVersion", bloodk8s.json.text("apps/v1"))
+    ref.push("kind", bloodk8s.json.text(kind))
+    ref.push("name", bloodk8s.json.text(name(parent)))
+    ref.push("uid", bloodk8s.json.text(uid(parent)))
+    ref.push("controller", std.json.Value.Bool { value: true })
+    bloodk8s.json.array([ref.finish()])
+}
+
+fn controller_name(parent_name: str, prefix: str, plural: str, namespace_: str) -> str
+    needs {std.sys.Fs} fails {std.sys.IoError, std.Malformed, std.json.Bad} {
+    // The durable revision advances with creation. Unlike ordinal reuse this gives a
+    // replacement Pod a different name and UID even after deletion or process restart.
+    // Resource names are not an ownership proof. Never overwrite an existing object.
+    let revision = bloodk8s.store.revision()?
+    for attempt in 0u64..64u64 {
+        let suffix = std.u64.saturating_add(revision, attempt)
+        let candidate = if parent_name.len() <= 36u64 { "$parent_name-$prefix-$suffix" } else { "$prefix-$suffix" }
+        if bloodk8s.store.get(plural, namespace_, candidate)?.is_none() { return candidate.clone() }
+    }
+    fail std.sys.IoError { kind: .Other { code: std.os.EEXIST }, path: namespace_.clone() }
+}
+
+fn make_replicaset(deploy: std.json.Value, rs_name: str) -> std.json.Value {
+    let dspec = spec(deploy)
+    let template = bloodk8s.json.field(dspec, "template")
+    let meta = std.json.object()
+    meta.push("name", bloodk8s.json.text(rs_name))
+    meta.push("namespace", bloodk8s.json.text(ns(deploy)))
+    meta.push("labels", bloodk8s.json.field(metadata(template), "labels"))
+    meta.push("ownerReferences", owner_refs(deploy, "Deployment"))
+    let fields = std.json.object()
+    fields.push("replicas", std.json.Value.from_u64(wanted(deploy)))
+    fields.push("selector", bloodk8s.json.field(dspec, "selector"))
+    fields.push("template", template)
+    let obj = std.json.object()
+    obj.push("kind", bloodk8s.json.text("ReplicaSet"))
+    obj.push("apiVersion", bloodk8s.json.text("apps/v1"))
+    obj.push("metadata", meta.finish())
+    obj.push("spec", fields.finish())
+    obj.finish()
+}
+
+fn make_pod(rs: std.json.Value, pod_name: str) -> std.json.Value {
+    let template = bloodk8s.json.field(spec(rs), "template")
+    let meta = std.json.object()
+    meta.push("name", bloodk8s.json.text(pod_name))
+    meta.push("namespace", bloodk8s.json.text(ns(rs)))
+    meta.push("labels", bloodk8s.json.field(metadata(template), "labels"))
+    let annotations = bloodk8s.json.field(metadata(template), "annotations")
+    if !annotations.is_null() { meta.push("annotations", annotations) }
+    meta.push("ownerReferences", owner_refs(rs, "ReplicaSet"))
+    let pod_spec = spec(template)
+    if bloodk8s.json.string(pod_spec, "restartPolicy") == "" {
+        pod_spec = bloodk8s.json.set(pod_spec, "restartPolicy", bloodk8s.json.text("Always"))
+    }
+    let status = std.json.object()
+    status.push("phase", bloodk8s.json.text("Pending"))
+    let obj = std.json.object()
+    obj.push("apiVersion", bloodk8s.json.text("v1"))
+    obj.push("kind", bloodk8s.json.text("Pod"))
+    obj.push("metadata", meta.finish())
+    obj.push("spec", pod_spec)
+    obj.push("status", status.finish())
+    obj.finish()
+}
+
+// Recreate strategy: exact copies of a Deployment's current template form one owned
+// ReplicaSet. A template update removes old sets before replacement pods are created.
+// This is not a rolling update, and matching labels alone never imply ownership.
+fn sync_deployments() needs {std.sys.Fs} fails {std.sys.IoError, std.Malformed, std.json.Bad} {
+    for rs in bloodk8s.store.list("replicasets", "")? {
+        if !owner_exists(rs, "Deployment", "deployments")? {
+            let _ = bloodk8s.store.remove("replicasets", ns(rs), name(rs))?
+        }
+    }
+    for deploy in bloodk8s.store.list("deployments", "")? {
+        if deleted(deploy) { continue }
+        let current_template = bloodk8s.json.field(spec(deploy), "template")
+        let chosen: Option<std.json.Value> = .None
+        for rs in bloodk8s.store.list("replicasets", ns(deploy))? {
+            if !owned(rs, deploy, "Deployment") { continue }
+            if chosen.is_none() && bloodk8s.json.field(spec(rs), "template") == current_template && !deleted(rs) {
+                chosen = .Some(rs.clone())
+            } else {
+                let _ = bloodk8s.store.remove("replicasets", ns(rs), name(rs))?
+            }
+        }
+        if chosen is .Some(rs) {
+            let count = wanted(deploy)
+            if wanted(rs) != count {
+                let next_spec = bloodk8s.json.set(spec(rs), "replicas", std.json.Value.from_u64(count))
+                let _ = bloodk8s.store.put("replicasets", ns(rs), name(rs), bloodk8s.json.set(rs, "spec", next_spec))?
+            }
+        } else {
+            let rs_name = controller_name(name(deploy), "rs", "replicasets", ns(deploy))?
+            let _ = bloodk8s.store.put("replicasets", ns(deploy), rs_name, make_replicaset(deploy, rs_name))?
+        }
+    }
+}
+
+fn sync_replicasets() needs {std.sys.Fs} fails {std.sys.IoError, std.Malformed, std.json.Bad} {
+    for pod in bloodk8s.store.list("pods", "")? {
+        if !owner_exists(pod, "ReplicaSet", "replicasets")? {
+            let _ = bloodk8s.store.remove("pods", ns(pod), name(pod))?
+        }
+    }
+    for rs in bloodk8s.store.list("replicasets", "")? {
+        if deleted(rs) { continue }
+        let target = wanted(rs)
+        let kept = 0u64
+        for pod in bloodk8s.store.list("pods", ns(rs))? {
+            if !owned(pod, rs, "ReplicaSet") { continue }
+            // Every terminal, deleting, or surplus child is removed. Kubelet observes
+            // orphaned CRI sandboxes by UID and cleans up the corresponding runtime.
+            if bloodk8s.scheduler.terminal(pod) || deleted(pod) || kept >= target {
+                let _ = bloodk8s.store.remove("pods", ns(pod), name(pod))?
+            } else {
+                kept += 1
+            }
+        }
+        // Bound work per tick, but reconcile repeatedly until reaching desired count.
+        let batch = std.num.min<u64>(16, target - std.num.min<u64>(kept, target))
+        for i in 0..batch {
+            let pod_name = controller_name(name(rs), "pod", "pods", ns(rs))?
+            let _ = bloodk8s.store.put("pods", ns(rs), pod_name, make_pod(rs, pod_name))?
+        }
+    }
+}
+
+fn pod_ready(pod: std.json.Value) -> bool {
+    let status = bloodk8s.json.field(pod, "status")
+    if bloodk8s.json.string(status, "phase") != "Running" { return false }
+    for condition in bloodk8s.json.items(bloodk8s.json.field(status, "conditions")) {
+        if bloodk8s.json.string(condition, "type") == "Ready" {
+            return bloodk8s.json.string(condition, "status") == "True"
+        }
+    }
+    // The kubelet publishes actual per-container readiness status. Never infer
+    // readiness just from a desired spec or merely from a scheduled/running phase.
+    let statuses = bloodk8s.json.items(bloodk8s.json.field(status, "containerStatuses"))
+    let containers = bloodk8s.json.items(bloodk8s.json.field(spec(pod), "containers"))
+    if statuses.len() == 0 || statuses.len() != containers.len() { return false }
+    for status_entry in statuses {
+        if bloodk8s.json.field(status_entry, "ready").as_bool() != .Some(true) { return false }
+    }
+    true
+}
+
+@derive(Copy)
+struct Counts { total: u64 = 0, ready: u64 = 0 }
+
+fn replica_counts(rs: std.json.Value, pods: Vec<std.json.Value>) -> Counts {
+    let counts = Counts {}
+    for pod in pods {
+        if !owned(pod, rs, "ReplicaSet") || deleted(pod) || bloodk8s.scheduler.terminal(pod) { continue }
+        counts.total += 1
+        if pod_ready(pod) { counts.ready += 1 }
+    }
+    counts
+}
+
+fn refresh_status() needs {std.sys.Fs} fails {std.sys.IoError, std.Malformed, std.json.Bad} {
+    let sets = bloodk8s.store.list("replicasets", "")?
+    let pods = bloodk8s.store.list("pods", "")?
+    for rs in sets {
+        let counts = replica_counts(rs, pods)
+        let s = std.json.object()
+        s.push("replicas", std.json.Value.from_u64(counts.total))
+        s.push("fullyLabeledReplicas", std.json.Value.from_u64(counts.total))
+        s.push("readyReplicas", std.json.Value.from_u64(counts.ready))
+        s.push("availableReplicas", std.json.Value.from_u64(counts.ready))
+        let status = s.finish()
+        if bloodk8s.json.field(rs, "status") != status {
+            let _ = bloodk8s.store.put("replicasets", ns(rs), name(rs), bloodk8s.json.set(rs, "status", status))?
+        }
+    }
+    for deploy in bloodk8s.store.list("deployments", "")? {
+        let counts = Counts {}
+        for rs in sets {
+            if !owned(rs, deploy, "Deployment") { continue }
+            let sub = replica_counts(rs, pods)
+            counts.total += sub.total
+            counts.ready += sub.ready
+        }
+        let s = std.json.object()
+        s.push("replicas", std.json.Value.from_u64(counts.total))
+        s.push("updatedReplicas", std.json.Value.from_u64(counts.total))
+        s.push("readyReplicas", std.json.Value.from_u64(counts.ready))
+        s.push("availableReplicas", std.json.Value.from_u64(counts.ready))
+        let target = wanted(deploy)
+        s.push("unavailableReplicas", std.json.Value.from_u64(target - std.num.min<u64>(counts.ready, target)))
+        let generation = bloodk8s.json.field(metadata(deploy), "generation")
+        if !generation.is_null() { s.push("observedGeneration", generation) }
+        let status = s.finish()
+        if bloodk8s.json.field(deploy, "status") != status {
+            let _ = bloodk8s.store.put("deployments", ns(deploy), name(deploy), bloodk8s.json.set(deploy, "status", status))?
+        }
+    }
+}
+
+pub fn reconcile() needs {std.sys.Fs} fails {std.sys.IoError, std.Malformed, std.json.Bad} {
+    sync_deployments()?
+    sync_replicasets()?
+    bloodk8s.scheduler.bind_pending()?
+    refresh_status()?
+}
+
+test "deployment reconciles two pods, deleted pod replacement, scale and cascading removal" {
+    provide {std.sys.MemFs} {
+        let deploy = std.json.Value.parse(r#"{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"web"},"spec":{"replicas":2,"selector":{"matchLabels":{"app":"web"}},"template":{"metadata":{"labels":{"app":"web"}},"spec":{"containers":[{"name":"nginx","image":"nginx"}]}}}}"#)?
+        let _ = bloodk8s.store.put("deployments", "default", "web", deploy)?
+        reconcile()?
+        assert bloodk8s.store.list("replicasets", "default")?.len() == 1
+        let before = bloodk8s.store.list("pods", "default")?
+        assert before.len() == 2
+        for pod in before {
+            assert bloodk8s.json.string(bloodk8s.json.field(pod, "status"), "phase") == "Pending"
+        }
+        let lost = before[0].clone()
+        let _ = bloodk8s.store.remove("pods", "default", name(lost))?
+        reconcile()?
+        let after = bloodk8s.store.list("pods", "default")?
+        assert after.len() == 2
+        for pod in after { assert uid(pod) != uid(lost) }
+        let .Some(current) = bloodk8s.store.get("deployments", "default", "web")? else { assert false; return }
+        let scaled = bloodk8s.json.set(current, "spec", bloodk8s.json.set(spec(current), "replicas", std.json.Value.from_u64(3)))
+        let _ = bloodk8s.store.put("deployments", "default", "web", scaled)?
+        reconcile()?
+        assert bloodk8s.store.list("pods", "default")?.len() == 3
+        let no_change = bloodk8s.store.revision()?
+        reconcile()?
+        assert bloodk8s.store.revision()? == no_change
+        let _ = bloodk8s.store.remove("deployments", "default", "web")?
+        reconcile()?
+        assert bloodk8s.store.list("replicasets", "default")?.len() == 0
+        assert bloodk8s.store.list("pods", "default")?.len() == 0
+    }
+}
+
+test "controller leaves direct ReplicaSets and cannot overwrite colliding child names" {
+    provide {std.sys.MemFs} {
+        let deploy = std.json.Value.parse(r#"{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"web"},"spec":{"replicas":1,"selector":{"matchLabels":{"app":"web"}},"template":{"metadata":{"labels":{"app":"web"}},"spec":{"containers":[{"name":"nginx","image":"nginx"}]}}}}"#)?
+        let direct = std.json.Value.parse(r#"{"apiVersion":"apps/v1","kind":"ReplicaSet","spec":{"replicas":0}}"#)?
+        let _ = bloodk8s.store.put("deployments", "default", "web", deploy)?
+        let initial = bloodk8s.store.put("replicasets", "default", "web-rs-2", direct)?
+        reconcile()?
+        assert bloodk8s.store.list("replicasets", "default")?.len() == 2
+        let .Some(preserved) = bloodk8s.store.get("replicasets", "default", "web-rs-2")? else { assert false; return }
+        assert uid(initial) == uid(preserved)
+        assert controller_ref(preserved, "Deployment").is_null()
+        assert bloodk8s.store.list("pods", "default")?.len() == 1
+        let _ = bloodk8s.store.remove("deployments", "default", "web")?
+        reconcile()?
+        assert bloodk8s.store.get("replicasets", "default", "web-rs-2")?.is_some()
+        assert bloodk8s.store.list("pods", "default")?.len() == 0
+    }
+}
+
+test "pod readiness requires real container statuses and Running" {
+    let pending = std.json.Value.parse(r#"{"spec":{"containers":[{"name":"web"}]},"status":{"phase":"Pending"}}"#)?
+    let running = std.json.Value.parse(r#"{"phase":"Running"}"#)?
+    assert !pod_ready(pending)
+    assert !pod_ready(bloodk8s.json.set(pending, "status", running))
+    let actual = std.json.Value.parse(r#"{"phase":"Running","containerStatuses":[{"name":"web","ready":true}]}"#)?
+    assert pod_ready(bloodk8s.json.set(pending, "status", actual))
+    let false_ready = std.json.Value.parse(r#"{"phase":"Running","conditions":[{"type":"Ready","status":"False"}],"containerStatuses":[{"name":"web","ready":true}]}"#)?
+    assert !pod_ready(bloodk8s.json.set(pending, "status", false_ready))
+}

@@ -1,0 +1,20 @@
+{
+  "cniVersion": "1.0.0",
+  "name": "bloodk8s",
+  "plugins": [
+    {
+      "type": "bridge",
+      "bridge": "blood0",
+      "isGateway": true,
+      "isDefaultGateway": true,
+      "ipMasq": true,
+      "hairpinMode": true,
+      "ipam": {
+        "type": "host-local",
+        "dataDir": "/var/lib/bloodk8s/network/ipam",
+        "ranges": [[{"subnet": "10.244.0.0/24", "gateway": "10.244.0.1"}]],
+        "routes": [{"dst": "0.0.0.0/0"}]
+      }
+    }
+  ]
+}

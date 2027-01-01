@@ -1,0 +1,12 @@
+cluster.local:53 {
+    bind 10.244.0.1
+    errors
+    file /var/lib/bloodk8s/network/db.cluster.local cluster.local {
+        reload 1s
+    }
+}
+.:53 {
+    bind 10.244.0.1
+    errors
+    forward . /etc/resolv.conf
+}

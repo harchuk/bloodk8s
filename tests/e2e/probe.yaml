@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: dns-probe
+  namespace: default
+  labels:
+    app: dns-probe
+spec:
+  restartPolicy: Always
+  containers:
+    - name: probe
+      image: docker.io/library/busybox:1.36.1
+      command: ["sh", "-c", "sleep 3600"]

@@ -1,0 +1,112 @@
+namespace bloodk8s.store
+
+@derive(std.Json, Eq)
+pub struct Record {
+    kind: str,
+    namespace_: str,
+    name: str,
+    value: std.json.Value,
+}
+@derive(std.Json)
+pub struct Event {
+    revision: u64,
+    action: str,
+    record: Record,
+    previous: Option<Record> = .None,
+}
+@derive(std.Json)
+pub struct Snapshot {
+    revision: u64 = 0,
+    records: Vec<Record> = [],
+    events: Vec<Event> = [],
+}
+const SNAPSHOT: str = "cluster.json"
+pub fn read() -> Snapshot needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if !std.sys.Fs.exists(SNAPSHOT)? { return Snapshot {} }
+    std.json.decode<Snapshot>(std.sys.Fs.read_text(SNAPSHOT)?)?
+}
+fn write(s: Snapshot) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let t = std.json.encode(s)
+    std.sys.Fs.write_durable(SNAPSHOT,std.bytes.of_str(t),.Stable)?
+}
+pub fn revision() -> u64 needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed,std.json.Bad} { read()?.revision }
+pub fn list(kind: str, ns: str) -> Vec<std.json.Value> needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let out: Vec<std.json.Value> = []
+    for r in read()?.records {
+        if r.kind == kind && (ns == "" || r.namespace_ == ns) { out.push(r.value.clone()) }
+    }
+    move out
+}
+pub fn get(kind: str, ns: str, name: str) -> Option<std.json.Value> needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    for r in read()?.records {
+        if r.kind == kind && r.namespace_ == ns && r.name == name { return .Some(r.value.clone()) }
+    }
+    .None
+}
+fn append(mut s: Snapshot, action: str, r: Record, previous: Option<Record>) {
+    s.events.push(Event {revision:s.revision,action:action.clone(),record:r.clone(),previous:previous.clone()})
+    if s.events.len() > 2048 { s.events = s.events.slice(s.events.len()-2048, s.events.len()) }
+}
+pub fn put(kind: str, ns: str, name: str, value: std.json.Value) -> std.json.Value needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let s = read()?
+    let existing: Option<Record> = .None
+    let idx = 0u64
+    for r in s.records {
+        if r.kind == kind && r.namespace_ == ns && r.name == name { existing = .Some(r.clone())
+            break }
+        idx += 1
+    }
+    let meta = bloodk8s.json.field(value,"metadata")
+    meta = bloodk8s.json.set(meta,"name",bloodk8s.json.text(name))
+    if ns != "" { meta = bloodk8s.json.set(meta,"namespace",bloodk8s.json.text(ns)) }
+    let action = "ADDED"
+    if existing is .Some(old) {
+        let previous = bloodk8s.json.field(old.value,"metadata")
+        meta = bloodk8s.json.set(meta,"uid",bloodk8s.json.field(previous,"uid"))
+        meta = bloodk8s.json.set(meta,"resourceVersion",bloodk8s.json.field(previous,"resourceVersion"))
+        if bloodk8s.json.set(value,"metadata",meta) == old.value { return old.value.clone() }
+        action = "MODIFIED"
+    }
+    if s.revision == std.u64.MAX { fail std.sys.IoError { kind:.Other {code:75}, path:SNAPSHOT } }
+    s.revision += 1
+    if action == "ADDED" { meta = bloodk8s.json.set(meta,"uid",bloodk8s.json.text("bloodk8s-${s.revision}")) }
+    meta = bloodk8s.json.set(meta,"resourceVersion",bloodk8s.json.text("${s.revision}"))
+    let v = bloodk8s.json.set(value,"metadata",meta)
+    let rec = Record {kind:kind.clone(),namespace_:ns.clone(),name:name.clone(),value:v.clone()}
+    if action == "ADDED" { s.records.push(rec.clone()) }
+    else { s.records.replace(idx,rec.clone()) catch { std.NotFound {} => fail std.sys.IoError {kind:.Invalid,path:SNAPSHOT} } }
+    append(mut s,action,rec,existing)
+    write(s)?
+    move v
+}
+pub fn remove(kind: str, ns: str, name: str) -> bool needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let s = read()?
+    let idx = 0u64
+    for r in s.records {
+        if r.kind == kind && r.namespace_ == ns && r.name == name {
+            let previous = r.clone()
+            let deleted = previous.clone()
+            s.revision += 1
+            deleted.value = bloodk8s.json.set(deleted.value,"metadata",bloodk8s.json.set(bloodk8s.json.field(deleted.value,"metadata"),"resourceVersion",bloodk8s.json.text("${s.revision}")))
+            s.records.remove(idx) catch { std.NotFound {} => fail std.sys.IoError {kind:.Invalid,path:SNAPSHOT} }
+            append(mut s,"DELETED",deleted,.Some(previous))
+            write(s)?
+            return true
+        }
+        idx += 1
+    }
+    false
+}
+
+test "persistent store revisions and delete" {
+    provide {std.sys.MemFs} {
+        let v = std.json.Value.parse(r#"{"kind":"Pod","metadata":{"name":"demo"}}"#)?
+        let created = put("pods","default","demo",v)?
+        assert revision()? == 1
+        assert get("pods","default","demo")? == .Some(created)
+        assert list("pods","")?.len() == 1
+        assert remove("pods","default","demo")?
+        assert revision()? == 2
+        assert get("pods","default","demo")?.is_none()
+    }
+}

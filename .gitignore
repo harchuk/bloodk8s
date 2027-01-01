@@ -1,0 +1,34 @@
+# Pinned compiler and project build outputs
+.deps/
+bin/
+build/
+target/
+.blood/
+.blood-db/
+.blood-cache/
+*.blood-db
+.b2-link-*/
+.b2-*/
+# Local cluster state / diagnostics
+kubeconfig
+kubeconfig.*
+!scripts/kubeconfig.sh
+cluster.json
+cluster.lock
+cri-request.json
+service-request.json
+state/
+tests/e2e/artifacts/
+*.log
+# Local Python / editor artifacts
+__pycache__/
+*.py[cod]
+.venv/
+.DS_Store
+.idea/
+.vscode/
+.env
+.env.*
+
+service-desired.json
+service-applied.json

@@ -1,0 +1,223 @@
+namespace bloodk8s.services
+
+fn f(v:std.json.Value,k:str)->std.json.Value {bloodk8s.json.field(v,k)}
+fn s(v:std.json.Value,k:str)->str {bloodk8s.json.string(v,k)}
+fn t(v:str)->std.json.Value {bloodk8s.json.text(v)}
+fn obj()->std.json.Value {bloodk8s.json.empty()}
+fn set(v:std.json.Value,k:str,x:std.json.Value)->std.json.Value {bloodk8s.json.set(v,k,x)}
+fn number(v:u64)->std.json.Value {std.json.Value.from_u64(v)}
+
+fn in_subnet(ip:str, second:u64, third:u64, min_last:u64)->bool {
+    let parts=ip.split(".")
+    if parts.len()!=4 {return false}
+    let a=std.num.parse_u64((parts.get(0) ?? "")) ?? 999u64
+    let b=std.num.parse_u64((parts.get(1) ?? "")) ?? 999u64
+    let c=std.num.parse_u64((parts.get(2) ?? "")) ?? 999u64
+    let d=std.num.parse_u64((parts.get(3) ?? "")) ?? 999u64
+    a==10 && b==second && c==third && d>=min_last && d<255 && ip=="10.$second.$third.$d"
+}
+
+pub fn matches(selector:std.json.Value,pod:std.json.Value)->bool {
+    if selector is .Object {keys,values} {
+        if keys.len()==0 {return false}
+        let labels=f(f(pod,"metadata"),"labels")
+        for i in 0..keys.len() {
+            let k=keys.get(i)
+            let expected=values.get(i)
+            if expected.as_str().is_none() || f(labels,k)!=expected {return false}
+        }
+        return true
+    }
+    false
+}
+
+pub fn pod_ready(pod:std.json.Value)->bool {
+    let status=f(pod,"status")
+    if !f(f(pod,"metadata"),"deletionTimestamp").is_null() || s(status,"phase")!="Running" || !in_subnet(s(status,"podIP"),244,0,2) {return false}
+    for condition in bloodk8s.json.items(f(status,"conditions")) {
+        if s(condition,"type")=="Ready" {return s(condition,"status")=="True"}
+    }
+    false
+}
+
+fn protocol(v:std.json.Value)->str {
+    let p=s(v,"protocol")
+    if p=="" {"TCP"} else {p}
+}
+fn valid_port(v:std.json.Value)->Option<u64> {
+    let .Some(p)=v.as_u64() else {return .None}
+    if p>0 && p<=65535 {.Some(p)} else {.None}
+}
+
+pub fn target_port(port:std.json.Value,pod:std.json.Value)->Option<u64> {
+    let target=f(port,"targetPort")
+    if target.is_null() {return valid_port(f(port,"port"))}
+    if target.is_number() {return valid_port(target)}
+    let name=target.as_str() ?? ""
+    if name=="" {return .None}
+    let proto=protocol(port)
+    for container in bloodk8s.json.items(f(f(pod,"spec"),"containers")) {
+        for exposed in bloodk8s.json.items(f(container,"ports")) {
+            if s(exposed,"name")==name && protocol(exposed)==proto {
+                return valid_port(f(exposed,"containerPort"))
+            }
+        }
+    }
+    .None
+}
+
+fn used(ip:str, existing:Vec<std.json.Value>)->bool {
+    for service in existing {
+        if s(f(service,"spec"),"clusterIP")==ip { return true }
+    }
+    false
+}
+
+// Only single-stack ClusterIP is implemented. The API serializes allocation and
+// storage under its request lock; duplicate user-requested addresses fail closed.
+pub fn allocate(spec:std.json.Value)->Option<std.json.Value> needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let kind=s(spec,"type")
+    if kind!="" && kind!="ClusterIP" {return .None}
+    let selector=f(spec,"selector")
+    if !selector.is_null() && !selector.is_object() {return .None}
+    if selector is .Object {keys,values} {
+        for i in 0..keys.len() {
+            if values.get(i).as_str().is_none() {return .None}
+        }
+    }
+    let existing=bloodk8s.store.list("services","")?
+    let ip=s(spec,"clusterIP")
+    if ip=="" {
+        for last in 1u64..255u64 {
+            let candidate="10.96.0.$last"
+            if !used(candidate,existing) {ip=candidate;break}
+        }
+    }
+    if !in_subnet(ip,96,0,1) || used(ip,existing) {return .None}
+    let requested=f(spec,"clusterIPs")
+    if !requested.is_null() {
+        let ips=bloodk8s.json.items(requested)
+        if ips.len()!=1 || (ips.get(0) ?? .Null).as_str()!=.Some(ip.clone()) {return .None}
+    }
+    let ports:Vec<std.json.Value>=[]
+    let seen:Vec<str>=[]
+    for p in bloodk8s.json.items(f(spec,"ports")) {
+        let .Some(port)=valid_port(f(p,"port")) else {return .None}
+        let proto=protocol(p)
+        if proto!="TCP" && proto!="UDP" {return .None}
+        let key="$proto/$port"
+        for old in seen {if old==key {return .None}}
+        seen.push(key)
+        let target=f(p,"targetPort")
+        if !target.is_null() && valid_port(target).is_none() && (target.as_str() ?? "")=="" {return .None}
+        let normalized=set(p,"protocol",t(proto))
+        if target.is_null() {normalized=set(normalized,"targetPort",number(port))}
+        ports.push(normalized)
+    }
+    if ports.len()==0 {return .None}
+    let result=set(set(set(set(spec,"type",t("ClusterIP")),"clusterIP",t(ip)),"clusterIPs",bloodk8s.json.array([t(ip)])),"ports",bloodk8s.json.array(ports))
+    .Some(result)
+}
+
+pub fn make_desired(services:Vec<std.json.Value>,pods:Vec<std.json.Value>)->std.json.Value {
+    let all:Vec<std.json.Value>=[]
+    for service in services {
+        let meta=f(service,"metadata")
+        let spec=f(service,"spec")
+        let ns=s(meta,"namespace")
+        let name=s(meta,"name")
+        let ip=s(spec,"clusterIP")
+        let kind=s(spec,"type")
+        if ns=="" || name=="" || !in_subnet(ip,96,0,1) || (kind!="" && kind!="ClusterIP") {continue}
+        let ports:Vec<std.json.Value>=[]
+        for p in bloodk8s.json.items(f(spec,"ports")) {
+            let .Some(port)=valid_port(f(p,"port")) else {continue}
+            let proto=protocol(p)
+            if proto!="TCP" && proto!="UDP" {continue}
+            let endpoints:Vec<std.json.Value>=[]
+            for pod in pods {
+                if s(f(pod,"metadata"),"namespace")!=ns || !pod_ready(pod) || !matches(f(spec,"selector"),pod) {continue}
+                if target_port(p,pod) is .Some(target) {
+                    let ep=set(set(obj(),"ip",f(f(pod,"status"),"podIP")),"port",number(target))
+                    endpoints.push(ep)
+                }
+            }
+            ports.push(set(set(set(obj(),"protocol",t(proto)),"port",number(port)),"endpoints",bloodk8s.json.array(endpoints)))
+        }
+        all.push(set(set(set(set(obj(),"namespace",t(ns)),"name",t(name)),"clusterIP",t(ip)),"ports",bloodk8s.json.array(ports)))
+    }
+    set(obj(),"services",bloodk8s.json.array(all))
+}
+
+fn sync(force:bool)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let desired=make_desired(bloodk8s.store.list("services","")?,bloodk8s.store.list("pods","")?).encode()
+    if !force {
+        let previous:Option<str>=try std.sys.Fs.read_text("service-applied.json")
+        if previous==.Some(desired.clone()) {return true}
+    }
+    let env=std.sys.command("printenv")
+    std.sys.arg(mut env,"BLOODK8S_NETWORK_SYNC")
+    let env_result:Option<std.sys.Output>=try std.sys.Process.run_status(env)
+    let .Some(out)=env_result else {return false}
+    if out.status!=(.Code {code:0u8}) || out.stdout.trim()=="" {
+        std.sys.Stdio.eprintln("BLOODK8S_NETWORK_SYNC is not configured")
+        return false
+    }
+    std.sys.Fs.write_durable("service-desired.json",std.bytes.of_str(desired.clone()),.Stable)?
+    let cmd=std.sys.command("python3")
+    std.sys.arg(mut cmd,out.stdout.trim())
+    std.sys.arg(mut cmd,"service-desired.json")
+    std.sys.timeout(mut cmd,30000000000u64)
+    let result:Option<std.sys.Output>=try std.sys.Process.run_status(cmd)
+    if result is .Some(answer) {
+        if answer.status==(.Code {code:0u8}) {
+            std.sys.Fs.write_durable("service-applied.json",std.bytes.of_str(desired.clone()),.Stable)?
+            return true
+        }
+        std.sys.Stdio.eprintln("Service sync failed: ${answer.stderr}")
+    }
+    false
+}
+
+pub fn reconcile()->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} fails {std.sys.IoError,std.Malformed,std.json.Bad} {sync(false)?}
+pub fn resync()->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} fails {std.sys.IoError,std.Malformed,std.json.Bad} {sync(true)?}
+
+test "service endpoints only include same-namespace ready selector matches and resolve named ports" {
+    let svc=std.json.Value.parse(r#"{"metadata":{"name":"web","namespace":"default"},"spec":{"clusterIP":"10.96.0.2","selector":{"app":"web"},"ports":[{"port":80,"targetPort":"http"}]}}"#)?
+    let ready=std.json.Value.parse(r#"{"metadata":{"namespace":"default","labels":{"app":"web"}},"spec":{"containers":[{"ports":[{"name":"http","containerPort":8080}]}]},"status":{"phase":"Running","podIP":"10.244.0.2","conditions":[{"type":"Ready","status":"True"}]}}"#)?
+    let other=std.json.Value.parse(r#"{"metadata":{"namespace":"other","labels":{"app":"web"}},"spec":{"containers":[{"ports":[{"name":"http","containerPort":8080}]}]},"status":{"phase":"Running","podIP":"10.244.0.3","conditions":[{"type":"Ready","status":"True"}]}}"#)?
+    let unready=std.json.Value.parse(r#"{"metadata":{"namespace":"default","labels":{"app":"web"}},"status":{"phase":"Running","podIP":"10.244.0.4","conditions":[{"type":"Ready","status":"False"}]}}"#)?
+    let snapshot=make_desired([svc],[ready,other,unready])
+    let services=bloodk8s.json.items(f(snapshot,"services"))
+    assert services.len()==1
+    let ports=bloodk8s.json.items(f(services.get(0)?,"ports"))
+    assert ports.len()==1
+    let endpoints=bloodk8s.json.items(f(ports.get(0)?,"endpoints"))
+    assert endpoints.len()==1
+    assert s(endpoints.get(0)?,"ip")=="10.244.0.2"
+    assert f(endpoints.get(0)?,"port").as_u64()==.Some(8080u64)
+}
+test "numeric and omitted targetPort and invalid addresses" {
+    let numeric=std.json.Value.parse(r#"{"port":80,"targetPort":8888}"#)?
+    let default_port=std.json.Value.parse(r#"{"port":81}"#)?
+    assert target_port(numeric,.Null)==.Some(8888u64)
+    assert target_port(default_port,.Null)==.Some(81u64)
+    assert !in_subnet("10.244.0.1",244,0,2)
+    assert !in_subnet("10.244.0.256",244,0,2)
+    assert !in_subnet("10.244.0.02",244,0,2)
+}
+
+test "Service allocation preserves existing addresses and rejects invalid requests" {
+    provide {std.sys.MemFs} {
+        let request=std.json.Value.parse(r#"{"ports":[{"port":80}],"selector":{"app":"web"}}"#)?
+        let first=allocate(request)? ?? .Null
+        assert s(first,"clusterIP")=="10.96.0.1"
+        let _=bloodk8s.store.put("services","default","web",set(obj(),"spec",first))?
+        let second=allocate(request)? ?? .Null
+        assert s(second,"clusterIP")=="10.96.0.2"
+        let conflict=set(request,"clusterIP",t("10.96.0.1"))
+        assert allocate(conflict)?.is_none()
+        let bad=set(request,"clusterIP",t("10.96.0.255"))
+        assert allocate(bad)?.is_none()
+    }
+}

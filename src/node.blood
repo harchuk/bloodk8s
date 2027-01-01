@@ -1,0 +1,94 @@
+namespace bloodk8s.node
+
+const NODE_NAME: str = "bloodk8s"
+
+fn f(v: std.json.Value, k:str)->std.json.Value { bloodk8s.json.field(v,k) }
+fn s(v: std.json.Value, k:str)->str { bloodk8s.json.string(v,k) }
+fn t(v:str)->std.json.Value { bloodk8s.json.text(v) }
+fn obj()->std.json.Value { bloodk8s.json.empty() }
+fn set(v:std.json.Value,k:str,x:std.json.Value)->std.json.Value { bloodk8s.json.set(v,k,x) }
+
+pub fn cpu_count(raw: str) -> u64 {
+    let n=0u64
+    for l in raw.split("\n") {
+        let pieces=l.split(":")
+        if pieces.len()>1 && (pieces.get(0) ?? "").trim()=="processor" { n+=1 }
+    }
+    n
+}
+
+pub fn memory_bytes(raw: str)->u64 {
+    for l in raw.split("\n") {
+        let parts=l.split(":")
+        if parts.len()==2 && (parts.get(0) ?? "").trim()=="MemTotal" {
+            let field=(parts.get(1) ?? "").trim()
+            let number=field.strip_suffix("kB") ?? ""
+            let kb=std.num.parse_u64(number.trim()) ?? 0u64
+            if kb > std.u64.MAX/1024 { return 0 }
+            return kb*1024
+        }
+    }
+    0
+}
+
+pub fn ready(response:std.json.Value)->bool {
+    let runtime=false
+    let network=false
+    for condition in bloodk8s.json.items(f(f(response,"status"),"conditions")) {
+        if s(condition,"type")=="RuntimeReady" { runtime=f(condition,"status").as_bool()==.Some(true) }
+        if s(condition,"type")=="NetworkReady" { network=f(condition,"status").as_bool()==.Some(true) }
+    }
+    runtime && network
+}
+
+fn namespace_object(name:str)->std.json.Value {
+    let ns=std.json.Value.parse(r#"{"apiVersion":"v1","kind":"Namespace","metadata":{},"status":{"phase":"Active"}}"#) ?? obj()
+    set(ns,"metadata",set(obj(),"name",t(name)))
+}
+
+pub fn bootstrap() needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    for name in ["default","kube-system","kube-public","kube-node-lease"] {
+        if bloodk8s.store.get("namespaces","",name)?.is_none() {
+            let _=bloodk8s.store.put("namespaces","",name,namespace_object(name))?
+        }
+    }
+    reconcile()?
+}
+
+pub fn reconcile() needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let cpu = cpu_count(std.sys.Fs.read_text("/proc/cpuinfo")?)
+    let mem = memory_bytes(std.sys.Fs.read_text("/proc/meminfo")?)
+    let healthy=false
+    if bloodk8s.kubelet.call("status",obj()) is .Some(answer) {
+        healthy=ready(answer) && cpu>0 && mem>0
+    }
+    let current=bloodk8s.store.get("nodes","",NODE_NAME)? ?? (std.json.Value.parse(r#"{"apiVersion":"v1","kind":"Node","metadata":{"name":"bloodk8s","labels":{"kubernetes.io/os":"linux","kubernetes.io/arch":"amd64","kubernetes.io/hostname":"bloodk8s"}},"spec":{"podCIDR":"10.244.0.0/24","podCIDRs":["10.244.0.0/24"]}}"#) ?? obj())
+    let capacity=set(set(set(obj(),"cpu",t("${cpu}")),"memory",t("${mem}")),"pods",t("250"))
+    let condition=set(set(set(obj(),"type",t("Ready")),"status",t(if healthy {"True"} else {"False"})),"reason",t(if healthy {"RuntimeAndNetworkReady"} else {"RuntimeOrNetworkNotReady"}))
+    let status=set(set(set(obj(),"capacity",capacity.clone()),"allocatable",capacity),"conditions",bloodk8s.json.array([condition]))
+    let _=bloodk8s.store.put("nodes","",NODE_NAME,set(current,"status",status))?
+}
+
+test "node CPU and memory parsing" {
+    assert cpu_count("processor\t: 0\nmodel name: x\nprocessor\t: 1\n") == 2
+    assert cpu_count("no cpu data") == 0
+    assert memory_bytes("MemTotal:    123 kB\nMemFree:   8 kB") == 125952
+    assert memory_bytes("MemTotal: bad kB") == 0
+}
+test "node readiness requires both CRI conditions" {
+    let both=std.json.Value.parse(r#"{"status":{"conditions":[{"type":"RuntimeReady","status":true},{"type":"NetworkReady","status":true}]}}"#)?
+    let missing=std.json.Value.parse(r#"{"status":{"conditions":[{"type":"RuntimeReady","status":true}]}}"#)?
+    let bad=std.json.Value.parse(r#"{"status":{"conditions":[{"type":"RuntimeReady","status":true},{"type":"NetworkReady","status":false}]}}"#)?
+    assert ready(both)
+    assert !ready(missing)
+    assert !ready(bad)
+    assert !ready(.Null)
+}
+test "Linux procfs exposes actual node capacity" {
+    provide {std.sys.SystemFs} {
+        let cpu=std.sys.Fs.read_text("/proc/cpuinfo")?
+        let mem=std.sys.Fs.read_text("/proc/meminfo")?
+        assert cpu_count(cpu)>0
+        assert memory_bytes(mem)>0
+    }
+}
