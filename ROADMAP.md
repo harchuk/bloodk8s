@@ -53,7 +53,8 @@ substitute for the actual acceptance run.
 - [x] Actual kernel UID/GID, noNewPrivs, all capabilities dropped, seccomp filter and read-only root filesystem.
 - [ ] Nonroot defaults, service-account tokens, image trust and expanded constrained workload policies.
 - [x] Bounded durable structured mutation and denial audit with redaction, mode validation and fail-closed mutation guard.
-- [ ] Secret encryption at rest, least-privilege node process and restricted CRI/storage sockets.
+- [x] Native AES-256-GCM authenticated encryption codec, private key provisioning/rotation, tamper and wrong-key restart fixture.
+- [ ] Integrate mandatory encrypted Secret persistence, journal and backup; least-privilege node process and restricted CRI/storage sockets.
 - [x] Bounded TLS/native request size, active connections, body and watch limits; real 24-stream saturation and recovery.
 - [ ] Per-principal rate controls and broader untrusted-input/load/fuzz validation.
 
@@ -67,18 +68,21 @@ this gate passes.
 
 - [x] OpenAPI v2 JSON and protobuf for the supported subset; standard kubectl manifest creation and explain validated locally.
 - [x] OpenAPI v3 JSON discovery and per-group hashed schemas; actual kubectl explain through v3.
-- [ ] Comprehensive status/error contracts, defaulting, expanded quantities and OpenAPI v3 protobuf.
+- [x] Exact decimal/binary/exponent resource quantity conversion with conservative integer accounting and input bounds.
+- [ ] Comprehensive status/error contracts, defaulting and OpenAPI v3 protobuf.
 - [x] Native LIST/WATCH label and field filtering with selector transitions and malformed input rejection.
 - [x] Consistent current-revision pagination with signed continuation, expiration and real kubectl 409 conflict checks.
 - [x] Truthful watch bookmarks, explicit timeout, cancellation and 410/relist behavior through actual TLS streaming.
 - [ ] Expanded historical revision replay and scalable watch fan-out.
 - [x] Real kubectl client-side apply with supported keyed strategic merge patch, stable generation and explicit directive rejection.
+- [x] Strict DeleteOptions, stale UID/resourceVersion protection and explicit unsupported grace/orphan/foreground rejection.
 - [ ] Server-side apply, field ownership, finalizers/deletion propagation,
   multi-container/restart policies, probes and termination grace periods.
 - [x] Explicit Deployment RollingUpdate subset (one surge, zero unavailable); native, real API and actual containerd rollout tests passed.
 - [x] Namespaced text ConfigMaps CRUD/watch, immutable and RBAC; native required/optional env key resolution.
 - [x] Native batch/v1 Jobs with bounded completion/parallelism, retries and durable terminal accounting; real kubectl API tests.
-- [ ] Complete Deployment rollout/rollback, CronJob, DaemonSet and StatefulSet; Secrets, service accounts,
+- [x] Native batch/v1 CronJobs, bounded numeric UTC schedules and actual wall-clock launch/restart/RBAC tests.
+- [ ] Complete Deployment rollout/rollback, DaemonSet and StatefulSet; Secrets, service accounts,
   volumes and supported storage lifecycle.
 - [ ] Define API compatibility matrix (kubectl, client libraries, Helm,
   GitOps clients); add compatibility suites and expand support incrementally.
@@ -120,8 +124,8 @@ scale-down, eviction or deletion.
 - [x] Actual etcd server-side per-prefix ACL isolation over mTLS and private credentials; denied cross-prefix operations and real native API integration.
 - [x] Optional etcd records-v1: per-object/journal/logical revision CAS, real 2048-event compaction and fencing.
 - [ ] Indexed and paged quorum reads, scalable multi-writer transactions and expanded history.
-- [ ] Separate replicated API servers, control-plane leadership and node
-  agents; authenticated registration, node heartbeat and fencing.
+- [x] Lease-backed single storage writer, actual competitor refusal, lease expiry, stale-process fencing and graceful revoke in both etcd modes.
+- [ ] Separate replicated API servers, node agents, runtime fencing, authenticated registration and heartbeat; no automatic takeover yet.
 - [x] Offline local control-plane backup/restore, verified native API object recovery.
 - [x] Authenticated encrypted offline backup with independent OpenSSL recovery and tamper rejection.
 - [ ] Write-fenced point-in-time restore, encrypted live storage and storage schema migrations.
@@ -138,7 +142,8 @@ and measure recovery-time and recovery-point objectives.
 - [ ] Node network allocation, interoperable CNI lifecycle and safe IPAM
   across nodes; validate address conflicts and reclaim allocations on failure.
 - [x] Durable native read-only Endpoints and discovery/v1 EndpointSlice views from real ready Pod selectors; actual API/watch tests.
-- [ ] Multi-node Service forwarding, DNS, endpoint lifecycle at scale and network policies.
+- [x] Native ingress-only NetworkPolicy planner and explicit bridge filtering transport; API/Pod-IP quarantine integration still required.
+- [ ] Actual NetworkPolicy API/enforcement E2E, IP-reuse quarantine, multi-node networking and scale.
 - [ ] Service types, ingress/gateway integration, external load balancing,
   secure node-to-node communication and egress controls.
 - [ ] PersistentVolume, PersistentVolumeClaim, StorageClass and a narrow CSI
@@ -158,7 +163,8 @@ orchestrator.
 - [x] Native component-aware readiness, actual bounded CoreDNS probe and store/cycle/dataplane freshness, process-only liveness.
 - [ ] Queue depth, trace context, latency/resource pressure metrics and additional dashboards/alerts.
 - [x] Pinned release-candidate packaging, normalized archives, SHA-256, CycloneDX SBOM and same-host byte reproducibility.
-- [ ] Signed release artifacts, independent cross-host reproducibility, vulnerability scanning, compiler review and upgrade policy.
+- [x] Supported Go 1.26.12 and updated gRPC/x/net; actual source and both rebuilt binary govulncheck scans clean at recorded database revision.
+- [ ] Exact CI candidate vulnerability gate and OIDC provenance verification, signed release policy, cross-host reproducibility and Blood/runtime audit.
 - [x] Foreground supervised systemd units with runtime, DNS and API readiness; verified unit syntax and real API health checks.
 - [ ] Supported Linux/runtime version matrix and actual packaged systemd acceptance, upgrade/rollback/uninstall results (CI gate added).
 - [ ] CI gates: unit/property tests, real protocol integration, privileged

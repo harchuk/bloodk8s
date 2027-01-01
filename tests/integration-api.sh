@@ -111,6 +111,7 @@ kc get namespaces
 bash "$root/tests/placement-api.sh" "$work"
 bash "$root/tests/configmap-api.sh" "$work"
 bash "$root/tests/job-api.sh" "$work"
+bash "$root/tests/cronjob-api.sh" "$work"
 # Native OpenAPI schema transport: standard kubectl client validates manifest
 # fields through the protobuf schema; the JSON endpoint is available for tooling.
 curl --cacert "$work/api.crt" --header "@$work/auth-header" -fsS https://127.0.0.1:6443/openapi/v2 | python3 -c 'import json,sys; s=json.load(sys.stdin); assert s["swagger"]=="2.0" and "io.bloodk8s.Pod" in s["definitions"] and "/api/v1/namespaces/{ns}/pods" in s["paths"]'
@@ -248,6 +249,7 @@ PYVERIFY
 start
 bash "$root/tests/configmap-api.sh" "$work" after-restart
 bash "$root/tests/job-api.sh" "$work" after-restart
+bash "$root/tests/cronjob-api.sh" "$work" after-restart
 if curl --cacert "$work/old-api.crt" -fsS --max-time 2 "$base/healthz" >/dev/null 2>&1; then
     echo "Old pinned CA unexpectedly accepted rotated API" >&2; exit 1
 fi
@@ -302,4 +304,5 @@ kc get --raw /metrics | python3 "$root/tests/metrics-check.py" --pods 0 --replic
 bash "$root/tests/endpoints-live.sh" "$work"
 bash "$root/tests/pagination-live.sh" "$work"
 bash "$root/tests/apply-live.sh" "$work"
+bash "$root/tests/delete-options-live.sh" "$work"
 echo "PASS: real kubectl API/reconciliation/persistence test (no runtime; NotReady/Pending; not E2E)"

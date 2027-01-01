@@ -10,70 +10,102 @@ permissions:
   contents: read
 
 jobs:
-  test:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      BLOOD_TOOLCHAIN: local
+      BLOOD_CRI_REQUIRE_UNIX_TESTS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install compiler prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm pkg-config libclang-dev jq curl openssl
+      - name: Install pinned Blood compiler
+        run: |
+          bash scripts/install-blood.sh
+          echo "$PWD/.deps/blood/bin" >> "$GITHUB_PATH"
+          "$PWD/.deps/blood/bin/blood" --version
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.12"
+          cache-dependency-path: adapter/cri/go.sum
+      - name: Build real orchestrator
+        run: bash scripts/build.sh
+      - name: Unit, native codec, protocol and integration tests
+        run: bash scripts/test.sh
+      - name: Publish exact tested binaries for independent acceptance jobs
+        uses: actions/upload-artifact@v4
+        with:
+          name: bloodk8s-tested-binaries-${{ github.sha }}
+          path: |
+            bin/bloodk8s
+            bin/blood-cri
+            bin/blood-tls
+          if-no-files-found: error
+          retention-days: 2
+
+  api:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bloodk8s-tested-binaries-${{ github.sha }}
+          path: bin/
+      - run: chmod 0755 bin/bloodk8s bin/blood-cri bin/blood-tls
+      - uses: ./.github/actions/pinned-kubectl
+      - name: Real kubectl TLS API integration (without runtime)
+        run: |
+          bash tests/integration-api.sh
+          bash tests/watch-live.sh
+          bash tests/backup-live.sh
+          bash tests/snapshot-live.sh
+
+  etcd-native:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bloodk8s-tested-binaries-${{ github.sha }}
+          path: bin/
+      - run: chmod 0755 bin/bloodk8s bin/blood-cri bin/blood-tls
+      - uses: ./.github/actions/pinned-kubectl
+      - name: Install verified pinned etcd
+        run: bash scripts/install-etcd-test.sh
+      - name: Real native API over three-member etcd, snapshot/records/ACL/lease
+        run: |
+          python3 tests/etcd-api-live.py
+          python3 tests/etcd-rbac-api-live.py
+          python3 tests/etcd-records-api-live.py
+          python3 tests/etcd-lease-api-live.py
+
+  runtime:
+    needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
       BLOODK8S_E2E_DISPOSABLE: "1"
       BLOODK8S_CRI_ENDPOINT: unix:///run/bloodk8s/containerd.sock
       BLOODK8S_E2E_ARTIFACTS: "${{ github.workspace }}/tests/e2e/artifacts"
-      KUBECTL_VERSION: v1.30.0
-      BLOOD_TOOLCHAIN: local
-      BLOOD_CRI_REQUIRE_UNIX_TESTS: "1"
     steps:
       - uses: actions/checkout@v4
-
-      - name: Install compiler prerequisites
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang llvm pkg-config libclang-dev jq curl openssl
-
-      - name: Install pinned Blood compiler
-        run: |
-          bash scripts/install-blood.sh
-          echo "$PWD/.deps/blood/bin" >> "$GITHUB_PATH"
-          "$PWD/.deps/blood/bin/blood" --version
-
-      - uses: actions/setup-go@v5
+      - uses: actions/download-artifact@v4
         with:
-          go-version: "1.24.12"
-          cache-dependency-path: adapter/cri/go.sum
-
-      - name: Build real orchestrator
-        run: bash scripts/build.sh
-
-      - name: Unit and integration tests
-        run: bash scripts/test.sh
-
-      - name: Install pinned kubectl
-        run: |
-          set -euo pipefail
-          tmp="$(mktemp -d)"
-          trap 'rm -rf "$tmp"' EXIT
-          url="https://dl.k8s.io/release/$KUBECTL_VERSION/bin/linux/amd64/kubectl"
-          curl --fail --silent --show-error --location "$url" -o "$tmp/kubectl"
-          curl --fail --silent --show-error --location "$url.sha256" -o "$tmp/kubectl.sha256"
-          (cd "$tmp" && printf '%s  kubectl\n' "$(cat kubectl.sha256)" | sha256sum --check --strict)
-          sudo install -m 0755 "$tmp/kubectl" /usr/local/bin/kubectl
-          /usr/local/bin/kubectl version --client
-
-      - name: Real kubectl HTTP integration (without container runtime)
-        run: |
-          bash tests/integration-api.sh
-          bash tests/watch-live.sh
-          bash scripts/install-etcd-test.sh
-          python3 tests/etcd-api-live.py
-          python3 tests/etcd-rbac-api-live.py
-          python3 tests/etcd-records-api-live.py
-          bash tests/backup-live.sh
-          bash tests/snapshot-live.sh
-
+          name: bloodk8s-tested-binaries-${{ github.sha }}
+          path: bin/
+      - run: chmod 0755 bin/bloodk8s bin/blood-cri bin/blood-tls
+      - uses: ./.github/actions/pinned-kubectl
       - name: Prepare dedicated containerd, CNI and DNS
         run: sudo bash scripts/setup-runtime.sh
-
       - name: Real CoreDNS reload smoke
         run: sudo python3 -B network/smoke-coredns.py /usr/local/lib/bloodk8s/bin/coredns
-
       - name: Real Kubernetes compatibility E2E
         run: |
           mkdir -p "$BLOODK8S_E2E_ARTIFACTS"
@@ -82,7 +114,6 @@ jobs:
             BLOODK8S_CRI_ENDPOINT="$BLOODK8S_CRI_ENDPOINT" \
             BLOODK8S_E2E_ARTIFACTS="$BLOODK8S_E2E_ARTIFACTS" \
             bash tests/e2e/run.sh
-
       - name: Collect runtime diagnostics and stop test daemons
         if: always()
         run: |
@@ -90,7 +121,6 @@ jobs:
           sudo journalctl --no-pager -n 500 > "$BLOODK8S_E2E_ARTIFACTS/system-journal.log" 2>&1 || true
           if [ -f scripts/setup-runtime.sh ]; then sudo bash scripts/setup-runtime.sh stop || true; fi
           sudo find "$BLOODK8S_E2E_ARTIFACTS" -type f ! -name kubeconfig -exec chmod a+r {} + || true
-
       - name: Upload E2E diagnostics
         if: always()
         uses: actions/upload-artifact@v4

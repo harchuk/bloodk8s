@@ -16,8 +16,10 @@ Transfer requires a separately validated data migration (not yet implemented).
 
 Within `/bloodk8s/<cluster>/`:
 
-- `writer-epoch`: existing random writer fencing value, shared to preclude
-  simultaneous snapshot/record layouts.
+- `writer-epoch`: shared random writer fencing value atomically associated
+  with a real etcd lease, preventing simultaneous writer ownership in either
+  layout. Expiry removes only this key, not durable records/journal.
+  See [writer leases](etcd-writer-lease.md).
 - `records-v1/format`: immutable format identifier
   `bloodk8s-records-v1`.
 - `records-v1/revision`: canonical decimal Blood logical resourceVersion.
@@ -36,8 +38,9 @@ CAS token; Kubernetes-visible resourceVersion and UID remain native Blood data.
 
 A mutation publishes one changed object (or delete), one new journal event
 and the global logical revision in **one** etcd transaction. It compares
-global revision mod-revision, format mod-revision, the writer epoch, target
-object mod-revision or absence, new journal key absence, and opposing layout
+global revision mod-revision, format mod-revision, the writer epoch and lease
+association, target object mod-revision or absence, new journal key absence,
+and opposing layout
 absence. Once history reaches 2048 events it also compares/deletes the oldest
 event in the same transaction. No-op updates do not advance the logical RV.
 Unrelated records are not rewritten. A failed/ambiguous transaction retains

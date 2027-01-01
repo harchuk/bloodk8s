@@ -71,6 +71,10 @@ workload_spec = define("WorkloadSpec",record({"replicas":I,"selector":selector,"
 deployment_spec = define("DeploymentSpec",record({"replicas":I,"selector":selector,"template":template,"strategy":retain_keys(record({"type":S,"rollingUpdate":record({"maxSurge":I,"maxUnavailable":I},["maxSurge","maxUnavailable"])},description="Recreate by default; explicit RollingUpdate requires maxSurge=1 and maxUnavailable=0."))},["selector","template"]))
 job_spec=define("JobSpec",record({"completions":I,"parallelism":I,"backoffLimit":I,"completionMode":S,"selector":selector,"template":template},["template"],"NonIndexed completion; 1–128 completions, 0–16 parallelism and 0–32 retry limit. Selector is controller owned."))
 job_status=define("JobStatus",record({"active":I,"ready":I,"succeeded":I,"failed":I,"conditions":array(condition)}))
+cron_job_template=define("JobTemplateSpec",record({"metadata":meta,"spec":job_spec},["spec"]))
+cron_spec=define("CronJobSpec",record({"schedule":S,"timeZone":S,"concurrencyPolicy":S,"startingDeadlineSeconds":I,"suspend":B,"successfulJobsHistoryLimit":I,"failedJobsHistoryLimit":I,"jobTemplate":cron_job_template},["schedule","jobTemplate"],"Bounded numeric five-field UTC cron with Allow/Forbid, starting deadline, suspend and history limits."))
+object_reference=define("ObjectReference",record({"apiVersion":S,"kind":S,"name":S,"namespace":S,"uid":S}))
+cron_status=define("CronJobStatus",record({"active":array(object_reference),"lastScheduleTime":S}))
 workload_status = define("WorkloadStatus",record({"observedGeneration":I,"replicas":I,"fullyLabeledReplicas":I,"updatedReplicas":I,"readyReplicas":I,"availableReplicas":I,"unavailableReplicas":I,"conditions":array(condition)}))
 service_port = define("ServicePort",record({"name":S,"port":PORT,"targetPort":INT_OR_STRING,"protocol":S},["port"]))
 service_spec = define("ServiceSpec",record({"type":S,"selector":labelmap,"ports":merge_array(service_port,"port"),"clusterIP":S,"clusterIPs":array(S),"ipFamilies":array(S),"ipFamilyPolicy":S},["selector","ports"],"ClusterIP Services; allocation is server-owned."))
@@ -101,6 +105,7 @@ define("ConfigMapList",record({"apiVersion":S,"kind":S,"metadata":record({"resou
 resource("apps","Deployment",deployment_spec,workload_status,"Deployment reconciled to an owned ReplicaSet.")
 resource("apps","ReplicaSet",workload_spec,workload_status,"ReplicaSet reconciled to owned Pods.")
 resource("batch","Job",job_spec,job_status,"Non-indexed Job reconciled to finite owned Pods.")
+resource("batch","CronJob",cron_spec,cron_status,"UTC schedule creates UID-owned Jobs with durable schedule accounting.")
 resource("autoscaling","Scale",scale_spec,scale_status,"Replica count subresource.")
 rbac_group="rbac.authorization.k8s.io"
 rule=define("PolicyRule",record({"apiGroups":array(S),"resources":array(S),"verbs":array(S)},["apiGroups","resources","verbs"],"Explicit group, supported namespaced resources and verbs; wildcards and resourceNames are not supported."))
@@ -129,7 +134,7 @@ def endpoint_resource(group,kind,props):
 endpoint_resource("","Endpoints",{"subsets":array(endpoint_subset)})
 endpoint_resource(discovery_group,"EndpointSlice",{"addressType":S,"ports":array(endpoint_port),"endpoints":array(slice_endpoint)})
 status=define("Status",record({"apiVersion":S,"kind":S,"status":S,"reason":S,"message":S,"code":I}))
-delete_options=define("DeleteOptions",record({"apiVersion":S,"kind":S,"propagationPolicy":S,"preconditions":record({"uid":S,"resourceVersion":S}),"gracePeriodSeconds":I}))
+delete_options=define("DeleteOptions",record({"apiVersion":S,"kind":S,"propagationPolicy":primitive("string",enum=["Background"]),"preconditions":record({"uid":S,"resourceVersion":S}),"gracePeriodSeconds":primitive("integer",format="int64",enum=[0]),"orphanDependents":primitive("boolean",enum=[False]),"dryRun":{**array(S),"maxItems":0}},description="Immediate desired-state deletion only; Background ownership/runtime cleanup follows reconciliation. Nonzero grace, orphaning, Foreground and dry-run are rejected."))
 # Paths describe the actual HTTP operations. No fieldValidation parameter is
 # advertised: kubectl must validate against the schema client-side.
 paths = {}
@@ -147,7 +152,7 @@ def operation(path, method, group, kind, result, body=None):
 for group, kind, plural, namespaced, writable in [
     ("","Pod","pods",True,True),("","Service","services",True,True),("","ConfigMap","configmaps",True,True),
     ("","Namespace","namespaces",False,True),("","Node","nodes",False,False),
-    ("batch","Job","jobs",True,True),("apps","Deployment","deployments",True,True),("apps","ReplicaSet","replicasets",True,True),
+    ("batch","Job","jobs",True,True),("batch","CronJob","cronjobs",True,True),("apps","Deployment","deployments",True,True),("apps","ReplicaSet","replicasets",True,True),
     (rbac_group,"Role","roles",True,True),(rbac_group,"RoleBinding","rolebindings",True,True),
     ("","Endpoints","endpoints",True,False),(discovery_group,"EndpointSlice","endpointslices",True,False),
 ]:

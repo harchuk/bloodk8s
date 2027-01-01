@@ -19,6 +19,10 @@ The adapter supports:
   historical/current event batches or cancellation with `compact_revision`
   until the first event/cancellation; connection is then closed. It is a
   bounded one-shot bridge, not an unbounded shared watch or cache.
+- `lease-grant`, `lease-keepalive`, `lease-revoke`, `lease-ttl`: official
+  etcd v3 lease RPC request/response JSON. Keepalive reads one actual
+  streaming response and closes; Blood checks returned lease ID and TTL.
+  No lease policy or automatic leader election is implemented by the adapter.
 
 The CLI accepts a 0400/0600 caller-owned request file or stdin; key/value
 bytes use etcd's base64 JSON representation. Responses preserve etcd headers,
@@ -107,6 +111,7 @@ Run in a disposable Linux amd64 environment, with Python 3 and OpenSSL available
 bash scripts/install-etcd-test.sh
 python3 tests/etcd-live.py
 python3 tests/etcd-rbac-live.py
+python3 tests/etcd-lease-live.py
 ```
 
 The installer pins upstream v3.6.18 and verifies the archive plus individual
@@ -139,3 +144,11 @@ real quorum. They do **not** implement distributed Blood API servers, cluster
 election, Kubernetes logical revision mapping, per-object storage, runtime
 fencing, data migration, backup of etcd, or production HA. See
 [storage design](../../docs/storage-design.md) for the next integration gates.
+
+The lease regression uses a separate auth-enabled, three-member mTLS cluster.
+Two competing lease-backed epoch CAS claims yield one winner. It verifies
+actual lease association, positive keepalive/TTL, foreign-prefix account
+TTL/renewal/revocation refusal, automatic lease expiry deleting only the epoch key,
+stale lease-value CAS failure and explicit reacquisition/revoke preserving
+durable committed data. The native owner implementation is described in
+[writer leases](../../docs/etcd-writer-lease.md).

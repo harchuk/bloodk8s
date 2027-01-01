@@ -28,12 +28,12 @@ download() {
 install_deps() (
   # Never replace a pre-existing containerd, runc, kubectl or crictl installation.
   local pkgs=()
-  for entry in 'containerd:containerd' 'runc:runc' 'iptables:iptables' 'iptables-restore:iptables' 'ip:iproute2' 'python3:python3' 'jq:jq' 'curl:curl'; do
+  for entry in 'containerd:containerd' 'runc:runc' 'iptables:iptables' 'iptables-restore:iptables' 'ip:iproute2' 'python3:python3' 'jq:jq' 'curl:curl' 'modprobe:kmod'; do
     local cmd=${entry%%:*} pkg=${entry#*:}
     command -v "$cmd" >/dev/null || pkgs+=("$pkg")
   done
   if (( ${#pkgs[@]} )); then
-    command -v apt-get >/dev/null || { echo "Install containerd, runc, iptables, iproute2, Python3, jq, curl first." >&2; exit 1; }
+    command -v apt-get >/dev/null || { echo "Install containerd, runc, iptables, iproute2, Python3, jq, curl, kmod first." >&2; exit 1; }
     apt-get update
     DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates "${pkgs[@]}"
   fi
@@ -149,6 +149,13 @@ ensure_bridge() {
   ip address replace "$DNS/24" dev "$BRIDGE"
   ip link set "$BRIDGE" up
   sysctl -w net.ipv4.ip_forward=1 >/dev/null
+  # Same-bridge Pod traffic must traverse the IPv4 FORWARD filter. Scope
+  # the bridge flag to our dedicated bridge; do not alter global defaults.
+  modprobe br_netfilter
+  ip link set dev "$BRIDGE" type bridge nf_call_iptables 1
+  [[ $(cat "/sys/class/net/$BRIDGE/bridge/nf_call_iptables") == 1 ]] || {
+    echo "$BRIDGE does not provide IPv4 bridge netfilter hooks" >&2; exit 1;
+  }
 }
 
 owns_pid() {

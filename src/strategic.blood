@@ -6,6 +6,10 @@ fn items(v:std.json.Value)->Vec<std.json.Value>{bloodk8s.json.items(v)}
 fn arr(v:Vec<std.json.Value>)->std.json.Value{bloodk8s.json.array(v)}
 fn empty()->std.json.Value{bloodk8s.json.empty()}
 fn merge_key(kind:str,path:str)->str {
+    if kind=="cronjobs" {
+        if path=="spec.jobTemplate.spec.template.spec.containers" || path=="spec.jobTemplate.spec.template.spec.containers.env"{return "name"}
+        if path=="spec.jobTemplate.spec.template.spec.containers.ports"{return "containerPort"}
+    }
     if (kind=="pods" && path=="spec.containers") || ((kind=="deployments" || kind=="replicasets" || kind=="jobs") && path=="spec.template.spec.containers"){return "name"}
     if (kind=="pods" && path=="spec.containers.env") || ((kind=="deployments" || kind=="replicasets" || kind=="jobs") && path=="spec.template.spec.containers.env"){return "name"}
     if (kind=="pods" && path=="spec.containers.ports") || ((kind=="deployments" || kind=="replicasets" || kind=="jobs") && path=="spec.template.spec.containers.ports"){return "containerPort"}

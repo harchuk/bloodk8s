@@ -12,7 +12,7 @@ The current single-node implementation includes the Kubernetes core/v1 and apps/
 
 Use a **disposable Linux amd64 VM** with root access, cgroups, internet access, an unused loopback ports 8080 and 6443, and no conflicting routes for `10.244.0.0/24` and `10.96.0.0/24`. Do not run this on a production machine or a shared Kubernetes node: the runtime setup changes networking and starts privileged daemons.
 
-Install prerequisites (Ubuntu 24.04 is the CI target; Go 1.24 or newer must be available on PATH):
+Install prerequisites (Ubuntu 24.04 is the CI target; Go 1.26.12 must be available on PATH):
 
 ```sh
 sudo apt-get update
@@ -75,7 +75,7 @@ sudo bash scripts/setup-runtime.sh stop
 ```
 
 The end-to-end suite runs real containers and explicitly fails when required
-runtime/network functionality is absent. The CI workflow builds the pinned
+runtime/network functionality is absent. The CI workflow builds once and independently verifies the exact same binaries in fresh API-only, etcd and privileged runtime jobs. The CI workflow builds the pinned
 compiler target, tests code and runs the privileged suite on a fresh Ubuntu
 runner. See [E2E setup](tests/e2e/README.md) for diagnostics and restrictions.
 A populated suite or an in-memory protocol test does not by itself establish
@@ -91,27 +91,33 @@ successful cluster operation.
 - [OpenAPI v2/v3 compatibility](docs/openapi.md)
 - [Deployment rolling updates](docs/rolling-update.md)
 - [Batch Jobs and completion semantics](docs/jobs.md)
+- [CronJobs and schedule semantics](docs/cronjobs.md)
 - [ConfigMaps and container environment](docs/configmaps.md)
 - [Service Endpoints and EndpointSlices](docs/endpoints.md)
 - [Node labels, selectors and NoSchedule placement](docs/node-placement.md)
 - [Live watch semantics](docs/watch.md)
 - [Offline state backup and recovery](docs/state-recovery.md)
 - [Checksummed snapshot format](docs/snapshot-format.md)
+- [Authenticated encryption codec and key lifecycle](docs/storage-encryption.md)
 - [Storage and HA design](docs/storage-design.md)
 - [Verified etcd transport](adapter/etcd/README.md)
 - [Optional etcd-backed snapshot store](docs/etcd-snapshot-store.md)
 - [Optional etcd per-record storage](docs/etcd-records-store.md)
+- [Lease-backed etcd writer ownership](docs/etcd-writer-lease.md)
+- [Network policy planner and transport design](docs/network-policy-design.md)
 - [Metrics](docs/metrics.md)
 - [Component health and readiness](docs/readiness.md)
 - [Monitoring and alerting](monitoring/README.md)
 - [Systemd installation and operations](docs/systemd-operations.md)
 - [Release candidate packaging, checksums and SBOM](docs/release-packaging.md)
+- [Dependency security and provenance](docs/supply-chain.md)
 - [Local TLS, credential rotation and expiry](docs/local-auth.md)
 - [Bounded API audit trail](docs/audit.md)
 - [Transport limits](docs/transport-limits.md)
 - [Restrictive workload security contexts](docs/workload-security.md)
 - [Real API benchmark](docs/api-benchmark.md)
 - [Pagination and optimistic updates](docs/pagination.md)
+- [Delete preconditions and supported options](docs/delete-options.md)
 - [kubectl client-side apply](docs/client-side-apply.md)
 - [Contributing](CONTRIBUTING.md)
 - [Security](SECURITY.md)

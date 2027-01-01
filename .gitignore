@@ -65,3 +65,5 @@ etcd.writer
 etcd.pending
 
 etcd.auth-required
+
+etcd.lease

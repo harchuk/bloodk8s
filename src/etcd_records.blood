@@ -114,7 +114,7 @@ pub fn inspect(c:bloodk8s.etcd_store.Config)->View needs {std.sys.Process} fails
     }
     let .Some(format)=fmt else {fail std.sys.IoError{kind:.Invalid,path:"etcd records format"}}
     let .Some(revision)=rv else {fail std.sys.IoError{kind:.Invalid,path:"etcd logical revision"}}
-    if format.raw!=FORMAT || epoch.is_none() {fail std.sys.IoError{kind:.Invalid,path:"etcd records format"}}
+    if format.raw!=FORMAT {fail std.sys.IoError{kind:.Invalid,path:"etcd records format"}}
     let logical=std.num.parse_u64(revision.raw) ?? 0u64
     if revision.raw!="${logical}" {fail std.sys.IoError{kind:.Invalid,path:"etcd logical revision"}}
     let snap=bloodk8s.store.Snapshot{revision:logical}
@@ -160,11 +160,10 @@ pub fn claim(c:bloodk8s.etcd_store.Config,v:View) needs {std.sys.Fs,std.sys.Proc
     let ops:Vec<std.json.Value>=[]
     let expected:Vec<str>=[]
     if v.initialized {
-        let .Some(epoch)=v.epoch else {fail std.sys.IoError{kind:.Invalid,path:"etcd epoch missing"}}
-        if !bloodk8s.etcd_store.valid_epoch(epoch.raw) {fail std.sys.IoError{kind:.Invalid,path:"etcd epoch invalid"}}
         compares.push(bloodk8s.etcd_store.mod_eq(revision_key(c),v.meta.revision_mod))
         compares.push(bloodk8s.etcd_store.mod_eq(format_key(c),v.meta.format_mod))
-        compares.push(bloodk8s.etcd_store.mod_eq(bloodk8s.etcd_store.epoch_key(c),epoch.mod))
+        if v.epoch is .Some(epoch) {compares.push(bloodk8s.etcd_store.legacy_compare(c,epoch)?)}
+        else {compares.push(bloodk8s.etcd_store.absent(bloodk8s.etcd_store.epoch_key(c)))}
         compares.push(bloodk8s.etcd_store.absent(bloodk8s.etcd_store.snapshot_key(c)))
     } else {
         compares.push(bloodk8s.etcd_store.absent(bloodk8s.etcd_store.snapshot_key(c)))
@@ -175,23 +174,28 @@ pub fn claim(c:bloodk8s.etcd_store.Config,v:View) needs {std.sys.Fs,std.sys.Proc
         ops.push(bloodk8s.etcd_store.put_op(revision_key(c),"0"))
         expected.push("response_put")
     }
-    ops.push(bloodk8s.etcd_store.put_op(bloodk8s.etcd_store.epoch_key(c),next))
+    let lease=bloodk8s.etcd_store.grant(c)?
+    ops.push(bloodk8s.etcd_store.put_leased_epoch(c,next,lease))
     expected.push("response_put")
     bloodk8s.etcd_store.pending()?
     let ok=verdict(bloodk8s.etcd_store.call(c,bloodk8s.etcd_store.transaction(compares,ops))?,expected)?
-    if !ok {bloodk8s.etcd_store.finish()?; fail std.sys.IoError{kind:.Invalid,path:"etcd records writer claim conflict"}}
-    bloodk8s.etcd_store.save_epoch(next)?
+    if !ok {
+        bloodk8s.etcd_store.finish()?
+        let _unused:Option<()>=try bloodk8s.etcd_store.revoke(c,lease)
+        fail std.sys.IoError{kind:.Invalid,path:"etcd records writer claim conflict"}
+    }
+    bloodk8s.etcd_store.save_owner(next,lease)?
     bloodk8s.etcd_store.finish()?
 }
 pub fn read(c:bloodk8s.etcd_store.Config)->View needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
-    let expected=bloodk8s.etcd_store.active_epoch(c)?
+    let expected=bloodk8s.etcd_store.active_owner(c)?
     let view=inspect(c)?
     let .Some(epoch)=view.epoch else {fail std.sys.IoError{kind:.Invalid,path:"etcd epoch missing"}}
-    if !view.initialized || epoch.raw!=expected {fail std.sys.IoError{kind:.Invalid,path:"etcd stale records writer"}}
+    if !view.initialized || epoch.raw!=expected.epoch || epoch.lease!=expected.lease {fail std.sys.IoError{kind:.Invalid,path:"etcd stale records writer"}}
     view
 }
 struct Plan {request:std.json.Value,expected:Vec<str>}
-fn plan(c:bloodk8s.etcd_store.Config,meta:Meta,event:bloodk8s.store.Event,epoch:str)->Plan fails {std.sys.IoError} {
+fn plan(c:bloodk8s.etcd_store.Config,meta:Meta,event:bloodk8s.store.Event,owner:bloodk8s.etcd_store.Owner)->Plan fails {std.sys.IoError} {
     if meta.revision==std.u64.MAX || event.revision!=meta.revision+1u64 ||
        meta.revision_mod==0u64 || meta.format_mod==0u64 {
         fail std.sys.IoError{kind:.Invalid,path:"etcd logical revision conflict"}
@@ -203,7 +207,8 @@ fn plan(c:bloodk8s.etcd_store.Config,meta:Meta,event:bloodk8s.store.Event,epoch:
     let compares:Vec<std.json.Value>=[
         bloodk8s.etcd_store.mod_eq(revision_key(c),meta.revision_mod),
         bloodk8s.etcd_store.mod_eq(format_key(c),meta.format_mod),
-        bloodk8s.etcd_store.epoch_eq(bloodk8s.etcd_store.epoch_key(c),epoch),
+        bloodk8s.etcd_store.epoch_eq(bloodk8s.etcd_store.epoch_key(c),owner.epoch),
+        bloodk8s.etcd_store.lease_eq(c,owner.lease),
         bloodk8s.etcd_store.absent(bloodk8s.etcd_store.snapshot_key(c)),
         bloodk8s.etcd_store.absent(event_key(c,event.revision)),
     ]
@@ -249,8 +254,8 @@ fn plan(c:bloodk8s.etcd_store.Config,meta:Meta,event:bloodk8s.store.Event,epoch:
     Plan{request:bloodk8s.etcd_store.transaction(compares,ops),expected:expected}
 }
 pub fn commit(c:bloodk8s.etcd_store.Config,meta:Meta,event:bloodk8s.store.Event) needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
-    let epoch=bloodk8s.etcd_store.active_epoch(c)?
-    let txn=plan(c,meta,event,epoch)?
+    let owner=bloodk8s.etcd_store.active_owner(c)?
+    let txn=plan(c,meta,event,owner)?
     bloodk8s.etcd_store.pending()?
     let ok=verdict(bloodk8s.etcd_store.call(c,txn.request)?,txn.expected)?
     bloodk8s.etcd_store.finish()?

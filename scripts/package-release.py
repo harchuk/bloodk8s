@@ -21,7 +21,7 @@ import zlib
 ROOT = Path(__file__).resolve().parents[1]
 BLOOD_VERSION = "blood 0.0.29 (#60aab0c7, store vintage #0a10e4f8)"
 BLOOD_ARCHIVE_SHA = "9b79537d6096747979ea1d63d92a14aacd4a041ab8e1b4c6e8e74329ab421083"
-GO_VERSION = "go1.24.12"
+GO_VERSION = "go1.26.12"
 BINARIES = ("bloodk8s", "blood-cri", "blood-tls")
 SUPPORT = (
     "README.md", "ARCHITECTURE.md", "ROADMAP.md", "SECURITY.md",

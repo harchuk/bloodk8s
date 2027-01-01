@@ -21,6 +21,7 @@ fn dns_subdomain(value:str)->bool {
     true
 }
 pub fn resource_name(kind:str,name:str)->bool {
+    if kind=="cronjobs"{return dns_label(name) && name.len()<=52}
     if kind=="namespaces" || kind=="jobs"{return dns_label(name)}
     if kind=="services" {
         let b:[u8]=name
@@ -330,6 +331,33 @@ pub fn job_update(old:std.json.Value,new:std.json.Value)->bool {
     bloodk8s.json.unset(f(old,"spec"),"parallelism")==bloodk8s.json.unset(f(new,"spec"),"parallelism")
 }
 
+fn cronjob_spec(v:std.json.Value)->bool {
+    if !only(v,["schedule","timeZone","concurrencyPolicy","startingDeadlineSeconds","suspend","successfulJobsHistoryLimit","failedJobsHistoryLimit","jobTemplate"]){return false}
+    if bloodk8s.cron_schedule.parse(s(v,"schedule")).is_none(){return false}
+    let zone=f(v,"timeZone")
+    if !zone.is_null() && zone.as_str()!=.Some("Etc/UTC") && zone.as_str()!=.Some("UTC"){return false}
+    let concurrency=f(v,"concurrencyPolicy")
+    if !concurrency.is_null() && concurrency.as_str()!=.Some("Allow") && concurrency.as_str()!=.Some("Forbid"){return false}
+    let deadline=f(v,"startingDeadlineSeconds")
+    if !deadline.is_null() && (deadline.as_u64() ?? 604801)>604800{return false}
+    if !f(v,"suspend").is_null() && f(v,"suspend").as_bool().is_none(){return false}
+    for key in ["successfulJobsHistoryLimit","failedJobsHistoryLimit"]{
+        let cap=f(v,key);if !cap.is_null() && (cap.as_u64() ?? 17)>16{return false}
+    }
+    let template_=f(v,"jobTemplate")
+    if !only(template_,["metadata","spec"]){return false}
+    let m=f(template_,"metadata")
+    // kubectl create cronjob emits a JobTemplate name which is overwritten
+    // by the controller's deterministic scheduled name; no server-owned
+    // identity or namespace can be supplied in a template.
+    if !m.is_null(){
+        let template_name=f(m,"name")
+        if !template_name.is_null() && !resource_name("jobs",template_name.as_str() ?? ""){return false}
+        if !metadata(bloodk8s.json.unset(m,"name"),true){return false}
+    }
+    job_spec(f(template_,"spec")) && job_create(template_)
+}
+
 fn service(spec:std.json.Value)->bool {
     if !only(spec,["type","selector","ports","clusterIP","clusterIPs","ipFamilies","ipFamilyPolicy"]) || !string_fields(spec,["clusterIP","type","ipFamilyPolicy"]){return false}
     let kind=s(spec,"type")
@@ -377,6 +405,7 @@ pub fn object(kind:str,v:std.json.Value)->bool {
         "deployments"|"replicasets"=>workload(spec,kind),
         "services"=>service(spec),
         "jobs"=>job_spec(spec),
+        "cronjobs"=>cronjob_spec(spec),
         "namespaces"=>spec.is_null() || only(spec,[]),
         _=>false,
     }

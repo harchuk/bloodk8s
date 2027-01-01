@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+export GOTOOLCHAIN=local
+if [[ "$(go env GOVERSION)" != go1.26.12 ]]; then
+  echo "Required Go toolchain: 1.26.12 (https://go.dev/dl/)" >&2
+  exit 1
+fi
 if [[ -x .deps/blood/bin/blood ]]; then export PATH="$PWD/.deps/blood/bin:$PATH"; fi
 python3 scripts/generate-openapi.py --check
 blood check
@@ -11,3 +16,6 @@ bash tests/auth-files.sh
 python3 -m unittest discover -s tests -p test_state_backup.py
 
 python3 -m unittest discover -s tests -p test_tls_rotation.py
+
+python3 -m unittest discover -s tests -p test_storage_keys.py
+bash tests/encryption-live.sh

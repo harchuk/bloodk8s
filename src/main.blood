@@ -4,7 +4,7 @@ fn stage_result(stage:reconcile_metrics.Stage)->reconcile_metrics.Outcome needs 
     try {
         match stage {
             .Node=>if node.reconcile()? {.Success} else {.NodeNotReady},
-            .Controller=>{controller.reconcile()?;.Success},
+            .Controller=>{cronjob.reconcile(std.sys.Clock.wall())?;controller.reconcile()?;.Success},
             .Kubelet=>if kubelet.reconcile()? {.Success} else {.StageFailed},
             .Services=>if services.reconcile()? {.Success} else {.ServiceSync},
             .Cycle=>.StageFailed,
@@ -39,7 +39,18 @@ layer Reconcile: http.Ticker needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std
 
 pub fn main() fails {std.sys.IoError,std.Malformed,std.json.Bad,http.RouteConflict} {
     provide {std.sys.Host,bloodk8s.reconcile_metrics.Memory,bloodk8s.runtime_retry.Memory,bloodk8s.services.SyncMemory,bloodk8s.api.Api,bloodk8s.watch.Watch,Reconcile,http.SseHub.None,http.WorkerLane.None,http.PipeLane.None} {
+        let args=std.os.args()
+        if args.len()==1u64 && (args.get(0u64) ?? "")=="--release-etcd-writer" {
+            if bloodk8s.etcd_store.config()? is .Some(c) {bloodk8s.etcd_store.release_owned(c)?}
+            return
+        }
         bloodk8s.auth.require_config()?
+        // Codec key provisioning is not storage activation. Refuse a plaintext
+        // cluster in any prepared encryption directory until the mandatory
+        // durable-format migration and backup integration are implemented.
+        if std.sys.Fs.exists("storage.keys")? {
+            fail std.sys.IoError{kind:.Invalid,path:"storage encryption not integrated"}
+        }
         bloodk8s.store.migrate()?
         node.bootstrap()?
         let _=services.resync()?

@@ -6,7 +6,10 @@ simulator. It invokes the official Kubernetes
 over a local Unix socket. It does not import Kubernetes or any Kubernetes
 controller implementation. containerd is responsible for OCI execution and CNI.
 
-Build using Go 1.24.12 (Linux amd64):
+Build using Go 1.26.12 (Linux amd64). The official [Go download
+archive](https://go.dev/dl/) is `go1.26.12.linux-amd64.tar.gz`, SHA-256
+`625e6b3f7170876645a980a9c5813c1bba8b3182ba2d06f002b8dcbb599b9f1f`.
+Use `GOTOOLCHAIN=local` to prevent an implicit compiler download.
 
 ```sh
 cd adapter/cri

@@ -7,44 +7,97 @@ pub struct Resources {
     memory_bytes: u64 = 0,
 }
 
-// Kubernetes resource quantities are nonnegative decimal numbers with SI or binary suffixes.
-// Reject values that cannot be represented exactly enough for conservative integer accounting.
-// For a single node the 2^53 bound is larger than any practical CPU or memory capacity.
-pub fn quantity(value: std.json.Value, cpu: bool) -> Option<u64> {
-    if value.is_null() { return .None }
-    let s = if value.is_number() { value.encode() } else { value.as_str() ?? "" }
-    if s.len() == 0 { return .None }
-    let suffix = ""
-    let multiplier: f64 = if cpu { 1000.0 } else { 1.0 }
-    if cpu {
-        if s.ends_with("m") { suffix = "m"; multiplier = 1.0 }
-        else if s.ends_with("u") { suffix = "u"; multiplier = 0.001 }
-        else if s.ends_with("n") { suffix = "n"; multiplier = 0.000001 }
-    } else {
-        if s.ends_with("Ki") { suffix = "Ki"; multiplier = 1024.0 }
-        else if s.ends_with("Mi") { suffix = "Mi"; multiplier = 1048576.0 }
-        else if s.ends_with("Gi") { suffix = "Gi"; multiplier = 1073741824.0 }
-        else if s.ends_with("Ti") { suffix = "Ti"; multiplier = 1099511627776.0 }
-        else if s.ends_with("Pi") { suffix = "Pi"; multiplier = 1125899906842624.0 }
-        else if s.ends_with("Ei") { return .None }
-        else if s.ends_with("k") || s.ends_with("K") {
-            suffix = if s.ends_with("k") { "k" } else { "K" }
-            multiplier = 1000.0
-        }
-        else if s.ends_with("M") { suffix = "M"; multiplier = 1000000.0 }
-        else if s.ends_with("G") { suffix = "G"; multiplier = 1000000000.0 }
-        else if s.ends_with("T") { suffix = "T"; multiplier = 1000000000000.0 }
-        else if s.ends_with("P") { suffix = "P"; multiplier = 1000000000000000.0 }
-        else if s.ends_with("E") { return .None }
-        else if s.ends_with("m") { suffix = "m"; multiplier = 0.001 }
-        else if s.ends_with("u") { suffix = "u"; multiplier = 0.000001 }
-        else if s.ends_with("n") { suffix = "n"; multiplier = 0.000000001 }
+// Exact nonnegative Kubernetes quantity grammar (DecimalSI, BinarySI,
+// decimal exponent), converted conservatively to whole bytes or millicores.
+// Bound input and output deliberately; never undercount due to binary floats.
+// Decimal digits are multiplied by 1024 for binary suffixes before rounding.
+const MAX_QUANTITY:u64=9007199254740991u64
+fn exponent_suffix(s:str)->Option<i64> {
+    let bytes:[u8]=s
+    if bytes.len()<2 || (bytes[0]!=101u8 && bytes[0]!=69u8) {return .None}
+    let i=1u64
+    let negative=false
+    if bytes[i]==43u8 || bytes[i]==45u8 {negative=bytes[i]==45u8;i+=1}
+    if i==bytes.len(){return .None}
+    let magnitude=0u64
+    while i<bytes.len() {
+        let c=bytes[i]
+        if c<48u8 || c>57u8{return .None}
+        magnitude=magnitude*10u64+(c-48u8).to_u64()
+        if magnitude>1000u64{return .None}
+        i+=1
     }
-    let raw = s.strip_suffix(suffix) ?? ""
-    let val = std.num.parse_f64(raw) ?? -1.0
-    let units = val * multiplier
-    if !std.f64.is_finite(units) || units < 0.0 || units >= 9007199254740992.0 { return .None }
-    .Some(std.f64.ceil(units).to_u64())
+    .Some(if negative {-magnitude.to_i64()} else {magnitude.to_i64()})
+}
+pub fn quantity(value: std.json.Value, cpu: bool) -> Option<u64> {
+    if value.is_null() {return .None}
+    let raw=if value.is_number(){value.encode()}else{value.as_str() ?? ""}
+    let bytes:[u8]=raw
+    if bytes.len()==0 || bytes.len()>256u64{return .None}
+    let pos=0u64
+    if bytes[0]==43u8 {pos=1}
+    let seen_dot=false
+    let fraction=0u64
+    let forward:Vec<u64>=[]
+    while pos<bytes.len() {
+        let c=bytes[pos]
+        if c>=48u8 && c<=57u8 {
+            forward.push((c-48u8).to_u64())
+            if seen_dot {fraction+=1}
+            pos+=1
+        } else if c==46u8 && !seen_dot {
+            seen_dot=true
+            pos+=1
+        } else {break}
+    }
+    if forward.len()==0 {return .None}
+    let suffix=raw[pos..raw.len()]
+    let binary=match suffix {"Ki"=>1u64,"Mi"=>2u64,"Gi"=>3u64,"Ti"=>4u64,"Pi"=>5u64,"Ei"=>6u64,_=>0u64}
+    let decimal:Option<i64>=if binary>0 {.Some(0i64)} else {
+        match suffix {
+            ""=>.Some(0i64),"n"=>.Some(-9i64),"u"=>.Some(-6i64),"m"=>.Some(-3i64),
+            "k"|"K"=>.Some(3i64),"M"=>.Some(6i64),"G"=>.Some(9i64),
+            "T"=>.Some(12i64),"P"=>.Some(15i64),"E"=>.Some(18i64),_=>exponent_suffix(suffix),
+        }
+    }
+    let .Some(scale)=decimal else{return .None}
+    let scale=scale-fraction.to_i64()+if cpu {3i64}else{0i64}
+    // Least-significant digit first. Each product is <=10239, so no
+    // mantissa overflow even for a long syntactically valid decimal.
+    let digits:Vec<u64>=[]
+    let at=forward.len()
+    while at>0 {at-=1;digits.push(forward[at])}
+    for _ in 0u64..binary {
+        let carry=0u64
+        for i in 0u64..digits.len() {
+            let product=digits[i]*1024u64+carry
+            digits.replace(i,product%10u64) catch {std.NotFound{}=>return .None}
+            carry=product/10u64
+        }
+        while carry>0 {digits.push(carry%10u64);carry/=10u64}
+    }
+    let drop=if scale<0 {(-scale).to_u64()}else{0u64}
+    let discarded=false
+    for i in 0u64..std.num.min<u64>(drop,digits.len()) {if digits[i]!=0 {discarded=true}}
+    let result=0u64
+    let i=digits.len()
+    while i>drop {
+        i-=1
+        let digit=digits[i]
+        if result>(MAX_QUANTITY-digit)/10u64{return .None}
+        result=result*10u64+digit
+    }
+    if scale>0 && result>0 {
+        for _ in 0u64..scale.to_u64() {
+            if result>MAX_QUANTITY/10u64{return .None}
+            result*=10u64
+        }
+    }
+    if discarded {
+        if result==MAX_QUANTITY{return .None}
+        result+=1
+    }
+    .Some(result)
 }
 
 fn resource_value(requests: std.json.Value, limits: std.json.Value, key: str, cpu: bool) -> Option<u64> {
@@ -342,4 +395,23 @@ test "property: toleration cannot make unmatched value equal or override NoSched
     let wrong=bloodk8s.json.set(good,"value",bloodk8s.json.text("${v+1}"))
     assert !tolerates(taint,wrong)
     assert !tolerates(taint,std.json.Value.parse(r#"{"key":"other","operator":"Exists"}"#)?)
+}
+
+
+test "quantity conversion is exact at fractional, binary and exponent boundaries" {
+    assert quantity(bloodk8s.json.text("1.0000000000000001"),true)==.Some(1001u64)
+    assert quantity(bloodk8s.json.text("1000.0000000000001m"),true)==.Some(1001u64)
+    assert quantity(bloodk8s.json.text("1.0000000000000001Mi"),false)==.Some(1048577u64)
+    assert quantity(bloodk8s.json.text("1e-3"),true)==.Some(1u64)
+    assert quantity(bloodk8s.json.text("+.5E+1"),true)==.Some(5000u64)
+    assert quantity(bloodk8s.json.text("1.5Gi"),false)==.Some(1610612736u64)
+    assert quantity(bloodk8s.json.text("0.00000000000000000001"),false)==.Some(1u64)
+    assert quantity(bloodk8s.json.text("9007199254740991"),false)==.Some(9007199254740991u64)
+    assert quantity(bloodk8s.json.text("9007199254740991.1"),false).is_none()
+    assert quantity(bloodk8s.json.text("1Ei"),false).is_none()
+    assert quantity(bloodk8s.json.text("1e1000"),false).is_none()
+    assert quantity(bloodk8s.json.text("1e-1000"),false)==.Some(1u64)
+    for bad in [".","+","-0.1","1..2","1e","1e+","1e1x"," 1","1 ","1mi"] {
+        assert quantity(bloodk8s.json.text(bad),false).is_none()
+    }
 }

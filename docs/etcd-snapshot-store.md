@@ -35,7 +35,8 @@ trusted installation. Never embed credentials in the endpoint or config.
   "cluster": "my-dedicated-cluster",
   "etcd_cluster_id": "<actual decimal etcd header.cluster_id>",
   "initialize": true,
-  "auth_file": "/etc/bloodk8s/etcd/private-auth.json"
+  "auth_file": "/etc/bloodk8s/etcd/private-auth.json",
+  "lease_ttl_seconds": 300
 }
 ```
 
@@ -73,22 +74,27 @@ epoch fences writes, but cannot fence an old process's CRI/CNI side effects.
 ## Semantics and limits
 
 - Each remote key prefix `/bloodk8s/<cluster>/` has two keys: `snapshot` (the
-  existing checksummed native snapshot v2 envelope), and `writer-epoch`.
+  existing checksummed native snapshot v2 envelope), and leased
+  `writer-epoch`. The durable snapshot survives expiration of writer ownership.
 - Blood uses a linearizable two-range etcd transaction to read them together.
   It validates the expected cluster ID, digest and existing Kubernetes
   logical revision/journal shape. On startup, create both keys atomically
   if explicitly initializing an unused prefix, or claim a new cryptographically
-  random writer epoch by comparing snapshot/epoch mod revisions.
+  random lease-backed writer epoch by comparing snapshot/epoch revisions.
+  Live ownership is never preempted. See [writer leases](etcd-writer-lease.md)
+  for expiry, guarded release, same-state migration and runtime limits.
 - All native reads require the local process's writer epoch. A mutation
   commits the complete new snapshot with one etcd transaction comparing both
-  the observed snapshot mod revision and the expected writer epoch value.
+  the observed snapshot mod revision and the expected writer epoch value
+  plus its associated lease ID.
   Logical resourceVersions, UIDs and journal remain Blood's data: etcd's
   revision never appears as the Kubernetes resourceVersion.
 - A durable local pending marker is written before each mutating transaction.
   A confirmed success or conflict clears it. Any transport failure, malformed
   response, unexpected cluster identity or lost acknowledgement leaves the
   pending marker; subsequent storage access is denied until a controlled restart
-  reads the authoritative remote snapshot and claims a fresh epoch. No blind
+  reads the authoritative remote snapshot and claims a new available lease
+  (or waits for the old lease to expire; no live lease preemption). No blind
   automatic retry, no synthesized success, no local fallback.
 - `cluster.backend` pins logical prefix and etcd cluster identity. Configuration
   loss does not silently create a local cluster. The local writer token and

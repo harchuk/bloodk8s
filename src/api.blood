@@ -17,12 +17,12 @@ fn failure(code:u16,reason:str,message:str)->http.Response {
 fn invalid(message:str)->http.Response {failure(422,"Invalid",message)}
 fn missing(kind:str,name:str)->http.Response {failure(404,"NotFound","$kind/$name not found")}
 fn path_seg(parts:Vec<str>,i:u64)->str {if i<parts.len() {parts[i].clone()} else {""}}
-fn namespaced(kind:str)->bool {kind=="jobs" || kind=="configmaps" || kind=="pods" || kind=="services" || kind=="deployments" || kind=="replicasets" || kind=="roles" || kind=="rolebindings" || kind=="endpoints" || kind=="endpointslices"}
+fn namespaced(kind:str)->bool {kind=="cronjobs" || kind=="jobs" || kind=="configmaps" || kind=="pods" || kind=="services" || kind=="deployments" || kind=="replicasets" || kind=="roles" || kind=="rolebindings" || kind=="endpoints" || kind=="endpointslices"}
 fn read_only(kind:str)->bool {kind=="nodes" || kind=="endpoints" || kind=="endpointslices"}
 pub fn singular(kind:str)->str {
-    match kind { "jobs"=>"Job", "pods"=>"Pod", "services"=>"Service", "configmaps"=>"ConfigMap", "deployments"=>"Deployment", "replicasets"=>"ReplicaSet", "namespaces"=>"Namespace", "nodes"=>"Node", "roles"=>"Role", "rolebindings"=>"RoleBinding", "endpoints"=>"Endpoints", "endpointslices"=>"EndpointSlice", _=>"" }
+    match kind { "cronjobs"=>"CronJob", "jobs"=>"Job", "pods"=>"Pod", "services"=>"Service", "configmaps"=>"ConfigMap", "deployments"=>"Deployment", "replicasets"=>"ReplicaSet", "namespaces"=>"Namespace", "nodes"=>"Node", "roles"=>"Role", "rolebindings"=>"RoleBinding", "endpoints"=>"Endpoints", "endpointslices"=>"EndpointSlice", _=>"" }
 }
-pub fn version(kind:str)->str {if kind=="deployments" || kind=="replicasets" {"apps/v1"} else if kind=="roles" || kind=="rolebindings" {bloodk8s.rbac.VERSION} else if kind=="endpointslices" {bloodk8s.endpoints.VERSION} else if kind=="jobs"{bloodk8s.job.VERSION} else {"v1"}}
+pub fn version(kind:str)->str {if kind=="deployments" || kind=="replicasets" {"apps/v1"} else if kind=="roles" || kind=="rolebindings" {bloodk8s.rbac.VERSION} else if kind=="endpointslices" {bloodk8s.endpoints.VERSION} else if kind=="jobs" || kind=="cronjobs"{bloodk8s.job.VERSION} else {"v1"}}
 fn resource(kind:str,short:str)->std.json.Value {
     let verbs=if read_only(kind) {arr([t("get"),t("list"),t("watch")])} else {arr([t("get"),t("list"),t("watch"),t("create"),t("update"),t("patch"),t("delete")])}
     let out=set(set(set(set(set(obj(),"name",t(kind)),"singularName",t(if kind=="endpoints"{kind}else{kind.strip_suffix("s") ?? kind})),"kind",t(singular(kind))),"shortNames",if short==""{arr([])}else{arr([t(short)])}),"verbs",verbs)
@@ -34,7 +34,7 @@ fn subresource(kind:str,name:str)->std.json.Value {
     set(set(out,"kind",t("Pod")),"verbs",arr([t("get")]))
 }
 fn discover(group:str)->http.Response {
-    let resources:Vec<std.json.Value>=if group=="apps/v1" {[resource("deployments","deploy"),resource("replicasets","rs"),subresource("deployments","scale"),subresource("replicasets","scale")]} else if group==bloodk8s.rbac.VERSION {[resource("roles","role"),resource("rolebindings","rolebinding")]} else if group==bloodk8s.endpoints.VERSION {[resource("endpointslices","")]} else if group==bloodk8s.job.VERSION {[resource("jobs","")]} else {[resource("nodes","no"),resource("namespaces","ns"),resource("pods","po"),resource("services","svc"),resource("configmaps","cm"),resource("endpoints","ep"),subresource("pods","log")]}
+    let resources:Vec<std.json.Value>=if group=="apps/v1" {[resource("deployments","deploy"),resource("replicasets","rs"),subresource("deployments","scale"),subresource("replicasets","scale")]} else if group==bloodk8s.rbac.VERSION {[resource("roles","role"),resource("rolebindings","rolebinding")]} else if group==bloodk8s.endpoints.VERSION {[resource("endpointslices","")]} else if group==bloodk8s.job.VERSION {[resource("jobs",""),resource("cronjobs","cj")]} else {[resource("nodes","no"),resource("namespaces","ns"),resource("pods","po"),resource("services","svc"),resource("configmaps","cm"),resource("endpoints","ep"),subresource("pods","log")]}
     json(200,set(set(parse(r#"{"kind":"APIResourceList","apiVersion":"v1"}"#),"groupVersion",t(group)),"resources",arr(resources)))
 }
 const BATCH:str=r#"{"kind":"APIGroup","apiVersion":"v1","name":"batch","versions":[{"groupVersion":"batch/v1","version":"v1"}],"preferredVersion":{"groupVersion":"batch/v1","version":"v1"},"serverAddressByClientCIDRs":[]}"#
@@ -104,6 +104,7 @@ fn table(kind:str,values:Vec<std.json.Value>,listmeta:std.json.Value)->http.Resp
     if kind=="services" {columns.push(column("Type","string"));columns.push(column("Cluster-IP","string"));columns.push(column("Ports","string"))}
     if kind=="configmaps" {columns.push(column("Data","integer"))}
     if kind=="jobs"{columns.push(column("Completions","string"))}
+    if kind=="cronjobs"{columns.push(column("Schedule","string"));columns.push(column("Suspend","string"));columns.push(column("Active","integer"));columns.push(column("Last Schedule","string"))}
     if kind=="endpoints"{columns.push(column("Endpoints","string"))}
     if kind=="endpointslices"{columns.push(column("AddressType","string"));columns.push(column("Ports","string"));columns.push(column("Endpoints","string"))}
     columns.push(column("Age","string"))
@@ -142,6 +143,12 @@ fn table(kind:str,values:Vec<std.json.Value>,listmeta:std.json.Value)->http.Resp
             cells.push(t(ports))
         }
         if kind=="configmaps"{cells.push(num(f(v,"data").len()))}
+        if kind=="cronjobs" {
+            cells.push(t(s(spec,"schedule")))
+            cells.push(t(if f(spec,"suspend").as_bool()==.Some(true){"True"}else{"False"}))
+            cells.push(num(f(status,"active").len()))
+            let stamp=s(status,"lastScheduleTime");cells.push(t(if stamp==""{"<none>"}else{stamp}))
+        }
         if kind=="jobs" {
             let completed=f(status,"succeeded").as_u64() ?? 0u64
             let total=f(spec,"completions").as_u64() ?? 1u64
@@ -256,6 +263,7 @@ fn list_response(kind:str,ns:str,q:Vec<(str,str)>,as_table:bool)->http.Response 
 }
 fn defaults(kind:str,v:std.json.Value)->std.json.Value {
     if kind=="jobs"{return bloodk8s.job.defaults(v)}
+    if kind=="cronjobs"{return bloodk8s.cronjob.defaults(v)}
     let spec=f(v,"spec")
     if kind=="deployments" || kind=="replicasets" {
         if f(spec,"replicas").is_null(){spec=set(spec,"replicas",num(1))}
@@ -459,21 +467,24 @@ fn dispatch(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Clock,std
     if req.method()==.Delete {
         if read_only(kind){return failure(405,"MethodNotAllowed","Resource is controller managed")}
         if name==""{return failure(405,"MethodNotAllowed","Collection delete unsupported")}
-        if query(q,"dryRun")!=""{return failure(400,"BadRequest","Dry run unsupported")}
-        let .Some(old)=bloodk8s.store.get(kind,ns,name)? else{return missing(kind,name)}
+        let opts=obj()
         if req.body_bytes().len()>0 {
-            let .Some(opts)=parse_body(req) else{return failure(400,"BadRequest","Malformed delete options")}
-            if f(opts,"dryRun").len()>0{return failure(400,"BadRequest","Dry run unsupported")}
-            if s(opts,"propagationPolicy")=="Orphan" || s(opts,"propagationPolicy")=="Foreground"{return failure(400,"BadRequest","Only Background propagation supported")}
-            let pre=f(opts,"preconditions")
-            if (s(pre,"uid")!="" && s(pre,"uid")!=s(f(old,"metadata"),"uid")) || (s(pre,"resourceVersion")!="" && s(pre,"resourceVersion")!=s(f(old,"metadata"),"resourceVersion")){return failure(409,"Conflict","Delete precondition failed")}
+            let content=req.header("Content-Type") ?? ""
+            if content!="application/json" && !content.starts_with("application/json;"){return failure(415,"UnsupportedMediaType","JSON DeleteOptions required")}
+            let .Some(v)=parse_body(req) else{return failure(400,"BadRequest","Malformed delete options")}
+            opts=v
         }
+        let options=bloodk8s.delete_options.validate(opts,q)
+        if options.message!=""{return invalid(options.message)}
+        let .Some(old)=bloodk8s.store.get(kind,ns,name)? else{return missing(kind,name)}
+        if !bloodk8s.delete_options.matches(options,old){return failure(409,"Conflict","Delete precondition failed")}
         if kind=="namespaces" {
             if name=="default" || name=="kube-system"{return failure(403,"Forbidden","Reserved namespace")}
-            for k in ["pods","services","configmaps","deployments","replicasets","roles","rolebindings","endpoints","endpointslices","jobs"]{if bloodk8s.store.list(k,name)?.len()>0{return failure(409,"Conflict","Namespace not empty")}}
+            for k in ["pods","services","configmaps","deployments","replicasets","roles","rolebindings","endpoints","endpointslices","jobs","cronjobs"]{if bloodk8s.store.list(k,name)?.len()>0{return failure(409,"Conflict","Namespace not empty")}}
         }
         if kind=="pods"{bloodk8s.job.remember_terminal(old)?}
-        let _=bloodk8s.store.remove(kind,ns,name)?
+        if kind=="jobs"{bloodk8s.cronjob.remember_job(old)?}
+        if !bloodk8s.store.remove(kind,ns,name)?{return missing(kind,name)}
         return json(200,parse(r#"{"apiVersion":"v1","kind":"Status","status":"Success","code":200}"#))
     }
     resource_write(req,kind,ns,name,q)?
@@ -492,7 +503,7 @@ pub layer Api: http.App needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.
                 for method in [http.Method.Put,.Patch,.Delete]{b.add(method,item,id)?;id+=1}
             }
         }
-        for kind in ["pods","services","configmaps","deployments","replicasets","roles","rolebindings","endpoints","endpointslices","jobs"] {
+        for kind in ["pods","services","configmaps","deployments","replicasets","roles","rolebindings","endpoints","endpointslices","jobs","cronjobs"] {
             let prefix=if version(kind)=="v1"{"/api/v1"}else{"/apis/${version(kind)}"}
             b.add(.Get,"$prefix/$kind",id)?;id+=1
             let coll=prefix.clone();coll.push("/namespaces/{ns}/");coll.push(kind)

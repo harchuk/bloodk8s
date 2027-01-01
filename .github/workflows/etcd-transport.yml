@@ -18,3 +18,5 @@ jobs:
         run: python3 tests/etcd-live.py
       - name: Real etcd prefix RBAC over authenticated mTLS
         run: python3 tests/etcd-rbac-live.py
+      - name: Real etcd lease ownership and expiry fencing
+        run: python3 tests/etcd-lease-live.py

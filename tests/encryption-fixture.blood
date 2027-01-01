@@ -1,0 +1,20 @@
+namespace bloodk8s.encryption_fixture
+
+// This executable is exclusively a synthetic integration-test harness.
+// Never accepts real Secret data or prints any plaintext or key material.
+const PAYLOAD:str="{\"records\":[{\"kind\":\"Secret\",\"value\":\"synthetic-current-private\"}],\"events\":[{\"previous\":\"synthetic-previous-private\",\"record\":\"synthetic-journal-private\"}]}"
+const CONTEXT:str="fixture/cluster/snapshot-v1"
+const FILE:str="fixture.encrypted"
+pub fn main() fails {std.sys.IoError} {
+    provide {std.sys.Host} {
+        let args=std.os.args()
+        if args.len()!=1u64 {fail std.sys.IoError{kind:.Invalid,path:"fixture action"}}
+        if args[0u64]=="write" {
+            bloodk8s.encryption.write_encrypted(FILE,CONTEXT,PAYLOAD)?
+        } else if args[0u64]=="read" {
+            if bloodk8s.encryption.read_encrypted(FILE,CONTEXT)?!=PAYLOAD {fail std.sys.IoError{kind:.Invalid,path:"fixture read"}}
+        } else if args[0u64]=="wrong-context" {
+            let _=bloodk8s.encryption.read_encrypted(FILE,"fixture/another-cluster/snapshot-v1")?
+        } else {fail std.sys.IoError{kind:.Invalid,path:"fixture action"}}
+    }
+}

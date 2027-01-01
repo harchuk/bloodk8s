@@ -151,14 +151,16 @@ def exercise(api):
     # actual etcd transaction; stale native writer must neither read nor write.
     old_epoch = api.cluster.kv(0, EPOCH)
     old_value = base64.b64decode(old_epoch["value"]).decode()
+    contender = api.cluster.transport(0, "lease-grant", {"TTL":"120"})["ID"]
     takeover = api.cluster.transport(0, "txn", txn([compare(EPOCH, "VALUE", old_value)],
-                                                   put(EPOCH, "a" * 64)))
+                  {"request_put":{"key":helpers["b64"](EPOCH),"value":helpers["b64"]("a"*64),"lease":contender}}))
     assert takeover["succeeded"]
     before, _ = api.raw_snapshot()
     api.kc("get", "namespace", "remote-probe", ok=False)
     api.kc("create", "namespace", "stale-probe", ok=False)
     assert api.raw_snapshot()[0] == before
     api.stop()
+    api.cluster.transport(0,"lease-revoke",{"ID":contender})
     api.start()
     api.kc("get", "namespace", "remote-probe")
     api.kc("get", "namespace", "stale-probe", ok=False)
@@ -215,6 +217,10 @@ sys.exit(result.returncode)
     api.cluster.start(1)
     api.cluster.start(2)
     api.cluster.healthy([0, 1, 2])
+    # Old process is stopped; after a quorum outage the supervisor could not
+    # revoke its lease. Explicit operator-style guarded release before restart.
+    subprocess.run(["flock","-n","-F",str(api.state/"cluster.lock"),str(ROOT/"bin/bloodk8s"),
+                    "--release-etcd-writer"],cwd=api.state,env=api.env,check=True,timeout=10)
     api.start()
     api.kc("get", "namespace", "uncertain-probe")
     api.stop()

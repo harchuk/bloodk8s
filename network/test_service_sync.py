@@ -62,6 +62,39 @@ class ServiceSyncTest(unittest.TestCase):
             self.assertNotIn("nginx.default.", zone.read_text())
             self.assertIn("(2 30 10 300 5)", zone.read_text())
 
+    def test_ingress_filter_precedes_open_pod_forwarding(self):
+        data = service([])
+        data["ingressPolicies"] = [
+            {"destinationIP":"10.244.0.2", "allow":[
+                {"sourceIP":"10.244.0.3", "protocol":"TCP", "port":80},
+                {"sourceIP":"10.244.0.4", "protocol":"UDP", "port":53}
+            ]},
+            {"destinationIP":"10.244.0.9", "allow":[]}
+        ]
+        rules = sync.render_filter(sync.validate_ingress(data))
+        self.assertLess(rules.index("-j BLOODK8S-INGRESS"), rules.index("-i blood0 -s 10.244.0.0/24 -j ACCEPT"))
+        self.assertIn("-A BLOODK8S-INGRESS -d 10.244.0.2/32 -i blood0 -s 10.244.0.3/32 -p tcp --dport 80 -j ACCEPT", rules)
+        self.assertIn("-A BLOODK8S-INGRESS -d 10.244.0.2/32 -i blood0 -s 10.244.0.4/32 -p udp --dport 53 -j ACCEPT", rules)
+        self.assertIn("-A BLOODK8S-INGRESS -d 10.244.0.2/32 -j DROP", rules)
+        self.assertIn("-A BLOODK8S-INGRESS -d 10.244.0.9/32 -j DROP", rules)
+        self.assertLess(rules.index("--dport 80 -j ACCEPT"), rules.index("-d 10.244.0.2/32 -j DROP"))
+        self.assertNotIn("-j DROP", sync.render_filter())
+
+    def test_ingress_transport_refuses_malformed_tuples(self):
+        for bad in [
+            {"sourceIP":"10.244.0.1","protocol":"TCP","port":80},
+            {"sourceIP":"10.244.0.3 -j ACCEPT","protocol":"TCP","port":80},
+            {"sourceIP":None,"protocol":None,"port":80},
+            {"sourceIP":None,"protocol":"TCP","port":"80"},
+            {"sourceIP":None,"protocol":"SCTP","port":80},
+            {"sourceIP":None,"protocol":"TCP","port":True},
+            {"protocol":"TCP","port":80},
+        ]:
+            with self.subTest(bad=bad), self.assertRaises((ValueError, TypeError)):
+                sync.validate_ingress({"ingressPolicies":[{"destinationIP":"10.244.0.2","allow":[bad]}]})
+        with self.assertRaises(ValueError):
+            sync.validate_ingress({"ingressPolicies":[{"destinationIP":"10.244.0.2","allow":[]}] * 2})
+
     def test_duplicate_cluster_ip(self):
         data = service([])
         data["services"].append(dict(data["services"][0], name="another"))

@@ -1,0 +1,222 @@
+namespace bloodk8s.networkpolicy
+
+pub const VERSION:str="networking.k8s.io/v1"
+pub const GROUP:str="networking.k8s.io"
+
+fn f(v:std.json.Value,k:str)->std.json.Value {bloodk8s.json.field(v,k)}
+fn s(v:std.json.Value,k:str)->str {bloodk8s.json.string(v,k)}
+fn t(v:str)->std.json.Value {bloodk8s.json.text(v)}
+fn obj()->std.json.Value {bloodk8s.json.empty()}
+fn set(v:std.json.Value,k:str,x:std.json.Value)->std.json.Value {bloodk8s.json.set(v,k,x)}
+fn items(v:std.json.Value)->Vec<std.json.Value> {bloodk8s.json.items(v)}
+fn arr(v:Vec<std.json.Value>)->std.json.Value {bloodk8s.json.array(v)}
+fn has(v:std.json.Value,k:str)->bool {
+    if v is .Object {keys,values} {
+        for i in 0..keys.len() {if keys.get(i)==k {return true}}
+    }
+    false
+}
+fn only(v:std.json.Value,allowed:Vec<str>)->bool {
+    if v is .Object {keys,values} {
+        for i in 0..keys.len() {
+            let k=keys.get(i)
+            let found=false
+            for a in allowed {if k==a {found=true;break}}
+            if !found {return false}
+        }
+        return true
+    }
+    false
+}
+fn list(v:std.json.Value)->bool {if v is .List {items} {true} else {false}}
+fn selector(v:std.json.Value)->bool {
+    if !only(v,["matchLabels"]) {return false}
+    if !has(v,"matchLabels"){return true}
+    if f(v,"matchLabels") is .Object {keys,values} {
+        if keys.len()>32 {return false}
+        for i in 0..keys.len() {if values.get(i).as_str().is_none() {return false}}
+        return true
+    }
+    false
+}
+fn match_labels(sel:std.json.Value,labels:std.json.Value)->bool {
+    if f(sel,"matchLabels") is .Object {keys,values} {
+        for i in 0..keys.len() {if f(labels,keys.get(i))!=values.get(i) {return false}}
+    }
+    true
+}
+fn valid_peer(v:std.json.Value)->bool {
+    only(v,["podSelector","namespaceSelector"]) &&
+    (has(v,"podSelector") || has(v,"namespaceSelector")) &&
+    (!has(v,"podSelector") || selector(f(v,"podSelector"))) &&
+    (!has(v,"namespaceSelector") || selector(f(v,"namespaceSelector")))
+}
+fn valid_port(v:std.json.Value)->bool {
+    if !only(v,["protocol","port"]) {return false}
+    if has(v,"protocol") && s(v,"protocol")!="TCP" && s(v,"protocol")!="UDP" {return false}
+    let .Some(p)=f(v,"port").as_u64() else {return false}
+    p>=1 && p<=65535
+}
+fn valid_rule(v:std.json.Value)->bool {
+    if !only(v,["from","ports"]) {return false}
+    if has(v,"from") {
+        let from=f(v,"from")
+        if !list(from) || from.len()>32 {return false}
+        for p in items(from) {if !valid_peer(p) {return false}}
+    }
+    if has(v,"ports") {
+        let ports=f(v,"ports")
+        if !list(ports) || ports.len()>32 {return false}
+        for p in items(ports) {if !valid_port(p) {return false}}
+    }
+    true
+}
+
+// Admit only an explicitly understood v1 ingress subset. Null members, egress,
+// ipBlock, matchExpressions, ranges, named ports, SCTP are rejected.
+pub fn valid(spec:std.json.Value)->bool {
+    if !only(spec,["podSelector","policyTypes","ingress"]) || !selector(f(spec,"podSelector")) {return false}
+    if has(spec,"policyTypes") {
+        if f(spec,"policyTypes")!=arr([t("Ingress")]) {return false}
+    }
+    if has(spec,"ingress") {
+        let rules=f(spec,"ingress")
+        if !list(rules) || rules.len()>32 {return false}
+        for r in items(rules) {if !valid_rule(r) {return false}}
+    }
+    true
+}
+fn pod_ip(pod:std.json.Value)->str {
+    let ip=s(f(pod,"status"),"podIP")
+    let parts=ip.split(".")
+    if parts.len()!=4 {return ""}
+    let last=std.num.parse_u64(parts.get(3) ?? "") ?? 999u64
+    if last>=2 && last<255 && ip=="10.244.0.$last" {ip} else {""}
+}
+fn ns(v:std.json.Value)->str {s(f(v,"metadata"),"namespace")}
+fn labels(v:std.json.Value)->std.json.Value {f(f(v,"metadata"),"labels")}
+fn ns_match(sel:std.json.Value,name:str,namespaces:Vec<std.json.Value>)->bool {
+    for n in namespaces {
+        if s(f(n,"metadata"),"name")==name {
+            // Kubernetes's immutable namespace-name label is reflected even
+            // when legacy stored Namespace objects predate that default.
+            return match_labels(sel,set(labels(n),"kubernetes.io/metadata.name",t(name)))
+        }
+    }
+    false
+}
+fn peer_matches(peer:std.json.Value,pod:std.json.Value,destination_ns:str,namespaces:Vec<std.json.Value>)->bool {
+    let source_ns=ns(pod)
+    if has(peer,"namespaceSelector") {
+        if !ns_match(f(peer,"namespaceSelector"),source_ns,namespaces) {return false}
+    } else if source_ns!=destination_ns {return false}
+    !has(peer,"podSelector") || match_labels(f(peer,"podSelector"),labels(pod))
+}
+fn selected(policy:std.json.Value,pod:std.json.Value)->bool {
+    ns(policy)==ns(pod) && match_labels(f(f(policy,"spec"),"podSelector"),labels(pod))
+}
+fn allow(source:std.json.Value,port:std.json.Value)->std.json.Value {
+    let proto=s(port,"protocol")
+    let proto:std.json.Value=if proto=="" && !port.is_null() {t("TCP")} else if proto=="" {.Null} else {t(proto)}
+    set(set(set(obj(),"sourceIP",source),"protocol",proto),"port",f(port,"port"))
+}
+fn add_unique(v:Vec<std.json.Value>,x:std.json.Value)->Vec<std.json.Value> {
+    for old in v {if old==x {return v.clone()}}
+    let result=v.clone()
+    result.push(x.clone())
+    result
+}
+
+// Native planner. No Kubernetes objects cross the mechanism boundary: each
+// destination is isolated and each allowed tuple is concrete or wildcard.
+pub fn plan(policies:Vec<std.json.Value>,pods:Vec<std.json.Value>,namespaces:Vec<std.json.Value>)->Option<std.json.Value> {
+    if policies.len()>256 || pods.len()>253 {return .None}
+    for policy in policies {if !valid(f(policy,"spec")) {return .None}}
+    let isolated:Vec<std.json.Value>=[]
+    let total=0
+    let seen:Vec<str>=[]
+    for destination in pods {
+        let ip=pod_ip(destination)
+        if ip=="" {continue}
+        // Ambiguous identity must not allow a policy bypass.
+        for old in seen {if old==ip {return .None}}
+        seen.push(ip.clone())
+        let matched=false
+        let allowed:Vec<std.json.Value>=[]
+        for policy in policies {
+            if !selected(policy,destination) {continue}
+            matched=true
+            for rule in items(f(f(policy,"spec"),"ingress")) {
+                let peers=items(f(rule,"from"))
+                let sources:Vec<std.json.Value>=[]
+                if peers.len()==0 {sources.push(.Null)}
+                else {
+                    for source in pods {
+                        let source_ip=pod_ip(source)
+                        if source_ip=="" {continue}
+                        for peer in peers {
+                            if peer_matches(peer,source,ns(destination),namespaces) {
+                                sources=add_unique(sources,t(source_ip));break
+                            }
+                        }
+                    }
+                }
+                let ports=items(f(rule,"ports"))
+                if ports.len()==0 {ports.push(.Null)}
+                for source in sources {
+                    for p in ports {
+                        allowed=add_unique(allowed,allow(source,p))
+                        if allowed.len()>4096 {return .None}
+                    }
+                }
+            }
+        }
+        if matched {
+            total=total+allowed.len()
+            if total>16384 {return .None}
+            isolated.push(set(set(obj(),"destinationIP",t(ip)),"allow",arr(allowed)))
+        }
+    }
+    .Some(arr(isolated))
+}
+
+test "ingress subset explicitly rejects unsupported or ambiguous shapes" {
+    assert valid(std.json.Value.parse(r#"{"podSelector":{},"policyTypes":["Ingress"],"ingress":[]}"#)?)
+    assert valid(std.json.Value.parse(r#"{"podSelector":{},"ingress":[{}]}"#)?)
+    assert !valid(std.json.Value.parse(r#"{"podSelector":{},"egress":[]}"#)?)
+    assert !valid(std.json.Value.parse(r#"{"podSelector":null}"#)?)
+    assert !valid(std.json.Value.parse(r#"{"podSelector":{},"ingress":null}"#)?)
+    assert !valid(std.json.Value.parse(r#"{"podSelector":{},"policyTypes":["Egress"]}"#)?)
+    assert !valid(std.json.Value.parse(r#"{"podSelector":{"matchExpressions":[]},"ingress":[]}"#)?)
+    assert !valid(std.json.Value.parse(r#"{"podSelector":{},"ingress":[{"from":[{"ipBlock":{"cidr":"0.0.0.0/0"}}]}]}"#)?)
+    assert !valid(std.json.Value.parse(r#"{"podSelector":{},"ingress":[{"ports":[{"port":"http"}]}]}"#)?)
+    assert !valid(std.json.Value.parse(r#"{"podSelector":{},"ingress":[{"ports":[{"port":80,"endPort":90}]}]}"#)?)
+    assert !valid(std.json.Value.parse(r#"{"podSelector":{},"ingress":[{"from":[{}]}]}"#)?)
+}
+test "native planner isolates all destination pods and unions exact namespace and port peers" {
+    let pods=items(std.json.Value.parse(r#"[
+      {"metadata":{"namespace":"default","labels":{"app":"web"}},"status":{"podIP":"10.244.0.2"}},
+      {"metadata":{"namespace":"default","labels":{"role":"client"}},"status":{"podIP":"10.244.0.3"}},
+      {"metadata":{"namespace":"red","labels":{"role":"client"}},"status":{"podIP":"10.244.0.4"}},
+      {"metadata":{"namespace":"blue","labels":{"role":"client"}},"status":{"podIP":"10.244.0.5"}},
+      {"metadata":{"namespace":"red","labels":{"role":"other"}},"status":{"podIP":"10.244.0.6"}}
+    ]"#)?)
+    let namespaces=items(std.json.Value.parse(r#"[
+      {"metadata":{"name":"default"}},{"metadata":{"name":"red","labels":{"team":"trusted"}}},{"metadata":{"name":"blue"}}
+    ]"#)?)
+    let policies=items(std.json.Value.parse(r#"[
+      {"metadata":{"namespace":"default"},"spec":{"podSelector":{"matchLabels":{"app":"web"}}}},
+      {"metadata":{"namespace":"default"},"spec":{"podSelector":{"matchLabels":{"app":"web"}},"ingress":[{"from":[{"podSelector":{"matchLabels":{"role":"client"}}}],"ports":[{"port":80}]}]}},
+      {"metadata":{"namespace":"default"},"spec":{"podSelector":{"matchLabels":{"app":"web"}},"ingress":[{"from":[{"namespaceSelector":{"matchLabels":{"team":"trusted"}},"podSelector":{"matchLabels":{"role":"client"}}}],"ports":[{"protocol":"UDP","port":53}]}]}}
+    ]"#)?)
+    let expected=std.json.Value.parse(r#"[{"destinationIP":"10.244.0.2","allow":[{"sourceIP":"10.244.0.3","protocol":"TCP","port":80},{"sourceIP":"10.244.0.4","protocol":"UDP","port":53}]}]"#)?
+    assert plan(policies,pods,namespaces)==.Some(expected)
+}
+test "native planner treats empty selectors and omitted peer/port as wildcards and rejects duplicate IPs" {
+    let pod=std.json.Value.parse(r#"{"metadata":{"namespace":"default"},"status":{"podIP":"10.244.0.2"}}"#)?
+    let deny=std.json.Value.parse(r#"{"metadata":{"namespace":"default"},"spec":{"podSelector":{}}}"#)?
+    let open=std.json.Value.parse(r#"{"metadata":{"namespace":"default"},"spec":{"podSelector":{},"ingress":[{}]}}"#)?
+    assert plan([deny.clone()],[pod.clone()],[])==.Some(std.json.Value.parse(r#"[{"destinationIP":"10.244.0.2","allow":[]}]"#)?)
+    assert plan([deny.clone(),open],[pod.clone()],[])==.Some(std.json.Value.parse(r#"[{"destinationIP":"10.244.0.2","allow":[{"sourceIP":null,"protocol":null,"port":null}]}]"#)?)
+    assert plan([deny],[pod.clone(),pod],[]).is_none()
+}

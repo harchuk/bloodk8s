@@ -16,7 +16,7 @@ pub struct Target {
 }
 fn target_kind(group:str,kind:str)->bool {
     if group=="core" {return kind=="pods" || kind=="services" || kind=="configmaps" || kind=="endpoints" || kind=="namespaces" || kind=="nodes"}
-    if group=="batch"{return kind=="jobs"}
+    if group=="batch"{return kind=="jobs" || kind=="cronjobs"}
     if group=="apps" {return kind=="deployments" || kind=="replicasets"}
     if group=="rbac" {return kind=="roles" || kind=="rolebindings"}
     if group=="discovery" {return kind=="endpointslices"}

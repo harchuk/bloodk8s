@@ -1,0 +1,264 @@
+// UTC wall-clock batch scheduler. The native Store commits generated Jobs and
+// a separate private progress record. Deterministic child names plus UID
+// owner checks close the gap between those writes, including API deletion.
+namespace bloodk8s.cronjob
+
+const LEDGER:str="cronaccounts"
+const MAX_ACTIVE:u64=16
+fn f(v:std.json.Value,k:str)->std.json.Value {bloodk8s.json.field(v,k)}
+fn s(v:std.json.Value,k:str)->str {bloodk8s.json.string(v,k)}
+fn t(v:str)->std.json.Value {bloodk8s.json.text(v)}
+fn n(v:u64)->std.json.Value {std.json.Value.from_u64(v)}
+fn obj()->std.json.Value {bloodk8s.json.empty()}
+fn arr(v:Vec<std.json.Value>)->std.json.Value {bloodk8s.json.array(v)}
+fn set(v:std.json.Value,k:str,x:std.json.Value)->std.json.Value {bloodk8s.json.set(v,k,x)}
+fn meta(v:std.json.Value)->std.json.Value {f(v,"metadata")}
+fn spec(v:std.json.Value)->std.json.Value {f(v,"spec")}
+fn name(v:std.json.Value)->str {s(meta(v),"name")}
+fn ns(v:std.json.Value)->str {s(meta(v),"namespace")}
+fn uid(v:std.json.Value)->str {s(meta(v),"uid")}
+fn number(v:std.json.Value,k:str,default:u64)->u64 {f(v,k).as_u64() ?? default}
+fn items(v:std.json.Value)->Vec<std.json.Value> {bloodk8s.json.items(v)}
+pub fn defaults(v:std.json.Value)->std.json.Value {
+    let cfg=spec(v)
+    if f(cfg,"concurrencyPolicy").is_null(){cfg=set(cfg,"concurrencyPolicy",t("Allow"))}
+    if f(cfg,"suspend").is_null(){cfg=set(cfg,"suspend",.Bool{value:false})}
+    if f(cfg,"successfulJobsHistoryLimit").is_null(){cfg=set(cfg,"successfulJobsHistoryLimit",n(3))}
+    if f(cfg,"failedJobsHistoryLimit").is_null(){cfg=set(cfg,"failedJobsHistoryLimit",n(1))}
+    if f(cfg,"timeZone").is_null(){cfg=set(cfg,"timeZone",t("Etc/UTC"))}
+    set(v,"spec",cfg)
+}
+fn reference(j:std.json.Value)->std.json.Value {
+    for r in items(f(meta(j),"ownerReferences")){
+        if s(r,"apiVersion")==bloodk8s.job.VERSION && s(r,"kind")=="CronJob" && f(r,"controller").as_bool()==.Some(true){return r.clone()}
+    }
+    .Null
+}
+fn owned(j:std.json.Value,c:std.json.Value)->bool {
+    let r=reference(j)
+    !r.is_null() && uid(c)!="" && s(r,"uid")==uid(c) && s(r,"name")==name(c) && ns(j)==ns(c)
+}
+fn child_name(c:std.json.Value,slot:u64)->str {
+    let base=name(c)
+    "$base-$slot"
+}
+fn scheduled_slot(j:std.json.Value,c:std.json.Value)->Option<u64>{
+    let prefix=name(c);prefix.push("-")
+    let .Some(raw):Option<str>=try name(j).strip_prefix(prefix) else{return .None}
+    if raw=="" || raw.len()>10{return .None}
+    let b:[u8]=raw
+    for x in b{if x<48 || x>57{return .None}}
+    let .Some(slot):Option<u64>=try std.num.parse_u64(raw) else{return .None}
+    if child_name(c,slot)!=name(j) || bloodk8s.cron_schedule.timestamp(slot).is_none(){return .None}
+    .Some(slot)
+}
+fn make_job(c:std.json.Value,slot:u64,now:std.time.Timestamp)->std.json.Value {
+    let template=f(spec(c),"jobTemplate")
+    let m=meta(template)
+    let owner=set(set(set(set(set(obj(),"apiVersion",t(bloodk8s.job.VERSION)),"kind",t("CronJob")),"name",t(name(c))),"uid",t(uid(c))),"controller",.Bool {value:true})
+    let m=set(set(set(set(set(m,"name",t(child_name(c,slot))),"namespace",t(ns(c))),"ownerReferences",arr([owner])),"creationTimestamp",t(std.time.format_rfc3339(now))),"generation",n(1))
+    let out=set(set(set(set(obj(),"apiVersion",t(bloodk8s.job.VERSION)),"kind",t("Job")),"metadata",m),"spec",spec(template))
+    bloodk8s.job.defaults(out)
+}
+fn ledger(c:std.json.Value)->std.json.Value needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    bloodk8s.store.get(LEDGER,ns(c),uid(c))? ?? set(obj(),"cronName",t(name(c)))
+}
+fn persist(c:std.json.Value,l:std.json.Value) needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
+    let _=bloodk8s.store.put(LEDGER,ns(c),uid(c),l)?
+}
+fn remember_slot(l:std.json.Value,slot:u64)->std.json.Value {
+    let result=l.clone()
+    if f(l,"last").is_null() || slot>number(l,"last",0){result=set(result,"last",n(slot))}
+    if f(l,"evaluated").is_null() || slot>number(l,"evaluated",0){result=set(result,"evaluated",n(slot))}
+    result
+}
+// API Job deletion may happen following recovery from a crash between child
+// creation and progress commit. Record its scheduled slot before dropping it.
+pub fn remember_job(j:std.json.Value) needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let ref_=reference(j)
+    if ref_.is_null(){return}
+    if bloodk8s.store.get("cronjobs",ns(j),s(ref_,"name"))? is .Some(c) {
+        if owned(j,c) {
+            let .Some(slot)=scheduled_slot(j,c) else{return}
+            let prior=ledger(c)?
+            let after=remember_slot(prior,slot)
+            if prior!=after{persist(c,after)?}
+        }
+    }
+}
+fn terminal(j:std.json.Value)->str {
+    for c in items(f(f(j,"status"),"conditions")){
+        if s(c,"status")!="True"{continue}
+        if s(c,"type")=="Complete"{return "Complete"}
+        if s(c,"type")=="Failed"{return "Failed"}
+    }
+    ""
+}
+fn ref_job(j:std.json.Value)->std.json.Value {
+    set(set(set(set(set(obj(),"apiVersion",t(bloodk8s.job.VERSION)),"kind",t("Job")),"name",t(name(j))),"namespace",t(ns(j))),"uid",t(uid(j)))
+}
+fn history(c:std.json.Value,children:Vec<std.json.Value>,kind:str,limit:u64) needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let removed:Vec<str>=[]
+    let count=0u64
+    for j in children{if terminal(j)==kind && scheduled_slot(j,c).is_some(){count+=1}}
+    while count>limit {
+        let oldest:Option<std.json.Value>=.None
+        let oldest_slot=std.u64.MAX
+        for j in children {
+            if terminal(j)!=kind{continue}
+            let already=false
+            for id in removed{if id==uid(j){already=true;break}}
+            if already{continue}
+            let .Some(slot)=scheduled_slot(j,c) else{continue}
+            if slot<oldest_slot{oldest_slot=slot;oldest=.Some(j.clone())}
+        }
+        let .Some(j)=oldest else{break}
+        let _=bloodk8s.store.remove("jobs",ns(j),name(j))?
+        removed.push(uid(j))
+        count-=1
+    }
+}
+fn creation_slot(c:std.json.Value)->Option<u64>{
+    let .Some(ts):Option<std.time.Timestamp>=try std.time.parse_rfc3339(s(meta(c),"creationTimestamp")) else{return .None}
+    if ts.ns<0{return .None}
+    .Some((ts.ns/60000000000i64).to_u64())
+}
+fn reconcile_cron(c:std.json.Value,now:std.time.Timestamp) needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
+    if now.ns<=0{return}
+    let moment=(now.ns/60000000000i64).to_u64()
+    let cfg=spec(c)
+    let .Some(schedule)=bloodk8s.cron_schedule.parse(s(cfg,"schedule")) else{return}
+    let .Some(created)=creation_slot(c) else{return}
+    let generation=number(meta(c),"generation",1)
+    let before=ledger(c)?
+    let l=before.clone()
+    let children:Vec<std.json.Value>=[]
+    let active:Vec<std.json.Value>=[]
+    for j in bloodk8s.store.list("jobs",ns(c))? {
+        if !owned(j,c){continue}
+        let .Some(slot)=scheduled_slot(j,c) else{continue}
+        l=remember_slot(l,slot)
+        children.push(j.clone())
+        if terminal(j)==""{active.push(ref_job(j))}
+    }
+    let evaluated=number(l,"evaluated",created)
+    // An update is prospective; do not apply a changed schedule retroactively.
+    // A backward wall-clock jump must never move the durable cursor backward.
+    if number(l,"generation",generation)!=generation || (f(l,"generation").is_null() && generation>1){
+        evaluated=std.num.max<u64>(evaluated,moment)
+    }
+    if f(l,"generation").is_null() || number(l,"generation",0)!=generation{l=set(l,"generation",n(generation))}
+    if moment>evaluated {
+        let eligible=bloodk8s.cron_schedule.latest(schedule,evaluated,moment)
+        let suspended=f(cfg,"suspend").as_bool()==.Some(true)
+        let forbid=s(cfg,"concurrencyPolicy")=="Forbid" && active.len()>0
+        if !suspended && !forbid && active.len()<MAX_ACTIVE {
+            if eligible is .Some(slot) {
+                let elapsed=(now.ns/1000000000i64).to_u64()-slot*60u64
+                let deadline=f(cfg,"startingDeadlineSeconds").as_u64()
+                if deadline.is_none() || elapsed<=(deadline ?? 0) {
+                    let target=child_name(c,slot)
+                    // A user-created name collision is never overwritten or
+                    // adopted; the missed slot is skipped safely.
+                    if bloodk8s.store.get("jobs",ns(c),target)?.is_none() {
+                        let saved=bloodk8s.store.put("jobs",ns(c),target,make_job(c,slot,now))?
+                        l=remember_slot(l,slot)
+                        active.push(ref_job(saved))
+                    }
+                }
+            }
+        }
+        evaluated=moment
+    }
+    if f(l,"evaluated").as_u64()!=.Some(evaluated){l=set(l,"evaluated",n(evaluated))}
+    if l!=before{persist(c,l)?}
+    // Persist schedule accounting before history pruning.
+    history(c,children,"Complete",number(cfg,"successfulJobsHistoryLimit",3))?
+    history(c,children,"Failed",number(cfg,"failedJobsHistoryLimit",1))?
+    let status=set(obj(),"active",arr(active))
+    if f(l,"last").as_u64() is .Some(last){
+        if bloodk8s.cron_schedule.timestamp(last) is .Some(ts){status=set(status,"lastScheduleTime",t(std.time.format_rfc3339(ts)))}
+    }
+    if status!=f(c,"status"){
+        let _=bloodk8s.store.put("cronjobs",ns(c),name(c),set(c,"status",status))?
+    }
+}
+pub fn reconcile(now:std.time.Timestamp) needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    for j in bloodk8s.store.list("jobs","")?{
+        let r=reference(j)
+        if r.is_null(){continue}
+        let parent=bloodk8s.store.get("cronjobs",ns(j),s(r,"name"))?
+        if parent.is_none() || !owned(j,parent ?? obj()){let _=bloodk8s.store.remove("jobs",ns(j),name(j))?}
+    }
+    for l in bloodk8s.store.list(LEDGER,"")?{
+        let parent=bloodk8s.store.get("cronjobs",ns(l),s(l,"cronName"))?
+        if parent.is_none() || uid(parent ?? obj())!=name(l){let _=bloodk8s.store.remove(LEDGER,ns(l),name(l))?}
+    }
+    for c in bloodk8s.store.list("cronjobs","")?{reconcile_cron(c,now)?}
+}
+
+fn fixture(schedule:str,policy:str)->std.json.Value {
+    let m=std.json.Value.parse(r#"{"name":"clock","generation":1,"creationTimestamp":"2027-01-01T12:00:20Z"}"#) ?? obj()
+    let tpl=std.json.Value.parse(r#"{"spec":{"template":{"spec":{"containers":[{"name":"probe","image":"busybox"}],"restartPolicy":"Never"}}}}"#) ?? obj()
+    defaults(set(set(obj(),"metadata",m),"spec",set(set(set(obj(),"schedule",t(schedule)),"concurrencyPolicy",t(policy)),"jobTemplate",tpl)))
+}
+test "cron durable cursor prevents duplicate same-slot work through deletion, restart, and clock rollback" {
+    provide {std.sys.MemFs,std.sys.Process.Test} {
+        let c=bloodk8s.store.put("cronjobs","default","clock",fixture("* * * * *","Allow"))?
+        let first=std.time.parse_rfc3339("2027-01-01T12:00:40Z")?
+        reconcile(first)?
+        assert bloodk8s.store.list("jobs","default")?.len()==0
+        let at=std.time.parse_rfc3339("2027-01-01T12:01:03Z")?
+        reconcile(at)?
+        reconcile(at)?
+        let jobs=bloodk8s.store.list("jobs","default")?
+        assert jobs.len()==1 && owned(jobs[0],c)
+        assert uid(jobs[0])!=uid(c)
+        let l=ledger(c)?
+        assert uid(l)!=uid(c) && uid(l)!=uid(jobs[0])
+        remember_job(jobs[0])?
+        let _=bloodk8s.store.remove("jobs","default",name(jobs[0]))?
+        reconcile(at)?
+        reconcile(first)?
+        reconcile(at)?
+        assert bloodk8s.store.list("jobs","default")?.len()==0
+        let later=std.time.parse_rfc3339("2027-01-01T12:05:50Z")?
+        reconcile(later)?
+        let next=bloodk8s.store.list("jobs","default")?
+        assert next.len()==1
+        assert scheduled_slot(next[0],c)==.Some((later.ns/60000000000i64).to_u64())
+        let _=bloodk8s.store.remove("cronjobs","default","clock")?
+        reconcile(later)?
+        assert bloodk8s.store.list("jobs","default")?.len()==0
+        assert bloodk8s.store.list(LEDGER,"default")?.len()==0
+    }
+}
+test "cron Forbid, deadline, prospective suspend update, and history limit" {
+    provide {std.sys.MemFs,std.sys.Process.Test} {
+        let c=fixture("* * * * *","Forbid")
+        let c=set(c,"spec",set(set(spec(c),"startingDeadlineSeconds",n(10)),"successfulJobsHistoryLimit",n(0)))
+        let _=bloodk8s.store.put("cronjobs","default","clock",c)?
+        reconcile(std.time.parse_rfc3339("2027-01-01T12:01:20Z")?)?
+        assert bloodk8s.store.list("jobs","default")?.len()==0 // missed deadline
+        reconcile(std.time.parse_rfc3339("2027-01-01T12:02:03Z")?)?
+        let j=bloodk8s.store.list("jobs","default")?[0]
+        reconcile(std.time.parse_rfc3339("2027-01-01T12:03:01Z")?)?
+        assert bloodk8s.store.list("jobs","default")?.len()==1 // overlap blocked
+        let done=std.json.Value.parse(r#"{"conditions":[{"type":"Complete","status":"True"}]}"#)?
+        let _=bloodk8s.store.put("jobs","default",name(j),set(j,"status",done))?
+        reconcile(std.time.parse_rfc3339("2027-01-01T12:03:02Z")?)?
+        assert bloodk8s.store.list("jobs","default")?.len()==0 // history pruned
+        let current=bloodk8s.store.get("cronjobs","default","clock")? ?? obj()
+        let paused=set(set(current,"metadata",set(meta(current),"generation",n(2))),"spec",set(spec(current),"suspend",.Bool {value:true}))
+        let _=bloodk8s.store.put("cronjobs","default","clock",paused)?
+        reconcile(std.time.parse_rfc3339("2027-01-01T12:04:01Z")?)?
+        assert bloodk8s.store.list("jobs","default")?.len()==0
+        let now_=bloodk8s.store.get("cronjobs","default","clock")? ?? obj()
+        let resumed=set(set(now_,"metadata",set(meta(now_),"generation",n(3))),"spec",set(spec(now_),"suspend",.Bool {value:false}))
+        let _=bloodk8s.store.put("cronjobs","default","clock",resumed)?
+        reconcile(std.time.parse_rfc3339("2027-01-01T12:05:01Z")?)?
+        assert bloodk8s.store.list("jobs","default")?.len()==0 // prospective only
+        reconcile(std.time.parse_rfc3339("2027-01-01T12:06:01Z")?)?
+        assert bloodk8s.store.list("jobs","default")?.len()==1
+    }
+}

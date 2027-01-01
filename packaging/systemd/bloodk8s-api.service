@@ -19,6 +19,8 @@ Environment=BLOODK8S_CRI_ENDPOINT=unix:///run/bloodk8s/containerd.sock
 # run.sh retains its exclusive cluster.lock; never launch bloodk8s directly.
 ExecStart=/bin/bash /opt/bloodk8s/current/scripts/run.sh
 ExecStartPost=/bin/bash /opt/bloodk8s/current/scripts/systemd-health.sh wait-live
+# The supervisor intentionally exits 128+SIGTERM (143) after orderly cleanup.
+SuccessExitStatus=143
 Restart=always
 RestartSec=5
 TimeoutStartSec=300

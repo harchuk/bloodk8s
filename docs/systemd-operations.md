@@ -39,7 +39,7 @@ Containerd and CoreDNS run as real foreground systemd services, rather than
 background processes left behind by a oneshot setup script. All three
 daemons restart on unexpected exit; their start limits bound repeated
 failures. The control-plane supervisor keeps the existing state lock and
-terminates its API/proxy children when stopped. The service can remain
+terminates its API/proxy children when stopped; the supervisor exits 143 after SIGTERM cleanup and systemd treats that specific status as successful. The service can remain
 live in a degraded runtime state to expose diagnostics and reconcile when
 dependencies recover. An active target or API unit is therefore **not**
 proof of cluster readiness.

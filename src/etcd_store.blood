@@ -7,6 +7,7 @@ const BACKEND:str="cluster.backend"
 const EPOCH:str="etcd.writer"
 const BLOCKED:str="etcd.pending"
 const AUTH_REQUIRED:str="etcd.auth-required"
+const LEASE_FILE:str="etcd.lease"
 const MAX_ENVELOPE:u64=786432u64
 
 @derive(std.Json)
@@ -21,8 +22,10 @@ pub struct Config {
     initialize:bool,
     auth_file:str="",
     storage_format:str="snapshot-v2",
+    lease_ttl_seconds:u64=300u64,
 }
-pub struct Entry { raw:str, mod:u64 }
+pub struct Entry { raw:str, mod:u64, lease:str="0" }
+pub struct Owner { epoch:str, lease:str }
 pub struct View { snapshot:Option<Entry>, epoch:Option<Entry> }
 
 fn obj()->std.json.Value {bloodk8s.json.empty()}
@@ -78,7 +81,8 @@ pub fn config()->Option<Config> needs {std.sys.Fs} fails {std.sys.IoError,std.Ma
         !std.text.starts_with(c.endpoint.clone(),"https://") || !absolute(c.ca) ||
         !absolute(c.certificate) || !absolute(c.private_key) || !absolute(c.gateway) ||
         (c.auth_file!="" && !absolute(c.auth_file)) ||
-        (c.storage_format!="snapshot-v2" && c.storage_format!="records-v1") {
+        (c.storage_format!="snapshot-v2" && c.storage_format!="records-v1") ||
+        c.lease_ttl_seconds<5u64 || c.lease_ttl_seconds>300u64 {
         fail std.sys.IoError{kind:.Invalid,path:CONFIG}
     }
     if std.sys.Fs.exists(AUTH_REQUIRED)? &&
@@ -98,7 +102,7 @@ pub fn begin(c:Config)->bool needs {std.sys.Fs} fails {std.sys.IoError,std.Malfo
     }
     fresh
 }
-pub fn call(c:Config,request:std.json.Value)->std.json.Value needs {std.sys.Process} fails {std.sys.IoError,std.json.Bad} {
+fn request_op(c:Config,operation:str,request:std.json.Value)->std.json.Value needs {std.sys.Process} fails {std.sys.IoError,std.json.Bad} {
     // Explicit Process capability is threaded through storage callers. Local
     // MemFs tests provide Process.Test and never invoke the remote transport.
     {
@@ -106,7 +110,7 @@ pub fn call(c:Config,request:std.json.Value)->std.json.Value needs {std.sys.Proc
         for a in [c.gateway.clone(),"--endpoint",c.endpoint.clone(),"--ca",c.ca.clone(),"--certificate",c.certificate.clone(),
                   "--private-key",c.private_key.clone(),"--timeout","3"] {std.sys.arg(mut cmd,a)}
         if c.auth_file!="" {std.sys.arg(mut cmd,"--auth-file");std.sys.arg(mut cmd,c.auth_file)}
-        std.sys.arg(mut cmd,"txn")
+        std.sys.arg(mut cmd,operation)
         std.sys.arg(mut cmd,"-")
         std.sys.timeout(mut cmd,5000000000u64)
         let child=std.sys.spawn_stdin(cmd)?
@@ -117,11 +121,14 @@ pub fn call(c:Config,request:std.json.Value)->std.json.Value needs {std.sys.Proc
         if out.status!=(.Code{code:0u8}) {fail std.sys.IoError{kind:.Invalid,path:"etcd transaction"}}
         let response=std.json.Value.parse(out.stdout)?
         if s(f(response,"header"),"cluster_id")!=c.etcd_cluster_id ||
-           (std.num.parse_u64(s(f(response,"header"),"revision")) ?? 0u64)==0u64 {
+           (operation=="txn" && (std.num.parse_u64(s(f(response,"header"),"revision")) ?? 0u64)==0u64) {
             fail std.sys.IoError{kind:.Invalid,path:"etcd cluster identity"}
         }
         response
     }
+}
+pub fn call(c:Config,request:std.json.Value)->std.json.Value needs {std.sys.Process} fails {std.sys.IoError,std.json.Bad} {
+    request_op(c,"txn",request)?
 }
 pub fn transaction(compares:Vec<std.json.Value>,success:Vec<std.json.Value>)->std.json.Value {
     set(set(set(obj(),"compare",bloodk8s.json.array(compares)),"success",bloodk8s.json.array(success)),
@@ -144,8 +151,44 @@ pub fn prefix_absent(prefix:str)->std.json.Value {
     set(absent(prefix),"range_end",t(b64(prefix_end(prefix))))
 }
 pub fn delete_op(key:str)->std.json.Value {set(obj(),"request_delete_range",set(obj(),"key",t(b64(key))))}
-pub fn save_epoch(epoch:str) needs {std.sys.Fs} fails {std.sys.IoError} {
+pub fn save_owner(epoch:str,lease:str) needs {std.sys.Fs} fails {std.sys.IoError} {
+    std.sys.Fs.write_durable(LEASE_FILE,std.bytes.of_str(lease),.Stable)?
     std.sys.Fs.write_durable(EPOCH,std.bytes.of_str(epoch),.Stable)?
+}
+fn valid_lease(id:str)->bool {
+    let parsed:Option<i64>=try std.num.parse_i64(id)
+    if parsed is .Some(value) {return value!=0i64 && id=="${value}"}
+    false
+}
+pub fn put_leased_epoch(c:Config,epoch:str,lease:str)->std.json.Value {
+    set(obj(),"request_put",set(set(set(obj(),"key",t(b64(epoch_key(c)))),"value",t(b64(epoch))),"lease",t(lease)))
+}
+pub fn lease_eq(c:Config,id:str)->std.json.Value {cmp(epoch_key(c),"LEASE","lease",id)}
+pub fn grant(c:Config)->str needs {std.sys.Process} fails {std.sys.IoError,std.json.Bad} {
+    let response=request_op(c,"lease-grant",set(obj(),"TTL",t("${c.lease_ttl_seconds}")))?
+    let id=s(response,"ID")
+    if !valid_lease(id) || (std.num.parse_u64(s(response,"TTL")) ?? 0u64)==0u64 {
+        fail std.sys.IoError{kind:.Invalid,path:"etcd lease grant"}
+    }
+    id
+}
+fn renew(c:Config,id:str) needs {std.sys.Process} fails {std.sys.IoError,std.json.Bad} {
+    let response=request_op(c,"lease-keepalive",set(obj(),"ID",t(id)))?
+    if s(response,"ID")!=id || (std.num.parse_u64(s(response,"TTL")) ?? 0u64)==0u64 {
+        fail std.sys.IoError{kind:.Invalid,path:"etcd lease lost"}
+    }
+}
+pub fn revoke(c:Config,id:str) needs {std.sys.Process} fails {std.sys.IoError,std.json.Bad} {
+    let _=request_op(c,"lease-revoke",set(obj(),"ID",t(id)))?
+}
+pub fn legacy_compare(c:Config,old:Entry)->std.json.Value needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed} {
+    // Only migrate an unleased epoch from this same locked local directory.
+    // A leased or foreign unleased writer is never automatically preempted.
+    if old.lease!="0" || !std.sys.Fs.exists(EPOCH)? || std.sys.Fs.exists(LEASE_FILE)? ||
+       private_text(EPOCH,128u64)?!=old.raw || !valid_epoch(old.raw) {
+        fail std.sys.IoError{kind:.Invalid,path:"etcd writer already owned"}
+    }
+    mod_eq(epoch_key(c),old.mod)
 }
 pub fn epoch_eq(key:str,value:str)->std.json.Value {cmp(key,"VALUE","value",b64(value))}
 pub fn entry(response:std.json.Value,key:str)->Option<Entry> fails {std.sys.IoError,std.Malformed} {
@@ -161,7 +204,9 @@ pub fn entry(response:std.json.Value,key:str)->Option<Entry> fails {std.sys.IoEr
     if mod==0u64 || s(item,"key")!=b64(key) || !f(item,"value").as_str().is_some() {
         fail std.sys.IoError{kind:.Invalid,path:"etcd range item"}
     }
-    .Some(Entry{raw:decoded(s(item,"value"))?,mod:mod})
+    let lease=s(item,"lease")
+    if lease!="" && lease!="0" && !valid_lease(lease) {fail std.sys.IoError{kind:.Invalid,path:"etcd lease identity"}}
+    .Some(Entry{raw:decoded(s(item,"value"))?,mod:mod,lease:if lease=="" {"0"}else{lease}})
 }
 pub fn inspect(c:Config)->View needs {std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     if c.storage_format!="snapshot-v2" {fail std.sys.IoError{kind:.Invalid,path:"etcd storage format"}}
@@ -177,7 +222,7 @@ pub fn inspect(c:Config)->View needs {std.sys.Process} fails {std.sys.IoError,st
     }
     let snap=entry(items.get(0u64) ?? .Null,snapshot_key(c))?
     let epoch=entry(items.get(1u64) ?? .Null,epoch_key(c))?
-    if snap.is_some()!=epoch.is_some() {fail std.sys.IoError{kind:.Invalid,path:"etcd incomplete cluster"}}
+    if snap.is_none() && epoch.is_some() {fail std.sys.IoError{kind:.Invalid,path:"etcd incomplete cluster"}}
     if snap is .Some(v) {if v.raw.len()>MAX_ENVELOPE {fail std.sys.IoError{kind:.Invalid,path:"etcd capacity"}}}
     View{snapshot:snap,epoch:epoch}
 }
@@ -216,10 +261,9 @@ pub fn claim(c:Config,v:View,initial:Option<str>) needs {std.sys.Fs,std.sys.Proc
     let compares:Vec<std.json.Value>=[]
     let ops:Vec<std.json.Value>=[]
     if v.snapshot is .Some(snapshot) {
-        let .Some(old)=v.epoch else {fail std.sys.IoError{kind:.Invalid,path:EPOCH}}
-        if !valid_epoch(old.raw) {fail std.sys.IoError{kind:.Invalid,path:EPOCH}}
         compares.push(mod_eq(snapshot_key(c),snapshot.mod))
-        compares.push(mod_eq(epoch_key(c),old.mod))
+        if v.epoch is .Some(old) {compares.push(legacy_compare(c,old)?)}
+        else {compares.push(absent(epoch_key(c)))}
     } else {
         let .Some(payload)=initial else {fail std.sys.IoError{kind:.Invalid,path:"etcd snapshot missing"}}
         if payload.len()>MAX_ENVELOPE {fail std.sys.IoError{kind:.Invalid,path:"etcd capacity"}}
@@ -228,29 +272,57 @@ pub fn claim(c:Config,v:View,initial:Option<str>) needs {std.sys.Fs,std.sys.Proc
         compares.push(prefix_absent(records_prefix(c)))
         ops.push(put_op(snapshot_key(c),payload))
     }
-    ops.push(put_op(epoch_key(c),next))
+    let lease=grant(c)?
+    ops.push(put_leased_epoch(c,next,lease))
     pending()?
     let expected=ops.len()
     let ok=committed(call(c,transaction(compares,ops))?,expected)?
-    if !ok {finish()?; fail std.sys.IoError{kind:.Invalid,path:"etcd writer claim conflict"}}
-    save_epoch(next)?
+    if !ok {
+        finish()?
+        let _unused:Option<()>=try revoke(c,lease)
+        fail std.sys.IoError{kind:.Invalid,path:"etcd writer claim conflict"}
+    }
+    save_owner(next,lease)?
     finish()?
 }
-pub fn active_epoch(c:Config)->str needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed} {
+pub fn active_owner(c:Config)->Owner needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     if !std.sys.Fs.exists(BACKEND)? || private_text(BACKEND,1024u64)?!=marker(c) ||
        std.sys.Fs.exists(BLOCKED)? {
         fail std.sys.IoError{kind:.Invalid,path:"etcd backend blocked; restart required"}
     }
     let epoch=private_text(EPOCH,128u64)?
-    if !valid_epoch(epoch) {fail std.sys.IoError{kind:.Invalid,path:EPOCH}}
-    epoch
+    let lease=private_text(LEASE_FILE,128u64)?
+    if !valid_epoch(epoch) || !valid_lease(lease) {fail std.sys.IoError{kind:.Invalid,path:"etcd writer ownership"}}
+    // Renew against the actual leader-backed lease service. A missing/expired
+    // lease cannot be refreshed by local timestamps or a new automatic claim.
+    renew(c,lease)?
+    Owner{epoch:epoch,lease:lease}
+}
+pub fn release_owned(c:Config) needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    if !std.sys.Fs.exists(LEASE_FILE)? || !std.sys.Fs.exists(EPOCH)? {return}
+    if !std.sys.Fs.exists(BACKEND)? || private_text(BACKEND,1024u64)?!=marker(c) {
+        fail std.sys.IoError{kind:.Invalid,path:BACKEND}
+    }
+    let id=private_text(LEASE_FILE,128u64)?
+    let token=private_text(EPOCH,128u64)?
+    if !valid_lease(id) || !valid_epoch(token) {fail std.sys.IoError{kind:.Invalid,path:"etcd writer ownership"}}
+    // Used only after the local control plane has stopped, while its host
+    // flock remains held. Never revoke a newer/foreign writer's lease.
+    let response=call(c,transaction([],[range_op(epoch_key(c))]))?
+    let items=bloodk8s.json.items(f(response,"responses"))
+    if f(response,"succeeded").as_bool()!=.Some(true) || items.len()!=1u64 {
+        fail std.sys.IoError{kind:.Invalid,path:"etcd release read"}
+    }
+    if entry(items.get(0u64) ?? .Null,epoch_key(c))? is .Some(owner) {
+        if owner.raw==token && owner.lease==id {revoke(c,id)?}
+    }
 }
 pub fn read(c:Config)->Entry needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
-    let expected=active_epoch(c)?
+    let expected=active_owner(c)?
     let v=inspect(c)?
     let .Some(epoch)=v.epoch else {fail std.sys.IoError{kind:.Invalid,path:EPOCH}}
     let .Some(snapshot)=v.snapshot else {fail std.sys.IoError{kind:.Invalid,path:"etcd snapshot missing"}}
-    if epoch.raw!=expected || snapshot.raw.len()>MAX_ENVELOPE {
+    if epoch.raw!=expected.epoch || epoch.lease!=expected.lease || snapshot.raw.len()>MAX_ENVELOPE {
         fail std.sys.IoError{kind:.Invalid,path:"etcd stale writer or capacity"}
     }
     snapshot
@@ -259,9 +331,9 @@ pub fn commit(c:Config,observed_mod:u64,payload:str) needs {std.sys.Fs,std.sys.P
     if observed_mod==0u64 || payload.len()>MAX_ENVELOPE {
         fail std.sys.IoError{kind:.Invalid,path:"etcd capacity or revision"}
     }
-    let epoch=active_epoch(c)?
+    let owner=active_owner(c)?
     pending()?
-    let ok=committed(call(c,transaction([mod_eq(snapshot_key(c),observed_mod),epoch_eq(epoch_key(c),epoch)],
+    let ok=committed(call(c,transaction([mod_eq(snapshot_key(c),observed_mod),epoch_eq(epoch_key(c),owner.epoch),lease_eq(c,owner.lease)],
                                       [put_op(snapshot_key(c),payload)]))?,1u64)?
     // A transport/parse/identity failure leaves pending durable, blocking the
     // next operation until startup validates authoritative state and reclaims.
@@ -273,4 +345,5 @@ test "legacy remote config does not invent an authentication file" {
     let cfg=std.json.decode<Config>(r#"{"endpoint":"https://localhost:2379","ca":"/ca","certificate":"/client","private_key":"/key","gateway":"/gateway","cluster":"legacy","etcd_cluster_id":"1","initialize":false}"#)?
     assert cfg.auth_file==""
     assert cfg.storage_format=="snapshot-v2"
+    assert cfg.lease_ttl_seconds==300u64
 }

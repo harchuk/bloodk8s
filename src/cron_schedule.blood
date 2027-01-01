@@ -1,0 +1,127 @@
+// Strict bounded UTC POSIX cron parser. Numeric minute/hour/day/month/weekday
+// fields, lists, inclusive ranges and steps. Sunday is 0 or 7; question marks
+// are accepted only for day fields, where Kubernetes treats them as wildcard.
+namespace bloodk8s.cron_schedule
+
+const MAX_SLOT:u64=153722867u64 // largest full minute representable in Timestamp i64 ns
+const LOOKBACK:u64=10080u64 // 7 days; never scan unbounded missed history
+pub struct Field { values:Vec<u64>, star:bool }
+pub struct Schedule { minute:Field, hour:Field, dom:Field, month:Field, dow:Field }
+
+fn has(values:Vec<u64>,needle:u64)->bool {
+    for v in values {if v==needle{return true}}
+    false
+}
+fn decimal(raw:str)->Option<u64> {
+    let bytes:[u8]=raw
+    if bytes.len()==0 || bytes.len()>3{return .None}
+    for c in bytes {if c<48 || c>57{return .None}}
+    try std.num.parse_u64(raw)
+}
+fn field(raw:str,lo:u64,hi:u64,weekday:bool,day:bool)->Option<Field> {
+    if raw=="" || raw.len()>128{return .None}
+    let values:Vec<u64>=[]
+    let star=false
+    for item in std.text.split(raw,",") {
+        let split=std.text.split(item,"/")
+        if split.len()==0 || split.len()>2{return .None}
+        let base=split[0]
+        let step=1u64
+        if split.len()==2 {
+            let .Some(n)=decimal(split[1]) else{return .None}
+            if n==0 || n>hi-lo+1{return .None}
+            step=n
+        }
+        let first=lo
+        let last=hi
+        if base=="*" || (day && base=="?"){star=true}
+        else {
+            let range=std.text.split(base,"-")
+            if range.len()==0 || range.len()>2{return .None}
+            let .Some(start)=decimal(range[0]) else{return .None}
+            first=start
+            last=if split.len()==2 {hi}else{first}
+            if range.len()==2 {
+                let .Some(end)=decimal(range[1]) else{return .None}
+                last=end
+            }
+        }
+        if first<lo || last>hi || first>last{return .None}
+        let i=first
+        while i<=last {
+            let v=if weekday && i==7 {0u64}else{i}
+            if !has(values,v){values.push(v)}
+            i+=step
+        }
+    }
+    if values.len()==0{return .None}
+    .Some(Field{values:move values,star})
+}
+pub fn parse(raw:str)->Option<Schedule> {
+    if raw.len()>512{return .None}
+    let fields:Vec<str>=[]
+    for part in std.text.split(raw," "){if part!=""{fields.push(part.clone())}}
+    if fields.len()!=5{return .None}
+    let .Some(minute)=field(fields[0],0,59,false,false) else{return .None}
+    let .Some(hour)=field(fields[1],0,23,false,false) else{return .None}
+    let .Some(dom)=field(fields[2],1,31,false,true) else{return .None}
+    let .Some(month)=field(fields[3],1,12,false,false) else{return .None}
+    let .Some(dow)=field(fields[4],0,7,true,true) else{return .None}
+    .Some(Schedule{minute:move minute,hour:move hour,dom:move dom,month:move month,dow:move dow})
+}
+pub fn timestamp(slot:u64)->Option<std.time.Timestamp> {
+    if slot>MAX_SLOT{return .None}
+    .Some(std.time.Timestamp {ns:slot.to_i64()*60000000000i64})
+}
+pub fn matches(schedule:Schedule,slot:u64)->bool {
+    let .Some(ts)=timestamp(slot) else{return false}
+    let dt=std.time.at_offset(ts,0)
+    let dow=(slot/1440u64+4u64)%7u64
+    let m=has(schedule.dom.values,dt.date.day.to_u64())
+    let w=has(schedule.dow.values,dow)
+    let days=if schedule.dom.star || schedule.dow.star {m && w}else{m || w}
+    days && has(schedule.month.values,dt.date.month.to_u64()) &&
+        has(schedule.hour.values,dt.time.hour.to_u64()) && has(schedule.minute.values,dt.time.minute.to_u64())
+}
+// Latest qualifying slot only, strictly after lower_exclusive. No future
+// execution, no unbounded historical replay; caller applies deadline and
+// durable cursor as additional limits.
+pub fn latest(schedule:Schedule,lower_exclusive:u64,now:u64)->Option<u64> {
+    if now<=lower_exclusive || now>MAX_SLOT{return .None}
+    let start=std.num.max<u64>(lower_exclusive+1u64,std.u64.saturating_sub(now,LOOKBACK-1u64))
+    let slot=now
+    while slot>=start {
+        if matches(schedule,slot){return .Some(slot)}
+        if slot==start{break}
+        slot-=1
+    }
+    .None
+}
+
+fn slot(raw:str)->u64 fails {std.Malformed} {
+    let ts=std.time.parse_rfc3339(raw)?
+    (ts.ns/60000000000i64).to_u64()
+}
+test "UTC cron ranges, steps, lists, Sunday alias, day OR semantics" {
+    let .Some(spec)=parse("*/15 9-17/2 1,15 1-12 1-5") else{assert false;return}
+    assert matches(spec,slot("2027-01-01T09:15:00Z")?)
+    assert matches(spec,slot("2027-01-04T11:45:00Z")?) // Monday OR day 1,15
+    assert matches(spec,slot("2027-01-15T17:00:00Z")?)
+    assert !matches(spec,slot("2027-01-16T17:00:00Z")?)
+    assert !matches(spec,slot("2027-01-01T10:15:00Z")?)
+    assert !matches(spec,slot("2027-01-01T09:10:00Z")?)
+    let .Some(sunday)=parse("0 12 * * 7") else{assert false;return}
+    assert matches(sunday,slot("2027-01-03T12:00:00Z")?)
+    assert !matches(sunday,slot("2027-01-04T12:00:00Z")?)
+}
+test "reject malformed cron schedules and choose latest bounded slot" {
+    for bad in ["* * * *","0 60 * * *","61 * * * *","*/0 * * * *","5-1 * * * *","* * 0 * *","* * * 13 *","* * * * 8","? * * * *","0 * * * * *","@reboot"] {
+        assert parse(bad).is_none()
+    }
+    let .Some(spec)=parse("*/15 * * * *") else{assert false;return}
+    let now=slot("2027-01-01T12:43:00Z")?
+    let before=slot("2027-01-01T12:00:00Z")?
+    let latest_=slot("2027-01-01T12:30:00Z")?
+    assert latest(spec,before,now)==.Some(latest_)
+    assert latest(spec,latest_,now).is_none()
+}

@@ -130,12 +130,15 @@ def exercise(api):
     print("PASS native per-record CRUD/watch/restart; unrelated object untouched; RV/object/journal one CAS", flush=True)
 
     old = base64.b64decode(cluster.kv(0, EPOCH)["value"]).decode()
-    assert cluster.transport(0, "txn", txn([compare(EPOCH, "VALUE", old)], put(EPOCH, "a" * 64)))["succeeded"]
+    contender=cluster.transport(0,"lease-grant",{"TTL":"120"})["ID"]
+    assert cluster.transport(0,"txn",txn([compare(EPOCH,"VALUE",old)],
+               {"request_put":{"key":b64(EPOCH),"value":b64("a"*64),"lease":contender}}))["succeeded"]
     before = records(cluster)
     api.kc("create", "namespace", "stale-record", ok=False)
     api.kc("get", "namespace", "records-probe", ok=False)
     assert records(cluster) == before
     api.stop()
+    cluster.transport(0,"lease-revoke",{"ID":contender})
     # Explicit format marker forbids changing records to snapshot backend.
     api.config["storage_format"] = "snapshot-v2"
     api.write_config()
@@ -164,8 +167,8 @@ def exercise_compaction(api):
     # control plane is offline. Native startup adds the missing Node and then
     # native DELETE crosses the second compaction boundary.
     cluster = api.cluster
-    ops = [put(PREFIX + b"format", "bloodk8s-records-v1"), put(RV, "5"),
-           put(EPOCH, "b" * 64)]
+    # Durable records can outlive an expired ownership lease; seed no epoch.
+    ops = [put(PREFIX + b"format", "bloodk8s-records-v1"), put(RV, "5")]
     for revision, name in enumerate(("default", "kube-system", "kube-public",
                                      "kube-node-lease", "records-probe"), 1):
         record = {"kind": "namespaces", "namespace_": "", "name": name,

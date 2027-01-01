@@ -45,6 +45,7 @@ for name, entry in services.items():
           "api": "systemd-health.sh wait-live",
         }[name]
         assert svc["ExecStartPost"] == "/bin/bash /opt/bloodk8s/current/scripts/" + expected
+assert read("bloodk8s-api.service")["Service"]["SuccessExitStatus"] == "143"
 assert read("bloodk8s-containerd.service")["Service"]["Delegate"] == "yes"
 assert read("bloodk8s-containerd.service")["Service"]["KillMode"] == "process"
 print("PASS: static systemd lifecycle contract and readiness helpers")

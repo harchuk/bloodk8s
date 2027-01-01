@@ -4,8 +4,8 @@ The supported API endpoint remains loopback-only `https://127.0.0.1:6443`,
 TLS 1.3 with pinned trust. The Go adapter performs transport protection before
 forwarding to the native Blood loopback HTTP API. It makes no authorization,
 admission or orchestration decisions. It deliberately negotiates HTTP/1.1
-only because Go 1.24's Server HTTP/2 configuration does not enforce explicit
-stream limits. Standard kubectl supports this fallback and live watches.
+only so the existing per-connection and per-request bounds remain auditable.
+Standard kubectl supports this fallback and live watches.
 
 | Limit | Policy |
 | --- | --- |

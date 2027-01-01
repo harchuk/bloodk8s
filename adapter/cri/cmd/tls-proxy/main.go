@@ -280,8 +280,8 @@ func (c *cappedConn) Close() error {
 }
 
 func server(handler http.Handler) *http.Server {
-	// Go 1.24's HTTP2Config is not enforced by Server. This local endpoint
-	// deliberately negotiates HTTP/1.1 only; standard kubectl falls back to
+	// This local endpoint deliberately negotiates HTTP/1.1 only so its
+	// per-connection bounds remain auditable; standard kubectl falls back to
 	// it. No unbounded multiplexed streams or upgrade/hijack paths.
 	protocols := new(http.Protocols)
 	protocols.SetHTTP1(true)

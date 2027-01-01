@@ -12,7 +12,7 @@ amd64 compiler host:
 
 ```sh
 bash scripts/install-blood.sh         # pinned upstream archive and installer checksums
-# Go 1.24.12, Clang 16+, C compiler, linker, binutils, Python 3.12+
+# Go 1.26.12, Clang 16+, C compiler, linker, binutils, Python 3.12+
 python3 scripts/package-release.py --output-dir build/releases
 python3 scripts/verify-release.py build/releases/*.tar.gz
 ```
@@ -67,8 +67,8 @@ metadata, dependency input hashes, binary SHA-256 and ELF dynamic-library
 requirements. Host-specific filesystem paths, credentials and build
 environment variables are not included. This is unsigned provenance;
 hashes detect accidental changes but do **not** prove authenticity.
-Signed release artifacts and independently verified provenance remain
-production release requirements.
+The [supply-chain gate](supply-chain.md) signs only an exact accepted
+main-branch candidate; verify its provenance independently before installation.
 
 The [CycloneDX 1.6](https://cyclonedx.org/specification/overview/) SBOM
 contains the shipped binaries, linked Go module metadata from
@@ -89,9 +89,9 @@ No vulnerability-free or full runtime supply-chain claim is made.
 On the dedicated VM described in [systemd operations](systemd-operations.md),
 obtain the archive, checksum, SBOM and build-info from the **same trusted
 candidate artifact**. Verify the archive with the matching source's
-`scripts/verify-release.py` before extraction. A separate trust anchor
-for that source/artifact remains necessary; hashes in a compromised
-download location can also be compromised.
+`scripts/verify-release.py` before extraction. Verify the signed archive against the expected main-branch commit and workflow
+using the [supply-chain instructions](supply-chain.md). Hashes in a compromised
+download location alone cannot authenticate the artifact.
 
 ```sh
 sha256sum --check --strict bloodk8s-*-linux-amd64.tar.gz.sha256

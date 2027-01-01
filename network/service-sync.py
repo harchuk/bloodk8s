@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mechanism only: apply a complete desired IPv4 Service/endpoints snapshot.
+"""Mechanism only: apply IPv4 Service/endpoints and explicit ingress tuples.
 
 The Blood control plane allocates addresses and computes endpoint readiness and
 selection. This process does not read API state, select Pods, or reconcile.
@@ -21,7 +21,7 @@ DNS = "10.244.0.1"
 STATE = Path("/var/lib/bloodk8s/network")
 LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 NAT_CHAINS = ("BLOODK8S-SVC", "BLOODK8S-SNAT")
-FILTER_CHAINS = ("BLOODK8S-FORWARD", "BLOODK8S-OUTPUT", "BLOODK8S-INPUT")
+FILTER_CHAINS = ("BLOODK8S-FORWARD", "BLOODK8S-OUTPUT", "BLOODK8S-INPUT", "BLOODK8S-INGRESS")
 
 
 def ip_in(value, network, gateway=None):
@@ -71,6 +71,47 @@ def validate(data):
     return sorted(services)
 
 
+def validate_ingress(data):
+    """Validate concrete Blood planner output, not Kubernetes policies."""
+    policies = data.get("ingressPolicies", [])
+    if not isinstance(policies, list) or len(policies) > 253:
+        raise ValueError("invalid ingress policy plan")
+    result = {}
+    count = 0
+    gateway = ipaddress.IPv4Address(DNS)
+    for entry in policies:
+        if not isinstance(entry, dict) or set(entry) != {"destinationIP", "allow"}:
+            raise ValueError("invalid isolated destination")
+        if not isinstance(entry["destinationIP"], str):
+            raise ValueError("destination must be an IPv4 string")
+        destination = ip_in(entry["destinationIP"], PODS, gateway)
+        rules = entry["allow"]
+        if destination in result or not isinstance(rules, list) or len(rules) > 4096:
+            raise ValueError("duplicate destination or invalid ingress rules")
+        count += len(rules)
+        if count > 16384:
+            raise ValueError("ingress policy plan exceeds total rule budget")
+        tuples = set()
+        for rule in rules:
+            if not isinstance(rule, dict) or set(rule) != {"sourceIP", "protocol", "port"}:
+                raise ValueError("invalid allowed tuple")
+            source, protocol, port = rule["sourceIP"], rule["protocol"], rule["port"]
+            if source is not None:
+                if not isinstance(source, str):
+                    raise ValueError("source must be an IPv4 string")
+                source = ip_in(source, PODS, gateway)
+            if protocol is None:
+                if port is not None:
+                    raise ValueError("port requires protocol")
+            elif protocol not in ("TCP", "UDP"):
+                raise ValueError("invalid ingress protocol")
+            else:
+                port = port_no(port)
+            tuples.add((source, protocol, port))
+        result[destination] = sorted(tuples, key=lambda r: (r[0] or "", r[1] or "", r[2] or 0))
+    return sorted(result.items())
+
+
 def render_nat(services):
     lines = ["*nat", *[f":{name} - [0:0]" for name in NAT_CHAINS],
              *[f"-F {name}" for name in NAT_CHAINS]]
@@ -86,18 +127,25 @@ def render_nat(services):
     return "\n".join(lines + ["COMMIT", ""])
 
 
-def render_filter():
+def render_filter(ingress=()):
     lines = ["*filter", *[f":{name} - [0:0]" for name in FILTER_CHAINS],
              *[f"-F {name}" for name in FILTER_CHAINS]]
     # DNAT precedes filter hooks; unresolved VIPs must not leak to uplink.
     lines.extend([
         f"-A BLOODK8S-FORWARD -d {SERVICES} -j REJECT",
         f"-A BLOODK8S-OUTPUT -d {SERVICES} -j REJECT",
-        f"-A BLOODK8S-FORWARD -i {BRIDGE} -s {PODS} -j ACCEPT",
         f"-A BLOODK8S-FORWARD -o {BRIDGE} -d {PODS} -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
+        f"-A BLOODK8S-FORWARD -o {BRIDGE} -d {PODS} -j BLOODK8S-INGRESS",
+        f"-A BLOODK8S-FORWARD -i {BRIDGE} -s {PODS} -j ACCEPT",
         f"-A BLOODK8S-INPUT -i {BRIDGE} -d {DNS}/32 -p udp --dport 53 -j ACCEPT",
         f"-A BLOODK8S-INPUT -i {BRIDGE} -d {DNS}/32 -p tcp --dport 53 -j ACCEPT",
     ])
+    for destination, rules in ingress:
+        for source, protocol, port in rules:
+            src = f" -i {BRIDGE} -s {source}/32" if source else ""
+            transport = f" -p {protocol.lower()} --dport {port}" if protocol else ""
+            lines.append(f"-A BLOODK8S-INGRESS -d {destination}/32{src}{transport} -j ACCEPT")
+        lines.append(f"-A BLOODK8S-INGRESS -d {destination}/32 -j DROP")
     return "\n".join(lines + ["COMMIT", ""])
 
 
@@ -175,16 +223,30 @@ def atomic_snapshot(data, state):
             os.unlink(tmp)
 
 
-def apply(services, state, data):
+def require_bridge_filter():
+    # Per-bridge configuration rather than changing global bridge defaults.
+    if Path(f"/sys/class/net/{BRIDGE}/bridge/nf_call_iptables").read_text().strip() != "1":
+        raise RuntimeError("blood0 bridge IPv4 netfilter hooks are disabled")
+
+
+def apply(services, state, data, ingress=()):
+    require_bridge_filter()
     state.mkdir(parents=True, exist_ok=True)
     with (state / "service-sync.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        # A legacy snapshot without the new member must never erase a policy
+        # already installed by a policy-aware reconciler. Explicit [] is the
+        # intentional policy removal representation.
+        previous = state / "services.json"
+        if "ingressPolicies" not in data and previous.exists():
+            if validate_ingress(json.loads(previous.read_text())):
+                raise ValueError("legacy snapshot cannot remove active ingress policy")
         for chain in NAT_CHAINS:
             ensure_chain("nat", chain)
         for chain in FILTER_CHAINS:
             ensure_chain("filter", chain)
         run(["iptables-restore", "-w", "10", "--noflush"], input=render_nat(services))
-        run(["iptables-restore", "-w", "10", "--noflush"], input=render_filter())
+        run(["iptables-restore", "-w", "10", "--noflush"], input=render_filter(ingress))
         ensure_hook("nat", "PREROUTING", ["-i", BRIDGE, "-d", str(SERVICES)], NAT_CHAINS[0])
         ensure_hook("nat", "OUTPUT", ["-d", str(SERVICES)], NAT_CHAINS[0])
         ensure_hook("nat", "POSTROUTING", ["-o", BRIDGE], NAT_CHAINS[1])
@@ -208,12 +270,13 @@ def main():
         with open(args.snapshot) as inp:
             data = json.load(inp)
     services = validate(data)
+    ingress = validate_ingress(data)
     if args.dry_run:
-        print(render_nat(services), render_filter(), render_zone(services, 1), sep="")
+        print(render_nat(services), render_filter(ingress), render_zone(services, 1), sep="")
     else:
         if os.geteuid() != 0:
             raise PermissionError("service sync requires root (CAP_NET_ADMIN)")
-        apply(services, args.state_dir, data)
+        apply(services, args.state_dir, data, ingress)
 
 
 if __name__ == "__main__":

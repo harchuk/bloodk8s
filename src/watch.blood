@@ -85,7 +85,7 @@ fn parse_scope(path:str)->Option<Scope> {
     }else if path.starts_with("/apis/discovery.k8s.io/v1/"){
         if kind!="endpointslices"{return .None}
     }else if path.starts_with("/apis/batch/v1/"){
-        if kind!="jobs"{return .None}
+        if kind!="jobs" && kind!="cronjobs"{return .None}
     }else if base==4 {
         if kind!="deployments" && kind!="replicasets" {return .None}
     } else {

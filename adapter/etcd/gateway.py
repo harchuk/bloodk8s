@@ -20,7 +20,9 @@ MAX_REQUEST = 2 * 1024 * 1024
 MAX_RESPONSE = 8 * 1024 * 1024
 MAX_AUTH_FILE = 4096
 MAX_AUTH_RESPONSE = 16384
-METHODS = {"range": "/v3/kv/range", "txn": "/v3/kv/txn", "watch": "/v3/watch"}
+METHODS = {"range": "/v3/kv/range", "txn": "/v3/kv/txn", "watch": "/v3/watch",
+           "lease-grant": "/v3/lease/grant", "lease-keepalive": "/v3/lease/keepalive",
+           "lease-revoke": "/v3/lease/revoke", "lease-ttl": "/v3/lease/timetolive"}
 
 
 class TransportError(Exception):
@@ -159,6 +161,16 @@ def execute(operation, target, data, ctx, timeout, auth=None):
         conn.request("POST", METHODS[operation], body=data, headers=headers)
         response = conn.getresponse()
         require(response.status == 200, f"etcd transport HTTP status {response.status}")
+        if operation == "lease-keepalive":
+            # The official gateway exposes LeaseKeepAlive as a stream. Close it
+            # after exactly one actual response; native ownership policy checks
+            # the returned ID and TTL. Never synthesize a renewal.
+            raw = response.readline(MAX_RESPONSE + 1)
+            require(0 < len(raw) <= MAX_RESPONSE, "Lease keepalive response exceeds limit or ended")
+            message = parse_json(raw)
+            require("error" not in message and isinstance(message.get("result"), dict),
+                    "etcd lease keepalive transport/API error")
+            return message["result"]
         if operation != "watch":
             body = response.read(MAX_RESPONSE + 1)
             require(len(body) <= MAX_RESPONSE, "etcd response exceeds transport limit")

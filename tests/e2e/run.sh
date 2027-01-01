@@ -218,6 +218,8 @@ source tests/e2e/placement.sh
 run_placement_e2e
 source tests/e2e/jobs.sh
 jobs_e2e
+source tests/e2e/cronjobs.sh
+cronjobs_e2e
 source tests/e2e/configmaps.sh
 configmaps_e2e
 

@@ -43,3 +43,13 @@ admission rule has a Blood postcondition and property-based tests.
 
 Unit and in-memory store integration tests are embedded in the Blood modules.
 Real runtime E2E tests remain the separate gate for claiming a working cluster.
+
+
+Resource quantities use bounded exact decimal digits rather than binary
+floating-point multiplication. Supported nonnegative DecimalSI, BinarySI and
+decimal-exponent strings round upward to whole bytes or millicores (legacy
+uppercase K is accepted for compatibility). Inputs are limited to 256 bytes,
+exponents to ±1000 and the resulting whole value to 2^53−1. Unsupported or
+out-of-range inputs are rejected, never clamped into available capacity.
+The exact integer conversion is based on the upstream
+[Kubernetes Quantity grammar](https://github.com/kubernetes/apimachinery/blob/master/pkg/api/resource/quantity.go).

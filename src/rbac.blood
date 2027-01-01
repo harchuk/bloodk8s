@@ -15,7 +15,7 @@ fn contains(values:std.json.Value,needle:str)->bool {
 fn supported_resource(group:str,resource:str)->bool {
     (group=="" && (resource=="pods" || resource=="services" || resource=="configmaps" || resource=="endpoints")) ||
     (group==bloodk8s.endpoints.GROUP && resource=="endpointslices") ||
-    (group==bloodk8s.job.GROUP && resource=="jobs") ||
+    (group==bloodk8s.job.GROUP && (resource=="jobs" || resource=="cronjobs")) ||
     (group=="apps" && (resource=="deployments" || resource=="replicasets")) ||
     (group==GROUP && (resource=="roles" || resource=="rolebindings"))
 }

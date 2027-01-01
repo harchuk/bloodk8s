@@ -1,0 +1,111 @@
+namespace bloodk8s.delete_options
+
+// The API removes desired state immediately. Ownership reconciliation and CRI
+// cleanup follow; arbitrary grace periods, finalizer and orphan semantics
+// are not implemented. Never silently discard a deletion constraint.
+pub struct Validation {
+    message:str="",
+    uid:str="",
+    revision:str="",
+}
+fn f(v:std.json.Value,k:str)->std.json.Value{bloodk8s.json.field(v,k)}
+fn s(v:std.json.Value,k:str)->str{bloodk8s.json.string(v,k)}
+fn has(v:std.json.Value,k:str)->bool{(try v.get(k)) is .Ok(_)}
+fn err(message:str)->Validation{Validation{message:message.clone()}}
+fn unique_fields(v:std.json.Value)->bool{
+    if v is .Object{keys,values:_}{
+        for i in 0u64..keys.len(){
+            for j in 0u64..i{if keys.get(i)==keys.get(j){return false}}
+        }
+        return true
+    }
+    false
+}
+pub fn validate(opts:std.json.Value,q:Vec<(str,str)>)->Validation{
+    if opts.len()>7u64 || !unique_fields(opts) || !bloodk8s.admission.only(opts,["apiVersion","kind","propagationPolicy","orphanDependents","gracePeriodSeconds","preconditions","dryRun"]){
+        return err("DeleteOptions must be an object with unique supported fields")
+    }
+    if has(opts,"kind") && s(opts,"kind")!="DeleteOptions"{return err("Invalid DeleteOptions kind")}
+    if has(opts,"apiVersion") && s(opts,"apiVersion")!="v1" && s(opts,"apiVersion")!="meta.k8s.io/v1"{return err("Invalid DeleteOptions apiVersion")}
+    if has(opts,"dryRun") && (!f(opts,"dryRun").is_array() || f(opts,"dryRun").len()!=0u64){return err("Dry run unsupported")}
+    let propagation=has(opts,"propagationPolicy")
+    let orphan=has(opts,"orphanDependents")
+    let grace=has(opts,"gracePeriodSeconds")
+    if propagation && s(opts,"propagationPolicy")!="Background"{return err("Only Background propagation supported")}
+    if orphan && f(opts,"orphanDependents").as_bool()!=.Some(false){return err("Orphan dependents unsupported")}
+    if grace && f(opts,"gracePeriodSeconds").as_u64()!=.Some(0u64){return err("Only immediate deletion (gracePeriodSeconds=0) supported")}
+    let seen:Vec<str>=[]
+    for (key,value) in q{
+        for old in seen{if old==key{return err("Duplicate delete query parameter: $key")}}
+        seen.push(key.clone())
+        match key{
+            "timeout"|"pretty"=>(),
+            "dryRun"=>return err("Dry run unsupported"),
+            "propagationPolicy"=>{
+                if propagation || value!="Background"{return err("Only one Background propagationPolicy supported")}
+                propagation=true
+            },
+            "orphanDependents"=>{
+                if orphan || (value!="false" && value!="0"){return err("Orphan dependents unsupported")}
+                orphan=true
+            },
+            "gracePeriodSeconds"=>{
+                if grace || bloodk8s.pagination.decimal(value)!=.Some(0u64){return err("Only immediate deletion (gracePeriodSeconds=0) supported")}
+                grace=true
+            },
+            _=>return err("Unsupported delete query parameter: $key"),
+        }
+    }
+    if propagation && orphan{return err("propagationPolicy and orphanDependents are mutually exclusive")}
+    let out=Validation{}
+    if has(opts,"preconditions"){
+        let pre=f(opts,"preconditions")
+        if pre.len()>2u64 || !unique_fields(pre) || !bloodk8s.admission.only(pre,["uid","resourceVersion"]){return err("Invalid DeleteOptions preconditions")}
+        if has(pre,"uid"){
+            let uid=s(pre,"uid")
+            if uid=="" || uid.len>256u64{return err("Invalid UID precondition")}
+            out.uid=uid.clone()
+        }
+        if has(pre,"resourceVersion"){
+            let rv=s(pre,"resourceVersion")
+            if bloodk8s.pagination.decimal(rv).is_none(){return err("Invalid resourceVersion precondition")}
+            out.revision=rv.clone()
+        }
+    }
+    move out
+}
+pub fn matches(v:Validation,old:std.json.Value)->bool{
+    let meta=f(old,"metadata")
+    (v.uid=="" || v.uid==s(meta,"uid")) && (v.revision=="" || v.revision==s(meta,"resourceVersion"))
+}
+
+test "delete options reject malformed or unsupported constraints" {
+    for raw in [
+        r#"null"#,r#"[]"#,r#"{"kind":"Pod"}"#,r#"{"apiVersion":"apps/v1"}"#,
+        r#"{"propagationPolicy":"Orphan"}"#,r#"{"propagationPolicy":"Foreground"}"#,r#"{"propagationPolicy":"Unknown"}"#,r#"{"propagationPolicy":null}"#,
+        r#"{"orphanDependents":true}"#,r#"{"orphanDependents":"false"}"#,r#"{"propagationPolicy":"Background","orphanDependents":false}"#,
+        r#"{"gracePeriodSeconds":30}"#,r#"{"gracePeriodSeconds":-1}"#,r#"{"gracePeriodSeconds":"0"}"#,
+        r#"{"dryRun":["All"]}"#,r#"{"dryRun":true}"#,r#"{"ignoreStoreReadErrorWithClusterBreakingPotential":true}"#,
+        r#"{"preconditions":[]}"#,r#"{"preconditions":null}"#,r#"{"preconditions":{"uid":""}}"#,r#"{"preconditions":{"uid":9}}"#,r#"{"preconditions":{"uid":null}}"#,
+        r#"{"preconditions":{"resourceVersion":9}}"#,r#"{"preconditions":{"resourceVersion":""}}"#,r#"{"preconditions":{"resourceVersion":"+1"}}"#,
+        r#"{"preconditions":{"name":"ignored"}}"#
+    ]{
+        let v=std.json.Value.parse(raw)?
+        assert validate(v,[]).message!=""
+    }
+}
+test "delete options preserve typed UID and version preconditions" {
+    let live=std.json.Value.parse(r#"{"metadata":{"uid":"bloodk8s-7","resourceVersion":"9"}}"#)?
+    let opts=std.json.Value.parse(r#"{"apiVersion":"v1","kind":"DeleteOptions","propagationPolicy":"Background","gracePeriodSeconds":0,"preconditions":{"uid":"bloodk8s-7","resourceVersion":"9"}}"#)?
+    let parsed=validate(opts,[])
+    assert parsed.message==""
+    assert matches(parsed,live)
+    let stale=std.json.Value.parse(r#"{"preconditions":{"uid":"bloodk8s-8","resourceVersion":"9"}}"#)?
+    assert !matches(validate(stale,[]),live)
+    let empty=bloodk8s.json.empty()
+    assert validate(empty,[("gracePeriodSeconds","0"),("propagationPolicy","Background")]).message==""
+    assert validate(empty,[("orphanDependents","false"),("propagationPolicy","Background")]).message!=""
+    assert validate(empty,[("gracePeriodSeconds","0"),("gracePeriodSeconds","0")]).message!=""
+    assert validate(empty,[("uid","ignored")]).message!=""
+    assert validate(opts,[("propagationPolicy","Background")]).message!=""
+}

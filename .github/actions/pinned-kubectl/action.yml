@@ -1,0 +1,17 @@
+name: Install pinned kubectl
+description: Install the official Linux amd64 kubectl binary and verify its checksum
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        set -euo pipefail
+        version=v1.30.0
+        tmp="$(mktemp -d)"
+        trap 'rm -rf "$tmp"' EXIT
+        url="https://dl.k8s.io/release/$version/bin/linux/amd64/kubectl"
+        curl --fail --silent --show-error --location "$url" -o "$tmp/kubectl"
+        curl --fail --silent --show-error --location "$url.sha256" -o "$tmp/kubectl.sha256"
+        (cd "$tmp" && printf '%s  kubectl\n' "$(cat kubectl.sha256)" | sha256sum --check --strict)
+        sudo install -m 0755 "$tmp/kubectl" /usr/local/bin/kubectl
+        /usr/local/bin/kubectl version --client
