@@ -16,6 +16,25 @@ fn has(v:std.json.Value,k:str)->bool {
     }
     false
 }
+// Ambiguous duplicate JSON members must not select a different policy than
+// the one a reader sees. Bound recursion independently of parser internals.
+fn unique_depth(v:std.json.Value,depth:u64)->bool {
+    if depth>32u64{return false}
+    if v is .Object {keys,values} {
+        if keys.len()>256u64{return false}
+        for i in 0..keys.len() {
+            for j in 0..i {if keys.get(i)==keys.get(j){return false}}
+            if !unique_depth(values.get(i),depth+1u64){return false}
+        }
+        return true
+    }
+    if v.is_array(){
+        if v.len()>4096u64{return false}
+        for item in items(v){if !unique_depth(item,depth+1u64){return false}}
+    }
+    true
+}
+pub fn unique(v:std.json.Value)->bool {unique_depth(v,0u64)}
 fn only(v:std.json.Value,allowed:Vec<str>)->bool {
     if v is .Object {keys,values} {
         for i in 0..keys.len() {
@@ -34,7 +53,10 @@ fn selector(v:std.json.Value)->bool {
     if !has(v,"matchLabels"){return true}
     if f(v,"matchLabels") is .Object {keys,values} {
         if keys.len()>32 {return false}
-        for i in 0..keys.len() {if values.get(i).as_str().is_none() {return false}}
+        for i in 0..keys.len() {
+            let .Some(value)=values.get(i).as_str() else{return false}
+            if !bloodk8s.admission.qualified_key(keys.get(i)) || (value!="" && !bloodk8s.admission.qualified_part(value)){return false}
+        }
         return true
     }
     false
@@ -75,7 +97,7 @@ fn valid_rule(v:std.json.Value)->bool {
 // Admit only an explicitly understood v1 ingress subset. Null members, egress,
 // ipBlock, matchExpressions, ranges, named ports, SCTP are rejected.
 pub fn valid(spec:std.json.Value)->bool {
-    if !only(spec,["podSelector","policyTypes","ingress"]) || !selector(f(spec,"podSelector")) {return false}
+    if !unique(spec) || !only(spec,["podSelector","policyTypes","ingress"]) || !selector(f(spec,"podSelector")) {return false}
     if has(spec,"policyTypes") {
         if f(spec,"policyTypes")!=arr([t("Ingress")]) {return false}
     }
@@ -86,6 +108,27 @@ pub fn valid(spec:std.json.Value)->bool {
     }
     true
 }
+pub fn defaults(v:std.json.Value)->std.json.Value {
+    let spec=f(v,"spec")
+    if !has(spec,"policyTypes") {spec=set(spec,"policyTypes",arr([t("Ingress")]))}
+    if has(spec,"ingress") {
+        let rules:Vec<std.json.Value>=[]
+        for rule in items(f(spec,"ingress")) {
+            let normalized=rule.clone()
+            if has(rule,"ports") {
+                let ports:Vec<std.json.Value>=[]
+                for p in items(f(rule,"ports")) {
+                    ports.push(if has(p,"protocol"){p.clone()}else{set(p,"protocol",t("TCP"))})
+                }
+                normalized=set(normalized,"ports",arr(ports))
+            }
+            rules.push(normalized)
+        }
+        spec=set(spec,"ingress",arr(rules))
+    }
+    set(v,"spec",spec)
+}
+
 fn pod_ip(pod:std.json.Value)->str {
     let ip=s(f(pod,"status"),"podIP")
     let parts=ip.split(".")
@@ -219,4 +262,33 @@ test "native planner treats empty selectors and omitted peer/port as wildcards a
     assert plan([deny.clone()],[pod.clone()],[])==.Some(std.json.Value.parse(r#"[{"destinationIP":"10.244.0.2","allow":[]}]"#)?)
     assert plan([deny.clone(),open],[pod.clone()],[])==.Some(std.json.Value.parse(r#"[{"destinationIP":"10.244.0.2","allow":[{"sourceIP":null,"protocol":null,"port":null}]}]"#)?)
     assert plan([deny],[pod.clone(),pod],[]).is_none()
+}
+
+test "network policy selector labels and API defaults are strictly typed" {
+    assert !valid(std.json.Value.parse(r#"{"podSelector":{"matchLabels":{"bad key":"x"}}}"#)?)
+    assert !valid(std.json.Value.parse(r#"{"podSelector":{"matchLabels":{"app":"bad value"}}}"#)?)
+    let input=std.json.Value.parse(r#"{"metadata":{"namespace":"default"},"spec":{"podSelector":{"matchLabels":{}},"ingress":[{"ports":[{"port":80}]}]}}"#)?
+    assert valid(f(input,"spec"))
+    let normalized=defaults(input)
+    assert f(f(normalized,"spec"),"policyTypes")==arr([t("Ingress")])
+    let rule=items(f(f(normalized,"spec"),"ingress"))[0]
+    assert s(items(f(rule,"ports"))[0],"protocol")=="TCP"
+}
+test "network policy namespace name label cannot be spoofed by legacy metadata" {
+    let destinations=items(std.json.Value.parse(r#"[
+        {"metadata":{"namespace":"default","labels":{"app":"web"}},"status":{"podIP":"10.244.0.2"}},
+        {"metadata":{"namespace":"trusted","labels":{"role":"client"}},"status":{"podIP":"10.244.0.3"}},
+        {"metadata":{"namespace":"other","labels":{"role":"client"}},"status":{"podIP":"10.244.0.4"}}
+    ]"#)?)
+    let namespaces=items(std.json.Value.parse(r#"[
+        {"metadata":{"name":"default"}},{"metadata":{"name":"trusted"}},
+        {"metadata":{"name":"other","labels":{"kubernetes.io/metadata.name":"trusted"}}}
+    ]"#)?)
+    let policies=items(std.json.Value.parse(r#"[
+        {"metadata":{"namespace":"default"},"spec":{"podSelector":{"matchLabels":{"app":"web"}},"ingress":[
+            {"from":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"trusted"}},"podSelector":{"matchLabels":{"role":"client"}}}],"ports":[{"port":80}]}
+        ]}}
+    ]"#)?)
+    let expected=std.json.Value.parse(r#"[{"destinationIP":"10.244.0.2","allow":[{"sourceIP":"10.244.0.3","protocol":"TCP","port":80}]}]"#)?
+    assert plan(policies,destinations,namespaces)==.Some(expected)
 }

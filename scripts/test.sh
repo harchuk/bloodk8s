@@ -8,6 +8,7 @@ if [[ "$(go env GOVERSION)" != go1.26.12 ]]; then
 fi
 if [[ -x .deps/blood/bin/blood ]]; then export PATH="$PWD/.deps/blood/bin:$PATH"; fi
 python3 scripts/generate-openapi.py --check
+python3 -m unittest discover -s tests -p test_openapi_gates.py
 blood check
 blood test
 bash scripts/generate-protobuf-schema.sh --check

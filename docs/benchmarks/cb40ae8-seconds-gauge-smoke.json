@@ -1,0 +1,180 @@
+{
+  "benchmark_seconds": 0.19,
+  "build": {
+    "binary_sha256": {
+      "blood-cri": "86edfa62b7cff94205a5cd3c3d8762f9e09827ec97ae4ca1697832c8d0e8ddc6",
+      "blood-tls": "7fbd325e74f22fb1008ddc926a330c62bace5d618c343e0fa5f7aa4fc7f27272",
+      "bloodk8s": "a29dfab047f23d71d87750ab740a2509c0fef6d693ddacdedee6f021b45b1e2f"
+    },
+    "blood": "blood 0.0.29 (#60aab0c7, store vintage #0a10e4f8)",
+    "build_seconds": 14.261,
+    "go": "go version go1.26.12 linux/amd64"
+  },
+  "final": {
+    "audit_bytes": 3856,
+    "journal_events": 15,
+    "records": 5,
+    "revision": 15,
+    "snapshot_bytes": 9421
+  },
+  "format": "bloodk8s-api-benchmark-v1",
+  "host": {
+    "affinity_cpus": 9,
+    "kernel": "6.18.64",
+    "logical_cpus": 9,
+    "machine": "x86_64",
+    "python": "3.12.16"
+  },
+  "initial": {
+    "audit_bytes": 0,
+    "journal_events": 5,
+    "records": 5,
+    "revision": 5,
+    "snapshot_bytes": 3814
+  },
+  "memory": {
+    "interval_seconds": 0.2,
+    "max_observed_snapshot_bytes": 9421,
+    "max_sampled_snapshot_bytes": 3814,
+    "processes": {
+      "native_api": {
+        "first_rss_bytes": 3289088,
+        "last_rss_bytes": 3289088,
+        "peak_kernel_hwm_bytes": 3289088,
+        "peak_sampled_rss_bytes": 3289088
+      },
+      "tls_proxy": {
+        "first_rss_bytes": 17604608,
+        "last_rss_bytes": 17604608,
+        "peak_kernel_hwm_bytes": 17604608,
+        "peak_sampled_rss_bytes": 17604608
+      }
+    },
+    "samples": 1
+  },
+  "parameters": {
+    "api_port": 18093,
+    "concurrency_sweep": false,
+    "deadline_seconds": 60,
+    "objects": 5,
+    "reads_per_worker": 8,
+    "rounds": 1,
+    "serial_reads": 3,
+    "soak_seconds": 0,
+    "sweep_seconds": 4,
+    "tls_port": 16493,
+    "watchers": 1,
+    "workers": 2
+  },
+  "rounds": [
+    {
+      "after_create": {
+        "audit_bytes": 1799,
+        "journal_events": 10,
+        "records": 10,
+        "revision": 10,
+        "snapshot_bytes": 7445
+      },
+      "after_delete": {
+        "audit_bytes": 3856,
+        "journal_events": 15,
+        "records": 5,
+        "revision": 15,
+        "snapshot_bytes": 9421
+      },
+      "concurrent_reads": {
+        "combined": {
+          "count": 16,
+          "max_ms": 8.041,
+          "min_ms": 0.629,
+          "operations_per_second": 907.53,
+          "p50_ms": 0.903,
+          "p95_ms": 8.041,
+          "p99_ms": 8.041,
+          "wall_seconds": 0.018
+        },
+        "get": {
+          "count": 8,
+          "max_ms": 2.238,
+          "min_ms": 0.629,
+          "p50_ms": 1.006,
+          "p95_ms": 2.238,
+          "p99_ms": 2.238
+        },
+        "list": {
+          "count": 8,
+          "max_ms": 8.041,
+          "min_ms": 0.687,
+          "p50_ms": 0.842,
+          "p95_ms": 8.041,
+          "p99_ms": 8.041
+        },
+        "workers": 2
+      },
+      "create": {
+        "mutations": {
+          "count": 5,
+          "max_ms": 25.231,
+          "min_ms": 3.657,
+          "operations_per_second": 90.87,
+          "p50_ms": 7.976,
+          "p95_ms": 25.231,
+          "p99_ms": 25.231,
+          "wall_seconds": 0.055
+        },
+        "watch_delivery": {
+          "actual_events": 5,
+          "count": 5,
+          "expected_events": 5,
+          "headers_before_writes": 1,
+          "max_ms": 21.557,
+          "min_ms": 3.839,
+          "p50_ms": 8.174,
+          "p95_ms": 21.557,
+          "p99_ms": 21.557,
+          "streams": 1
+        }
+      },
+      "delete": {
+        "mutations": {
+          "count": 5,
+          "max_ms": 7.83,
+          "min_ms": 5.43,
+          "operations_per_second": 150.56,
+          "p50_ms": 6.346,
+          "p95_ms": 7.83,
+          "p99_ms": 7.83,
+          "wall_seconds": 0.033
+        },
+        "watch_delivery": {
+          "actual_events": 5,
+          "count": 5,
+          "expected_events": 5,
+          "headers_before_writes": 1,
+          "max_ms": 8.938,
+          "min_ms": 5.724,
+          "p50_ms": 6.461,
+          "p95_ms": 8.938,
+          "p99_ms": 8.938,
+          "streams": 1
+        }
+      },
+      "round": 1,
+      "serial_list": {
+        "count": 3,
+        "max_ms": 1.751,
+        "min_ms": 1.187,
+        "operations_per_second": 624.93,
+        "p50_ms": 1.709,
+        "p95_ms": 1.751,
+        "p99_ms": 1.751,
+        "wall_seconds": 0.005
+      }
+    }
+  ],
+  "runner_sha256": "a540ab101f9c6627bbd55d8c5b233e13c531e41710b3f4f41d7def9e342ecb56",
+  "scope": "API only; no Pod/container/CNI/storage-runtime scale claims",
+  "source_changes": "isolated loopback listen/log/backend port literals only",
+  "source_commit": "cb40ae8fdcb932892cf5f4c23ba33978ab035de8",
+  "successful": true
+}

@@ -226,6 +226,8 @@ source tests/e2e/configmaps.sh
 configmaps_e2e
 source tests/e2e/headless.sh
 headless_e2e
+source tests/e2e/statefulsets.sh
+statefulsets_e2e
 
 check 'Scheduler rejects an impossible CPU/RAM request without starting a real container'
 # Standard kubectl client validates these manifests through OpenAPI v2.

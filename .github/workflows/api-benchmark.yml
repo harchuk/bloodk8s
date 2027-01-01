@@ -37,10 +37,13 @@ jobs:
         run: |
           python3 scripts/benchmark-api.py --objects 25 --rounds 2 --workers 4 \
             --reads-per-worker 20 --serial-reads 10 --watchers 2 \
+            --concurrency-sweep --sweep-seconds 4 --metrics-output build/api-metrics.txt \
             --output build/api-benchmark.json
       - uses: actions/upload-artifact@v4
         with:
           name: bloodk8s-api-benchmark-${{ github.sha }}
-          path: build/api-benchmark.json
+          path: |
+            build/api-benchmark.json
+            build/api-metrics.txt
           if-no-files-found: error
           retention-days: 14

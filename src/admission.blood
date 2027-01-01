@@ -21,7 +21,7 @@ fn dns_subdomain(value:str)->bool {
     true
 }
 pub fn resource_name(kind:str,name:str)->bool {
-    if kind=="cronjobs"{return dns_label(name) && name.len()<=52}
+    if kind=="cronjobs" || kind=="statefulsets"{return dns_label(name) && name.len()<=52}
     if kind=="namespaces" || kind=="jobs" || kind=="daemonsets"{return dns_label(name)}
     if kind=="services" {
         let b:[u8]=name
@@ -318,6 +318,36 @@ fn daemonset_spec(v:std.json.Value)->bool {
     workload(bloodk8s.json.unset(v,"updateStrategy"),"replicasets")
 }
 
+fn stateful_spec(v:std.json.Value)->bool {
+    if !only(v,["replicas","selector","template","serviceName","podManagementPolicy","updateStrategy"]){return false}
+    if !dns_label(s(v,"serviceName")){return false}
+    let replicas=f(v,"replicas")
+    if !replicas.is_null() && (replicas.as_u64() ?? 33)>bloodk8s.statefulset.LIMIT{return false}
+    let policy=f(v,"podManagementPolicy")
+    if !policy.is_null() && policy.as_str()!=.Some("OrderedReady") && policy.as_str()!=.Some("Parallel"){return false}
+    let strategy=f(v,"updateStrategy")
+    if !strategy.is_null(){
+        if !only(strategy,["type","rollingUpdate"]){return false}
+        let mode=f(strategy,"type")
+        if !mode.is_null() && mode.as_str()!=.Some("RollingUpdate") && mode.as_str()!=.Some("OnDelete"){return false}
+        let budget=f(strategy,"rollingUpdate")
+        if mode.as_str()==.Some("OnDelete") && !budget.is_null(){return false}
+        if !budget.is_null(){
+            if !only(budget,["partition"]){return false}
+            if !f(budget,"partition").is_null() && f(budget,"partition").as_u64()!=.Some(0u64){return false}
+        }
+    }
+    let template_=f(v,"template")
+    let p=f(template_,"spec")
+    if s(p,"hostname")!="" || s(p,"subdomain")!=""{return false}
+    let labels=f(f(template_,"metadata"),"labels")
+    for key in ["controller-revision-hash","statefulset.kubernetes.io/pod-name","apps.kubernetes.io/pod-index"]{
+        if !f(labels,key).is_null(){return false}
+    }
+    let common=bloodk8s.json.unset(bloodk8s.json.unset(bloodk8s.json.unset(v,"serviceName"),"podManagementPolicy"),"updateStrategy")
+    workload(common,"replicasets")
+}
+
 fn job_spec(value:std.json.Value)->bool {
     if !only(value,["completions","parallelism","backoffLimit","completionMode","selector","template"]){return false}
     let completions=f(value,"completions")
@@ -420,7 +450,12 @@ fn service(spec:std.json.Value)->bool {
     true
 }
 pub fn object(kind:str,v:std.json.Value)->bool {
+    if kind=="networkpolicies" {
+        return only(v,["apiVersion","kind","metadata","spec"]) && metadata(f(v,"metadata"),false) &&
+            bloodk8s.networkpolicy.valid(f(v,"spec"))
+    }
     if kind=="configmaps"{return metadata(f(v,"metadata"),false) && configmap(v)}
+    if kind=="secrets"{return metadata(f(v,"metadata"),false) && bloodk8s.secret.valid_stored(v)}
     if kind=="roles" || kind=="rolebindings" {
         return metadata(f(v,"metadata"),false) && bloodk8s.rbac.valid(kind,v)
     }
@@ -432,6 +467,7 @@ pub fn object(kind:str,v:std.json.Value)->bool {
         "pods"=>pod(spec),
         "deployments"|"replicasets"=>workload(spec,kind),
         "daemonsets"=>daemonset_spec(spec),
+        "statefulsets"=>stateful_spec(spec),
         "services"=>service(spec),
         "jobs"=>job_spec(spec),
         "cronjobs"=>cronjob_spec(spec),
@@ -538,4 +574,12 @@ test "headless service supports no ports, strict Ready-only and safe hostname/su
     assert pod(parse(r#"{"hostname":"peer-0","subdomain":"peers","containers":[{"name":"probe","image":"busybox"}]}"#))
     assert !pod(parse(r#"{"hostname":"peer.evil","containers":[{"name":"probe","image":"busybox"}]}"#))
     assert !pod(parse(r#"{"subdomain":"../peers","containers":[{"name":"probe","image":"busybox"}]}"#))
+}
+
+test "network policy admission rejects status and unsupported egress or peer fields" {
+    let valid=std.json.Value.parse(r#"{"apiVersion":"networking.k8s.io/v1","kind":"NetworkPolicy","metadata":{"name":"deny"},"spec":{"podSelector":{},"ingress":[]}}"#)?
+    assert object("networkpolicies",valid)
+    assert !object("networkpolicies",bloodk8s.json.set(valid,"status",std.json.Value.Null))
+    assert !object("networkpolicies",std.json.Value.parse(r#"{"metadata":{"name":"bad"},"spec":{"podSelector":{},"policyTypes":["Egress"],"egress":[]}}"#)?)
+    assert !object("networkpolicies",std.json.Value.parse(r#"{"metadata":{"name":"bad"},"spec":{"podSelector":{},"ingress":[{"from":[{"ipBlock":{"cidr":"0.0.0.0/0"}}]}]}}"#)?)
 }

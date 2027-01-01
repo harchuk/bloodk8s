@@ -74,6 +74,8 @@ selector = define("LabelSelector", record({"matchLabels":labelmap},["matchLabels
 workload_spec = define("WorkloadSpec",record({"replicas":I,"selector":selector,"template":template},["selector","template"],"Replica count and Pod template; the selector must match template labels."))
 deployment_spec = define("DeploymentSpec",record({"replicas":I,"selector":selector,"template":template,"strategy":retain_keys(record({"type":S,"rollingUpdate":record({"maxSurge":I,"maxUnavailable":I},["maxSurge","maxUnavailable"])},description="Recreate by default; explicit RollingUpdate requires maxSurge=1 and maxUnavailable=0."))},["selector","template"]))
 daemon_spec=define("DaemonSetSpec",record({"selector":selector,"template":template,"updateStrategy":record({"type":S,"rollingUpdate":record({"maxUnavailable":I,"maxSurge":I})})},["selector","template"],"Single-local-node daemon; zero surge, fixed maxUnavailable 1, selector immutable."))
+stateful_spec=define("StatefulSetSpec",record({"serviceName":S,"replicas":I,"selector":selector,"template":template,"podManagementPolicy":S,"updateStrategy":record({"type":S,"rollingUpdate":record({"partition":I})})},["serviceName","selector","template"],"Up to 32 stable ordinals with governing headless Service, no persistent volumes. OrderedReady or Parallel, descending zero-surge RollingUpdate or OnDelete."))
+stateful_status=define("StatefulSetStatus",record({"replicas":I,"readyReplicas":I,"availableReplicas":I,"currentReplicas":I,"updatedReplicas":I,"currentRevision":S,"updateRevision":S,"observedGeneration":I,"conditions":array(condition)}))
 daemon_status=define("DaemonSetStatus",record({"desiredNumberScheduled":I,"currentNumberScheduled":I,"numberMisscheduled":I,"numberReady":I,"updatedNumberScheduled":I,"numberAvailable":I,"numberUnavailable":I,"observedGeneration":I}))
 job_spec=define("JobSpec",record({"completions":I,"parallelism":I,"backoffLimit":I,"completionMode":S,"selector":selector,"template":template},["template"],"NonIndexed completion; 1–128 completions, 0–16 parallelism and 0–32 retry limit. Selector is controller owned."))
 job_status=define("JobStatus",record({"active":I,"ready":I,"succeeded":I,"failed":I,"conditions":array(condition)}))
@@ -111,6 +113,7 @@ define("ConfigMapList",record({"apiVersion":S,"kind":S,"metadata":record({"resou
 resource("apps","Deployment",deployment_spec,workload_status,"Deployment reconciled to an owned ReplicaSet.")
 resource("apps","ReplicaSet",workload_spec,workload_status,"ReplicaSet reconciled to owned Pods.")
 resource("apps","DaemonSet",daemon_spec,daemon_status,"Single local-node daemon Pod, scheduler-bound and runtime-observed.")
+resource("apps","StatefulSet",stateful_spec,stateful_status,"Stable ordinal and headless DNS identity; no volume provisioning.")
 resource("batch","Job",job_spec,job_status,"Non-indexed Job reconciled to finite owned Pods.")
 resource("batch","CronJob",cron_spec,cron_status,"UTC schedule creates UID-owned Jobs with durable schedule accounting.")
 resource("autoscaling","Scale",scale_spec,scale_status,"Replica count subresource.")
@@ -145,7 +148,7 @@ delete_options=define("DeleteOptions",record({"apiVersion":S,"kind":S,"propagati
 # Paths describe the actual HTTP operations. No fieldValidation parameter is
 # advertised: kubectl must validate against the schema client-side.
 paths = {}
-def operation(path, method, group, kind, result, body=None):
+def operation(path, method, group, kind, result, body=None, target=None):
     params=[dict(name=name, **{"in":"path"},required=True,type="string") for name in re.findall(r"\{([^}]+)\}",path)]
     if body is not None:
         params.append(dict(name="body", **{"in":"body"},required=method!="delete",schema=body))
@@ -154,12 +157,12 @@ def operation(path, method, group, kind, result, body=None):
         "produces":["application/json"],"responses":{"201" if method=="post" else "200":{"description":"Success","schema":result},"default":{"description":"Kubernetes Status error","schema":status}},
         GVK:dict(group=group,version="v1",kind=kind)}
     if body is not None: op["consumes"]=(["application/merge-patch+json"] + ([] if kind=="Scale" else ["application/strategic-merge-patch+json"])) if method=="patch" else ["application/json"]
-    paths.setdefault(path,{})[method]=op
+    (paths if target is None else target).setdefault(path,{})[method]=op
 
 for group, kind, plural, namespaced, writable in [
     ("","Pod","pods",True,True),("","Service","services",True,True),("","ConfigMap","configmaps",True,True),
     ("","Namespace","namespaces",False,True),("","Node","nodes",False,False),
-    ("batch","Job","jobs",True,True),("batch","CronJob","cronjobs",True,True),("apps","Deployment","deployments",True,True),("apps","ReplicaSet","replicasets",True,True),("apps","DaemonSet","daemonsets",True,True),
+    ("batch","Job","jobs",True,True),("batch","CronJob","cronjobs",True,True),("apps","Deployment","deployments",True,True),("apps","ReplicaSet","replicasets",True,True),("apps","DaemonSet","daemonsets",True,True),("apps","StatefulSet","statefulsets",True,True),
     (rbac_group,"Role","roles",True,True),(rbac_group,"RoleBinding","rolebindings",True,True),
     ("","Endpoints","endpoints",True,False),(discovery_group,"EndpointSlice","endpointslices",True,False),
 ]:
@@ -174,7 +177,7 @@ for group, kind, plural, namespaced, writable in [
         operation(item,"put",group,kind,ref(kind),ref(kind))
         operation(item,"patch",group,kind,ref(kind),{"type":"object","additionalProperties":True,"description":"RFC 7386 JSON merge patch; admission validates the merged resource."})
         operation(item,"delete",group,kind,status,delete_options)
-    if kind in ("Deployment","ReplicaSet"):
+    if kind in ("Deployment","ReplicaSet","StatefulSet"):
         for method in ("get","put","patch"):
             operation(item+"/scale",method,"autoscaling","Scale",ref("Scale"),None if method=="get" else ({"type":"object","additionalProperties":True} if method=="patch" else ref("Scale")))
     if kind=="Pod":
@@ -189,6 +192,75 @@ for group, kind, plural, namespaced, writable in [
 
 doc={"swagger":"2.0","info":{"title":"bloodk8s Kubernetes API","version":"v1","description":"Supported core/v1, apps/v1, discovery.k8s.io/v1 and scoped RBAC v1 schema and operations. Server-side admission is authoritative."},
      "consumes":["application/json"],"produces":["application/json"],"paths":paths,"definitions":D}
+
+# Secret resources are registered in a *separate* schema/route registry.
+# Plaintext-mode documents never mention the Secret kind or endpoint.
+secret_schema=record({
+    "apiVersion":S,"kind":S,"metadata":meta,
+    "type":primitive("string", "Opaque only; default Opaque.", enum=["Opaque"]),
+    "data":mapping(primitive("string","Canonical padded standard base64.",format="byte")),
+    "stringData":{**mapping(S),"description":"Write-only strings, overriding matching data keys; not returned by reads.","x-bloodk8s-write-only":True},
+    "immutable":B,
+},["apiVersion","kind","metadata"],
+   "Opaque Secret; available only with authenticated encrypted storage. 24 KiB decoded key/value and 48 KiB serialized limits. No workload Secret consumers.")
+secret_schema[GVK]=[dict(group="",version="v1",kind="Secret")]
+SECRET_D={
+    "io.bloodk8s.Secret":secret_schema,
+    "io.bloodk8s.SecretList":record({"apiVersion":S,"kind":S,"metadata":record({"resourceVersion":S,"continue":S,"remainingItemCount":I}),"items":array(ref("Secret"))},["items"]),
+}
+SECRET_PATHS={}
+secret_collection="/api/v1/namespaces/{ns}/secrets"
+secret_item=secret_collection+"/{name}"
+operation(secret_collection,"get","","Secret",ref("SecretList"),target=SECRET_PATHS)
+operation(secret_item,"get","","Secret",ref("Secret"),target=SECRET_PATHS)
+operation("/api/v1/secrets","get","","Secret",ref("SecretList"),target=SECRET_PATHS)
+operation(secret_collection,"post","","Secret",ref("Secret"),ref("Secret"),target=SECRET_PATHS)
+operation(secret_item,"put","","Secret",ref("Secret"),ref("Secret"),target=SECRET_PATHS)
+operation(secret_item,"patch","","Secret",ref("Secret"),{"type":"object","additionalProperties":True,"description":"JSON merge or supported strategic merge patch; Secret admission canonicalizes stringData."},target=SECRET_PATHS)
+operation(secret_item,"delete","","Secret",status,delete_options,target=SECRET_PATHS)
+
+# Independently gated networking.k8s.io/v1 subset; guard-enabled runtime
+# is the only source of truth for this discovery and schema visibility.
+NETWORK_GROUP="apis/networking.k8s.io/v1"
+ngvk="networking.k8s.io"
+def nref(name):
+    return {"$ref":"#/definitions/io.bloodk8s."+name}
+network_selector=record({"matchLabels":{**mapping(S),"maxProperties":32}},description="Empty selector matches all; matchExpressions unsupported.")
+network_peer=record({"podSelector":nref("NetworkPolicySelector"),"namespaceSelector":nref("NetworkPolicySelector")},description="At least one selector required by admission; ipBlock unsupported.")
+network_port=record({"protocol":primitive("string","TCP by default.",enum=["TCP","UDP"]),"port":primitive("integer",format="int32",minimum=1,maximum=65535)},["port"],"Numeric destination port only; named ports and endPort unsupported.")
+network_rule=record({"from":{**array(nref("NetworkPolicyPeer")),"maxItems":32},"ports":{**array(nref("NetworkPolicyPort")),"maxItems":32}},description="Missing or empty from/ports are wildcards.")
+network_spec=record({
+    "podSelector":nref("NetworkPolicySelector"),
+    "policyTypes":{**array(primitive("string",enum=["Ingress"])),"minItems":1,"maxItems":1,"description":"Ingress only; omission defaults to Ingress."},
+    "ingress":{**array(nref("NetworkPolicyIngressRule")),"maxItems":32},
+},["podSelector"],"Ingress-only isolation and additive allow rules; no Egress.")
+network_schema=record({"apiVersion":S,"kind":S,"metadata":meta,"spec":nref("NetworkPolicySpec")},["apiVersion","kind","metadata","spec"],"NetworkPolicy is available only with confirmed guarded runtime enforcement.")
+network_schema[GVK]=[dict(group=ngvk,version="v1",kind="NetworkPolicy")]
+NETWORK_D={
+    "io.bloodk8s.NetworkPolicySelector":network_selector,
+    "io.bloodk8s.NetworkPolicyPeer":network_peer,
+    "io.bloodk8s.NetworkPolicyPort":network_port,
+    "io.bloodk8s.NetworkPolicyIngressRule":network_rule,
+    "io.bloodk8s.NetworkPolicySpec":network_spec,
+    "io.bloodk8s.NetworkPolicy":network_schema,
+    "io.bloodk8s.NetworkPolicyList":record({"apiVersion":S,"kind":S,"metadata":record({"resourceVersion":S,"continue":S,"remainingItemCount":I}),"items":array(nref("NetworkPolicy"))},["items"]),
+}
+NETWORK_PATHS={}
+network_collection="/"+NETWORK_GROUP+"/namespaces/{ns}/networkpolicies"
+network_item=network_collection+"/{name}"
+operation(network_collection,"get",ngvk,"NetworkPolicy",nref("NetworkPolicyList"),target=NETWORK_PATHS)
+operation(network_item,"get",ngvk,"NetworkPolicy",nref("NetworkPolicy"),target=NETWORK_PATHS)
+operation("/"+NETWORK_GROUP+"/networkpolicies","get",ngvk,"NetworkPolicy",nref("NetworkPolicyList"),target=NETWORK_PATHS)
+operation(network_collection,"post",ngvk,"NetworkPolicy",nref("NetworkPolicy"),nref("NetworkPolicy"),target=NETWORK_PATHS)
+operation(network_item,"put",ngvk,"NetworkPolicy",nref("NetworkPolicy"),nref("NetworkPolicy"),target=NETWORK_PATHS)
+operation(network_item,"patch",ngvk,"NetworkPolicy",nref("NetworkPolicy"),{"type":"object","additionalProperties":True,"description":"JSON merge or supported strategic merge patch; NetworkPolicy lists replace."},target=NETWORK_PATHS)
+operation(network_item,"delete",ngvk,"NetworkPolicy",status,delete_options,target=NETWORK_PATHS)
+
+def v2_document(secrets_enabled=False,network_enabled=False):
+    if not secrets_enabled and not network_enabled:
+        return doc
+    return {**doc,"paths":{**paths,**(SECRET_PATHS if secrets_enabled else {}),**(NETWORK_PATHS if network_enabled else {})},
+            "definitions":{**D,**(SECRET_D if secrets_enabled else {}),**(NETWORK_D if network_enabled else {})}}
 
 # Encoding is intentionally limited to fields actually emitted above. All proto
 # field numbers below come from the version-pinned gnostic OpenAPIv2.proto.
@@ -216,7 +288,7 @@ def schema(s):
     if "type" in s: out+=wire(22,wire(1,s["type"]))
     if "items" in s: out+=wire(23,wire(1,schema(s["items"])))
     if "properties" in s: out+=wire(25,b"".join(wire(1,named(k,schema(v))) for k,v in s["properties"].items()))
-    for key in (GVK,"x-kubernetes-patch-strategy","x-kubernetes-patch-merge-key"):
+    for key in (GVK,"x-kubernetes-patch-strategy","x-kubernetes-patch-merge-key","x-bloodk8s-write-only"):
         if key in s: out+=wire(31,ext(key,s[key]))
     return out
 def parameter(p):
@@ -235,34 +307,103 @@ def operation_pb(o):
     return (wire(2,o["summary"])+wire(5,o["operationId"])+b"".join(wire(6,x) for x in o["produces"])+
             b"".join(wire(7,x) for x in o.get("consumes",[]))+b"".join(wire(8,parameter(p)) for p in o["parameters"])+
             wire(9,b"".join(wire(1,named(k,wire(1,response(v)))) for k,v in o["responses"].items()))+wire(13,ext(GVK,o[GVK])))
-def document_pb():
+def pb_entries(route_map,definitions):
     fields={"get":2,"put":3,"post":4,"delete":5,"patch":8}
-    encoded_paths=b"".join(wire(2,named(path,b"".join(wire(fields[m],operation_pb(o)) for m,o in ops.items()))) for path,ops in paths.items())
-    definitions=b"".join(wire(1,named(k,schema(v))) for k,v in D.items())
+    route_bytes=b"".join(wire(2,named(path,b"".join(wire(fields[m],operation_pb(o)) for m,o in ops.items()))) for path,ops in route_map.items())
+    definition_bytes=b"".join(wire(1,named(k,schema(v))) for k,v in definitions.items())
+    return route_bytes,definition_bytes
+
+def pb_header():
     return (wire(1,"2.0")+wire(2,wire(1,doc["info"]["title"])+wire(2,"v1")+wire(3,doc["info"]["description"]))+
-            wire(6,"application/json")+wire(7,"application/json")+wire(8,encoded_paths)+wire(9,definitions))
+            wire(6,"application/json")+wire(7,"application/json"))
+
+def document_pb(secrets_enabled=False,network_enabled=False):
+    routes,definitions=pb_entries(paths,D)
+    for enabled,r,d in ((secrets_enabled,SECRET_PATHS,SECRET_D),(network_enabled,NETWORK_PATHS,NETWORK_D)):
+        if enabled:
+            extra_routes,extra_definitions=pb_entries(r,d)
+            routes+=extra_routes
+            definitions+=extra_definitions
+    return pb_header()+wire(8,routes)+wire(9,definitions)
+
+def field_prefix(n,size):
+    return varint(n*8+2)+varint(size)
+
+def insertion_plan(raw, enabled, path_map, definitions, extra_paths, extra_definitions):
+    # Both JSON forms are compact ASCII. Splice only the appended path/schema
+    # members; do not duplicate the entire large document in native constants.
+    path_text=compact(path_map)
+    defs_text=compact(definitions)
+    path_at=raw.index(path_text)+len(path_text)-1
+    defs_at=raw.index(defs_text,path_at)+len(defs_text)-1
+    path_fragment=","+compact(extra_paths)[1:-1]
+    defs_fragment=","+compact(extra_definitions)[1:-1]
+    assert raw[:path_at]+path_fragment+raw[path_at:defs_at]+defs_fragment+raw[defs_at:]==enabled
+    return path_at,defs_at,path_fragment,defs_fragment
+
+def append_hex(data,indent="    "):
+    h=data.hex()
+    return "\n".join(indent+'let _=bytes.push_hex_decoded("'+h[i:i+1024]+'")?' for i in range(0,len(h),1024))
+
+def mode_prefix(field,base,secret,network):
+    return ["    if secrets_enabled && network_enabled {",append_hex(field_prefix(field,base+secret+network),"        "),
+            "    } else if secrets_enabled {",append_hex(field_prefix(field,base+secret),"        "),
+            "    } else if network_enabled {",append_hex(field_prefix(field,base+network),"        "),
+            "    } else {",append_hex(field_prefix(field,base),"        "),"    }"]
 
 def render():
-    raw=json.dumps(doc,separators=(",",":"),ensure_ascii=True)
-    protobuf=document_pb().hex()
-    # Split the long protobuf into bounded literals for compiler readability.
-    appends="\n".join('    let _=bytes.push_hex_decoded("'+protobuf[i:i+1024]+'")?' for i in range(0,len(protobuf),1024))
+    raw=compact(v2_document())
+    secret_enabled=compact(v2_document(True,False))
+    network_enabled=compact(v2_document(False,True))
+    path_at,defs_at,secret_paths,secret_defs=insertion_plan(raw,secret_enabled,paths,D,SECRET_PATHS,SECRET_D)
+    np,nd,network_paths,network_defs=insertion_plan(raw,network_enabled,paths,D,NETWORK_PATHS,NETWORK_D)
+    assert (np,nd)==(path_at,defs_at)
+    assert raw[:path_at]+secret_paths+network_paths+raw[path_at:defs_at]+secret_defs+network_defs+raw[defs_at:]==compact(v2_document(True,True))
+    routes,definitions=pb_entries(paths,D)
+    secret_route_bytes,secret_def_bytes=pb_entries(SECRET_PATHS,SECRET_D)
+    network_route_bytes,network_def_bytes=pb_entries(NETWORK_PATHS,NETWORK_D)
+    chunks=[append_hex(pb_header()),*mode_prefix(8,len(routes),len(secret_route_bytes),len(network_route_bytes)),
+            append_hex(routes),
+            "    if secrets_enabled {",append_hex(secret_route_bytes,"        "),"    }",
+            "    if network_enabled {",append_hex(network_route_bytes,"        "),"    }",
+            *mode_prefix(9,len(definitions),len(secret_def_bytes),len(network_def_bytes)),
+            append_hex(definitions),
+            "    if secrets_enabled {",append_hex(secret_def_bytes,"        "),"    }",
+            "    if network_enabled {",append_hex(network_def_bytes,"        "),"    }"]
+    appends="\n".join(chunks)
     return '''// Generated by scripts/generate-openapi.py. Do not edit by hand.
 namespace bloodk8s.openapi
 const DOCUMENT:str=r##"'''+raw+'''"##
+const SECRET_PATHS:str=r##"'''+secret_paths+'''"##
+const SECRET_DEFS:str=r##"'''+secret_defs+'''"##
+const NETWORK_PATHS:str=r##"'''+network_paths+'''"##
+const NETWORK_DEFS:str=r##"'''+network_defs+'''"##
+const PATH_AT:u64='''+str(path_at)+'''u64
+const DEFS_AT:u64='''+str(defs_at)+'''u64
 const PROTO:str="application/com.github.proto-openapi.spec.v2.v1.0+protobuf"
 const PROTO_LEGACY:str="application/com.github.proto-openapi.spec.v2@v1.0+protobuf"
-pub fn response(req:http.Request)->http.Response fails {std.Malformed} {
+fn document(secrets_enabled:bool,network_enabled:bool)->str {
+    if !secrets_enabled && !network_enabled{return DOCUMENT.clone()}
+    let out=DOCUMENT[0u64..PATH_AT].clone()
+    if secrets_enabled{out.push(SECRET_PATHS)}
+    if network_enabled{out.push(NETWORK_PATHS)}
+    out.push(DOCUMENT[PATH_AT..DEFS_AT])
+    if secrets_enabled{out.push(SECRET_DEFS)}
+    if network_enabled{out.push(NETWORK_DEFS)}
+    out.push(DOCUMENT[DEFS_AT..DOCUMENT.len])
+    move out
+}
+pub fn response(req:http.Request,secrets_enabled:bool,network_enabled:bool)->http.Response fails {std.Malformed} {
     let accept=req.header("Accept") ?? ""
     if !accept.contains(PROTO) && !accept.contains(PROTO_LEGACY) {
         if accept=="" || accept.contains("application/json") || accept.contains("*/*") || accept.contains("application/*") {
-            return http.Response.text(200,DOCUMENT.clone()).with_content_type("application/json")
+            return http.Response.text(200,document(secrets_enabled,network_enabled)).with_content_type("application/json").with_added_header("Cache-Control","no-cache").with_added_header("Vary","Accept")
         }
         return http.Response.text(406,"OpenAPI v2 supports JSON and protobuf")
     }
     let bytes:Vec<u8>=[]
 '''+appends+'''
-    http.Response.bytes(200,move bytes).with_content_type(PROTO)
+    http.Response.bytes(200,move bytes).with_content_type(PROTO).with_added_header("Cache-Control","no-cache").with_added_header("Vary","Accept")
 }
 '''
 
@@ -277,6 +418,8 @@ def convert_schema(value):
     if not isinstance(value, dict):
         return value
     result = {k:convert_schema(v) for k,v in value.items()}
+    if result.pop("x-bloodk8s-write-only",False):
+        result["writeOnly"]=True
     if "$ref" in result:
         result["$ref"] = result["$ref"].replace("#/definitions/", "#/components/schemas/")
     if result.get("format") == "int-or-string":
@@ -344,9 +487,13 @@ def references(value):
             else:
                 yield from references(item)
 
-def v3_document(group):
+def v3_document(group,secrets_enabled=False,network_enabled=False):
+    secrets=secrets_enabled and group=="api/v1"
+    net=network_enabled and group==NETWORK_GROUP
+    routes={**paths,**(SECRET_PATHS if secrets else {}),**(NETWORK_PATHS if net else {})}
+    definitions={**D,**(SECRET_D if secrets else {}),**(NETWORK_D if net else {})}
     group_paths={p:{m:convert_operation(o) for m,o in methods.items()}
-                 for p,methods in paths.items() if p.startswith("/"+group+"/")}
+                 for p,methods in routes.items() if p.startswith("/"+group+"/")}
     if not group_paths:
         raise ValueError("OpenAPI group has no supported routes: "+group)
     components={}
@@ -355,26 +502,64 @@ def v3_document(group):
         name=pending.pop()
         if name in components:
             continue
-        schema=convert_schema(D[name])
+        schema=convert_schema(definitions[name])
         components[name]=schema
         pending.extend(references(schema))
+    # Append the additional Secret schemas after the original sorted
+    # components so native generation can splice without a second full body.
+    ordinary={k:components[k] for k in sorted(components) if k not in SECRET_D and k not in NETWORK_D}
+    extra={k:components[k] for k in sorted(components) if k in SECRET_D or k in NETWORK_D}
     return {"openapi":"3.0.0","info":doc["info"],"paths":group_paths,
-            "components":{"schemas":{k:components[k] for k in sorted(components)}}}
+            "components":{"schemas":{**ordinary,**extra}}}
 
 def compact(value):
     return json.dumps(value,separators=(",",":"),ensure_ascii=True)
 
+def v3_index(secrets_enabled=False,network_enabled=False):
+    groups=GROUPS+([NETWORK_GROUP] if network_enabled else [])
+    return {"paths":{group:{"serverRelativeURL":"/openapi/v3/"+group+"?hash="+hashlib.sha256(compact(v3_document(group,secrets_enabled,network_enabled)).encode("utf-8")).hexdigest()} for group in groups}}
+
 def render_v3():
     documents={group:compact(v3_document(group)) for group in GROUPS}
     hashes={group:hashlib.sha256(body.encode("utf-8")).hexdigest() for group,body in documents.items()}
-    index=compact({"paths":{group:{"serverRelativeURL":"/openapi/v3/"+group+"?hash="+hashes[group]} for group in GROUPS}})
+    index=compact(v3_index())
+    core=v3_document("api/v1")
+    core_enabled=v3_document("api/v1",True)
+    core_hash=hashlib.sha256(compact(core_enabled).encode("utf-8")).hexdigest()
+    network_document=compact(v3_document(NETWORK_GROUP,False,True))
+    network_hash=hashlib.sha256(network_document.encode("utf-8")).hexdigest()
+    enabled_index=compact(v3_index(True,False))
+    network_index=compact(v3_index(False,True))
+    both_index=compact(v3_index(True,True))
+    extra_paths={k:v for k,v in core_enabled["paths"].items() if k not in core["paths"]}
+    extra_defs={k:v for k,v in core_enabled["components"]["schemas"].items() if k not in core["components"]["schemas"]}
+    path_at,defs_at,path_fragment,defs_fragment=insertion_plan(documents["api/v1"],compact(core_enabled),core["paths"],core["components"]["schemas"],extra_paths,extra_defs)
+    core_idx=GROUPS.index("api/v1")
     rows=['// Generated by scripts/generate-openapi.py. Do not edit by hand.',
           'namespace bloodk8s.openapi_v3',
-          'const INDEX:str=r##"'+index+'"##']
+          'const INDEX:str=r##"'+index+'"##',
+          'const INDEX_SECRET:str=r##"'+enabled_index+'"##',
+          'const INDEX_NETWORK:str=r##"'+network_index+'"##',
+          'const INDEX_BOTH:str=r##"'+both_index+'"##',
+          'const NETWORK_DOC:str=r##"'+network_document+'"##',
+          'const NETWORK_HASH:str="'+network_hash+'"',
+          'const CORE_HASH_SECRET:str="'+core_hash+'"',
+          'const CORE_EXTRA_PATHS:str=r##"'+path_fragment+'"##',
+          'const CORE_EXTRA_DEFS:str=r##"'+defs_fragment+'"##',
+          'const CORE_PATH_AT:u64='+str(path_at)+'u64',
+          'const CORE_DEFS_AT:u64='+str(defs_at)+'u64']
     for i,group in enumerate(GROUPS):
         rows.append('const DOC_'+str(i)+':str=r##"'+documents[group]+'"##')
         rows.append('const HASH_'+str(i)+':str="'+hashes[group]+'"')
     rows.extend([
+        'fn core_with_secrets()->str {',
+        '    let out=DOC_'+str(core_idx)+'[0u64..CORE_PATH_AT].clone()',
+        '    out.push(CORE_EXTRA_PATHS)',
+        '    out.push(DOC_'+str(core_idx)+'[CORE_PATH_AT..CORE_DEFS_AT])',
+        '    out.push(CORE_EXTRA_DEFS)',
+        '    out.push(DOC_'+str(core_idx)+'[CORE_DEFS_AT..DOC_'+str(core_idx)+'.len])',
+        '    move out',
+        '}',
         'fn accepts_json(req:http.Request)->bool {',
         '    let accept=req.header("Accept") ?? ""',
         '    if accept==""{return true}',
@@ -411,13 +596,18 @@ def render_v3():
         '    let cache=if requested==hash {"private, max-age=31536000, immutable"} else {"no-cache"}',
         '    http.Response.text(200,body.clone()).with_content_type("application/json").with_added_header("Cache-Control",cache).with_added_header("Vary","Accept")',
         '}',
-        'pub fn response(req:http.Request,path:str)->http.Response {',
+        'pub fn response(req:http.Request,path:str,secrets_enabled:bool,network_enabled:bool)->http.Response {',
+        '    if path=="/openapi/v3/'+NETWORK_GROUP+'" && !network_enabled{return http.Response.text(404,"Unknown OpenAPI group/version")}',
         '    if !accepts_json(req){return http.Response.text(406,"OpenAPI v3 supports application/json").with_content_type("text/plain")}',
         '    match path {',
-        '        "/openapi/v3"=>http.Response.text(200,INDEX.clone()).with_content_type("application/json").with_added_header("Cache-Control","no-cache").with_added_header("Vary","Accept"),'
+        '        "/openapi/v3"=>http.Response.text(200,if secrets_enabled && network_enabled{INDEX_BOTH.clone()}else if secrets_enabled{INDEX_SECRET.clone()}else if network_enabled{INDEX_NETWORK.clone()}else{INDEX.clone()}).with_content_type("application/json").with_added_header("Cache-Control","no-cache").with_added_header("Vary","Accept"),'
     ])
     for i,group in enumerate(GROUPS):
-        rows.append('        "/openapi/v3/'+group+'"=>document(req,path,HASH_'+str(i)+',DOC_'+str(i)+'),')
+        if group=="api/v1":
+            rows.append('        "/openapi/v3/'+group+'"=>if secrets_enabled{document(req,path,CORE_HASH_SECRET,core_with_secrets())}else{document(req,path,HASH_'+str(i)+',DOC_'+str(i)+')},')
+        else:
+            rows.append('        "/openapi/v3/'+group+'"=>document(req,path,HASH_'+str(i)+',DOC_'+str(i)+'),')
+    rows.append('        "/openapi/v3/'+NETWORK_GROUP+'"=>if network_enabled{document(req,path,NETWORK_HASH,NETWORK_DOC)}else{http.Response.text(404,"Unknown OpenAPI group/version")},')
     rows.extend(['        _=>http.Response.text(404,"Unknown OpenAPI group/version"),','    }','}',''])
     return "\n".join(rows)
 

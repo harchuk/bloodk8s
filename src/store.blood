@@ -100,6 +100,25 @@ fn valid_snapshot(s: Snapshot) -> bool {
     }
     true
 }
+// Secret data is never permitted in a plaintext layout, even if a manually
+// imported current record or retained deleted/previous journal item contains
+// a Secret. Reject record-kind aliases to prevent exposure via ConfigMap etc.
+fn allowed_secret_record(r:Record,encrypted:bool)->bool {
+    let is_secret_kind=bloodk8s.json.string(r.value,"kind")=="Secret"
+    if r.kind!="secrets" && !is_secret_kind{return true}
+    encrypted && r.kind=="secrets" && is_secret_kind && r.namespace_!="" && bloodk8s.admission.resource_name("namespaces",r.namespace_) && bloodk8s.admission.resource_name("secrets",r.name) && bloodk8s.secret.valid_stored(r.value)
+}
+fn require_secret_mode(s:Snapshot,encrypted:bool) fails {std.sys.IoError} {
+    for r in s.records {if !allowed_secret_record(r,encrypted){fail std.sys.IoError{kind:.Invalid,path:"Secret storage policy"}}}
+    for e in s.events {
+        if !allowed_secret_record(e.record,encrypted){fail std.sys.IoError{kind:.Invalid,path:"Secret storage policy"}}
+        if e.previous is .Some(previous){if !allowed_secret_record(previous,encrypted){fail std.sys.IoError{kind:.Invalid,path:"Secret storage policy"}}}
+    }
+}
+fn checked_secret_mode(move s:Snapshot,encrypted:bool)->Snapshot fails {std.sys.IoError} {
+    require_secret_mode(s,encrypted)?
+    move s
+}
 fn initialized_marker() -> str needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed} {
     if !std.sys.Fs.exists(INITIALIZED)? {return ""}
     let marker=std.sys.Fs.read_text(INITIALIZED)?
@@ -158,7 +177,7 @@ fn local_context()->str needs {std.sys.Fs} fails {std.sys.IoError} {
     "${value}:cluster.json"
 }
 fn read_encrypted_local()->Snapshot needs {std.sys.Fs} fails {std.sys.IoError,std.json.Bad} {
-    decode_snapshot(bloodk8s.encryption.read_encrypted(SNAPSHOT,local_context()?)?,MARKER_V2)?
+    checked_secret_mode(decode_snapshot(bloodk8s.encryption.read_encrypted(SNAPSHOT,local_context()?)?,MARKER_V2)?,true)?
 }
 fn read_local() -> Snapshot needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let marker=initialized_marker()?
@@ -172,7 +191,7 @@ fn read_local() -> Snapshot needs { std.sys.Fs } fails { std.sys.IoError, std.Ma
         }
         return Snapshot {}
     }
-    decode_snapshot(std.sys.Fs.read_text(SNAPSHOT)?,marker)?
+    checked_secret_mode(decode_snapshot(std.sys.Fs.read_text(SNAPSHOT)?,marker)?,false)?
 }
 struct Observed {
     snapshot:Snapshot,
@@ -185,10 +204,10 @@ fn observe()->Observed needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError
         if c.storage_format=="records-v1" {
             let v=bloodk8s.etcd_records.read(c)?
             if !valid_snapshot(v.snapshot) {fail std.sys.IoError{kind:.Invalid,path:"etcd records invariants"}}
-            return Observed{snapshot:v.snapshot,remote:.Some(c),records:.Some(v.meta)}
+            return Observed{snapshot:checked_secret_mode(v.snapshot,c.storage_encryption=="aead-v1")?,remote:.Some(c),records:.Some(v.meta)}
         }
         let e=bloodk8s.etcd_store.read(c)?
-        return Observed{snapshot:decode_snapshot(e.raw,MARKER_V2)?,remote:.Some(c),mod:e.mod}
+        return Observed{snapshot:checked_secret_mode(decode_snapshot(e.raw,MARKER_V2)?,c.storage_encryption=="aead-v1")?,remote:.Some(c),mod:e.mod}
     }
     Observed{snapshot:read_local()?}
 }
@@ -200,11 +219,13 @@ fn write(s: Snapshot) needs { std.sys.Fs,std.sys.Random } fails { std.sys.IoErro
     let marker=initialized_marker()?
     let t=encode_snapshot(s)
     if marker==MARKER_V3 {
+        require_secret_mode(s,true)?
         // Random capability is explicit; no deterministic or plaintext fallback.
         bloodk8s.encryption.write_encrypted(SNAPSHOT,local_context()?,t)?
         return
     }
     if has_local_encryption()? {fail std.sys.IoError{kind:.Invalid,path:"local encryption activation pending"}}
+    require_secret_mode(s,false)?
     std.sys.Fs.write_durable(SNAPSHOT,std.bytes.of_str(t),.Stable)?
     if marker!=MARKER_V2 {
         std.sys.Fs.write_durable(INITIALIZED,std.bytes.of_str(MARKER_V2),.Stable)?
@@ -212,6 +233,7 @@ fn write(s: Snapshot) needs { std.sys.Fs,std.sys.Random } fails { std.sys.IoErro
 }
 fn commit(s:Snapshot,remote:Option<bloodk8s.etcd_store.Config>,mod:u64,records:Option<bloodk8s.etcd_records.Meta>) needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     if remote is .Some(c) {
+        require_secret_mode(s,c.storage_encryption=="aead-v1")?
         if c.storage_format=="records-v1" {
             let .Some(meta)=records else {fail std.sys.IoError{kind:.Invalid,path:"etcd records observation missing"}}
             if s.events.len()==0u64 {fail std.sys.IoError{kind:.Invalid,path:"etcd journal event missing"}}
@@ -228,6 +250,7 @@ pub fn migrate() needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sy
             if v.initialized {
                 if fresh && c.initialize {fail std.sys.IoError{kind:.Invalid,path:"etcd records prefix already initialized"}}
                 if !valid_snapshot(v.snapshot) {fail std.sys.IoError{kind:.Invalid,path:"etcd records invariants"}}
+                require_secret_mode(v.snapshot,c.storage_encryption=="aead-v1")?
             } else {
                 if !fresh || !c.initialize {fail std.sys.IoError{kind:.Invalid,path:"etcd records missing"}}
             }
@@ -238,7 +261,7 @@ pub fn migrate() needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sy
         let initial:Option<str>=.None
         if view.snapshot is .Some(entry) {
             if fresh && c.initialize {fail std.sys.IoError{kind:.Invalid,path:"etcd prefix already initialized"}}
-            let _=decode_snapshot(entry.raw,MARKER_V2)?
+            let _=checked_secret_mode(decode_snapshot(entry.raw,MARKER_V2)?,c.storage_encryption=="aead-v1")?
         } else {
             if !fresh || !c.initialize {fail std.sys.IoError{kind:.Invalid,path:"etcd snapshot missing"}}
             initial=.Some(encode_snapshot(Snapshot{}))
@@ -270,7 +293,7 @@ pub fn check_local_encryption_source() needs {std.sys.Fs} fails {std.sys.IoError
     let marker=initialized_marker()?
     if marker==MARKER_V3{fail std.sys.IoError{kind:.Invalid,path:INITIALIZED}}
     let snapshot=Snapshot{}
-    if std.sys.Fs.exists(SNAPSHOT)? {snapshot=decode_snapshot(activation_raw()?,marker)?}
+    if std.sys.Fs.exists(SNAPSHOT)? {snapshot=checked_secret_mode(decode_snapshot(activation_raw()?,marker)?,false)?}
     else if marker!=""{fail std.sys.IoError{kind:.Invalid,path:SNAPSHOT}}
     if !bloodk8s.encryption.supports_payload_size(encode_snapshot(snapshot).len()) {
         fail std.sys.IoError{kind:.Invalid,path:"snapshot exceeds encrypted storage capacity"}
@@ -285,12 +308,12 @@ pub fn verify_encrypted_remote()->u64 needs {std.sys.Fs,std.sys.Process} fails {
         let v=bloodk8s.etcd_records.inspect(c)?
         if !v.initialized || !valid_snapshot(v.snapshot){fail std.sys.IoError{kind:.Invalid,path:"etcd records invariants"}}
         if v.epoch.is_some(){fail std.sys.IoError{kind:.Invalid,path:"remote writer active; stop first"}}
-        return v.snapshot.revision
+        return checked_secret_mode(v.snapshot,true)?.revision
     }
     let v=bloodk8s.etcd_store.inspect(c)?
     let .Some(e)=v.snapshot else{fail std.sys.IoError{kind:.Invalid,path:"etcd snapshot missing"}}
     if v.epoch.is_some(){fail std.sys.IoError{kind:.Invalid,path:"remote writer active; stop first"}}
-    decode_snapshot(e.raw,MARKER_V2)?.revision
+    checked_secret_mode(decode_snapshot(e.raw,MARKER_V2)?,true)?.revision
 }
 // Read-only native verification for authenticated encrypted backup/restore.
 pub fn verify_encrypted_local()->u64 needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
@@ -324,12 +347,24 @@ pub fn activate_local_encryption() needs {std.sys.Fs,std.sys.Random} fails {std.
             std.sys.Fs.write_durable(INITIALIZED,std.bytes.of_str(MARKER_V3),.Stable)?
             return
         }
-        snapshot=decode_snapshot(value,marker)?
+        snapshot=checked_secret_mode(decode_snapshot(value,marker)?,false)?
     } else if marker!="" {fail std.sys.IoError{kind:.Invalid,path:SNAPSHOT}}
     // Encode the same validated logical snapshot, preserving current records,
     // all retained journal prior/next values, UID and resourceVersion exactly.
     bloodk8s.encryption.write_encrypted(SNAPSHOT,context,encode_snapshot(snapshot))?
     std.sys.Fs.write_durable(INITIALIZED,std.bytes.of_str(MARKER_V3),.Stable)?
+}
+// API metadata availability gate: local mode requires committed v3 marker,
+// private context and keyring; remote config validates exact sticky identity.
+// Actual reads and mutations additionally authenticate all durable payloads.
+pub fn secrets_enabled()->bool needs {std.sys.Fs} {
+    try {
+        if bloodk8s.etcd_store.config()? is .Some(c){return c.storage_encryption=="aead-v1"}
+        if initialized_marker()?!=MARKER_V3{return false}
+        let _=local_context()?
+        let _=bloodk8s.encryption.load()?
+        true
+    } catch {_=>false}
 }
 pub fn revision() -> u64 needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} { read()?.revision }
 pub fn list(kind: str, ns: str) -> Vec<std.json.Value> needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
@@ -350,6 +385,11 @@ fn append(mut s: Snapshot, action: str, r: Record, previous: Option<Record>) {
     if s.events.len() > JOURNAL_LIMIT { s.events = s.events.slice(s.events.len()-JOURNAL_LIMIT, s.events.len()) }
 }
 pub fn put(kind: str, ns: str, name: str, value: std.json.Value) -> std.json.Value needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    if kind=="secrets" || bloodk8s.json.string(value,"kind")=="Secret" {
+        if kind!="secrets" || !secrets_enabled() || ns=="" || !bloodk8s.admission.resource_name("namespaces",ns) || !bloodk8s.admission.resource_name("secrets",name) || !bloodk8s.secret.valid_stored(value) {
+            fail std.sys.IoError{kind:.Invalid,path:"Secret storage policy"}
+        }
+    }
     let observed=observe()?
     let remote=observed.remote
     let mod=observed.mod
@@ -367,6 +407,7 @@ pub fn put(kind: str, ns: str, name: str, value: std.json.Value) -> std.json.Val
     if ns != "" { meta = bloodk8s.json.set(meta,"namespace",bloodk8s.json.text(ns)) }
     let action = "ADDED"
     if existing is .Some(old) {
+        if kind=="secrets" && !bloodk8s.secret.immutable_update(old.value,value){fail std.sys.IoError{kind:.Invalid,path:"Secret storage policy"}}
         let previous = bloodk8s.json.field(old.value,"metadata")
         meta = bloodk8s.json.set(meta,"uid",bloodk8s.json.field(previous,"uid"))
         meta = bloodk8s.json.set(meta,"resourceVersion",bloodk8s.json.field(previous,"resourceVersion"))
@@ -378,6 +419,7 @@ pub fn put(kind: str, ns: str, name: str, value: std.json.Value) -> std.json.Val
     if action == "ADDED" { meta = bloodk8s.json.set(meta,"uid",bloodk8s.json.text("bloodk8s-${s.revision}")) }
     meta = bloodk8s.json.set(meta,"resourceVersion",bloodk8s.json.text("${s.revision}"))
     let v = bloodk8s.json.set(value,"metadata",meta)
+    if kind=="secrets" && !bloodk8s.secret.valid_stored(v){fail std.sys.IoError{kind:.Invalid,path:"Secret storage policy"}}
     let rec = Record {kind:kind.clone(),namespace_:ns.clone(),name:name.clone(),value:v.clone()}
     if action == "ADDED" { s.records.push(rec.clone()) }
     else { s.records.replace(idx,rec.clone()) catch { std.NotFound {} => fail std.sys.IoError {kind:.Invalid,path:SNAPSHOT} } }
@@ -533,5 +575,28 @@ test "snapshot refuses malformed previous-event identity" {
         let e=good.events.get(1u64)?
         good.events.replace(1u64,Event{revision:e.revision,action:e.action,record:e.record,previous:.None})?
         assert !valid_snapshot(good)
+    }
+}
+
+
+test "plain store rejects Secret write and retained deleted history" {
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed} {
+        let value=std.json.Value.parse(r#"{"apiVersion":"v1","kind":"Secret","metadata":{"name":"probe","namespace":"default","uid":"bloodk8s-1","resourceVersion":"1"},"type":"Opaque","data":{"key":"YQ=="}}"#)?
+        let denied=false
+        try { let _=put("secrets","default","probe",value)? } catch {std.sys.IoError {..}=>{denied=true}, _=>?}
+        assert denied && !std.sys.Fs.exists(SNAPSHOT)?
+        let old=Record{kind:"secrets",namespace_:"default",name:"probe",value:value.clone()}
+        let updated=bloodk8s.json.set(value,"metadata",bloodk8s.json.set(bloodk8s.json.field(value,"metadata"),"resourceVersion",bloodk8s.json.text("2")))
+        let gone=Record{kind:"secrets",namespace_:"default",name:"probe",value:updated}
+        let snap=Snapshot{revision:2u64,records:[],events:[Event{revision:1u64,action:"ADDED",record:old.clone()},Event{revision:2u64,action:"DELETED",record:gone,previous:.Some(old)}]}
+        assert valid_snapshot(snap)
+        std.sys.Fs.write_durable(SNAPSHOT,std.bytes.of_str(encode_snapshot(snap)),.Stable)?
+        std.sys.Fs.write_durable(INITIALIZED,std.bytes.of_str(MARKER_V2),.Stable)?
+        let historical_denied=false
+        try {let _=read()?} catch {std.sys.IoError {..}=>{historical_denied=true}, _=>?}
+        assert historical_denied
+        let activation_denied=false
+        try {check_local_encryption_source()?} catch {std.sys.IoError {..}=>{activation_denied=true}, _=>?}
+        assert activation_denied
     }
 }

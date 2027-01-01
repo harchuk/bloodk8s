@@ -622,3 +622,79 @@ tests:
   - eval_time: 7m
     alertname: Bloodk8sPodsUnknown
     exp_alerts: []
+
+- name: successful slow GET requests with sufficient volume alert
+  interval: 15s
+  input_series:
+  - series: up{job="bloodk8s",instance="local"}
+    values: 1+0x40
+  - series: bloodk8s_api_request_duration_seconds_bucket{job="bloodk8s",instance="local",verb="GET",status_class="2xx",le="0.25"}
+    values: 0+0x40
+  - series: bloodk8s_api_request_duration_seconds_bucket{job="bloodk8s",instance="local",verb="GET",status_class="2xx",le="0.5"}
+    values: 0+10x40
+  - series: bloodk8s_api_request_duration_seconds_bucket{job="bloodk8s",instance="local",verb="GET",status_class="2xx",le="+Inf"}
+    values: 0+10x40
+  - series: bloodk8s_api_request_duration_seconds_count{job="bloodk8s",instance="local",verb="GET",status_class="2xx"}
+    values: 0+10x40
+  alert_rule_test:
+  - eval_time: 8m
+    alertname: Bloodk8sAPILatencyHigh
+    exp_alerts:
+    - exp_labels: {job: bloodk8s, instance: local, verb: GET, severity: warning}
+      exp_annotations:
+        summary: "Bloodk8s successful API requests are slow"
+        description: "The TLS request-duration histogram estimates p95 above 250 ms for a verb with at least 20 successful requests in five minutes. Compare native handler duration and reconciliation stages; sustained synchronous work can delay the reactor."
+
+- name: normal requests plus intentionally long watches do not trigger API latency
+  interval: 15s
+  input_series:
+  - series: up{job="bloodk8s",instance="local"}
+    values: 1+0x40
+  - series: bloodk8s_api_request_duration_seconds_bucket{job="bloodk8s",instance="local",verb="GET",status_class="2xx",le="0.05"}
+    values: 0+10x40
+  - series: bloodk8s_api_request_duration_seconds_bucket{job="bloodk8s",instance="local",verb="GET",status_class="2xx",le="+Inf"}
+    values: 0+10x40
+  - series: bloodk8s_api_request_duration_seconds_count{job="bloodk8s",instance="local",verb="GET",status_class="2xx"}
+    values: 0+10x40
+  - series: bloodk8s_api_request_duration_seconds_bucket{job="bloodk8s",instance="local",verb="WATCH",status_class="2xx",le="0.25"}
+    values: 0+0x40
+  - series: bloodk8s_api_request_duration_seconds_bucket{job="bloodk8s",instance="local",verb="WATCH",status_class="2xx",le="300"}
+    values: 0+10x40
+  - series: bloodk8s_api_request_duration_seconds_bucket{job="bloodk8s",instance="local",verb="WATCH",status_class="2xx",le="+Inf"}
+    values: 0+10x40
+  - series: bloodk8s_api_request_duration_seconds_count{job="bloodk8s",instance="local",verb="WATCH",status_class="2xx"}
+    values: 0+10x40
+  - series: bloodk8s_api_request_duration_seconds_bucket{job="bloodk8s",instance="local",verb="POST",status_class="2xx",le="0.25"}
+    values: 0+0x40
+  - series: bloodk8s_api_request_duration_seconds_bucket{job="bloodk8s",instance="local",verb="POST",status_class="2xx",le="0.5"}
+    values: 1+0x40
+  - series: bloodk8s_api_request_duration_seconds_bucket{job="bloodk8s",instance="local",verb="POST",status_class="2xx",le="+Inf"}
+    values: 1+0x40
+  - series: bloodk8s_api_request_duration_seconds_count{job="bloodk8s",instance="local",verb="POST",status_class="2xx"}
+    values: 1+0x40
+  alert_rule_test:
+  - eval_time: 8m
+    alertname: Bloodk8sAPILatencyHigh
+    exp_alerts: []
+
+- name: repeated slow failed reconciliation cycles alert
+  interval: 15s
+  input_series:
+  - series: up{job="bloodk8s",instance="local"}
+    values: 1+0x40
+  - series: bloodk8s_reconcile_duration_seconds_bucket{job="bloodk8s",instance="local",component="cycle",outcome="failure",le="1"}
+    values: 0+0x40
+  - series: bloodk8s_reconcile_duration_seconds_bucket{job="bloodk8s",instance="local",component="cycle",outcome="failure",le="2.5"}
+    values: 0+4x40
+  - series: bloodk8s_reconcile_duration_seconds_bucket{job="bloodk8s",instance="local",component="cycle",outcome="failure",le="+Inf"}
+    values: 0+4x40
+  - series: bloodk8s_reconcile_duration_seconds_count{job="bloodk8s",instance="local",component="cycle",outcome="failure"}
+    values: 0+4x40
+  alert_rule_test:
+  - eval_time: 8m
+    alertname: Bloodk8sReconciliationSlow
+    exp_alerts:
+    - exp_labels: {job: bloodk8s, instance: local, component: cycle, severity: warning}
+      exp_annotations:
+        summary: "Bloodk8s reconciliation exceeds its nominal tick interval"
+        description: "Cycle p95 exceeds one second. Inspect per-component success/failure latency and runtime or storage errors; long synchronous cycles can defer API work."

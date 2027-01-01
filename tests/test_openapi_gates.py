@@ -1,0 +1,120 @@
+import hashlib
+import importlib.util
+import pathlib
+import unittest
+
+ROOT=pathlib.Path(__file__).resolve().parents[1]
+spec=importlib.util.spec_from_file_location("blood_openapi",ROOT/"scripts/generate-openapi.py")
+g=importlib.util.module_from_spec(spec)
+spec.loader.exec_module(g)
+
+
+def varint(data,offset):
+    n=0
+    shift=0
+    while True:
+        byte=data[offset]
+        offset+=1
+        n|=(byte&0x7f)<<shift
+        if byte<128:
+            return n,offset
+        shift+=7
+        if shift>=70:
+            raise ValueError("invalid protobuf varint")
+
+
+def len_fields(data):
+    """Parse exact length-delimited field boundaries in generated messages."""
+    fields=[]
+    offset=0
+    while offset<len(data):
+        number,offset=varint(data,offset)
+        if number&7!=2:
+            raise ValueError("unexpected wire type")
+        length,offset=varint(data,offset)
+        end=offset+length
+        if end>len(data):
+            raise ValueError("invalid protobuf length")
+        fields.append((number>>3,data[offset:end]))
+        offset=end
+    return fields
+
+
+def protobuf_paths_defs(body):
+    d=dict(len_fields(body))
+    # Paths paths=field 2 NamedPathItem; Definitions map=field 1 NamedSchema.
+    paths={dict(len_fields(v))[1].decode():dict(len_fields(v))[2] for n,v in len_fields(d[8]) if n==2}
+    defs={dict(len_fields(v))[1].decode():dict(len_fields(v))[2] for n,v in len_fields(d[9]) if n==1}
+    return paths,defs
+
+
+class OpenAPIGates(unittest.TestCase):
+    def test_independent_v2_json_and_protobuf_scopes(self):
+        base_paths,base_defs=protobuf_paths_defs(g.document_pb())
+        for secret in (False,True):
+            for net in (False,True):
+                with self.subTest(secret=secret,network=net):
+                    doc=g.v2_document(secret,net)
+                    paths,defs=protobuf_paths_defs(g.document_pb(secret,net))
+                    self.assertEqual(set(paths),set(doc["paths"]))
+                    self.assertEqual(set(defs),set(doc["definitions"]))
+                    self.assertEqual("io.bloodk8s.Secret" in defs,secret)
+                    self.assertEqual("io.bloodk8s.SecretList" in defs,secret)
+                    self.assertEqual("io.bloodk8s.NetworkPolicy" in defs,net)
+                    self.assertEqual("io.bloodk8s.NetworkPolicyList" in defs,net)
+                    self.assertEqual("/api/v1/namespaces/{ns}/secrets" in paths,secret)
+                    self.assertEqual("/apis/networking.k8s.io/v1/namespaces/{ns}/networkpolicies" in paths,net)
+                    for k,v in base_paths.items():
+                        self.assertEqual(v,paths[k])
+                    for k,v in base_defs.items():
+                        self.assertEqual(v,defs[k])
+
+    def test_v3_hashes_and_independent_core_network_visibility(self):
+        base=g.v3_index()
+        for secret in (False,True):
+            for net in (False,True):
+                with self.subTest(secret=secret,network=net):
+                    idx=g.v3_index(secret,net)["paths"]
+                    self.assertEqual(g.NETWORK_GROUP in idx,net)
+                    core=g.v3_document("api/v1",secret,net)
+                    self.assertEqual("io.bloodk8s.Secret" in core["components"]["schemas"],secret)
+                    self.assertNotIn("io.bloodk8s.NetworkPolicy",core["components"]["schemas"])
+                    for group,entry in idx.items():
+                        body=g.compact(g.v3_document(group,secret,net))
+                        self.assertEqual(entry["serverRelativeURL"],"/openapi/v3/"+group+"?hash="+hashlib.sha256(body.encode()).hexdigest())
+                        if group!="api/v1" and group!=g.NETWORK_GROUP:
+                            self.assertEqual(entry,base["paths"][group])
+                    if net:
+                        np=g.v3_document(g.NETWORK_GROUP,secret,net)
+                        self.assertNotIn("io.bloodk8s.Secret",np["components"]["schemas"])
+                        self.assertIn("io.bloodk8s.NetworkPolicy",np["components"]["schemas"])
+                    else:
+                        with self.assertRaises(ValueError):
+                            g.v3_document(g.NETWORK_GROUP,secret,net)
+                    self.assertEqual(idx["api/v1"]==base["paths"]["api/v1"],not secret)
+
+    def test_schema_describes_only_supported_features(self):
+        s=g.v3_document("api/v1",True)["components"]["schemas"]["io.bloodk8s.Secret"]["properties"]
+        self.assertEqual(s["data"]["additionalProperties"]["format"],"byte")
+        self.assertEqual(s["type"]["enum"],["Opaque"])
+        self.assertTrue(s["stringData"]["writeOnly"])
+        self.assertNotIn("status",s)
+        np=g.v3_document(g.NETWORK_GROUP,False,True)["components"]["schemas"]
+        p=np["io.bloodk8s.NetworkPolicySpec"]["properties"]
+        self.assertEqual(set(p),{"podSelector","policyTypes","ingress"})
+        self.assertEqual(p["policyTypes"]["items"]["enum"],["Ingress"])
+        self.assertEqual(np["io.bloodk8s.NetworkPolicyPort"]["properties"]["protocol"]["enum"],["TCP","UDP"])
+        self.assertEqual(set(np["io.bloodk8s.NetworkPolicyPeer"]["properties"]),{"podSelector","namespaceSelector"})
+        self.assertNotIn("status",np["io.bloodk8s.NetworkPolicy"]["properties"])
+
+    def test_fragment_generation(self):
+        # Render asserts byte-exact fragment reconstruction in all gate modes.
+        v2=g.render()
+        v3=g.render_v3()
+        self.assertIn("secrets_enabled:bool,network_enabled:bool",v2)
+        self.assertIn("secrets_enabled:bool,network_enabled:bool",v3)
+        self.assertIn("if network_enabled{document(req,path,NETWORK_HASH,NETWORK_DOC)}else{http.Response.text(404",v3)
+
+
+if __name__=="__main__":
+    unittest.main()

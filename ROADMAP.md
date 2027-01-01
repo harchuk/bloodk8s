@@ -57,7 +57,8 @@ substitute for the actual acceptance run.
 - [x] Downgrade-resistant encrypted local snapshot v3 with offline activation/migration, actual API/UID/RV/watch continuity, wrong key/tamper/downgrade refusal.
 - [x] Independent encrypted local CMS backup/restore with native AEAD verification, real restored API identity/revision/watch, wrong recipient/tamper refusal.
 - [x] Explicit encrypted etcd snapshot-v2 and records-v1 with authenticated per-key data/journal envelopes; actual 3-member create/watch/restart, escrow recovery, rotation and downgrade/tamper refusal.
-- [ ] Secret API, independent remote backup/restore, least-privilege node process and restricted CRI/storage sockets.
+- [x] Opaque Secret API gated by encrypted storage, actual local and both remote layout CRUD/watch/RBAC/immutability and plaintext refusal tests.
+- [ ] Independent remote backup/restore, least-privilege node process and restricted CRI/storage sockets.
 - [x] Bounded TLS/native request size, active connections, body and watch limits; real 24-stream saturation and recovery.
 - [ ] Per-principal rate controls and broader untrusted-input/load/fuzz validation.
 
@@ -87,7 +88,8 @@ this gate passes.
 - [x] Native batch/v1 CronJobs, bounded numeric UTC schedules and actual wall-clock launch/restart/RBAC tests.
 - [x] Native single-node DaemonSets, strict placement and recreate update, real TLS kubectl CRUD/watch/RBAC/UID persistence. Privileged runtime acceptance passed CI 53132639082.
 - [x] Headless Service selection, IPv4 A/SRV and stable explicit peer DNS, actual CoreDNS wire/reload tested; runtime hostname/traffic acceptance pending.
-- [ ] Complete Deployment rollout/rollback and StatefulSet; Secrets, service accounts,
+- [x] Native StatefulSet ordinal and stable headless identity subset, OrderedReady/Parallel, RollingUpdate/OnDelete, scale and restart persistence, actual TLS kubectl; privileged CRI/DNS acceptance pending.
+- [ ] Complete Deployment rollout/rollback, StatefulSet persistent volume claims, Secret consumers, service accounts,
   volumes and supported storage lifecycle.
 - [x] Strict Kubernetes protobuf request transport via official pinned API serializers; real TLS native admission remains authoritative.
 - [x] Actual checksum-pinned kubectl matrix: 1.30/1.36/1.37/1.38 each 20/20; full strict CI matrix passed 53133341046.
@@ -154,8 +156,9 @@ and measure recovery-time and recovery-point objectives.
 - [x] Native ingress-only NetworkPolicy planner, live CRI identity/quarantine publication gate model and explicit bridge filtering transport.
 - [x] Native fresh-CRI quarantine ACK model and isolated per-veth anti-spoof/IPv6 guard mechanism tested on actual Linux CNI bridge (CI 53132639161); not default active CNI.
 - [x] UID/sandbox/IP-bound quarantine and guarded conntrack cleanup before IP reuse, native and renderer tests, plus privileged UDP direct/Service DNAT IP-reuse transport (CI 53132639115).
-- [ ] Guarded runtime connects quarantine to native Pod create/start in explicitly enabled fresh installation; privileged acceptance before API exposure.
-- [ ] Actual NetworkPolicy API/enforcement E2E, IP-reuse quarantine, multi-node networking and scale.
+- [x] Guarded runtime connects quarantine to native Pod create/start in explicitly enabled fresh installation; actual guarded CRI, receipt loss, bridge publication failure and recovery passed CI 53133812439.
+- [x] Guarded ingress-only NetworkPolicy API with admission, RBAC/watch and hidden unguarded discovery; actual unguarded refusal verified.
+- [ ] Actual NetworkPolicy API enforcement E2E; egress policies, additional selectors, multi-node networking and scale.
 - [ ] Service types, ingress/gateway integration, external load balancing,
   secure node-to-node communication and egress controls.
 - [ ] PersistentVolume, PersistentVolumeClaim, StorageClass and a narrow CSI
@@ -173,7 +176,8 @@ orchestrator.
 
 - [x] Prometheus alert rules, secure scrape example and operator runbook with 10 PromQL scenarios checked by promtool.
 - [x] Native component-aware readiness, actual bounded CoreDNS probe and store/cycle/dataplane freshness, process-only liveness.
-- [ ] Queue depth, trace context, latency/resource pressure metrics and additional dashboards/alerts.
+- [x] Bounded native API/TLS request latency and reconciliation histograms, real promtool exposition lint, Grafana dashboard, 19,866 real request benchmark observations.
+- [ ] Real queue depth once asynchronous queues exist, trace context and resource pressure metrics.
 - [x] Pinned release-candidate packaging, normalized archives, SHA-256, CycloneDX SBOM and same-host byte reproducibility.
 - [x] Supported Go 1.26.12 and updated gRPC/x/net; actual source and both rebuilt binary govulncheck scans clean at recorded database revision.
 - [x] Exact CI release-candidate vulnerability scan and GitHub OIDC provenance attestation (run 53131176460).

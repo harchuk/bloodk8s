@@ -72,6 +72,7 @@ jobs:
           bash tests/snapshot-live.sh
           bash tests/encrypted-storage-live.sh
           bash tests/encrypted-backup-live.sh
+          bash tests/secret-api-live.sh
 
   etcd-native:
     needs: build
@@ -97,6 +98,7 @@ jobs:
           python3 tests/etcd-records-api-live.py
           python3 tests/etcd-lease-api-live.py
           python3 tests/etcd-encryption-api-live.py
+          python3 tests/etcd-secret-api-live.py
 
   runtime:
     needs: build

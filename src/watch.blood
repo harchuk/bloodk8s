@@ -72,7 +72,7 @@ fn bookmark(w:WatchState)->str {
 }
 fn parse_scope(path:str)->Option<Scope> {
     let parts=std.text.split(path,"/")
-    let base=if path.starts_with("/apis/batch/v1/") || path.starts_with("/apis/apps/v1/") || path.starts_with("/apis/rbac.authorization.k8s.io/v1/") || path.starts_with("/apis/discovery.k8s.io/v1/"){4u64}else if path.starts_with("/api/v1/"){3u64}else{return .None}
+    let base=if path.starts_with("/apis/batch/v1/") || path.starts_with("/apis/apps/v1/") || path.starts_with("/apis/rbac.authorization.k8s.io/v1/") || path.starts_with("/apis/discovery.k8s.io/v1/") || path.starts_with("/apis/networking.k8s.io/v1/"){4u64}else if path.starts_with("/api/v1/"){3u64}else{return .None}
     let kind=parts.get(base) ?? ""
     let ns=""
     if parts.len()==base+3 && kind=="namespaces" {
@@ -84,12 +84,14 @@ fn parse_scope(path:str)->Option<Scope> {
         if kind!="roles" && kind!="rolebindings"{return .None}
     }else if path.starts_with("/apis/discovery.k8s.io/v1/"){
         if kind!="endpointslices"{return .None}
+    }else if path.starts_with("/apis/networking.k8s.io/v1/"){
+        if kind!="networkpolicies"{return .None}
     }else if path.starts_with("/apis/batch/v1/"){
         if kind!="jobs" && kind!="cronjobs"{return .None}
     }else if base==4 {
-        if kind!="deployments" && kind!="replicasets" && kind!="daemonsets" {return .None}
+        if kind!="deployments" && kind!="replicasets" && kind!="daemonsets" && kind!="statefulsets" {return .None}
     } else {
-        if kind!="configmaps" && kind!="pods" && kind!="services" && kind!="endpoints" && kind!="nodes" && kind!="namespaces" {return .None}
+        if kind!="configmaps" && kind!="secrets" && kind!="pods" && kind!="services" && kind!="endpoints" && kind!="nodes" && kind!="namespaces" {return .None}
         if ns!="" && (kind=="nodes" || kind=="namespaces") {return .None}
     }
     .Some(Scope{kind,ns})
@@ -168,78 +170,121 @@ fn read_store()->Option<bloodk8s.store.Snapshot> needs {std.sys.Fs,std.sys.Proce
     (try bloodk8s.store.read()).ok()
 }
 
-pub layer Watch: http.Exchange needs {http.App,std.sys.Fs,std.sys.Clock,std.sys.Stdio,std.sys.Process} {
+fn dispatch(meta:http.RequestMeta,mut req:http.Request,states:std.sync.Mutex<Vec<WatchState>>)->http.Outcome needs {http.App,std.sys.Fs,std.sys.Clock,std.sys.Stdio,std.sys.Process,bloodk8s.services.SyncClock} {
+    let access=bloodk8s.auth.authorize(req)
+    let method=req.method()
+    let path=std.bytes.to_str(req.path()) ?? ""
+    match access.decision {
+        .Unauthorized=>{
+            if !bloodk8s.audit.record(meta.request_id,access.actor,access.mode,method,bloodk8s.audit.target(path,false),"denied",401u16){std.sys.Stdio.eprintln("audit write failed; request denied")}
+            return .Reply(bloodk8s.auth.unauthorized())
+        },
+        .Forbidden=>{
+            if !bloodk8s.audit.record(meta.request_id,access.actor,access.mode,method,bloodk8s.audit.target(path,false),"denied",403u16){std.sys.Stdio.eprintln("audit write failed; request denied")}
+            return .Reply(bloodk8s.auth.forbidden())
+        },
+        .Allow=>(),
+    }
+    // Credential-bearing Secret reads/watches also receive a metadata-only
+    // pre-access event. Never write bodies, query, values or annotation data.
+    if method==.Get && bloodk8s.secret.path_is_secret(path) && req.route_id!=http.NO_ROUTE {
+        if !bloodk8s.audit.record(meta.request_id,access.actor,access.mode,method,bloodk8s.audit.target(path,true),"request",0u16){
+            std.sys.Stdio.eprintln("audit write failed; Secret access refused")
+            return .Reply(bloodk8s.audit.unavailable())
+        }
+    }
+    if bloodk8s.audit.mutation(method) {
+        let target=bloodk8s.audit.target(path,req.route_id!=http.NO_ROUTE)
+        if !bloodk8s.audit.record(meta.request_id,access.actor,access.mode,method,target.clone(),"request",0u16){
+            std.sys.Stdio.eprintln("audit write failed; mutation refused")
+            return .Reply(bloodk8s.audit.unavailable())
+        }
+        let response=http.App.handle(mut req)
+        if !bloodk8s.audit.record(meta.request_id,access.actor,access.mode,method,target,"response",response.status){
+            std.sys.Stdio.eprintln("audit completion write failed")
+        }
+        return .Reply(response)
+    }
+    if req.method()!=.Get || req.route_id==http.NO_ROUTE {return .Reply(http.App.handle(mut req))}
+    let raw=std.bytes.to_str(req.query()) ?? ""
+    let .Ok(q)=try http.parse_query_pairs(raw) else{return .Reply(http.App.handle(mut req))}
+    let watch=query(q,"watch")
+    if watch!="true" && watch!="1" {return .Reply(http.App.handle(mut req))}
+    let .Some(sc)=parse_scope(path) else{return failure(400u16,"BadRequest","Watch requires a resource collection")}
+    if sc.kind=="networkpolicies" && !bloodk8s.network_runtime.api_enabled(){return failure(404u16,"NotFound","NetworkPolicy requires verified guarded runtime")}
+    if sc.kind=="secrets" && !bloodk8s.store.secrets_enabled(){return failure(404u16,"NotFound","Secret API requires authenticated encrypted storage")}
+    if bloodk8s.api.selector(query(q,"labelSelector"),obj(),false).is_none() || bloodk8s.api.selector(query(q,"fieldSelector"),obj(),true).is_none(){return failure(400u16,"BadRequest","Unsupported selector")}
+    for key in ["watch","resourceVersion","timeoutSeconds","allowWatchBookmarks","labelSelector","fieldSelector"] {
+        if occurrences(q,key)>1u64{return failure(400u16,"BadRequest","Duplicate watch parameter: $key")}
+    }
+    for key in ["continue","sendInitialEvents","resourceVersionMatch","limit"] {
+        if occurrences(q,key)>0u64{return failure(400u16,"BadRequest","Unsupported watch query: $key")}
+    }
+    if bookmark_query(q).is_none(){return failure(400u16,"BadRequest","Invalid allowWatchBookmarks")}
+    let rvstr=query(q,"resourceVersion")
+    let rv=0u64
+    if rvstr!="" {
+        let .Some(parsed)=bloodk8s.pagination.decimal(rvstr) else{return failure(400u16,"BadRequest","Invalid resourceVersion")}
+        rv=parsed
+    }
+    let timeoutstr=query(q,"timeoutSeconds")
+    let timeout=300u64
+    if occurrences(q,"timeoutSeconds")>0u64 {
+        let .Some(parsed)=bloodk8s.pagination.decimal(timeoutstr) else{return failure(400u16,"BadRequest","Invalid timeoutSeconds")}
+        // Zero is the Kubernetes server-selected default. Positive
+        // requests are absolute deadlines, not inactivity timeouts.
+        if parsed>0u64 {timeout=std.num.min<u64>(MAX_TIMEOUT,parsed)}
+    }
+    let .Some(s)=read_store() else{return failure(503u16,"ServiceUnavailable","Cluster state unavailable")}
+    if rv!=0u64 && expired(s,rv) {return failure(410u16,"Expired","Requested resourceVersion no longer retained")}
+    let w=initial_state(meta.request_id,sc,q,s,rv,timeout,std.sys.Clock.now())
+    w.credential=.Some(access.clone())
+    let added=std.sync.Mutex.with<Vec<WatchState>,bool>(states,|mut rows:Vec<WatchState>|{
+        if rows.len()>=MAX_WATCHES{return false}
+        rows.push(w.clone())
+        true
+    })
+    if !added {return failure(429u16,"TooManyRequests","Watch capacity exhausted")}
+    let head=http.ResponseHead.ok().with_content_type("application/json") ?? http.ResponseHead.ok()
+    if sc.kind=="secrets" {
+        head=head.with_added_header("Cache-Control","no-store") catch {_=>return failure(503u16,"ServiceUnavailable","Secret watch response unavailable")}
+    }
+    .Pull{head,flight:http.FlightId.new(meta.request_id)}
+}
+
+fn requested_watch(req:http.Request)->bool {
+    if req.method()!=.Get{return false}
+    let raw=std.bytes.to_str(req.query()) ?? ""
+    let .Ok(q)=try http.parse_query_pairs(raw) else{return false}
+    let watch=query(q,"watch")
+    watch=="true" || watch=="1"
+}
+fn outcome_status(outcome:http.Outcome)->u16 {
+    match outcome {
+        .Reply(response)=>response.status,
+        .Pull{head,..}=>head.status,
+        .Sse{head,..}=>head.status,
+        .Upgrade{head,..}=>head.status,
+        _=>0u16,
+    }
+}
+
+pub layer Watch: http.Exchange needs {http.App,std.sys.Fs,std.sys.Clock,std.sys.Stdio,std.sys.Process,bloodk8s.reconcile_metrics.Stats,bloodk8s.services.SyncClock} {
     let states:std.sync.Mutex<Vec<WatchState>>=std.sync.Mutex.new<Vec<WatchState>>([])
     fn routes(mut b:http.RouterBuilder) fails {http.RouteConflict} {
         http.App.routes(mut b)?
     }
     fn handle(meta:http.RequestMeta, mut req:http.Request, _body:http.CompletedBody)->http.Outcome {
-        let access=bloodk8s.auth.authorize(req)
-        let method=req.method()
+        let start=std.sys.Clock.now()
         let path=std.bytes.to_str(req.path()) ?? ""
-        match access.decision {
-            .Unauthorized=>{
-                if !bloodk8s.audit.record(meta.request_id,access.actor,access.mode,method,bloodk8s.audit.target(path,false),"denied",401u16){std.sys.Stdio.eprintln("audit write failed; request denied")}
-                return .Reply(bloodk8s.auth.unauthorized())
-            },
-            .Forbidden=>{
-                if !bloodk8s.audit.record(meta.request_id,access.actor,access.mode,method,bloodk8s.audit.target(path,false),"denied",403u16){std.sys.Stdio.eprintln("audit write failed; request denied")}
-                return .Reply(bloodk8s.auth.forbidden())
-            },
-            .Allow=>(),
+        let method=req.method()
+        let watching=requested_watch(req)
+        let outcome=dispatch(meta,mut req,states)
+        // Do not measure scrapes, which otherwise create self-induced GETs.
+        if path!="/metrics" {
+            bloodk8s.reconcile_metrics.Stats.record_api(method,watching,outcome_status(outcome),start,std.sys.Clock.now())
         }
-        if bloodk8s.audit.mutation(method) {
-            let target=bloodk8s.audit.target(path,req.route_id!=http.NO_ROUTE)
-            if !bloodk8s.audit.record(meta.request_id,access.actor,access.mode,method,target.clone(),"request",0u16){
-                std.sys.Stdio.eprintln("audit write failed; mutation refused")
-                return .Reply(bloodk8s.audit.unavailable())
-            }
-            let response=http.App.handle(mut req)
-            if !bloodk8s.audit.record(meta.request_id,access.actor,access.mode,method,target,"response",response.status){
-                std.sys.Stdio.eprintln("audit completion write failed")
-            }
-            return .Reply(response)
-        }
-        if req.method()!=.Get || req.route_id==http.NO_ROUTE {return .Reply(http.App.handle(mut req))}
-        let raw=std.bytes.to_str(req.query()) ?? ""
-        let .Ok(q)=try http.parse_query_pairs(raw) else{return .Reply(http.App.handle(mut req))}
-        let watch=query(q,"watch")
-        if watch!="true" && watch!="1" {return .Reply(http.App.handle(mut req))}
-        let .Some(sc)=parse_scope(path) else{return failure(400u16,"BadRequest","Watch requires a resource collection")}
-        if bloodk8s.api.selector(query(q,"labelSelector"),obj(),false).is_none() || bloodk8s.api.selector(query(q,"fieldSelector"),obj(),true).is_none(){return failure(400u16,"BadRequest","Unsupported selector")}
-        for key in ["watch","resourceVersion","timeoutSeconds","allowWatchBookmarks","labelSelector","fieldSelector"] {
-            if occurrences(q,key)>1u64{return failure(400u16,"BadRequest","Duplicate watch parameter: $key")}
-        }
-        for key in ["continue","sendInitialEvents","resourceVersionMatch","limit"] {
-            if occurrences(q,key)>0u64{return failure(400u16,"BadRequest","Unsupported watch query: $key")}
-        }
-        if bookmark_query(q).is_none(){return failure(400u16,"BadRequest","Invalid allowWatchBookmarks")}
-        let rvstr=query(q,"resourceVersion")
-        let rv=0u64
-        if rvstr!="" {
-            let .Some(parsed)=bloodk8s.pagination.decimal(rvstr) else{return failure(400u16,"BadRequest","Invalid resourceVersion")}
-            rv=parsed
-        }
-        let timeoutstr=query(q,"timeoutSeconds")
-        let timeout=300u64
-        if occurrences(q,"timeoutSeconds")>0u64 {
-            let .Some(parsed)=bloodk8s.pagination.decimal(timeoutstr) else{return failure(400u16,"BadRequest","Invalid timeoutSeconds")}
-            // Zero is the Kubernetes server-selected default. Positive
-            // requests are absolute deadlines, not inactivity timeouts.
-            if parsed>0u64 {timeout=std.num.min<u64>(MAX_TIMEOUT,parsed)}
-        }
-        let .Some(s)=read_store() else{return failure(503u16,"ServiceUnavailable","Cluster state unavailable")}
-        if rv!=0u64 && expired(s,rv) {return failure(410u16,"Expired","Requested resourceVersion no longer retained")}
-        let w=initial_state(meta.request_id,sc,q,s,rv,timeout,std.sys.Clock.now())
-        w.credential=.Some(access.clone())
-        let added=std.sync.Mutex.with<Vec<WatchState>,bool>(states,|mut rows:Vec<WatchState>|{
-            if rows.len()>=MAX_WATCHES{return false}
-            rows.push(w.clone())
-            true
-        })
-        if !added {return failure(429u16,"TooManyRequests","Watch capacity exhausted")}
-        let head=http.ResponseHead.ok().with_content_type("application/json") ?? http.ResponseHead.ok()
-        .Pull{head,flight:http.FlightId.new(meta.request_id)}
+        move outcome
     }
     fn pull(_meta:http.RequestMeta,flight:http.FlightId,mut out:std.bytes.Bytes)->http.PullStep {
         let .Some(s)=read_store() else{
@@ -252,9 +297,18 @@ pub layer Watch: http.Exchange needs {http.App,std.sys.Fs,std.sys.Clock,std.sys.
             for i in 0u64..rows.len() {
                 if rows[i].id==id {
                     let w=rows[i].clone()
+                    if w.scope.kind=="networkpolicies" && !bloodk8s.network_runtime.api_enabled(){
+                        return Batch{text:line("ERROR",status(503u16,"ServiceUnavailable","Guarded NetworkPolicy unavailable")),step:.Done}
+                    }
                     let .Some(credential)=w.credential.clone() else{return Batch{step:.Abort}}
                     if !bloodk8s.auth.still_valid(credential){
                         return Batch{text:line("ERROR",status(401u16,"Unauthorized","Watch credential revoked or expired")),step:.Done}
+                    }
+                    if w.scope.kind=="secrets" {
+                        if !bloodk8s.store.secrets_enabled(){return Batch{text:line("ERROR",status(503u16,"ServiceUnavailable","Encrypted Secret storage unavailable")),step:.Done}}
+                        if credential.mode!="admin" && (credential.mode!="rbac" || !bloodk8s.rbac.secret_watch_allowed(s,credential.actor,w.scope.ns)) {
+                            return Batch{text:line("ERROR",status(403u16,"Forbidden","Secret watch permission revoked")),step:.Done}
+                        }
                     }
                     let b=advance(mut w,s,now)
                     rows.replace(i,w) catch {std.NotFound {}=>return Batch{step:.Abort}}
@@ -382,4 +436,12 @@ test "future revision and expired revision never emit a false bookmark" {
     let b=advance(mut past,s,1u64)
     assert b.text.contains("ERROR")
     assert !b.text.contains("BOOKMARK")
+}
+
+test "network policy watch parses only the correct group collections" {
+    assert parse_scope("/apis/networking.k8s.io/v1/networkpolicies").is_some()
+    assert parse_scope("/apis/networking.k8s.io/v1/namespaces/default/networkpolicies").is_some()
+    assert parse_scope("/apis/networking.k8s.io/v1/namespaces/default/networkpolicies/name").is_none()
+    assert parse_scope("/api/v1/networkpolicies").is_none()
+    assert parse_scope("/apis/apps/v1/networkpolicies").is_none()
 }

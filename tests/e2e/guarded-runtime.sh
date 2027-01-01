@@ -133,3 +133,5 @@ verify_guard guarded-no-ack
 wait_for 60 'readiness recovers after publication' ready
 wait_for 60 'guarded networking remains functional' network
 echo 'PASS: actual guarded CRI starts, receipt loss, real adapter failure and recovery'
+
+bash tests/e2e/network-policy-api.sh

@@ -3,6 +3,8 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
+import copy
+from decimal import Decimal
 import hashlib
 import http.client
 import io
@@ -11,6 +13,7 @@ import math
 import os
 from pathlib import Path
 import platform
+import re
 import signal
 import socket
 import ssl
@@ -314,6 +317,74 @@ def concurrent_read_phase(make_client, expected, names, args, check_deadline, so
     return result
 
 
+def duration_snapshot(client):
+    raw, _ = client.request("GET", "/metrics")
+    require(isinstance(raw,bytes), "expected actual text metric exposition")
+    pattern = re.compile(r'(bloodk8s_(?:api_(?:request|handler)|reconcile)_duration_seconds)_(sum|count)\{([^}]+)\} ([0-9]+(?:\.[0-9]+)?)')
+    values = {}
+    for line in raw.decode().splitlines():
+        m = pattern.fullmatch(line)
+        if not m:
+            continue
+        family, sample, labels, value = m.groups()
+        parsed = dict(re.findall(r'([a-z_]+)="([A-Za-z0-9_]+)"', labels))
+        if "verb" in parsed:
+            if parsed != {"verb":"GET","status_class":"2xx"}:
+                continue
+            key = "tls_read" if family == "bloodk8s_api_request_duration_seconds" else "native_read"
+        else:
+            key = parsed["component"] + "_" + parsed["outcome"]
+        row = values.setdefault(key, {})
+        require(sample not in row, "duplicate latency histogram")
+        row[sample] = Decimal(value)
+    require("tls_read" in values and "native_read" in values and "cycle_failure" in values,
+            "latency histograms missing from actual TLS scrape")
+    require(all(set(v)=={"sum","count"} for v in values.values()), "incomplete latency histogram")
+    return values, raw
+
+
+def duration_delta(before, after):
+    result = {}
+    for key, current in after.items():
+        previous = before.get(key, {"sum":Decimal(0),"count":Decimal(0)})
+        count = int(current["count"] - previous["count"])
+        seconds = current["sum"] - previous["sum"]
+        require(count >= 0 and seconds >= 0, "latency counter reset or decreased during sweep")
+        result[key] = {"observations":count,
+                       "mean_ms":round(float(seconds*1000/count),3) if count else None}
+    return result
+
+
+def sweep_profiles(make_client, client, expected, names, args, check_deadline):
+    profiles = []
+    for workers in (1,2,4,8):
+        check_deadline()
+        opts = copy.copy(args)
+        opts.workers = workers
+        opts.soak_seconds = args.sweep_seconds
+        before,_ = duration_snapshot(client)
+        profile = concurrent_read_phase(make_client, expected, names, opts, check_deadline, soak=True)
+        want = profile["combined"]["count"]
+        # A TLS handler can finish just after its client receives the final
+        # bytes. Wait for those exact observations, not a guessed queue size.
+        limit = time.monotonic()+3
+        while True:
+            check_deadline()
+            after,_ = duration_snapshot(client)
+            delta = duration_delta(before, after)
+            if delta["tls_read"]["observations"] == want and delta["native_read"]["observations"] == want:
+                break
+            require(delta["tls_read"]["observations"] <= want and delta["native_read"]["observations"] <= want
+                    and time.monotonic() < limit, "latency observation count differs from verified read operations")
+            time.sleep(.05)
+        profile["measured_histograms"] = delta
+        native_ms=delta["native_read"]["mean_ms"]
+        tls_ms=delta["tls_read"]["mean_ms"]
+        profile["tls_minus_native_mean_ms"] = round(tls_ms-native_ms,3)
+        profiles.append(profile)
+    return profiles
+
+
 def terminate(proc):
     if proc.poll() is None:
         with contextlib.suppress(ProcessLookupError):
@@ -400,6 +471,8 @@ def benchmark(stage, state, args):
                         reads.append(value)
                     result["serial_list"] = phase(reads, time.monotonic() - begin)
                     result["concurrent_reads"] = concurrent_read_phase(make_client, expected, names, args, check_deadline)
+                    if args.concurrency_sweep and number == args.rounds - 1:
+                        result["concurrency_sweep"] = sweep_profiles(make_client, client, expected, names, args, check_deadline)
                     if number == args.rounds - 1 and args.soak_seconds:
                         result["mixed_read_soak"] = concurrent_read_phase(make_client, expected, names, args, check_deadline, soak=True)
                     rv, _ = listed(client, expected)
@@ -418,6 +491,13 @@ def benchmark(stage, state, args):
                 memory["max_observed_snapshot_bytes"] = max(memory["max_sampled_snapshot_bytes"],
                     before["snapshot_bytes"], after["snapshot_bytes"],
                     *(r[boundary]["snapshot_bytes"] for r in rounds for boundary in ("after_create", "after_delete")))
+                _, raw_metrics = duration_snapshot(client)
+                subprocess.run(["python3",str(stage/"tests/metrics-check.py"),"--require-api-latency"],
+                               input=raw_metrics,check=True)
+                if args.metrics_output:
+                    args.metrics_output.parent.mkdir(parents=True,exist_ok=True)
+                    with args.metrics_output.open("xb") as handle:
+                        handle.write(raw_metrics)
                 return {"initial": before, "rounds": rounds, "final": after, "memory": memory,
                         "benchmark_seconds": round(time.monotonic() - bench_start, 3),
                         "successful": True, "scope": "API only; no Pod/container/CNI/storage-runtime scale claims"}
@@ -444,6 +524,9 @@ def main():
     parser.add_argument("--soak-seconds", type=int, default=10,
                         help="Final-round mixed-read soak (0 disables; capped at 10k operations per worker)")
     parser.add_argument("--watchers", type=int, default=2)
+    parser.add_argument("--concurrency-sweep",action="store_true",help="Final round: validate matched 1/2/4/8-reader profiles and measured histogram deltas")
+    parser.add_argument("--sweep-seconds",type=int,default=4,help="Bounded duration per sweep profile (2–10 seconds)")
+    parser.add_argument("--metrics-output",type=Path,help="Optional new raw final Prometheus exposition file (bounded, no identifiers)")
     parser.add_argument("--deadline-seconds", type=int, default=180)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
@@ -456,12 +539,18 @@ def main():
     require(1 <= args.objects <= 100 and 1 <= args.rounds <= 5 and 1 <= args.workers <= 8
             and 2 <= args.reads_per_worker <= 100 and 1 <= args.serial_reads <= 100
             and 1 <= args.watchers <= 4 and 30 <= args.deadline_seconds <= 300
-            and 0 <= args.soak_seconds <= min(60, args.deadline_seconds - 10), "benchmark limits exceeded")
+            and 0 <= args.soak_seconds <= min(60, args.deadline_seconds - 10)
+            and 2 <= args.sweep_seconds <= 10, "benchmark limits exceeded")
     require(not args.output.exists() and not args.output.is_symlink(), "refusing to overwrite report")
+    if args.metrics_output:
+        require(not args.metrics_output.is_symlink(),"refusing metrics output symlink")
+        args.metrics_output=args.metrics_output.resolve()
+        require(not args.metrics_output.exists() and args.metrics_output!=args.output.resolve(), "refusing to overwrite metrics output")
     port_check(args.api_port, args.tls_port)
     commit = command("git", "rev-parse", "--verify", "HEAD")
     parameters = vars(args).copy()
     parameters.pop("output")
+    parameters.pop("metrics_output")
     old_umask = os.umask(0o077)
     try:
         with tempfile.TemporaryDirectory(prefix="bloodk8s-api-benchmark-") as tmp:

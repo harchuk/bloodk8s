@@ -19,7 +19,109 @@ fn outcome_index(outcome:Outcome)->u64 {
     match outcome {.Success=>0u64,.Io=>1u64,.Malformed=>2u64,.Json=>3u64,.NodeNotReady=>4u64,.ServiceSync=>5u64,.StageFailed=>6u64}
 }
 
+// Integer nanoseconds keep counters exact and monotonic. Expose standard
+// Prometheus seconds histograms with cumulative buckets; no floating point
+// accumulation, externally supplied label, or persisted operational state.
+struct Histogram {
+    buckets:Vec<u64>=[0u64,0u64,0u64,0u64,0u64,0u64,0u64,0u64,0u64,0u64,0u64,0u64,0u64,0u64,0u64,0u64,0u64],
+    count:u64=0u64,
+    sum_ns:u64=0u64,
+}
+
+fn boundaries()->Vec<(u64,str)> {
+    [(1000000u64,"0.001"),(5000000u64,"0.005"),(10000000u64,"0.01"),(25000000u64,"0.025"),
+     (50000000u64,"0.05"),(100000000u64,"0.1"),(250000000u64,"0.25"),(500000000u64,"0.5"),
+     (1000000000u64,"1"),(2500000000u64,"2.5"),(5000000000u64,"5"),(10000000000u64,"10"),
+     (30000000000u64,"30"),(60000000000u64,"60"),(120000000000u64,"120"),
+     (300000000000u64,"300"),(600000000000u64,"600")]
+}
+
+fn histogram_record(mut h:Histogram,ns:u64) {
+    h.count=std.u64.saturating_add(h.count,1u64)
+    h.sum_ns=std.u64.saturating_add(h.sum_ns,ns)
+    let bounds=boundaries()
+    for i in 0u64..bounds.len() {
+        let (limit,_)=bounds[i]
+        if ns<=limit {
+            let n=std.u64.saturating_add(h.buckets[i],1u64)
+            h.buckets.replace(i,n) catch {std.NotFound{}=>return}
+        }
+    }
+}
+
+fn seconds(ns:u64)->str {
+    let whole=ns/1000000000u64
+    let fraction=ns%1000000000u64
+    let suffix="${fraction}"
+    while suffix.len<9u64 {suffix="0$suffix"}
+    "${whole}.${suffix}"
+}
+
+fn histogram_text(h:Histogram,family:str,labels:str)->str {
+    let out=""
+    let bounds=boundaries()
+    for i in 0u64..bounds.len() {
+        let (_,le)=bounds[i]
+        let count=h.buckets[i]
+        out.push("${family}_bucket{${labels},le=\"$le\"} $count\n")
+    }
+    out.push("${family}_bucket{${labels},le=\"+Inf\"} ${h.count}\n")
+    out.push("${family}_sum{${labels}} ${seconds(h.sum_ns)}\n")
+    out.push("${family}_count{${labels}} ${h.count}\n")
+    move out
+}
+
+fn api_verb(method:http.Method,watch:bool)->str {
+    match method {
+        .Get=>if watch {"WATCH"} else {"GET"},
+        .Post=>"POST",.Put=>"PUT",.Patch=>"PATCH",.Delete=>"DELETE",
+        _=>"OTHER",
+    }
+}
+fn status_class(code:u16)->str {
+    if code>=200u16 && code<300u16 {"2xx"}
+    else if code>=300u16 && code<400u16 {"3xx"}
+    else if code>=400u16 && code<500u16 {"4xx"}
+    else if code>=500u16 && code<600u16 {"5xx"}
+    else if code==0u16 {"none"} else {"other"}
+}
+
+struct ApiStats {
+    verb:str,
+    class:str,
+    h:Histogram=Histogram{},
+}
+fn observe_api(mut rows:Vec<ApiStats>,method:http.Method,watch:bool,code:u16,ns:u64) {
+    let verb=api_verb(method,watch)
+    let class=status_class(code)
+    for i in 0u64..rows.len() {
+        if rows[i].verb==verb && rows[i].class==class {
+            let row=rows[i].clone()
+            let h=row.h.clone()
+            histogram_record(mut h,ns)
+            row.h=move h
+            rows.replace(i,row) catch {std.NotFound{}=>return}
+            return
+        }
+    }
+    // Finite product of seven verbs and six status classes.
+    let h=Histogram{}
+    histogram_record(mut h,ns)
+    rows.push(ApiStats{verb,class,h:move h})
+}
+fn api_render(rows:Vec<ApiStats>)->str {
+    let family="bloodk8s_api_handler_duration_seconds"
+    let out="# HELP bloodk8s_api_handler_duration_seconds Native handler start to response decision; WATCH measures setup only, metrics scrapes excluded.\n# TYPE bloodk8s_api_handler_duration_seconds histogram\n"
+    for row in rows {
+        let labels="verb=\"${row.verb}\",status_class=\"${row.class}\""
+        out.push(histogram_text(row.h,family,labels))
+    }
+    move out
+}
+
 struct StageStats {
+    successful_duration:Histogram=Histogram{},
+    failed_duration:Histogram=Histogram{},
     counts:Vec<u64>=[0u64,0u64,0u64,0u64,0u64,0u64,0u64],
     last_completion:Option<u64>=.None,
     last_success:Option<u64>=.None,
@@ -70,7 +172,17 @@ fn observe(mut rows:Vec<StageStats>,stage:Stage,outcome:Outcome,start:u64,finish
     stat.last_completion=.Some(finish)
     stat.last_outcome=.Some(outcome.clone())
     if outcome is .Success {stat.last_success=.Some(finish)}
-    stat.last_duration=.Some(elapsed(finish,start))
+    let duration=elapsed(finish,start)
+    stat.last_duration=.Some(duration)
+    if outcome is .Success {
+        let h=stat.successful_duration.clone()
+        histogram_record(mut h,duration)
+        stat.successful_duration=move h
+    } else {
+        let h=stat.failed_duration.clone()
+        histogram_record(mut h,duration)
+        stat.failed_duration=move h
+    }
     rows.replace(index,stat) catch {std.NotFound{}=>return}
     ()
 }
@@ -116,34 +228,52 @@ fn render(rows:Vec<StageStats>,now:u64)->str {
             out.push("bloodk8s_reconcile_last_success_age_seconds{component=\"$name\"} $age\n")
         }
     }
-    out.push("# HELP bloodk8s_reconcile_last_duration_milliseconds Duration of last complete pass measured by monotonic clock; absent before completion.\n# TYPE bloodk8s_reconcile_last_duration_milliseconds gauge\n")
+    out.push("# HELP bloodk8s_reconcile_last_duration_seconds Duration of last complete pass measured by monotonic clock; absent before completion.\n# TYPE bloodk8s_reconcile_last_duration_seconds gauge\n")
     for stage in [Stage.Cycle,.Node,.Controller,.Kubelet,.Services] {
         if rows[stage_index(stage)].last_duration is .Some(ns) {
             let name=stage_name(stage)
-            let ms=ns/1000000u64
-            out.push("bloodk8s_reconcile_last_duration_milliseconds{component=\"$name\"} $ms\n")
+            let duration=seconds(ns)
+            out.push("bloodk8s_reconcile_last_duration_seconds{component=\"$name\"} $duration\n")
         }
+    }
+    let family="bloodk8s_reconcile_duration_seconds"
+    out.push("# HELP bloodk8s_reconcile_duration_seconds Completed monotonic reconciliation durations by component and outcome.\n# TYPE bloodk8s_reconcile_duration_seconds histogram\n")
+    for stage in [Stage.Cycle,.Node,.Controller,.Kubelet,.Services] {
+        let stat=rows[stage_index(stage)]
+        let name=stage_name(stage)
+        out.push(histogram_text(stat.successful_duration,family,"component=\"$name\",outcome=\"success\""))
+        out.push(histogram_text(stat.failed_duration,family,"component=\"$name\",outcome=\"failure\""))
     }
     move out
 }
 
-// A single lock keeps counts, last completion, success and duration coherent
-// on concurrent scrapes. Neither scrape nor update performs I/O under it.
+// Separate process-local locks keep each snapshot internally coherent.
+// Scrape and observation do not perform I/O under either lock.
 pub service Stats {
     fn record(stage:Stage,outcome:Outcome,start:u64,finish:u64);
+    fn record_api(method:http.Method,watch:bool,code:u16,start:u64,finish:u64);
     fn exposition(now:u64)->str;
     fn health_snapshot()->HealthSnapshot;
 }
 pub layer Memory: Stats {
     let stats:std.sync.Mutex<Vec<StageStats>>=std.sync.Mutex.new<Vec<StageStats>>(fresh())
+    let api_stats:std.sync.Mutex<Vec<ApiStats>>=std.sync.Mutex.new<Vec<ApiStats>>([])
     fn record(stage:Stage,outcome:Outcome,start:u64,finish:u64) {
         std.sync.Mutex.with<Vec<StageStats>,()>(stats,|mut rows:Vec<StageStats>|{
             observe(mut rows,stage,outcome,start,finish)
         })
     }
+    fn record_api(method:http.Method,watch:bool,code:u16,start:u64,finish:u64) {
+        std.sync.Mutex.with<Vec<ApiStats>,()>(api_stats,|mut rows:Vec<ApiStats>|{
+            observe_api(mut rows,method,watch,code,elapsed(finish,start))
+        })
+    }
     fn exposition(now:u64)->str {
         let snapshot=std.sync.Mutex.with<Vec<StageStats>,Vec<StageStats>>(stats,|mut rows:Vec<StageStats>|{rows.clone()})
-        render(snapshot,now)
+        let request_snapshot=std.sync.Mutex.with<Vec<ApiStats>,Vec<ApiStats>>(api_stats,|mut rows:Vec<ApiStats>|{rows.clone()})
+        let out=render(snapshot,now)
+        out.push(api_render(request_snapshot))
+        move out
     }
     fn health_snapshot()->HealthSnapshot {
         let snapshot=std.sync.Mutex.with<Vec<StageStats>,Vec<StageStats>>(stats,|mut rows:Vec<StageStats>|{rows.clone()})
@@ -184,12 +314,31 @@ test "process-local reconciliation metrics distinguish failures and never invent
         assert actual.contains("bloodk8s_reconcile_errors_total{component=\"services\",reason=\"service_sync\"} 1\n")
         assert actual.contains("bloodk8s_reconcile_last_completion_age_seconds{component=\"node\"} 4\n")
         assert actual.contains("bloodk8s_reconcile_last_success_age_seconds{component=\"node\"} 6\n")
-        assert actual.contains("bloodk8s_reconcile_last_duration_milliseconds{component=\"node\"} 100\n")
+        assert actual.contains("bloodk8s_reconcile_last_duration_seconds{component=\"node\"} 0.100000000\n")
         assert !actual.contains("bloodk8s_reconcile_last_success_age_seconds{component=\"services\"}")
         let backwards=Stats.exposition(0u64)
         assert backwards.contains("bloodk8s_reconcile_last_completion_age_seconds{component=\"node\"} 0\n")
     }
     provide {Memory} {
         assert Stats.exposition(10000000000u64).contains("bloodk8s_reconcile_runs_total{component=\"node\"} 0\n")
+    }
+}
+
+test "latency histograms preserve exact cumulative buckets and bounded status classes" {
+    provide {Memory} {
+        Stats.record(.Node,.Success,0u64,1000000u64)
+        Stats.record(.Node,.Io,0u64,120000000u64)
+        Stats.record(.Node,.Io,0u64,500000000u64)
+        Stats.record_api(.Get,true,200u16,0u64,1000000u64)
+        Stats.record_api(.Post,false,422u16,9000000u64,10000000u64)
+        let text=Stats.exposition(1000000000u64)
+        assert text.contains("bloodk8s_reconcile_duration_seconds_bucket{component=\"node\",outcome=\"success\",le=\"0.001\"} 1\n")
+        assert text.contains("bloodk8s_reconcile_duration_seconds_bucket{component=\"node\",outcome=\"failure\",le=\"0.1\"} 0\n")
+        assert text.contains("bloodk8s_reconcile_duration_seconds_bucket{component=\"node\",outcome=\"failure\",le=\"0.25\"} 1\n")
+        assert text.contains("bloodk8s_reconcile_duration_seconds_bucket{component=\"node\",outcome=\"failure\",le=\"+Inf\"} 2\n")
+        assert text.contains("bloodk8s_reconcile_duration_seconds_sum{component=\"node\",outcome=\"failure\"} 0.620000000\n")
+        assert text.contains("bloodk8s_reconcile_duration_seconds_count{component=\"node\",outcome=\"failure\"} 2\n")
+        assert text.contains("bloodk8s_api_handler_duration_seconds_count{verb=\"WATCH\",status_class=\"2xx\"} 1\n")
+        assert text.contains("bloodk8s_api_handler_duration_seconds_sum{verb=\"POST\",status_class=\"4xx\"} 0.001000000\n")
     }
 }

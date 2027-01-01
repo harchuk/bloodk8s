@@ -34,7 +34,7 @@ SUPPORT = (
     "network/10-bloodk8s.conflist", "network/Corefile", "network/README.md",
     "network/service-sync.py", "network/bloodk8s-guard",
     "monitoring/README.md", "monitoring/alerts.yml", "monitoring/alerts.test.yml",
-    "monitoring/prometheus.yml.example",
+    "monitoring/prometheus.yml.example", "monitoring/grafana-dashboard.json",
     "packaging/systemd/bloodk8s.target", "packaging/systemd/bloodk8s-network.service",
     "packaging/systemd/bloodk8s-containerd.service", "packaging/systemd/bloodk8s-dns.service",
     "packaging/systemd/bloodk8s-api.service",

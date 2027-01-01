@@ -150,3 +150,78 @@ durable snapshot and audit journal. This observation motivates larger
 controlled journal/storage benchmarks; it does not isolate the cause or
 establish a throughput ceiling. The brief single-host read soak does not
 show long-duration memory behavior or multi-node/runtime capacity.
+
+### Concurrency and latency attribution
+
+Run the matched four-second mixed-read profile (bounded by each worker's
+operation cap) at 1, 2, 4 and 8 concurrent readers
+after the normal benchmark phases:
+
+```sh
+python3 scripts/benchmark-api.py --objects 25 --rounds 1 --reads-per-worker 80 \
+  --concurrency-sweep --metrics-output build/api-metrics.txt --output build/api-sweep.json
+promtool check metrics < build/api-metrics.txt
+```
+
+For each profile the runner validates every read and verifies that the actual
+native and TLS histograms observed **exactly** the same count of successful
+GET operations. It reports both measured means, client throughput and
+p50/p95/p99 latency, and real completed reconciliation-stage attempt counts
+and durations during the interval. A stage with no completed attempt has
+a null mean rather than an invented zero. The TLS-minus-native mean
+difference includes transport, response writing and possible reactor wait;
+it is **not** a measured queue depth or queue latency. Use independent
+reconciliation histograms to investigate synchronous cycle bottlenecks.
+The optional raw output is the actual authenticated final scrape and
+contains only the documented bounded labels; the runner verifies its
+histogram invariants with the real metrics checker.
+
+### Measured saturation (2027-01-01)
+
+The [isolated sweep evidence](benchmarks/ffdf66c-latency-sweep.json)
+uses source fixture `ffdf66cb5b4f041a1338cd3d0ba401e085b65300`,
+Blood 0.0.29, Go 1.26.12 and native/TLS loopback ports 18093/16493.
+The 16.84-second benchmark verified 50 durable namespace mutations,
+100 exact watch deliveries, 19,866 mixed-read sweep operations and the
+same exact observation counts in both actual latency histograms.
+
+| Concurrent readers | Verified reads/s | Client p95 (ms) | Native mean (ms) | TLS mean (ms) | Mean difference (ms) |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 686.79 | 2.85 | 0.573 | 1.035 | 0.462 |
+| 2 | 1348.41 | 2.82 | 0.553 | 1.084 | 0.531 |
+| 4 | 1503.19 | 5.35 | 0.539 | 1.924 | 1.385 |
+| 8 | 1421.85 | 10.35 | 0.618 | 4.640 | 4.022 |
+
+Throughput saturates around four readers in this particular environment;
+eight readers add latency without improving throughput. The native mean
+remains near 0.55–0.62 ms while the measured time outside native handler
+execution increases. This is consistent with a serialized reactor
+capacity limit plus transport/scheduling overhead, not a proof of a
+specific queue or CPU hotspot. The real failed reconciliation cycle
+mean was 26.8–35.2 ms (four cycles observed in each profile), with Node
+observation contributing 15.5–19.8 ms. CRI was deliberately absent, so
+this is not a healthy-runtime workload result. Occasional synchronous
+cycles can contribute to request tail latency.
+
+Next profile native durable-snapshot read/decode and audit filesystem
+work under matched load, followed by an isolated read-cache experiment
+with revision consistency and watch/persistence regression checks.
+Measure again before changing the synchronous reconciliation model;
+storage serialization and ownership correctness must not regress.
+
+Peak native RSS was 3.71 MiB and TLS proxy 21.38 MiB; the snapshot grew
+from 3,814 to 31,935 bytes and the revision from 5 to 55 while stored
+objects returned from 5 to 5. The real exposition passed histogram
+conservation/format assertions. Promtool's rules, fixture tests,
+dashboard-expression checks and configuration checks passed; its raw
+metric naming lint found the existing historical
+`bloodk8s_reconcile_last_duration_milliseconds` base-unit warning only.
+
+After replacing that historical milliseconds gauge with the standard
+seconds gauge (see [migration](metrics.md#pre-stable-duration-gauge-migration)),
+the [fresh real TLS smoke](benchmarks/cb40ae8-seconds-gauge-smoke.json) from isolated source
+`cb40ae8fdcb932892cf5f4c23ba33978ab035de8` passed 10 durable mutations, actual histogram
+checks and **full unfiltered** `promtool check metrics` with exit 0.
+The updated native suite passed 118/118. This exact smoke used native
+binary `a29dfab047f23d71d87750ab740a2509c0fef6d693ddacdedee6f021b45b1e2f` and TLS proxy
+`7fbd325e74f22fb1008ddc926a330c62bace5d618c343e0fa5f7aa4fc7f27272`.

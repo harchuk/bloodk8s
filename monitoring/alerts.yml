@@ -102,3 +102,37 @@ groups:
         annotations:
           summary: "Bloodk8s Pods in unknown state"
           description: "The last observed Pod phase was Unknown. Inspect kubelet logs and the real containerd CRI status."
+
+      - alert: Bloodk8sAPILatencyHigh
+        expr: |
+          (
+            histogram_quantile(0.95, sum by (job, instance, verb, le)
+              (rate(bloodk8s_api_request_duration_seconds_bucket{job="bloodk8s",verb!="WATCH",status_class="2xx"}[5m]))) > 0.25
+            and on (job, instance, verb)
+            (sum by (job, instance, verb)
+              (increase(bloodk8s_api_request_duration_seconds_count{job="bloodk8s",verb!="WATCH",status_class="2xx"}[5m])) >= 20)
+          )
+          and on (job, instance) (up{job="bloodk8s"} == 1)
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Bloodk8s successful API requests are slow"
+          description: "The TLS request-duration histogram estimates p95 above 250 ms for a verb with at least 20 successful requests in five minutes. Compare native handler duration and reconciliation stages; sustained synchronous work can delay the reactor."
+
+      - alert: Bloodk8sReconciliationSlow
+        expr: |
+          (
+            histogram_quantile(0.95, sum by (job, instance, component, le)
+              (rate(bloodk8s_reconcile_duration_seconds_bucket{job="bloodk8s",component="cycle"}[5m]))) > 1
+            and on (job, instance, component)
+            (sum by (job, instance, component)
+              (increase(bloodk8s_reconcile_duration_seconds_count{job="bloodk8s",component="cycle"}[5m])) >= 5)
+          )
+          and on (job, instance) (up{job="bloodk8s"} == 1)
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Bloodk8s reconciliation exceeds its nominal tick interval"
+          description: "Cycle p95 exceeds one second. Inspect per-component success/failure latency and runtime or storage errors; long synchronous cycles can defer API work."

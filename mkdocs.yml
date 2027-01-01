@@ -58,9 +58,11 @@ nav:
     - Workloads and kubectl: kubectl-contract.md
     - Deployment rolling updates: rolling-update.md
     - DaemonSets: daemonsets.md
+    - StatefulSets: statefulsets.md
     - Jobs: jobs.md
     - CronJobs: cronjobs.md
     - ConfigMaps: configmaps.md
+    - Secrets: secrets.md
     - Pod logs: pod-logs.md
     - Exec probes: exec-probes.md
     - Node placement: node-placement.md
@@ -82,6 +84,7 @@ nav:
     - Etcd records backend: etcd-records-store.md
     - Etcd leases: etcd-writer-lease.md
     - Network policy design: network-policy-design.md
+    - NetworkPolicy API: network-policy-api.md
     - CNI veth guard: cni-veth-guard.md
     - Guarded runtime: guarded-runtime.md
     - Guarded activation: guarded-activation.md
@@ -94,6 +97,7 @@ nav:
   - API Reference:
     - Supported clients: kubectl-matrix.md
     - OpenAPI: openapi.md
+    - Capability-gated schemas: openapi-gates.md
     - Protobuf transport: protobuf-transport.md
     - Watch: watch.md
     - Pagination and conflicts: pagination.md

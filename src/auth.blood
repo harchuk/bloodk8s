@@ -137,7 +137,7 @@ fn parse_readers(raw:str)->Option<Vec<Reader>> {
 
 fn discovery(path:str)->bool {
     match path {
-        "/version"|"/api"|"/apis"|"/apis/batch"|"/apis/batch/v1"|"/openapi/v3/apis/batch/v1"|"/apis/apps"|"/api/v1"|"/apis/apps/v1"|"/openapi/v2"|"/openapi/v3"|"/openapi/v3/api/v1"|"/openapi/v3/apis/apps/v1"|"/openapi/v3/apis/rbac.authorization.k8s.io/v1"|"/openapi/v3/apis/discovery.k8s.io/v1"|"/apis/discovery.k8s.io"|"/apis/discovery.k8s.io/v1"|"/apis/rbac.authorization.k8s.io"|"/apis/rbac.authorization.k8s.io/v1"=>true,
+        "/version"|"/api"|"/apis"|"/apis/batch"|"/apis/batch/v1"|"/openapi/v3/apis/batch/v1"|"/apis/apps"|"/api/v1"|"/apis/apps/v1"|"/openapi/v2"|"/openapi/v3"|"/openapi/v3/api/v1"|"/openapi/v3/apis/apps/v1"|"/openapi/v3/apis/rbac.authorization.k8s.io/v1"|"/openapi/v3/apis/discovery.k8s.io/v1"|"/apis/discovery.k8s.io"|"/apis/discovery.k8s.io/v1"|"/apis/networking.k8s.io"|"/apis/networking.k8s.io/v1"|"/openapi/v3/apis/networking.k8s.io/v1"|"/apis/rbac.authorization.k8s.io"|"/apis/rbac.authorization.k8s.io/v1"=>true,
         _=>false,
     }
 }

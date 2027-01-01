@@ -104,6 +104,31 @@ class StateBackupTests(unittest.TestCase):
             self.assertEqual((self.state / "cluster.json").read_bytes(), original)
             path.unlink()
 
+    def test_plaintext_secret_history_and_alias_refused(self):
+        # A valid legacy snapshot and matching outer checksum are not enough:
+        # reject both current Secret records and deleted/previous history.
+        self.export()
+        bundle = json.loads(self.output.read_bytes())
+        first = {"kind":"secrets", "namespace_":"default", "name":"probe", "value":
+                 {"apiVersion":"v1", "kind":"Secret", "metadata": {"name":"probe", "namespace":"default", "uid":"bloodk8s-1", "resourceVersion":"1"}, "type":"Opaque", "data":{"x":"YQ=="}}}
+        removed = copy.deepcopy(first)
+        removed["value"]["metadata"]["resourceVersion"] = "2"
+        historical = {"revision":2,"records":[],"events":[{"revision":1,"action":"ADDED","record":first},
+                    {"revision":2,"action":"DELETED","record":removed,"previous":first}]}
+        alias = copy.deepcopy(first);alias["kind"]="configmaps"
+        for snapshot_value in (historical, {"revision":1,"records":[first],"events":[{"revision":1,"action":"ADDED","record":first}]},
+                               {"revision":1,"records":[alias],"events":[{"revision":1,"action":"ADDED","record":alias}]}):
+            raw=json.dumps(snapshot_value).encode()
+            self.write(self.state / "cluster.json",raw)
+            requested=self.root/"must-refuse.json"
+            self.call("backup","--output",requested,ok=False)
+            self.assertFalse(requested.exists())
+            outer=copy.deepcopy(bundle)
+            outer["files"]["cluster.json"]={"sha256":hashlib.sha256(raw).hexdigest(),"data":base64.b64encode(raw).decode()}
+            self.write(self.output,json.dumps(outer).encode())
+            self.call("restore","--input",self.output,state=self.restored,ok=False)
+            self.assertFalse(self.restored.exists())
+
     def test_incomplete_encrypted_marker_refuses_even_authenticated_export(self):
         self.write(self.state / "cluster.initialized", b"bloodk8s-state-v3-encrypted")
         self.write(self.state / "cluster.encryption", b"bloodk8s-local-encrypted-v1:" + b"1" * 32)

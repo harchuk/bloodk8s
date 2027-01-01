@@ -98,7 +98,9 @@ func proxyHandler(target *url.URL) http.Handler {
 }
 
 func proxyHandlerWithLimits(target *url.URL, limits transportLimits) http.Handler {
+	meters := &proxyMetrics{}
 	p := &httputil.ReverseProxy{
+		ModifyResponse: meters.appendExposition,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			// Do not trust or add forwarded identity headers. Native Blood
 			// authenticates the original bearer credential. The validated
@@ -132,7 +134,7 @@ func proxyHandlerWithLimits(target *url.URL, limits transportLimits) http.Handle
 	}
 	active := make(chan struct{}, limits.active)
 	watches := make(chan struct{}, limits.watches)
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return meters.instrument(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rc := http.NewResponseController(w)
 		if err := rc.SetWriteDeadline(time.Now().Add(limits.writeGrace)); err != nil {
 			// The production listener is HTTP/1.1, which supports this.
@@ -248,7 +250,7 @@ func proxyHandlerWithLimits(target *url.URL, limits transportLimits) http.Handle
 			r.Header.Del("Expect")
 		}
 		p.ServeHTTP(w, r.WithContext(ctx))
-	})
+	}))
 }
 
 // Limit accepted TCP connections before net/http starts TLS handshakes or

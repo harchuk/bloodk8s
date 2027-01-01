@@ -251,14 +251,19 @@ pub service SyncClock {
     fn record(now:u64);
     fn transport()->Option<std.json.Value>;
     fn set_transport(value:Option<std.json.Value>);
+    fn guarded_verified()->bool;
+    fn mark_guarded_verified();
 }
 pub layer SyncMemory: SyncClock {
     let last:std.sync.Mutex<Option<u64>>=std.sync.Mutex.new<Option<u64>>(.None)
     let policy:std.sync.Mutex<Option<std.json.Value>>=std.sync.Mutex.new<Option<std.json.Value>>(.None)
+    let verified:std.sync.Mutex<bool>=std.sync.Mutex.new<bool>(false)
     fn last_forced()->Option<u64> {std.sync.Mutex.with<Option<u64>,Option<u64>>(last,|mut value:Option<u64>|{value})}
     fn record(now:u64) {std.sync.Mutex.with<Option<u64>,()>(last,|mut value:Option<u64>|{value=.Some(now);()})}
     fn transport()->Option<std.json.Value> {std.sync.Mutex.with<Option<std.json.Value>,Option<std.json.Value>>(policy,|mut v:Option<std.json.Value>|{v.clone()})}
     fn set_transport(value:Option<std.json.Value>) {std.sync.Mutex.with<Option<std.json.Value>,()>(policy,|mut v:Option<std.json.Value>|{v=value.clone();()})}
+    fn guarded_verified()->bool {std.sync.Mutex.with<bool,bool>(verified,|mut v:bool|{v})}
+    fn mark_guarded_verified() {std.sync.Mutex.with<bool,()>(verified,|mut v:bool|{v=true;()})}
 }
 fn due(last:Option<u64>,now:u64)->bool {
     if last is .Some(previous) {now<previous || now-previous>=RESYNC_INTERVAL_NS} else {true}

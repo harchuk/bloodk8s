@@ -149,8 +149,11 @@ for request in '10.244.0.2 9999 49999' '10.96.0.2 99 49998'; do
     echo "Old UDP session bypassed reused-address policy: $request" >&2; exit 1
   fi
 done
-# Intentionally reopening the same identity allows new sessions again.
-apply_plan '[]' "$all_known" "$new_bindings"
+# Explicit UDP backend-port/peer allow admits new sessions on the same
+# identity. Other protocols still remain denied by the isolated destination.
+apply_plan '[{"destinationIP":"10.244.0.2","allow":[{"sourceIP":"10.244.0.3","protocol":"UDP","port":9999}]}]' "$all_known" "$new_bindings"
 udp_request 10.244.0.2 9999 49999
 udp_request 10.96.0.2 99 49998
+must_deny "$allowed" 10.244.0.2:8080
+must_deny "$allowed" 10.96.0.2:80
 echo "PASS: bridge, Service DNAT, managed quarantine, and conntrack identity replacement transport"

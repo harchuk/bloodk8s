@@ -8,12 +8,14 @@ on:
       - '.github/workflows/monitoring.yml'
       - 'src/metrics.blood'
       - 'src/reconcile_metrics.blood'
+      - 'adapter/cri/cmd/tls-proxy/metrics.go'
   pull_request:
     paths:
       - 'monitoring/**'
       - '.github/workflows/monitoring.yml'
       - 'src/metrics.blood'
       - 'src/reconcile_metrics.blood'
+      - 'adapter/cri/cmd/tls-proxy/metrics.go'
   workflow_dispatch:
 
 permissions:
@@ -41,3 +43,4 @@ jobs:
           "$RUNNER_TEMP/promtool" check config --syntax-only monitoring/prometheus.yml.example
           "$RUNNER_TEMP/promtool" check rules monitoring/alerts.yml
           "$RUNNER_TEMP/promtool" test rules monitoring/alerts.test.yml
+          python3 monitoring/check-dashboard.py "$RUNNER_TEMP/promtool"

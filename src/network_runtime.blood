@@ -31,6 +31,49 @@ pub fn config()->Option<Config> needs {std.sys.Process} {
     if !script.starts_with("/") || !state.starts_with("/") {return .None}
     .Some(Config{script:script,state:state})
 }
+const MARKER:str="/var/lib/bloodk8s/network/guarded-v1"
+const CONFLIST:str="/var/lib/bloodk8s/network/cni/10-bloodk8s.conflist"
+const VERIFIER:str="/usr/local/lib/bloodk8s/cni/bloodk8s-guard"
+const RECEIPTS:str="/var/lib/bloodk8s/network/guard-receipts"
+fn secure_file(path:str,mode:u16)->bool needs {std.sys.Fs} {
+    let .Some(info):Option<std.sys.Stat>=try std.sys.Fs.stat(path) else{return false}
+    info.kind==.File && info.nlink==1u64 && (info.mode & 0o7777u16)==mode && info.len>0u64
+}
+fn activation_files(c:Config)->bool needs {std.sys.Fs,std.sys.Process} {
+    if c.script!=VERIFIER || c.state!=RECEIPTS{return false}
+    if !secure_file(MARKER,0o600u16) || !secure_file(CONFLIST,0o644u16) || !secure_file(VERIFIER,0o755u16){return false}
+    let .Some(directory):Option<std.sys.Stat>=try std.sys.Fs.stat(RECEIPTS) else{return false}
+    if directory.kind!=.Dir || (directory.mode & 0o7777u16)!=0o700u16{return false}
+    let marker:Option<str>=try std.sys.Fs.read_text(MARKER)
+    if marker!=.Some("bloodk8s-guarded-v1
+"){return false}
+    let .Some(raw):Option<str>=try std.sys.Fs.read_text(CONFLIST) else{return false}
+    let .Some(conf):Option<std.json.Value>=try std.json.Value.parse(raw) else{return false}
+    let plugins=bloodk8s.json.items(f(conf,"plugins"))
+    if s(conf,"name")!="bloodk8s" || s(conf,"cniVersion")!="1.0.0" || plugins.len()!=2{return false}
+    let bridge=plugins.get(0) ?? .Null
+    let guard=plugins.get(1) ?? .Null
+    if s(bridge,"type")!="bridge" || s(bridge,"bridge")!="blood0" || s(guard,"type")!="bloodk8s-guard" || s(guard,"stateDir")!=RECEIPTS{return false}
+    // GNU stat default does not dereference symlinks. Check actual UID/mode
+    // of installer-owned files; no arbitrary verifier path enables API.
+    let cmd=std.sys.command("stat")
+    for arg in ["-c","%u:%a:%h",MARKER,CONFLIST,VERIFIER,RECEIPTS]{std.sys.arg(mut cmd,arg)}
+    let .Some(out):Option<std.sys.Output>=try std.sys.Process.run_status(cmd) else{return false}
+    if out.status!=(.Code{code:0u8}) {return false}
+    let lines=std.text.split(out.stdout.trim(),"
+")
+    lines.len()==4 && (lines.get(0) ?? "")=="0:600:1" && (lines.get(1) ?? "")=="0:644:1" &&
+        (lines.get(2) ?? "")=="0:755:1" && (lines.get(3) ?? "").starts_with("0:700:")
+}
+// A successful guarded publication on this process is required before
+// discovery can advertise policies. Keep that activation proof through a
+// later sync failure so operators can read/delete policies to recover;
+// no downgrade or missing guard installation can keep the API exposed.
+pub fn api_enabled()->bool needs {std.sys.Fs,std.sys.Process,bloodk8s.services.SyncClock} {
+    if !bloodk8s.services.SyncClock.guarded_verified(){return false}
+    let .Some(c)=config() else{return false}
+    activation_files(c)
+}
 // Once identity-fenced state has been produced, an absent verifier is a
 // fault, not automatic downgrade to an unrestricted runtime.
 pub fn required()->bool needs {std.sys.Fs,std.sys.Process} {
@@ -86,6 +129,29 @@ fn resources(snapshot:bloodk8s.store.Snapshot,kind:str)->Vec<std.json.Value> {
     for r in snapshot.records {if r.kind==kind {out.push(r.value.clone())}}
     out
 }
+// Admission budget preview uses only the already acknowledged observed
+// sandbox identities, never client-writable Pod status. It does not publish
+// rules; normal reconciliation still obtains fresh CRI/receipt observations.
+pub fn preview_policy(candidate:std.json.Value,ns:str,name:str)->Option<bool> needs {std.sys.Fs,std.sys.Process,bloodk8s.services.SyncClock} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let .Some(transport)=bloodk8s.services.SyncClock.transport() else{return .None}
+    let snapshot=bloodk8s.store.read()?
+    let policies:Vec<std.json.Value>=[]
+    let projected:Vec<std.json.Value>=[]
+    let pods=resources(snapshot,"pods")
+    for old in snapshot.records {
+        if old.kind=="networkpolicies" && (old.namespace_!=ns || old.name!=name) {policies.push(old.value.clone())}
+    }
+    policies.push(set(candidate,"metadata",set(f(candidate,"metadata"),"namespace",t(ns))))
+    for binding in bloodk8s.json.items(f(transport,"podBindings")) {
+        for p in pods {
+            if s(f(p,"metadata"),"uid")==s(binding,"uid") {
+                projected.push(set(p,"status",set(obj(),"podIP",f(binding,"ip"))))
+                break
+            }
+        }
+    }
+    .Some(bloodk8s.networkpolicy.plan(policies,projected,resources(snapshot,"namespaces")).is_some())
+}
 pub fn invalidate() needs {bloodk8s.services.SyncClock} {
     bloodk8s.services.SyncClock.set_transport(.None)
 }
@@ -121,6 +187,7 @@ pub fn publish()->Option<Active> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio
         return .None
     }
     bloodk8s.services.SyncClock.set_transport(.Some(current.transport.clone()))
+    if activation_files(c){bloodk8s.services.SyncClock.mark_guarded_verified()}
     .Some(Active{config:c,current:current,gate:gate,observed:observed})
 }
 // Recheck the concrete current sandbox and live CNI guard before any create
@@ -156,5 +223,13 @@ test "guarded runtime transport memory starts empty and can be invalidated" {
         assert bloodk8s.services.SyncClock.transport()==.Some(closed_transport())
         invalidate()
         assert bloodk8s.services.SyncClock.transport().is_none()
+    }
+}
+
+test "network policy discovery requires live activation proof, never an unguarded memory flag" {
+    provide {std.sys.MemFs,std.sys.Process.Test,bloodk8s.services.SyncMemory} {
+        assert !api_enabled()
+        bloodk8s.services.SyncClock.mark_guarded_verified()
+        assert !api_enabled()
     }
 }

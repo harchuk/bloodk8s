@@ -1,0 +1,323 @@
+// Bounded single-node StatefulSet semantics: stable ordinal names and DNS
+// identities backed by a selector-based governing headless Service. Workload
+// storage is not provisioned here; nonempty volume templates fail admission.
+namespace bloodk8s.statefulset
+
+pub const LIMIT:u64=32
+const REVISION:str="controller-revision-hash"
+const POD_NAME:str="statefulset.kubernetes.io/pod-name"
+const INDEX:str="apps.kubernetes.io/pod-index"
+fn f(v:std.json.Value,k:str)->std.json.Value {bloodk8s.json.field(v,k)}
+fn s(v:std.json.Value,k:str)->str {bloodk8s.json.string(v,k)}
+fn t(v:str)->std.json.Value {bloodk8s.json.text(v)}
+fn n(v:u64)->std.json.Value {std.json.Value.from_u64(v)}
+fn obj()->std.json.Value {bloodk8s.json.empty()}
+fn arr(v:Vec<std.json.Value>)->std.json.Value {bloodk8s.json.array(v)}
+fn set(v:std.json.Value,k:str,x:std.json.Value)->std.json.Value {bloodk8s.json.set(v,k,x)}
+fn meta(v:std.json.Value)->std.json.Value {f(v,"metadata")}
+fn spec(v:std.json.Value)->std.json.Value {f(v,"spec")}
+fn name(v:std.json.Value)->str {s(meta(v),"name")}
+fn ns(v:std.json.Value)->str {s(meta(v),"namespace")}
+fn uid(v:std.json.Value)->str {s(meta(v),"uid")}
+fn items(v:std.json.Value)->Vec<std.json.Value> {bloodk8s.json.items(v)}
+fn tpl(v:std.json.Value)->std.json.Value {f(spec(v),"template")}
+fn wanted(v:std.json.Value)->u64 {f(spec(v),"replicas").as_u64() ?? 1u64}
+pub fn defaults(v:std.json.Value)->std.json.Value {
+    let cfg=spec(v)
+    if f(cfg,"replicas").is_null(){cfg=set(cfg,"replicas",n(1))}
+    if f(cfg,"podManagementPolicy").is_null(){cfg=set(cfg,"podManagementPolicy",t("OrderedReady"))}
+    let strategy=f(cfg,"updateStrategy")
+    if f(strategy,"type").is_null(){strategy=set(strategy,"type",t("RollingUpdate"))}
+    if s(strategy,"type")=="RollingUpdate" {
+        let budget=f(strategy,"rollingUpdate")
+        if f(budget,"partition").is_null(){budget=set(budget,"partition",n(0))}
+        strategy=set(strategy,"rollingUpdate",budget)
+    }
+    cfg=set(cfg,"updateStrategy",strategy)
+    let template_=f(cfg,"template")
+    let ps=spec(template_)
+    if s(ps,"restartPolicy")==""{ps=set(ps,"restartPolicy",t("Always"))}
+    set(v,"spec",set(cfg,"template",set(template_,"spec",ps)))
+}
+pub fn governs(sts:std.json.Value,svc:std.json.Value)->bool {
+    if ns(sts)!=ns(svc) || name(svc)!=s(spec(sts),"serviceName") ||
+        s(spec(svc),"clusterIP")!="None" || s(spec(svc),"type")!="ClusterIP" ||
+        !bloodk8s.services.matches(f(spec(svc),"selector"),tpl(sts)){return false}
+    let ports=items(f(spec(svc),"ports"))
+    if ports.len()==0{return true}
+    for p in ports {if bloodk8s.services.target_port(p,tpl(sts)).is_some(){return true}}
+    false
+}
+fn reference(p:std.json.Value)->std.json.Value {
+    for r in items(f(meta(p),"ownerReferences")){
+        if s(r,"apiVersion")=="apps/v1" && s(r,"kind")=="StatefulSet" && f(r,"controller").as_bool()==.Some(true){return r.clone()}
+    }
+    .Null
+}
+fn owned(p:std.json.Value,sts:std.json.Value)->bool {
+    let r=reference(p)
+    !r.is_null() && uid(sts)!="" && s(r,"uid")==uid(sts) && s(r,"name")==name(sts) && ns(p)==ns(sts)
+}
+// Pod name and owner reference are already protected by API admission.
+// Prevent a user's label patch from forging controller revision/ordinal
+// identity; ordinary application labels/annotations remain editable.
+pub fn protected_labels(old:std.json.Value,new:std.json.Value)->bool {
+    if reference(old).is_null(){return true}
+    for key in [REVISION,POD_NAME,INDEX]{
+        if f(f(meta(old),"labels"),key)!=f(f(meta(new),"labels"),key){return false}
+    }
+    true
+}
+fn ordinal_name(sts:std.json.Value,ordinal:u64)->str {
+    let base=name(sts)
+    "$base-$ordinal"
+}
+fn ordinal(p:std.json.Value,sts:std.json.Value)->Option<u64> {
+    let prefix=name(sts);prefix.push("-")
+    let .Some(raw):Option<str>=try name(p).strip_prefix(prefix) else{return .None}
+    let bytes:[u8]=raw
+    if bytes.len()==0 || bytes.len()>3{return .None}
+    for c in bytes{if c<48 || c>57{return .None}}
+    let .Some(value):Option<u64>=try std.num.parse_u64(raw) else{return .None}
+    if value>=LIMIT || ordinal_name(sts,value)!=name(p){return .None}
+    .Some(value)
+}
+fn revision(sts:std.json.Value)->str {
+    let hash=std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(tpl(sts).encode())))
+    hash[0..32].clone()
+}
+fn pod_revision(p:std.json.Value)->str {s(f(meta(p),"labels"),REVISION)}
+fn make_pod(sts:std.json.Value,index:u64)->std.json.Value {
+    let template_=tpl(sts)
+    let pname=ordinal_name(sts,index)
+    let r=set(set(set(set(set(obj(),"apiVersion",t("apps/v1")),"kind",t("StatefulSet")),"name",t(name(sts))),"uid",t(uid(sts))),"controller",.Bool{value:true})
+    let labels=set(set(set(f(meta(template_),"labels"),POD_NAME,t(pname)),INDEX,t("$index")),REVISION,t(revision(sts)))
+    let m=set(set(set(set(obj(),"name",t(pname)),"namespace",t(ns(sts))),"labels",labels),"ownerReferences",arr([r]))
+    let annotations=f(meta(template_),"annotations")
+    if !annotations.is_null(){m=set(m,"annotations",annotations)}
+    let ps=set(set(spec(template_),"hostname",t(pname)),"subdomain",t(s(spec(sts),"serviceName")))
+    if s(ps,"restartPolicy")==""{ps=set(ps,"restartPolicy",t("Always"))}
+    set(set(set(set(set(obj(),"apiVersion",t("v1")),"kind",t("Pod")),"metadata",m),"spec",ps),"status",set(obj(),"phase",t("Pending")))
+}
+fn ready(p:std.json.Value)->bool {
+    if s(f(p,"status"),"phase")!="Running" || s(spec(p),"nodeName")==""{return false}
+    let ok=false
+    for c in items(f(f(p,"status"),"conditions")){
+        if s(c,"type")=="Ready" && s(c,"status")=="True"{ok=true}
+    }
+    if !ok{return false}
+    let expected=items(f(spec(p),"containers"))
+    let observed=items(f(f(p,"status"),"containerStatuses"))
+    if expected.len()==0 || expected.len()!=observed.len(){return false}
+    for c in expected{
+        let matches=0u64
+        for a in observed {
+            if s(a,"name")==s(c,"name") && f(a,"ready").as_bool()==.Some(true) &&
+                s(a,"containerID").starts_with("containerd://") && !f(f(a,"state"),"running").is_null(){matches+=1}
+        }
+        if matches!=1{return false}
+    }
+    true
+}
+fn governing(sts:std.json.Value)->bool needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
+    if bloodk8s.store.get("services",ns(sts),s(spec(sts),"serviceName"))? is .Some(svc){return governs(sts,svc)}
+    false
+}
+fn reconcile_set(sts:std.json.Value) needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let target=std.num.min<u64>(wanted(sts),LIMIT)
+    let parallel=s(spec(sts),"podManagementPolicy")=="Parallel"
+    let pods=bloodk8s.store.list("pods",ns(sts))?
+    let highest:Option<std.json.Value>=.None
+    let highest_index=0u64
+    let removed=false
+    for p in pods{
+        if !owned(p,sts){continue}
+        let index=ordinal(p,sts)
+        if index.is_none(){
+            let _=bloodk8s.store.remove("pods",ns(p),name(p))?
+            removed=true
+            continue
+        }
+        let i=index ?? LIMIT
+        if i>=target{
+            if parallel{
+                let _=bloodk8s.store.remove("pods",ns(p),name(p))?
+                removed=true
+            }else if highest.is_none() || i>highest_index{highest=.Some(p.clone());highest_index=i}
+        }
+    }
+    // Ordered scale-down removes only the highest undesired ordinal first.
+    if highest is .Some(p){let _=bloodk8s.store.remove("pods",ns(p),name(p))?;return}
+    if removed{return}
+    // Missing/changed headless Service cannot give new Pods their governing
+    // DNS identity. Retain existing workload and allow scale-down/deletion;
+    // wait for the operator to restore the valid Service before creation.
+    if !governing(sts)?{return}
+    let update=revision(sts)
+    let stale:Option<std.json.Value>=.None
+    let all_ready=true
+    let all_present=true
+    let made=0u64
+    for i in 0u64..target {
+        let pname=ordinal_name(sts,i)
+        let stored=bloodk8s.store.get("pods",ns(sts),pname)?
+        if stored is .Some(p) {
+            // Never adopt or overwrite an unrelated Pod occupying a stable name.
+            if !owned(p,sts){
+                all_present=false;all_ready=false
+                if !parallel{return}
+                continue
+            }
+            if bloodk8s.scheduler.terminal(p){
+                let _=bloodk8s.store.remove("pods",ns(p),name(p))?
+                return
+            }
+            if !ready(p){all_ready=false;if !parallel{return}}
+            if pod_revision(p)!=update{stale=.Some(p.clone())}
+        }else{
+            all_present=false;all_ready=false
+            let _=bloodk8s.store.put("pods",ns(sts),pname,make_pod(sts,i))?
+            made+=1
+            if !parallel || made>=16{return}
+        }
+    }
+    // Fixed descending zero-surge rolling update. Wait for all current
+    // instances to be genuinely Ready before moving to the next ordinal.
+    // OnDelete never initiates a template-driven replacement.
+    if all_ready && all_present && s(f(spec(sts),"updateStrategy"),"type")=="RollingUpdate"{
+        if stale is .Some(p){let _=bloodk8s.store.remove("pods",ns(p),name(p))?}
+    }
+}
+pub fn reconcile() needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    for p in bloodk8s.store.list("pods","")?{
+        let r=reference(p)
+        if r.is_null(){continue}
+        let parent=bloodk8s.store.get("statefulsets",ns(p),s(r,"name"))?
+        if parent.is_none() || !owned(p,parent ?? obj()){let _=bloodk8s.store.remove("pods",ns(p),name(p))?}
+    }
+    for sts in bloodk8s.store.list("statefulsets","")?{reconcile_set(sts)?}
+}
+fn status(sts:std.json.Value,pods:Vec<std.json.Value>,service_ok:bool)->std.json.Value {
+    let update=revision(sts)
+    let current=update.clone()
+    let oldest=LIMIT
+    let collision=false
+    let total=0u64
+    let available=0u64
+    let updated=0u64
+    for p in pods {
+        if ns(p)!=ns(sts){continue}
+        let index=ordinal(p,sts)
+        if !owned(p,sts){
+            if index.is_some() && (index ?? LIMIT)<wanted(sts){collision=true}
+            continue
+        }
+        total+=1
+        if ready(p){available+=1}
+        let rev=pod_revision(p)
+        if rev==update{updated+=1}
+        else if (index ?? LIMIT)<oldest {oldest=index ?? LIMIT;current=rev}
+    }
+    let current_count=0u64
+    for p in pods{if owned(p,sts) && pod_revision(p)==current{current_count+=1}}
+    let data=set(set(set(set(set(set(set(obj(),"replicas",n(total)),"readyReplicas",n(available)),"availableReplicas",n(available)),"currentReplicas",n(current_count)),"updatedReplicas",n(updated)),"currentRevision",t(current)),"updateRevision",t(update))
+    let g=f(meta(sts),"generation")
+    if !g.is_null(){data=set(data,"observedGeneration",g)}
+    if !service_ok || collision {
+        let reason=if collision{"PodNameCollision"}else{"GoverningServiceUnavailable"}
+        let cond=set(set(set(obj(),"type",t("ReplicaFailure")),"status",t("True")),"reason",t(reason))
+        data=set(data,"conditions",arr([cond]))
+    }
+    data
+}
+pub fn refresh_status() needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let pods=bloodk8s.store.list("pods","")?
+    for sts in bloodk8s.store.list("statefulsets","")?{
+        let actual=status(sts,pods,governing(sts)?)
+        if actual!=f(sts,"status"){let _=bloodk8s.store.put("statefulsets",ns(sts),name(sts),set(sts,"status",actual))?}
+    }
+}
+
+fn fixture(policy:str)->std.json.Value {
+    let d=std.json.Value.parse(r#"{"metadata":{"name":"web","generation":1},"spec":{"serviceName":"peers","replicas":2,"selector":{"matchLabels":{"app":"peer"}},"template":{"metadata":{"labels":{"app":"peer"}},"spec":{"containers":[{"name":"probe","image":"busybox"}]}}}}"#) ?? obj()
+    defaults(set(d,"spec",set(spec(d),"podManagementPolicy",t(policy))))
+}
+fn service()->std.json.Value {
+    std.json.Value.parse(r#"{"metadata":{"name":"peers"},"spec":{"type":"ClusterIP","clusterIP":"None","selector":{"app":"peer"}}}"#) ?? obj()
+}
+fn observed(p:std.json.Value)->std.json.Value {
+    let st=std.json.Value.parse(r#"{"phase":"Running","conditions":[{"type":"Ready","status":"True"}],"containerStatuses":[{"name":"probe","ready":true,"containerID":"containerd://unit-fixture","state":{"running":{}}}]}"#) ?? obj()
+    set(set(p,"spec",set(spec(p),"nodeName",t("bloodk8s"))),"status",st)
+}
+test "StatefulSet ordered creation uses stable ordinal hostnames, requires real readiness, reuses name not UID" {
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed} {
+        let svc=bloodk8s.store.put("services","default","peers",service())?
+        let sts=bloodk8s.store.put("statefulsets","default","web",fixture("OrderedReady"))?
+        assert governs(sts,svc)
+        reconcile()?
+        let pods=bloodk8s.store.list("pods","default")?
+        assert pods.len()==1
+        let p=pods[0]
+        assert name(p)=="web-0" && owned(p,sts) && s(spec(p),"hostname")=="web-0" && s(spec(p),"subdomain")=="peers"
+        assert s(f(meta(p),"labels"),INDEX)=="0"
+        reconcile()?
+        assert bloodk8s.store.list("pods","default")?.len()==1
+        let _=bloodk8s.store.put("pods","default","web-0",observed(p))?
+        reconcile()?
+        let second=bloodk8s.store.get("pods","default","web-1")? ?? obj()
+        assert owned(second,sts) && s(spec(second),"hostname")=="web-1"
+        let _=bloodk8s.store.remove("pods","default","web-0")?
+        reconcile()?
+        let replacement=bloodk8s.store.get("pods","default","web-0")? ?? obj()
+        assert uid(replacement)!=uid(p) && name(replacement)==name(p)
+        assert s(spec(replacement),"hostname")=="web-0" && s(spec(replacement),"subdomain")=="peers"
+        assert protected_labels(replacement,replacement)
+        let change=set(meta(replacement),"labels",set(f(meta(replacement),"labels"),REVISION,t("forged")))
+        assert !protected_labels(replacement,set(replacement,"metadata",change))
+    }
+}
+test "StatefulSet descending update and scale down, never adopts colliding Pod, and service gate" {
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed} {
+        let sts=bloodk8s.store.put("statefulsets","default","web",fixture("Parallel"))?
+        reconcile()?
+        assert bloodk8s.store.list("pods","default")?.len()==0
+        let svc=bloodk8s.store.put("services","default","peers",service())?
+        let direct=std.json.Value.parse(r#"{"metadata":{"labels":{"app":"peer"}},"spec":{"containers":[{"name":"probe","image":"busybox"}]}}"#)?
+        let unrelated=bloodk8s.store.put("pods","default","web-0",direct)?
+        reconcile()?
+        assert bloodk8s.store.list("pods","default")?.len()==2
+        assert uid(bloodk8s.store.get("pods","default","web-0")? ?? obj())==uid(unrelated)
+        let _=bloodk8s.store.remove("pods","default","web-0")?
+        reconcile()?
+        let old0=bloodk8s.store.get("pods","default","web-0")? ?? obj()
+        let old1=bloodk8s.store.get("pods","default","web-1")? ?? obj()
+        for p in [old0.clone(),old1.clone()]{let _=bloodk8s.store.put("pods","default",name(p),observed(p))?}
+        let template_=tpl(sts)
+        let cp=items(f(spec(template_),"containers"))[0]
+        let changed=set(template_,"spec",set(spec(template_),"containers",arr([set(cp,"image",t("busybox:latest"))])))
+        let next=bloodk8s.store.put("statefulsets","default","web",set(sts,"spec",set(spec(sts),"template",changed)))?
+        reconcile()?
+        assert bloodk8s.store.get("pods","default","web-1")?.is_none()
+        assert bloodk8s.store.get("pods","default","web-0")?.is_some()
+        reconcile()?
+        let p1=bloodk8s.store.get("pods","default","web-1")? ?? obj()
+        assert uid(p1)!=uid(old1) && pod_revision(p1)==revision(next)
+        reconcile()?
+        assert bloodk8s.store.get("pods","default","web-0")?.is_some() // higher not Ready
+        let _=bloodk8s.store.put("pods","default","web-1",observed(p1))?
+        reconcile()?
+        assert bloodk8s.store.get("pods","default","web-0")?.is_none()
+        reconcile()?
+        let p0=bloodk8s.store.get("pods","default","web-0")? ?? obj()
+        assert uid(p0)!=uid(old0) && pod_revision(p0)==revision(next)
+        let scale=bloodk8s.store.put("statefulsets","default","web",set(next,"spec",set(set(spec(next),"replicas",n(0)),"podManagementPolicy",t("OrderedReady"))))?
+        reconcile()?
+        assert bloodk8s.store.get("pods","default","web-1")?.is_none()
+        assert bloodk8s.store.get("pods","default","web-0")?.is_some()
+        reconcile()?
+        assert bloodk8s.store.list("pods","default")?.len()==0
+        let _=bloodk8s.store.remove("statefulsets","default","web")?
+        reconcile()?
+        assert bloodk8s.store.list("pods","default")?.len()==0
+    }
+}

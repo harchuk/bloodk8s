@@ -25,6 +25,7 @@ REQUIRED = {
     "scripts/state-backup.py", "scripts/api-tls-rotate.py", "scripts/auth-admin-rotate.py", "scripts/storage-keys.py", "scripts/runtime-guard.py", "scripts/guarded-mode.sh", "network/service-sync.py", "network/bloodk8s-guard", "network/10-bloodk8s.conflist",
     "network/Corefile", "network/README.md", "monitoring/README.md",
     "monitoring/prometheus.yml.example", "monitoring/alerts.yml", "monitoring/alerts.test.yml",
+    "monitoring/grafana-dashboard.json",
     "packaging/systemd/bloodk8s.target", "packaging/systemd/bloodk8s-api.service",
     "packaging/systemd/bloodk8s-containerd.service", "packaging/systemd/bloodk8s-dns.service",
     "packaging/systemd/bloodk8s-network.service",

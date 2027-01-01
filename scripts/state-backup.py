@@ -286,6 +286,10 @@ def record_revision(record):
     value = record.get("value")
     require(isinstance(value, dict) and isinstance(value.get("metadata"), dict),
             "Invalid resource metadata")
+    # This parser is for legacy/plain snapshots only. Match the native store
+    # policy even for retained deleted/previous history or disguised kinds.
+    require(record["kind"] != "secrets" and value.get("kind") != "Secret",
+            "Secret history requires authenticated encrypted storage")
     meta = value["metadata"]
     rev = meta.get("resourceVersion")
     require(not record["namespace_"] or meta.get("namespace") == record["namespace_"],

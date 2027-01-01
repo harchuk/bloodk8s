@@ -43,13 +43,22 @@ pub fn ready(response:std.json.Value)->bool {
 
 fn namespace_object(name:str)->std.json.Value {
     let ns=std.json.Value.parse(r#"{"apiVersion":"v1","kind":"Namespace","metadata":{},"status":{"phase":"Active"}}"#) ?? obj()
-    set(ns,"metadata",set(obj(),"name",t(name)))
+    set(ns,"metadata",set(set(obj(),"name",t(name)),"labels",set(obj(),"kubernetes.io/metadata.name",t(name))))
 }
 
 pub fn bootstrap() needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     for name in ["default","kube-system","kube-public","kube-node-lease"] {
         if bloodk8s.store.get("namespaces","",name)?.is_none() {
             let _=bloodk8s.store.put("namespaces","",name,namespace_object(name))?
+        }
+    }
+    // Normalize legacy Namespace records to the immutable name selector label.
+    for namespace_ in bloodk8s.store.list("namespaces","")? {
+        let meta=f(namespace_,"metadata")
+        let name=s(meta,"name")
+        if name!="" && f(f(meta,"labels"),"kubernetes.io/metadata.name")!=t(name){
+            let labels=set(f(meta,"labels"),"kubernetes.io/metadata.name",t(name))
+            let _=bloodk8s.store.put("namespaces","",name,set(namespace_,"metadata",set(meta,"labels",labels)))?
         }
     }
     let _=reconcile()?

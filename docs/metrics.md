@@ -2,7 +2,9 @@
 
 The native Blood API exposes Prometheus text exposition at `GET /metrics`.
 It renders a single durable store snapshot and a process-local reconciliation
-statistics snapshot. Scrapes do not launch CRI
+statistics snapshot and a native handler latency snapshot. The TLS proxy
+appends its transport histogram only after a successful authorized native
+GET /metrics response. Scrapes do not launch CRI
 subprocesses, mutate state, or manufacture readiness. A failed store read
 returns an HTTP error instead of a misleading empty scrape.
 
@@ -62,7 +64,7 @@ scrape or a synthetic timer). The component labels are `cycle`, `node`,
 | `bloodk8s_reconcile_errors_total` | counter | Failed passes, with bounded `reason` label |
 | `bloodk8s_reconcile_last_completion_age_seconds` | gauge | Whole monotonic seconds since last completed pass |
 | `bloodk8s_reconcile_last_success_age_seconds` | gauge | Whole monotonic seconds since last successful pass |
-| `bloodk8s_reconcile_last_duration_milliseconds` | gauge | Elapsed duration of most recently completed pass |
+| `bloodk8s_reconcile_last_duration_seconds` | gauge | Elapsed duration of most recently completed pass |
 
 Reasons are `io`, `malformed`, `json`, `node_not_ready`,
 `service_sync`, and `stage_failed`. The node outcome reflects the real
@@ -93,9 +95,46 @@ watch journal events or write storage. While a long synchronous
 reconciliation blocks the reactor, scrapes may be delayed; Prometheus
 `up` and scrape timeouts remain necessary independent liveness indicators.
 
-Request latency, individual CRI operation error counters, live CRI
-resource consumption, and audit events remain separate production
-requirements.
+### Pre-stable duration gauge migration
+
+The old `bloodk8s_reconcile_last_duration_milliseconds` gauge has been
+replaced by `bloodk8s_reconcile_last_duration_seconds` to follow
+Prometheus base-unit conventions, retaining the same component labels
+and absent-before-observation semantics. Replace a query of the old
+metric divided by 1000 with the new metric directly; do not divide by
+1000 again. No deprecated duplicate milliseconds series is exported.
+
+## Observed latency histograms
+
+Three classic Prometheus histograms use cumulative fixed boundaries in
+seconds, a `+Inf` bucket, monotonic count and exact cumulative duration sum:
+
+| Family | Labels | Measured interval |
+| --- | --- | --- |
+| `bloodk8s_api_request_duration_seconds` | verb, status_class | TLS HTTP handler entry through completion of response writes, including native reactor wait and bounded body parsing/translation; WATCH measures full stream lifetime. |
+| `bloodk8s_api_handler_duration_seconds` | verb, status_class | Native Blood dispatch entry through response decision, including auth, admission, store and audit; WATCH measures setup only. |
+| `bloodk8s_reconcile_duration_seconds` | component, outcome | Actual completed stage or complete cycle monotonic duration, split into successful and failed passes. |
+
+API verbs are GET, WATCH, POST, PUT, PATCH, DELETE, OTHER; classes are
+2xx, 3xx, 4xx, 5xx, none and other. Paths, object identifiers, credentials,
+and arbitrary labels are never exported. Both API histograms exclude
+`/metrics` so scraping cannot distort observed request traffic. HTTP
+errors produced before the respective handler (e.g. TLS handshakes or
+HTTP parser refusal) are outside these families. The TLS family is absent
+on direct native HTTP scrapes; normal operations should use authenticated
+HTTPS. Native request samples are emitted only after actual observations;
+the fixed reconciliation rows are present with zero counts until observed.
+
+Watch setup and full stream duration are deliberately separate from
+ordinary request alerts. An HTTP 200 stream head does not guarantee
+successful completion of its watch events. Reconciliation failure
+durations are measured stage attempts, not an individual CRI error RPC
+latency or workload convergence. Comparing proxy and native averages for
+the same requests can reveal time spent outside native execution; the
+difference includes transport, scheduler wait and response writes. It
+is **not** a measured queue or a direct per-request subtraction. No
+queue-depth series, live CRI resource-consumption claim or per-RPC
+latency exists yet.
 
 ## Monitoring and alerts
 

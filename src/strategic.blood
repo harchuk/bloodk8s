@@ -10,9 +10,9 @@ fn merge_key(kind:str,path:str)->str {
         if path=="spec.jobTemplate.spec.template.spec.containers" || path=="spec.jobTemplate.spec.template.spec.containers.env"{return "name"}
         if path=="spec.jobTemplate.spec.template.spec.containers.ports"{return "containerPort"}
     }
-    if (kind=="pods" && path=="spec.containers") || ((kind=="deployments" || kind=="replicasets" || kind=="jobs" || kind=="daemonsets") && path=="spec.template.spec.containers"){return "name"}
-    if (kind=="pods" && path=="spec.containers.env") || ((kind=="deployments" || kind=="replicasets" || kind=="jobs" || kind=="daemonsets") && path=="spec.template.spec.containers.env"){return "name"}
-    if (kind=="pods" && path=="spec.containers.ports") || ((kind=="deployments" || kind=="replicasets" || kind=="jobs" || kind=="daemonsets") && path=="spec.template.spec.containers.ports"){return "containerPort"}
+    if (kind=="pods" && path=="spec.containers") || ((kind=="deployments" || kind=="replicasets" || kind=="jobs" || kind=="daemonsets" || kind=="statefulsets") && path=="spec.template.spec.containers"){return "name"}
+    if (kind=="pods" && path=="spec.containers.env") || ((kind=="deployments" || kind=="replicasets" || kind=="jobs" || kind=="daemonsets" || kind=="statefulsets") && path=="spec.template.spec.containers.env"){return "name"}
+    if (kind=="pods" && path=="spec.containers.ports") || ((kind=="deployments" || kind=="replicasets" || kind=="jobs" || kind=="daemonsets" || kind=="statefulsets") && path=="spec.template.spec.containers.ports"){return "containerPort"}
     if kind=="services" && path=="spec.ports"{return "port"}
     ""
 }

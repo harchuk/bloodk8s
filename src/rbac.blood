@@ -13,10 +13,11 @@ fn contains(values:std.json.Value,needle:str)->bool {
     false
 }
 fn supported_resource(group:str,resource:str)->bool {
-    (group=="" && (resource=="pods" || resource=="services" || resource=="configmaps" || resource=="endpoints")) ||
+    (group=="" && (resource=="pods" || resource=="services" || resource=="configmaps" || resource=="secrets" || resource=="endpoints")) ||
+    (group==bloodk8s.networkpolicy.GROUP && resource=="networkpolicies") ||
     (group==bloodk8s.endpoints.GROUP && resource=="endpointslices") ||
     (group==bloodk8s.job.GROUP && (resource=="jobs" || resource=="cronjobs")) ||
-    (group=="apps" && (resource=="deployments" || resource=="replicasets" || resource=="daemonsets")) ||
+    (group=="apps" && (resource=="deployments" || resource=="replicasets" || resource=="daemonsets" || resource=="statefulsets")) ||
     (group==GROUP && (resource=="roles" || resource=="rolebindings"))
 }
 fn read_verb(verb:str)->bool {verb=="get" || verb=="list" || verb=="watch"}
@@ -74,6 +75,7 @@ pub fn attributes(path:str,method:http.Method,watch:bool)->Option<Attribute> {
     else if path.starts_with("/apis/apps/v1/"){base=4u64;group="apps"}
     else if path.starts_with("/apis/rbac.authorization.k8s.io/v1/"){base=4u64;group=GROUP}
     else if path.starts_with("/apis/discovery.k8s.io/v1/"){base=4u64;group=bloodk8s.endpoints.GROUP}
+    else if path.starts_with("/apis/networking.k8s.io/v1/"){base=4u64;group=bloodk8s.networkpolicy.GROUP}
     else{return .None}
     if parts.len()!=base+3u64 && parts.len()!=base+4u64{return .None}
     if parts[base]!="namespaces"{return .None}
@@ -116,6 +118,11 @@ fn allowed(snapshot:bloodk8s.store.Snapshot,user:str,attr:Attribute)->bool {
     }
     false
 }
+// Re-evaluate actual persisted Role/Binding on every Secret watch batch, not
+// only initial credential authentication. Revocation closes the stream.
+pub fn secret_watch_allowed(snapshot:bloodk8s.store.Snapshot,user:str,ns:str)->bool {
+    ns!="" && allowed(snapshot,user,Attribute{group:"",ns:ns.clone(),resource:"secrets",verb:"watch"})
+}
 pub fn permitted(user:str,req:http.Request)->bool needs {std.sys.Fs,std.sys.Process} {
     let path=std.bytes.to_str(req.path()) ?? ""
     let raw=std.bytes.to_str(req.query()) ?? ""
@@ -138,10 +145,10 @@ pub fn permitted(user:str,req:http.Request)->bool needs {std.sys.Fs,std.sys.Proc
 test "rbac rejects wildcard and privileged resources and binding mutations" {
     let valid_role=std.json.Value.parse(r#"{"rules":[{"apiGroups":[""],"resources":["pods"],"verbs":["get","watch","create"]}]}"#)?
     assert valid("roles",valid_role)
+    assert valid("roles",std.json.Value.parse(r#"{"rules":[{"apiGroups":[""],"resources":["secrets"],"verbs":["get","watch"]}]}"#)?)
     for raw in [
         r#"{"rules":[{"apiGroups":["*"],"resources":["pods"],"verbs":["get"]}]}"#,
         r#"{"rules":[{"apiGroups":[""],"resources":["pods"],"verbs":["*"]}]}"#,
-        r#"{"rules":[{"apiGroups":[""],"resources":["secrets"],"verbs":["get"]}]}"#,
         r#"{"rules":[{"apiGroups":[""],"resources":["pods/log"],"verbs":["get"]}]}"#,
         r#"{"rules":[{"apiGroups":[""],"resources":["pods"],"verbs":["get"],"resourceNames":["only"]}]}"#,
         r#"{"rules":[{"apiGroups":["rbac.authorization.k8s.io"],"resources":["roles"],"verbs":["create"]}]}"#
@@ -168,4 +175,13 @@ test "endpoint discovery grants are read-only even in mixed core resources" {
     assert !valid("roles",slice_write)
     assert attributes("/apis/discovery.k8s.io/v1/namespaces/default/endpointslices",.Get,true).is_some()
     assert attributes("/apis/discovery.k8s.io/v1/namespaces/default/endpointslices/one",.Delete,false).is_none()
+}
+
+test "network policy RBAC is explicit namespaced resource authorization" {
+    assert attributes("/apis/networking.k8s.io/v1/namespaces/default/networkpolicies",.Post,false).is_some()
+    assert attributes("/apis/networking.k8s.io/v1/namespaces/default/networkpolicies",.Get,true).is_some()
+    assert attributes("/apis/networking.k8s.io/v1/networkpolicies",.Get,false).is_none()
+    assert attributes("/apis/apps/v1/namespaces/default/networkpolicies",.Post,false).is_none()
+    let role=std.json.Value.parse(r#"{"rules":[{"apiGroups":["networking.k8s.io"],"resources":["networkpolicies"],"verbs":["get","list","watch","create","delete"]}]}"#)?
+    assert valid("roles",role)
 }

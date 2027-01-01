@@ -1,0 +1,514 @@
+{
+  "benchmark_seconds": 16.838,
+  "build": {
+    "binary_sha256": {
+      "blood-cri": "86edfa62b7cff94205a5cd3c3d8762f9e09827ec97ae4ca1697832c8d0e8ddc6",
+      "blood-tls": "7fbd325e74f22fb1008ddc926a330c62bace5d618c343e0fa5f7aa4fc7f27272",
+      "bloodk8s": "61da6b525eb8c7a232a7f462ed11ba7643aaf0e15dcc0c2af9f6561653e1ca19"
+    },
+    "blood": "blood 0.0.29 (#60aab0c7, store vintage #0a10e4f8)",
+    "build_seconds": 58.147,
+    "go": "go version go1.26.12 linux/amd64"
+  },
+  "final": {
+    "audit_bytes": 19483,
+    "journal_events": 55,
+    "records": 5,
+    "revision": 55,
+    "snapshot_bytes": 31935
+  },
+  "format": "bloodk8s-api-benchmark-v1",
+  "host": {
+    "affinity_cpus": 9,
+    "kernel": "6.18.64",
+    "logical_cpus": 9,
+    "machine": "x86_64",
+    "python": "3.12.16"
+  },
+  "initial": {
+    "audit_bytes": 0,
+    "journal_events": 5,
+    "records": 5,
+    "revision": 5,
+    "snapshot_bytes": 3814
+  },
+  "memory": {
+    "interval_seconds": 0.2,
+    "max_observed_snapshot_bytes": 31935,
+    "max_sampled_snapshot_bytes": 30747,
+    "processes": {
+      "native_api": {
+        "first_rss_bytes": 3280896,
+        "last_rss_bytes": 3887104,
+        "peak_kernel_hwm_bytes": 3887104,
+        "peak_sampled_rss_bytes": 3887104
+      },
+      "tls_proxy": {
+        "first_rss_bytes": 17739776,
+        "last_rss_bytes": 21737472,
+        "peak_kernel_hwm_bytes": 22421504,
+        "peak_sampled_rss_bytes": 22421504
+      }
+    },
+    "samples": 84
+  },
+  "parameters": {
+    "api_port": 18093,
+    "concurrency_sweep": true,
+    "deadline_seconds": 130,
+    "objects": 25,
+    "reads_per_worker": 40,
+    "rounds": 1,
+    "serial_reads": 8,
+    "soak_seconds": 0,
+    "sweep_seconds": 4,
+    "tls_port": 16493,
+    "watchers": 2,
+    "workers": 4
+  },
+  "rounds": [
+    {
+      "after_create": {
+        "audit_bytes": 9034,
+        "journal_events": 30,
+        "records": 30,
+        "revision": 30,
+        "snapshot_bytes": 22041
+      },
+      "after_delete": {
+        "audit_bytes": 19483,
+        "journal_events": 55,
+        "records": 5,
+        "revision": 55,
+        "snapshot_bytes": 31935
+      },
+      "concurrency_sweep": [
+        {
+          "combined": {
+            "count": 2748,
+            "max_ms": 61.55,
+            "min_ms": 0.613,
+            "operations_per_second": 686.79,
+            "p50_ms": 1.038,
+            "p95_ms": 2.85,
+            "p99_ms": 5.186,
+            "wall_seconds": 4.001
+          },
+          "get": {
+            "count": 1374,
+            "max_ms": 61.55,
+            "min_ms": 0.613,
+            "p50_ms": 1.015,
+            "p95_ms": 2.677,
+            "p99_ms": 4.59
+          },
+          "list": {
+            "count": 1374,
+            "max_ms": 27.251,
+            "min_ms": 0.644,
+            "p50_ms": 1.064,
+            "p95_ms": 3.038,
+            "p99_ms": 5.873
+          },
+          "measured_histograms": {
+            "controller_failure": {
+              "mean_ms": null,
+              "observations": 0
+            },
+            "controller_success": {
+              "mean_ms": 10.495,
+              "observations": 4
+            },
+            "cycle_failure": {
+              "mean_ms": 35.185,
+              "observations": 4
+            },
+            "cycle_success": {
+              "mean_ms": null,
+              "observations": 0
+            },
+            "kubelet_failure": {
+              "mean_ms": 1.207,
+              "observations": 4
+            },
+            "kubelet_success": {
+              "mean_ms": null,
+              "observations": 0
+            },
+            "native_read": {
+              "mean_ms": 0.573,
+              "observations": 2748
+            },
+            "node_failure": {
+              "mean_ms": 19.829,
+              "observations": 4
+            },
+            "node_success": {
+              "mean_ms": null,
+              "observations": 0
+            },
+            "services_failure": {
+              "mean_ms": 3.633,
+              "observations": 4
+            },
+            "services_success": {
+              "mean_ms": null,
+              "observations": 0
+            },
+            "tls_read": {
+              "mean_ms": 1.035,
+              "observations": 2748
+            }
+          },
+          "operation_cap_per_worker": 10000,
+          "target_duration_reached": true,
+          "target_seconds": 4,
+          "tls_minus_native_mean_ms": 0.462,
+          "workers": 1
+        },
+        {
+          "combined": {
+            "count": 5397,
+            "max_ms": 38.3,
+            "min_ms": 0.568,
+            "operations_per_second": 1348.41,
+            "p50_ms": 1.146,
+            "p95_ms": 2.82,
+            "p99_ms": 4.713,
+            "wall_seconds": 4.002
+          },
+          "get": {
+            "count": 2698,
+            "max_ms": 37.336,
+            "min_ms": 0.568,
+            "p50_ms": 1.097,
+            "p95_ms": 2.776,
+            "p99_ms": 4.612
+          },
+          "list": {
+            "count": 2699,
+            "max_ms": 38.3,
+            "min_ms": 0.589,
+            "p50_ms": 1.19,
+            "p95_ms": 2.864,
+            "p99_ms": 4.789
+          },
+          "measured_histograms": {
+            "controller_failure": {
+              "mean_ms": null,
+              "observations": 0
+            },
+            "controller_success": {
+              "mean_ms": 8.067,
+              "observations": 4
+            },
+            "cycle_failure": {
+              "mean_ms": 30.267,
+              "observations": 4
+            },
+            "cycle_success": {
+              "mean_ms": null,
+              "observations": 0
+            },
+            "kubelet_failure": {
+              "mean_ms": 1.018,
+              "observations": 4
+            },
+            "kubelet_success": {
+              "mean_ms": null,
+              "observations": 0
+            },
+            "native_read": {
+              "mean_ms": 0.553,
+              "observations": 5397
+            },
+            "node_failure": {
+              "mean_ms": 17.756,
+              "observations": 4
+            },
+            "node_success": {
+              "mean_ms": null,
+              "observations": 0
+            },
+            "services_failure": {
+              "mean_ms": 3.407,
+              "observations": 4
+            },
+            "services_success": {
+              "mean_ms": null,
+              "observations": 0
+            },
+            "tls_read": {
+              "mean_ms": 1.084,
+              "observations": 5397
+            }
+          },
+          "operation_cap_per_worker": 10000,
+          "target_duration_reached": true,
+          "target_seconds": 4,
+          "tls_minus_native_mean_ms": 0.531,
+          "workers": 2
+        },
+        {
+          "combined": {
+            "count": 6025,
+            "max_ms": 64.497,
+            "min_ms": 0.621,
+            "operations_per_second": 1503.19,
+            "p50_ms": 2.099,
+            "p95_ms": 5.352,
+            "p99_ms": 9.048,
+            "wall_seconds": 4.008
+          },
+          "get": {
+            "count": 3012,
+            "max_ms": 64.497,
+            "min_ms": 0.621,
+            "p50_ms": 2.08,
+            "p95_ms": 5.241,
+            "p99_ms": 9.068
+          },
+          "list": {
+            "count": 3013,
+            "max_ms": 41.705,
+            "min_ms": 0.763,
+            "p50_ms": 2.114,
+            "p95_ms": 5.377,
+            "p99_ms": 8.939
+          },
+          "measured_histograms": {
+            "controller_failure": {
+              "mean_ms": null,
+              "observations": 0
+            },
+            "controller_success": {
+              "mean_ms": 7.585,
+              "observations": 4
+            },
+            "cycle_failure": {
+              "mean_ms": 26.755,
+              "observations": 4
+            },
+            "cycle_success": {
+              "mean_ms": null,
+              "observations": 0
+            },
+            "kubelet_failure": {
+              "mean_ms": 0.682,
+              "observations": 4
+            },
+            "kubelet_success": {
+              "mean_ms": null,
+              "observations": 0
+            },
+            "native_read": {
+              "mean_ms": 0.539,
+              "observations": 6025
+            },
+            "node_failure": {
+              "mean_ms": 15.496,
+              "observations": 4
+            },
+            "node_success": {
+              "mean_ms": null,
+              "observations": 0
+            },
+            "services_failure": {
+              "mean_ms": 2.968,
+              "observations": 4
+            },
+            "services_success": {
+              "mean_ms": null,
+              "observations": 0
+            },
+            "tls_read": {
+              "mean_ms": 1.924,
+              "observations": 6025
+            }
+          },
+          "operation_cap_per_worker": 10000,
+          "target_duration_reached": true,
+          "target_seconds": 4,
+          "tls_minus_native_mean_ms": 1.385,
+          "workers": 4
+        },
+        {
+          "combined": {
+            "count": 5696,
+            "max_ms": 91.143,
+            "min_ms": 1.024,
+            "operations_per_second": 1421.85,
+            "p50_ms": 4.461,
+            "p95_ms": 10.347,
+            "p99_ms": 23.752,
+            "wall_seconds": 4.006
+          },
+          "get": {
+            "count": 2845,
+            "max_ms": 90.371,
+            "min_ms": 1.027,
+            "p50_ms": 4.435,
+            "p95_ms": 10.345,
+            "p99_ms": 21.201
+          },
+          "list": {
+            "count": 2851,
+            "max_ms": 91.143,
+            "min_ms": 1.024,
+            "p50_ms": 4.485,
+            "p95_ms": 10.347,
+            "p99_ms": 25.774
+          },
+          "measured_histograms": {
+            "controller_failure": {
+              "mean_ms": null,
+              "observations": 0
+            },
+            "controller_success": {
+              "mean_ms": 8.282,
+              "observations": 4
+            },
+            "cycle_failure": {
+              "mean_ms": 30.858,
+              "observations": 4
+            },
+            "cycle_success": {
+              "mean_ms": null,
+              "observations": 0
+            },
+            "kubelet_failure": {
+              "mean_ms": 0.833,
+              "observations": 4
+            },
+            "kubelet_success": {
+              "mean_ms": null,
+              "observations": 0
+            },
+            "native_read": {
+              "mean_ms": 0.618,
+              "observations": 5696
+            },
+            "node_failure": {
+              "mean_ms": 18.821,
+              "observations": 4
+            },
+            "node_success": {
+              "mean_ms": null,
+              "observations": 0
+            },
+            "services_failure": {
+              "mean_ms": 2.899,
+              "observations": 4
+            },
+            "services_success": {
+              "mean_ms": null,
+              "observations": 0
+            },
+            "tls_read": {
+              "mean_ms": 4.64,
+              "observations": 5696
+            }
+          },
+          "operation_cap_per_worker": 10000,
+          "target_duration_reached": true,
+          "target_seconds": 4,
+          "tls_minus_native_mean_ms": 4.022,
+          "workers": 8
+        }
+      ],
+      "concurrent_reads": {
+        "combined": {
+          "count": 160,
+          "max_ms": 8.08,
+          "min_ms": 0.825,
+          "operations_per_second": 1378.0,
+          "p50_ms": 2.256,
+          "p95_ms": 5.313,
+          "p99_ms": 7.497,
+          "wall_seconds": 0.116
+        },
+        "get": {
+          "count": 80,
+          "max_ms": 7.497,
+          "min_ms": 0.825,
+          "p50_ms": 2.249,
+          "p95_ms": 5.267,
+          "p99_ms": 7.497
+        },
+        "list": {
+          "count": 80,
+          "max_ms": 8.08,
+          "min_ms": 0.883,
+          "p50_ms": 2.314,
+          "p95_ms": 5.842,
+          "p99_ms": 8.08
+        },
+        "workers": 4
+      },
+      "create": {
+        "mutations": {
+          "count": 25,
+          "max_ms": 22.578,
+          "min_ms": 3.631,
+          "operations_per_second": 123.09,
+          "p50_ms": 7.294,
+          "p95_ms": 15.47,
+          "p99_ms": 22.578,
+          "wall_seconds": 0.203
+        },
+        "watch_delivery": {
+          "actual_events": 50,
+          "count": 50,
+          "expected_events": 50,
+          "headers_before_writes": 2,
+          "max_ms": 23.275,
+          "min_ms": 3.983,
+          "p50_ms": 8.07,
+          "p95_ms": 16.212,
+          "p99_ms": 23.275,
+          "streams": 2
+        }
+      },
+      "delete": {
+        "mutations": {
+          "count": 25,
+          "max_ms": 24.314,
+          "min_ms": 9.888,
+          "operations_per_second": 68.31,
+          "p50_ms": 13.448,
+          "p95_ms": 21.791,
+          "p99_ms": 24.314,
+          "wall_seconds": 0.366
+        },
+        "watch_delivery": {
+          "actual_events": 50,
+          "count": 50,
+          "expected_events": 50,
+          "headers_before_writes": 2,
+          "max_ms": 25.993,
+          "min_ms": 10.16,
+          "p50_ms": 14.635,
+          "p95_ms": 24.734,
+          "p99_ms": 25.993,
+          "streams": 2
+        }
+      },
+      "round": 1,
+      "serial_list": {
+        "count": 8,
+        "max_ms": 3.66,
+        "min_ms": 1.167,
+        "operations_per_second": 462.18,
+        "p50_ms": 1.607,
+        "p95_ms": 3.66,
+        "p99_ms": 3.66,
+        "wall_seconds": 0.017
+      }
+    }
+  ],
+  "runner_sha256": "a540ab101f9c6627bbd55d8c5b233e13c531e41710b3f4f41d7def9e342ecb56",
+  "scope": "API only; no Pod/container/CNI/storage-runtime scale claims",
+  "source_changes": "isolated loopback listen/log/backend port literals only",
+  "source_commit": "ffdf66cb5b4f041a1338cd3d0ba401e085b65300",
+  "successful": true
+}

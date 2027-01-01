@@ -58,6 +58,8 @@ they are not container-runtime E2E tests. The separately tested
 | ReconciliationNoSuccess | Check the last successful stage and reason counters. Investigate CRI, service dataplane or typed errors; controller/kubelet pass success alone does not prove workloads converged. |
 | NodeNotReady | `kubectl get nodes -o wide`, `kubectl get nodes -o json`; check the dedicated CRI socket, CNI configuration, and procfs node capacity. Never override Ready manually. |
 | DeploymentReplicasUnavailable | `kubectl get deployments -A`, `kubectl get pods -A`, inspect individual Pod status and logs. A rolling scale-up or cold image pull may temporarily trigger the condition. |
+| APILatencyHigh | Compare TLS request p95 to native handler p95/means for the same verb. Inspect CPU, state growth, audit disk I/O and reconciliation-cycle duration; a difference is not measured queue depth. |
+| ReconciliationSlow | Compare cycle and component p95 split by actual success/failure. A long cycle can defer other reactor work, so inspect runtime/store faults before tuning scheduling. |
 | PodsUnknown | `kubectl get pods -A`; inspect the affected Pod JSON and runtime connectivity, then watch reconciliation recover. |
 
 These are initial single-node operational thresholds. Tune for actual workload
@@ -67,12 +69,23 @@ An entire monitoring server outage or removed target is not observable from
 its own rules; use an independent monitoring heartbeat. Configure Alertmanager
 separately to receive alerts. This repository does not deploy it.
 
+## Grafana dashboard
+
+Import [grafana-dashboard.json](grafana-dashboard.json) using Grafana's
+[dashboard import](https://grafana.com/docs/grafana/latest/visualizations/dashboards/build-dashboards/import-dashboards/)
+and map the Prometheus data source. The input variable selects the existing
+authenticated Prometheus scrape, not direct access to the API token.
+Choose the instance in the dashboard's selector. The importable Classic
+dashboard has ten panels based on the actual exported families. Its
+layout and all PromQL expressions are checked in monitoring CI; loading
+it into a particular Grafana version is an operator step.
+
 ## Dashboard queries
 
 Use the following PromQL expressions as an initial Grafana/Prometheus dashboard,
 with a 15-second scrape interval and a selected instance. All queries use
-actual exported metric families. CPU usage, RAM usage, CRI request latency,
-disk pressure and queue depth are not yet exported; use the host's own
+actual exported metric families. CPU usage, RAM usage, individual CRI RPC latency,
+disk pressure and actual queue depth are not exported; use the host's own
 monitoring for those metrics rather than inventing values.
 
 | Panel | PromQL |
@@ -83,8 +96,12 @@ monitoring for those metrics rather than inventing values.
 | Deployment desired/observed/ready | `bloodk8s_deployment_replicas{job="bloodk8s"}` |
 | Reconciliation completion age (seconds) | `bloodk8s_reconcile_last_completion_age_seconds{job="bloodk8s"}` |
 | Reconciliation success age (seconds) | `bloodk8s_reconcile_last_success_age_seconds{job="bloodk8s"}` |
-| Last pass duration (seconds) | `bloodk8s_reconcile_last_duration_milliseconds{job="bloodk8s"} / 1000` |
+| Last pass duration (seconds) | `bloodk8s_reconcile_last_duration_seconds{job="bloodk8s"}` |
 | Reconciliation failures (5m delta, grouped by component/reason) | `increase(bloodk8s_reconcile_errors_total{job="bloodk8s",component!="cycle"}[5m])` |
+| TLS request p95 by verb (WATCH excluded) | `histogram_quantile(0.95, sum by (instance,verb,le) (rate(bloodk8s_api_request_duration_seconds_bucket{job="bloodk8s",verb!="WATCH",status_class="2xx"}[5m])))` |
+| Native handler p95 by verb | `histogram_quantile(0.95, sum by (instance,verb,le) (rate(bloodk8s_api_handler_duration_seconds_bucket{job="bloodk8s",verb!="WATCH",status_class="2xx"}[5m])))` |
+| Reconciliation p95 by component and outcome | `histogram_quantile(0.95, sum by (instance,component,outcome,le) (rate(bloodk8s_reconcile_duration_seconds_bucket{job="bloodk8s"}[5m])))` |
+| API completed error rate (non-WATCH 4xx/5xx) | `sum by (instance,verb,status_class) (rate(bloodk8s_api_request_duration_seconds_count{job="bloodk8s",verb!="WATCH",status_class=~"4xx\|5xx"}[5m]))` |
 | Durable state revision | `bloodk8s_store_revision{job="bloodk8s"}` |
 | Current-container restarts (gauge) | `bloodk8s_container_restarts{job="bloodk8s"}` |
 
