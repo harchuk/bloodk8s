@@ -1,0 +1,125 @@
+namespace bloodk8s.metrics
+
+fn f(v:std.json.Value,k:str)->std.json.Value {bloodk8s.json.field(v,k)}
+fn s(v:std.json.Value,k:str)->str {bloodk8s.json.string(v,k)}
+
+// The HTTP /metrics handler reads one durable snapshot and renders aggregate
+// gauges. Every sample reflects persisted API state, not a fresh CRI probe.
+// Restrict labels to a fixed vocabulary, never object names, users or images.
+pub fn render(snapshot:bloodk8s.store.Snapshot)->str {
+    let out="# HELP bloodk8s_store_revision Current durable cluster resource version.\n# TYPE bloodk8s_store_revision gauge\n"
+    let revision=snapshot.revision
+    out.push("bloodk8s_store_revision ${revision}\n")
+    let journal=snapshot.events.len()
+    out.push("# HELP bloodk8s_store_watch_events Retained watch journal entries.\n# TYPE bloodk8s_store_watch_events gauge\n")
+    out.push("bloodk8s_store_watch_events ${journal}\n")
+
+    out.push("# HELP bloodk8s_objects Number of stored API objects by resource.\n# TYPE bloodk8s_objects gauge\n")
+    for kind in ["namespaces","nodes","pods","deployments","replicasets","services"] {
+        let count=0u64
+        for record in snapshot.records {
+            if record.kind==kind { count+=1 }
+        }
+        out.push("bloodk8s_objects{resource=\"${kind}\"} ${count}\n")
+    }
+    out.push("# HELP bloodk8s_nodes Number of Nodes by last observed Ready condition.\n# TYPE bloodk8s_nodes gauge\n")
+    for readiness in ["True","False","Unknown"] {
+        let count=0u64
+        for record in snapshot.records {
+            if record.kind!="nodes" {continue}
+            let ready="Unknown"
+            for condition in bloodk8s.json.items(f(f(record.value,"status"),"conditions")) {
+                if s(condition,"type")=="Ready" {
+                    let actual=s(condition,"status")
+                    if actual=="True" || actual=="False" {ready=actual}
+                }
+            }
+            if ready==readiness {count+=1}
+        }
+        out.push("bloodk8s_nodes{ready=\"${readiness}\"} ${count}\n")
+    }
+    out.push("# HELP bloodk8s_pods Number of Pods by last observed API phase.\n# TYPE bloodk8s_pods gauge\n")
+    for phase in ["Pending","Running","Succeeded","Failed","Unknown","Unreported"] {
+        let count=0u64
+        for record in snapshot.records {
+            if record.kind!="pods" {continue}
+            let actual=s(f(record.value,"status"),"phase")
+            let normalized=match actual {
+                "Pending"|"Running"|"Succeeded"|"Failed"|"Unknown"=>actual,
+                _=>"Unreported",
+            }
+            if normalized==phase {count+=1}
+        }
+        out.push("bloodk8s_pods{phase=\"${phase}\"} ${count}\n")
+    }
+    let desired=0u64
+    let actual=0u64
+    let ready=0u64
+    let observed=0u64
+    let restarts=0u64
+    let declared=0u64
+    let assigned=0u64
+    for record in snapshot.records {
+        let status=f(record.value,"status")
+        let spec=f(record.value,"spec")
+        if record.kind=="deployments" {
+            desired=std.u64.saturating_add(desired,f(spec,"replicas").as_u64() ?? 0)
+            actual=std.u64.saturating_add(actual,f(status,"replicas").as_u64() ?? 0)
+            ready=std.u64.saturating_add(ready,f(status,"readyReplicas").as_u64() ?? 0)
+        }
+        if record.kind=="pods" {
+            if s(spec,"nodeName")!="" {assigned+=1}
+            declared=std.u64.saturating_add(declared,bloodk8s.json.items(f(spec,"containers")).len())
+            for container in bloodk8s.json.items(f(status,"containerStatuses")) {
+                observed+=1
+                restarts=std.u64.saturating_add(restarts,f(container,"restartCount").as_u64() ?? 0)
+            }
+        }
+    }
+    out.push("# HELP bloodk8s_deployment_replicas Deployment replica counts from desired spec and last observed API status.\n# TYPE bloodk8s_deployment_replicas gauge\n")
+    out.push("bloodk8s_deployment_replicas{state=\"desired\"} ${desired}\n")
+    out.push("bloodk8s_deployment_replicas{state=\"observed\"} ${actual}\n")
+    out.push("bloodk8s_deployment_replicas{state=\"ready\"} ${ready}\n")
+    out.push("# HELP bloodk8s_pods_assigned Persisted Pods that have a scheduler node assignment.\n# TYPE bloodk8s_pods_assigned gauge\n")
+    out.push("bloodk8s_pods_assigned ${assigned}\n")
+    out.push("# HELP bloodk8s_containers_declared Containers declared in current Pod specs.\n# TYPE bloodk8s_containers_declared gauge\n")
+    out.push("bloodk8s_containers_declared ${declared}\n")
+    out.push("# HELP bloodk8s_container_statuses Observed container status entries on current Pods.\n# TYPE bloodk8s_container_statuses gauge\n")
+    out.push("bloodk8s_container_statuses ${observed}\n")
+    out.push("# HELP bloodk8s_container_restarts Sum of restart counts on current Pod status entries; decreases on object deletion.\n# TYPE bloodk8s_container_restarts gauge\n")
+    out.push("bloodk8s_container_restarts ${restarts}\n")
+    move out
+}
+
+pub fn response()->http.Response needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    http.Response.text(200,render(bloodk8s.store.read()?)).with_content_type("text/plain; version=0.0.4; charset=utf-8")
+}
+
+test "metrics report observed state, with stable series and no object names" {
+    provide {std.sys.MemFs} {
+        let node=std.json.Value.parse(r#"{"kind":"Node","status":{"conditions":[{"type":"Ready","status":"True"}]}}"#)?
+        let _=bloodk8s.store.put("nodes","","secret-node",node)?
+        let pod=std.json.Value.parse(r#"{"kind":"Pod","spec":{"nodeName":"secret-node","containers":[{"name":"app","image":"private-image"}]},"status":{"phase":"Running","containerStatuses":[{"name":"app","restartCount":2}]}}"#)?
+        let _=bloodk8s.store.put("pods","default","secret-pod",pod)?
+        let deployment=std.json.Value.parse(r#"{"kind":"Deployment","spec":{"replicas":3},"status":{"replicas":1,"readyReplicas":1}}"#)?
+        let _=bloodk8s.store.put("deployments","default","secret-deployment",deployment)?
+        let metrics=render(bloodk8s.store.read()?)
+        assert metrics.contains("bloodk8s_store_revision 3\n")
+        assert metrics.contains("bloodk8s_store_watch_events 3\n")
+        assert metrics.contains("bloodk8s_objects{resource=\"services\"} 0\n")
+        assert metrics.contains("bloodk8s_nodes{ready=\"True\"} 1\n")
+        assert metrics.contains("bloodk8s_nodes{ready=\"False\"} 0\n")
+        assert metrics.contains("bloodk8s_pods{phase=\"Running\"} 1\n")
+        assert metrics.contains("bloodk8s_pods{phase=\"Pending\"} 0\n")
+        assert metrics.contains("bloodk8s_deployment_replicas{state=\"desired\"} 3\n")
+        assert metrics.contains("bloodk8s_pods_assigned 1\n")
+        assert metrics.contains("bloodk8s_container_restarts 2\n")
+        assert !metrics.contains("secret-")
+        assert !metrics.contains("private-image")
+        assert bloodk8s.store.remove("pods","default","secret-pod")?
+        let after=render(bloodk8s.store.read()?)
+        assert after.contains("bloodk8s_store_revision 4\n")
+        assert after.contains("bloodk8s_pods{phase=\"Running\"} 0\n")
+        assert after.contains("bloodk8s_container_restarts 0\n")
+    }
+}

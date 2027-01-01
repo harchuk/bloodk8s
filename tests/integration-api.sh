@@ -88,6 +88,7 @@ if kc logs deployment/nginx >"$work/logs" 2>&1; then
 fi
 kc scale deployment nginx --replicas=3
 wait_pods 3
+kc get --raw /metrics | python3 "$root/tests/metrics-check.py" --pods 3 --pending 3 --running 0 --replicas 3 --ready-nodes 0 --deployments 1 --services 0
 kc expose deployment nginx --port=80
 kc get services
 kc patch service nginx --type=merge -p '{"metadata":{"labels":{"test":"integration"}}}'
@@ -125,4 +126,5 @@ kc delete deployment nginx
 wait_pods 0
 kc get replicasets -l app=nginx -o json | python3 -c 'import json,sys; assert not json.load(sys.stdin)["items"]'
 kc delete service nginx
+kc get --raw /metrics | python3 "$root/tests/metrics-check.py" --pods 0 --replicas 0 --ready-nodes 0 --deployments 0 --services 0
 echo "PASS: real kubectl API/reconciliation/persistence test (no runtime; NotReady/Pending; not E2E)"

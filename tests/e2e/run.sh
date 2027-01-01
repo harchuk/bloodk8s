@@ -209,6 +209,7 @@ wait_for 180 'same Pod UID, new real running container, restartCount advanced' r
 check 'Scale to three actual containers'
 kubec scale deployment nginx --replicas=3
 wait_for 180 'three actual Running Pods' real_nginx 3
+kubec get --raw /metrics | python3 tests/metrics-check.py --pods 3 --running 3 --ready-nodes 1 --replicas 3
 
 check 'Service, Pod-to-Pod, ClusterIP, and DNS through real busybox container'
 kubec expose deployment nginx --port=80

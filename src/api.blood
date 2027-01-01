@@ -353,6 +353,7 @@ fn dispatch(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Clock,std
         "/apis/apps"=>return json(200,parse(APPS)),
         "/api/v1"=>return discover("v1"),
         "/apis/apps/v1"=>return discover("apps/v1"),
+        "/metrics"=>return bloodk8s.metrics.response()?,
         "/healthz"|"/livez"=>return http.Response.text(200,"ok"),
         "/readyz"=>{for node in bloodk8s.store.list("nodes","")? {for c in bloodk8s.json.items(f(f(node,"status"),"conditions")){if s(c,"type")=="Ready" && s(c,"status")=="True"{
             let desired:Option<str>=try std.sys.Fs.read_text("service-desired.json")
@@ -420,7 +421,7 @@ fn dispatch(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Clock,std
 pub layer Api: http.App needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio} {
     fn routes(mut b:http.RouterBuilder) fails {http.RouteConflict} {
         let id=1u32
-        for path in ["/version","/api","/apis","/apis/apps","/api/v1","/apis/apps/v1","/healthz","/livez","/readyz"]{b.add(.Get,path,id)?;id+=1}
+        for path in ["/version","/api","/apis","/apis/apps","/api/v1","/apis/apps/v1","/healthz","/livez","/readyz","/metrics"]{b.add(.Get,path,id)?;id+=1}
         for kind in ["nodes","namespaces"] {
             let coll="/api/v1/$kind"
             let item=coll.clone();item.push("/{name}")
