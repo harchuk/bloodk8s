@@ -3,6 +3,7 @@ from importlib.util import spec_from_file_location, module_from_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+import json
 
 spec = spec_from_file_location("sync", Path(__file__).with_name("service-sync.py"))
 sync = module_from_spec(spec)
@@ -15,6 +16,15 @@ def service(endpoints):
 
 
 class ServiceSyncTest(unittest.TestCase):
+    def test_bridge_default_route_owned_by_one_plugin(self):
+        # bridge v1.7.1 inserts the gateway route when isDefaultGateway is true.
+        # An IPAM route without an explicit gateway causes a second default route.
+        conf = json.loads(Path(__file__).with_name("10-bloodk8s.conflist").read_text())
+        bridge = conf["plugins"][0]
+        self.assertTrue(bridge["isDefaultGateway"])
+        self.assertFalse(any(route["dst"] == "0.0.0.0/0"
+                             for route in bridge["ipam"].get("routes", [])))
+
     def test_balanced_multi_endpoint_nat(self):
         data = service([{"ip":"10.244.0.5","port":8080},{"ip":"10.244.0.6","port":8081}])
         rules = sync.render_nat(sync.validate(data))
