@@ -205,6 +205,8 @@ cri pods -o json | jq -e '(.items // [])|length==0' || die "dedicated test runti
 
 check 'Discovery / nodes / namespaces'
 start_server initial
+source tests/e2e/readiness.sh
+run_readiness_e2e
 kubec get nodes
 kubec get namespaces
 kubec get --raw /api/v1 | jq -e '[.resources[].name] | contains(["nodes","namespaces","pods","services"])'
@@ -294,6 +296,7 @@ image_failure() {
 }
 wait_for 30 'unavailable image stays Pending, no actual container, failure metric reported' image_failure
 wait_for 30 'healthy nginx Pods remain Running while failed image backs off' real_nginx 2
+wait_for 30 'readiness stays healthy with an isolated unavailable image' readiness_http '/readyz?verbose=true' 200
 kubec delete pod missing-image --wait=false
 missing_cleanup() {
   runtime_pods | jq -e '[.items[]? | select(.metadata.name=="missing-image")]|length==0'

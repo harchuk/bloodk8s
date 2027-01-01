@@ -7,7 +7,7 @@ All claims below distinguish native/protocol tests from real container execution
 | --- | --- |
 | Native Blood compiler, dependencies locked to release | Pass |
 | Native Blood control-plane build | Pass |
-| Blood unit tests, including scheduler resource-fit property, store/controller, node/Service and watch suites | Pass (75 local native tests including scheduler, snapshot integrity, scoped auth, RBAC, admission, selectors, metrics and runtime status) |
+| Blood unit tests, including scheduler resource-fit property, store/controller, node/Service and watch suites | Pass (79 local native tests including scheduler, snapshot integrity, scoped auth, RBAC, admission, selectors, metrics and runtime status) |
 | Go CRI transport compilation and protocol tests | 7 passed; Unix socket integration skipped in restricted executor (EPERM) |
 | Network Python unit tests | 6 passed |
 | Official checksum-verified CoreDNS 1.12.4 actual UDP DNS query and zone reload/deletion | Pass |
@@ -40,6 +40,7 @@ All claims below distinguish native/protocol tests from real container execution
 | CRI retry/deadline | Native retry/backoff, gRPC deadline cancellation, real unavailable-image Pending/backoff and sandbox cleanup passed in CI 53127022032 |
 | Dedicated monitoring credential | Real TLS kubectl and HTTP, scope denial and revocation passed |
 | Release packaging | Two isolated fresh builds on one host produced identical archives, manifest and SBOM; actual official CycloneDX schema, trusted binary smoke passed. [CI 53127725409](https://github.com/harchuk/bloodk8s/actions/runs/53127725409) succeeded; no tagged release |
+| Native component readiness | Real pinned TLS 503 on unavailable CRI/store, 401/403 scopes, process-only livez200; actual CoreDNS native UDP probe validates listener; privileged recovery scenario pending |
 | Systemd service templates | Unit syntax and real API-only readiness/liveness verified ([CI 53127021892](https://github.com/harchuk/bloodk8s/actions/runs/53127021892)); privileged installation pending |
 | Explicit RollingUpdate 1/0 | Native controller, real API stalled-rollout tests and actual bounded-surge image replacement passed in CI 53127022032 |
 | Prometheus operator alert rules | Upstream promtool 3.5.0; 8 alert rules and 10 simulated PromQL scenarios passed ([CI 53127021854](https://github.com/harchuk/bloodk8s/actions/runs/53127021854)) |

@@ -1,0 +1,159 @@
+namespace bloodk8s.readiness
+
+// A live API does not imply a usable cluster. Only real recent observations
+// qualify; workload convergence is deliberately not required.
+const RECONCILE_AGE:u64=30000000000u64
+const DATAPLANE_AGE:u64=45000000000u64
+
+struct Checks {
+    store:str="unavailable",
+    cycle:str="not-observed",
+    node:str="unknown",
+    controller:str="not-observed",
+    kubelet:str="not-observed",
+    dataplane:str="not-observed",
+    dns:str="skipped",
+}
+fn recent(then:Option<u64>,now:u64,max_age:u64)->bool {
+    if then is .Some(t){return now>=t && now-t<=max_age}
+    false
+}
+fn stage(observation:bloodk8s.reconcile_metrics.Observation,now:u64,allow_degraded:bool)->str {
+    if observation.completion.is_none() || observation.outcome.is_none(){return "not-observed"}
+    if !recent(observation.completion,now,RECONCILE_AGE){return "stale"}
+    if observation.outcome is .Some(outcome) {
+        match outcome {
+            .Success=>"ok",
+            .StageFailed=>if allow_degraded {"completed-with-errors"} else {"failed"},
+            _=>"failed",
+        }
+    } else {"not-observed"}
+}
+fn actual_node(snapshot:bloodk8s.store.Snapshot)->bool {
+    for record in snapshot.records {
+        if record.kind!="nodes" || record.namespace_!="" || record.name!="bloodk8s"{continue}
+        let found=0u64
+        let ready=false
+        let status=bloodk8s.json.field(record.value,"status")
+        for c in bloodk8s.json.items(bloodk8s.json.field(status,"conditions")) {
+            if bloodk8s.json.string(c,"type")=="Ready" {
+                found+=1
+                ready=bloodk8s.json.string(c,"status")=="True"
+            }
+        }
+        return found==1u64 && ready
+    }
+    false
+}
+fn matched_dataplane()->bool needs {std.sys.Fs} {
+    // These are control-plane-owned durable files from successful sync, not
+    // estimates about all endpoints converging on a newly written API object.
+    for file in ["service-desired.json","service-applied.json"] {
+        let .Some(info):Option<std.sys.Stat>=try std.sys.Fs.stat(file) else{return false}
+        if info.kind!=.File || info.nlink>1u64 || info.len==0u64 || info.len>16777216u64{return false}
+    }
+    let .Some(desired):Option<str>=try std.sys.Fs.read_text("service-desired.json") else{return false}
+    let .Some(applied):Option<str>=try std.sys.Fs.read_text("service-applied.json") else{return false}
+    if desired=="" || desired!=applied {return false}
+    let .Some(value):Option<std.json.Value>=try std.json.Value.parse(applied) else{return false}
+    bloodk8s.json.field(value,"services").is_array()
+}
+fn evaluate(snapshot:Option<bloodk8s.store.Snapshot>,health:bloodk8s.reconcile_metrics.HealthSnapshot,
+            forced:Option<u64>,matched:bool,now:u64)->Checks {
+    let c=Checks{
+        cycle:stage(health.cycle,now,true),
+        controller:stage(health.controller,now,false),
+        kubelet:stage(health.kubelet,now,true),
+        dataplane:stage(health.services,now,false)
+    }
+    if snapshot is .Some(s) {
+        c.store="ok"
+        let node_stage=stage(health.node,now,false)
+        c.node=if !actual_node(s) {"not-ready"} else {node_stage}
+    }
+    if c.dataplane=="ok" {
+        if !recent(forced,now,DATAPLANE_AGE) {c.dataplane="stale-sync"}
+        else if !matched {c.dataplane="not-synchronized"}
+    }
+    move c
+}
+fn core_ready(c:Checks)->bool {
+    c.store=="ok" && c.node=="ok" && c.controller=="ok" &&
+      (c.cycle=="ok" || c.cycle=="completed-with-errors") &&
+      (c.kubelet=="ok" || c.kubelet=="completed-with-errors") &&
+      c.dataplane=="ok"
+}
+fn render(c:Checks,verbose:bool)->http.Response {
+    let ready=core_ready(c) && c.dns=="ok"
+    let details="store=${c.store}\ncycle=${c.cycle}\nnode=${c.node}\ncontroller=${c.controller}\nkubelet=${c.kubelet}\ndataplane=${c.dataplane}\ndns=${c.dns}\n"
+    let body=if ready && !verbose {"ok"} else {details}
+    http.Response.text(if ready {200u16} else {503u16},body)
+        .with_added_header("Cache-Control","no-store")
+}
+pub fn response(verbose:bool)->http.Response needs {std.sys.Fs,std.sys.Process,std.sys.Clock,
+    std.sys.Net,std.sys.Random,bloodk8s.reconcile_metrics.Stats,bloodk8s.services.SyncClock} {
+    let snapshot:Option<bloodk8s.store.Snapshot>=try bloodk8s.store.read()
+    let health=bloodk8s.reconcile_metrics.Stats.health_snapshot()
+    let c=evaluate(snapshot,health,bloodk8s.services.SyncClock.last_forced(),matched_dataplane(),std.sys.Clock.now())
+    // A real bounded UDP query is only attempted once the other checks have
+    // established that this is the configured local cluster. API-only startup
+    // and unreachable state never accidentally probe an unrelated network.
+    if core_ready(c){c.dns=if bloodk8s.dns_health.ready() {"ok"} else {"unavailable"}}
+    render(c,verbose)
+}
+
+fn observed(outcome:bloodk8s.reconcile_metrics.Outcome,at:u64)->bloodk8s.reconcile_metrics.Observation {
+    bloodk8s.reconcile_metrics.Observation{completion:.Some(at),outcome:.Some(outcome.clone())}
+}
+fn healthy(at:u64)->bloodk8s.reconcile_metrics.HealthSnapshot {
+    bloodk8s.reconcile_metrics.HealthSnapshot{
+        cycle:observed(.Success,at),node:observed(.Success,at),
+        controller:observed(.Success,at),kubelet:observed(.Success,at),
+        services:observed(.Success,at)
+    }
+}
+fn node_snapshot(status:str)->bloodk8s.store.Snapshot {
+    let value=std.json.Value.parse(r#"{"status":{"conditions":[{"type":"Ready","status":"True"}]}}"#) ?? .Null
+    if status!="True" {
+        value=std.json.Value.parse(r#"{"status":{"conditions":[{"type":"Ready","status":"False"}]}}"#) ?? .Null
+    }
+    bloodk8s.store.Snapshot{records:[bloodk8s.store.Record{kind:"nodes",namespace_:"",name:"bloodk8s",value}]}
+}
+test "readiness requires real store, fresh actual node and required dataplane observations" {
+    let good=healthy(100u64)
+    let node=node_snapshot("True")
+    let c=evaluate(.Some(node.clone()),good.clone(),.Some(100u64),true,100u64)
+    assert core_ready(c)
+    assert !core_ready(evaluate(.None,good.clone(),.Some(100u64),true,100u64))
+    assert !core_ready(evaluate(.Some(node_snapshot("False")),good.clone(),.Some(100u64),true,100u64))
+    assert !core_ready(evaluate(.Some(node.clone()),good.clone(),.None,true,100u64))
+    assert !core_ready(evaluate(.Some(node.clone()),good.clone(),.Some(100u64),false,100u64))
+    assert !core_ready(evaluate(.Some(node.clone()),good.clone(),.Some(100u64),true,99u64))
+    assert !core_ready(evaluate(.Some(node.clone()),good.clone(),.Some(100u64),true,30000000101u64))
+    let fresh=healthy(50000000000u64)
+    assert !core_ready(evaluate(.Some(node.clone()),fresh,.Some(100u64),true,50000000000u64))
+    assert !core_ready(evaluate(.Some(node.clone()),bloodk8s.reconcile_metrics.HealthSnapshot{},.Some(100u64),true,100u64))
+}
+test "workload-specific failure does not imply the control plane is unavailable" {
+    let h=healthy(100u64)
+    h.kubelet=observed(.StageFailed,100u64)
+    h.cycle=observed(.StageFailed,100u64)
+    let node=node_snapshot("True")
+    assert core_ready(evaluate(.Some(node.clone()),h.clone(),.Some(100u64),true,100u64))
+    h.kubelet=observed(.Io,100u64)
+    assert !core_ready(evaluate(.Some(node.clone()),h.clone(),.Some(100u64),true,100u64))
+    h.kubelet=observed(.Success,100u64)
+    h.services=observed(.ServiceSync,100u64)
+    assert !core_ready(evaluate(.Some(node),h,.Some(100u64),true,100u64))
+}
+test "readiness treats absent, invalid or mismatched dataplane files as unknown" {
+    provide {std.sys.MemFs} {
+        assert !matched_dataplane()
+        std.sys.Fs.write_durable("service-desired.json",std.bytes.of_str(r#"{"services":[]}"#),.Stable)?
+        assert !matched_dataplane()
+        std.sys.Fs.write_durable("service-applied.json",std.bytes.of_str(r#"{"services":[]}"#),.Stable)?
+        assert matched_dataplane()
+        std.sys.Fs.write_durable("service-applied.json",std.bytes.of_str("{}"),.Stable)?
+        assert !matched_dataplane()
+    }
+}

@@ -100,6 +100,7 @@ successful cluster operation.
 - [Verified etcd transport](adapter/etcd/README.md)
 - [Optional etcd-backed snapshot store](docs/etcd-snapshot-store.md)
 - [Metrics](docs/metrics.md)
+- [Component health and readiness](docs/readiness.md)
 - [Monitoring and alerting](monitoring/README.md)
 - [Systemd installation and operations](docs/systemd-operations.md)
 - [Release candidate packaging, checksums and SBOM](docs/release-packaging.md)

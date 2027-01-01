@@ -149,9 +149,8 @@ orchestrator.
 - [x] Reconciliation freshness and bounded component error metrics with structured logs.
 
 - [x] Prometheus alert rules, secure scrape example and operator runbook with 10 PromQL scenarios checked by promtool.
-- [ ] Health/readiness endpoints with component state; structured logs,
-  Prometheus-compatible metrics and trace context; component dashboards and
-  actionable alerts for queue depth, latency, failures and resource pressure.
+- [x] Native component-aware readiness, actual bounded CoreDNS probe and store/cycle/dataplane freshness, process-only liveness.
+- [ ] Queue depth, trace context, latency/resource pressure metrics and additional dashboards/alerts.
 - [x] Pinned release-candidate packaging, normalized archives, SHA-256, CycloneDX SBOM and same-host byte reproducibility.
 - [ ] Signed release artifacts, independent cross-host reproducibility, vulnerability scanning, compiler review and upgrade policy.
 - [x] Foreground supervised systemd units with runtime, DNS and API readiness; verified unit syntax and real API health checks.

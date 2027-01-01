@@ -24,6 +24,33 @@ struct StageStats {
     last_completion:Option<u64>=.None,
     last_success:Option<u64>=.None,
     last_duration:Option<u64>=.None,
+    last_outcome:Option<Outcome>=.None,
+}
+
+pub struct Observation {
+    completion:Option<u64>=.None,
+    outcome:Option<Outcome>=.None,
+}
+
+pub struct HealthSnapshot {
+    cycle:Observation=Observation{},
+    node:Observation=Observation{},
+    controller:Observation=Observation{},
+    kubelet:Observation=Observation{},
+    services:Observation=Observation{},
+}
+
+fn observation(rows:Vec<StageStats>,stage:Stage)->Observation {
+    let entry=rows[stage_index(stage)]
+    Observation{completion:entry.last_completion,outcome:entry.last_outcome}
+}
+
+fn health(rows:Vec<StageStats>)->HealthSnapshot {
+    HealthSnapshot{
+        cycle:observation(rows,.Cycle),node:observation(rows,.Node),
+        controller:observation(rows,.Controller),kubelet:observation(rows,.Kubelet),
+        services:observation(rows,.Services)
+    }
 }
 
 fn elapsed(now:u64,then:u64)->u64 {
@@ -41,6 +68,7 @@ fn observe(mut rows:Vec<StageStats>,stage:Stage,outcome:Outcome,start:u64,finish
     let count=std.u64.saturating_add(stat.counts[oi],1u64)
     stat.counts.replace(oi,count) catch {std.NotFound{}=>return}
     stat.last_completion=.Some(finish)
+    stat.last_outcome=.Some(outcome.clone())
     if outcome is .Success {stat.last_success=.Some(finish)}
     stat.last_duration=.Some(elapsed(finish,start))
     rows.replace(index,stat) catch {std.NotFound{}=>return}
@@ -104,6 +132,7 @@ fn render(rows:Vec<StageStats>,now:u64)->str {
 pub service Stats {
     fn record(stage:Stage,outcome:Outcome,start:u64,finish:u64);
     fn exposition(now:u64)->str;
+    fn health_snapshot()->HealthSnapshot;
 }
 pub layer Memory: Stats {
     let stats:std.sync.Mutex<Vec<StageStats>>=std.sync.Mutex.new<Vec<StageStats>>(fresh())
@@ -115,6 +144,10 @@ pub layer Memory: Stats {
     fn exposition(now:u64)->str {
         let snapshot=std.sync.Mutex.with<Vec<StageStats>,Vec<StageStats>>(stats,|mut rows:Vec<StageStats>|{rows.clone()})
         render(snapshot,now)
+    }
+    fn health_snapshot()->HealthSnapshot {
+        let snapshot=std.sync.Mutex.with<Vec<StageStats>,Vec<StageStats>>(stats,|mut rows:Vec<StageStats>|{rows.clone()})
+        health(snapshot)
     }
 }
 
@@ -138,6 +171,11 @@ test "process-local reconciliation metrics distinguish failures and never invent
         Stats.record(.Node,.NodeNotReady,4000000000u64,4100000000u64)
         Stats.record(.Services,.ServiceSync,4000000000u64,4100000000u64)
         Stats.record(.Cycle,.StageFailed,1000000000u64,4100000000u64)
+        let current=Stats.health_snapshot()
+        assert current.node.completion==.Some(4100000000u64)
+        let .Some(last)=current.node.outcome else{assert false;return}
+        assert last is .NodeNotReady
+        assert current.controller.completion.is_none()
         let actual=Stats.exposition(8500000000u64)
         assert actual.contains("bloodk8s_reconcile_runs_total{component=\"node\"} 3\n")
         assert actual.contains("bloodk8s_reconcile_successes_total{component=\"node\"} 1\n")

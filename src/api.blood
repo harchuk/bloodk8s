@@ -378,7 +378,7 @@ fn scale(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->http.Respo
     let changed=if current==reps {old.clone()} else{set(set(old,"spec",set(f(old,"spec"),"replicas",num(reps))),"metadata",set(meta,"generation",num(std.u64.saturating_add(g,1))))}
     json(200,scale_view(bloodk8s.store.put(kind,ns,name,changed)?))
 }
-fn dispatch(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio,bloodk8s.reconcile_metrics.Stats} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+fn dispatch(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio,bloodk8s.reconcile_metrics.Stats,bloodk8s.services.SyncClock,std.sys.Net,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let path=std.bytes.to_str(req.path()) ?? ""
     match path {
         "/version"=>return json(200,parse(r#"{"major":"1","minor":"30","gitVersion":"v1.30.0-bloodk8s","compiler":"blood","platform":"linux/amd64","goVersion":""}"#)),
@@ -395,12 +395,13 @@ fn dispatch(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Clock,std
         "/apis/apps/v1"=>return discover("apps/v1"),
         "/metrics"=>return bloodk8s.metrics.response()?,
         "/healthz"|"/livez"=>return http.Response.text(200,"ok"),
-        "/readyz"=>{for node in bloodk8s.store.list("nodes","")? {for c in bloodk8s.json.items(f(f(node,"status"),"conditions")){if s(c,"type")=="Ready" && s(c,"status")=="True"{
-            let desired:Option<str>=try std.sys.Fs.read_text("service-desired.json")
-            let applied:Option<str>=try std.sys.Fs.read_text("service-applied.json")
-            if desired.is_some() && desired==applied {return http.Response.text(200,"ok")}
-            return failure(503,"ServiceUnavailable","Service dataplane not synchronized")
-        }}};return failure(503,"ServiceUnavailable","Runtime node not Ready")},
+        "/readyz"=>{
+            let raw=std.bytes.to_str(req.query()) ?? ""
+            let .Ok(q)=try http.parse_query_pairs(raw) else{return failure(400,"BadRequest","Malformed query")}
+            let verbose=false
+            for (key,value) in q {if key=="verbose" && (value=="" || value=="true"){verbose=true}}
+            return bloodk8s.readiness.response(verbose)
+        },
         _=>(),
     }
     if req.route_id==http.NO_ROUTE{return failure(404,"NotFound","Unknown API route")}
@@ -458,7 +459,7 @@ fn dispatch(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Clock,std
     }
     resource_write(req,kind,ns,name,q)?
 }
-pub layer Api: http.App needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio,bloodk8s.reconcile_metrics.Stats} {
+pub layer Api: http.App needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio,bloodk8s.reconcile_metrics.Stats,bloodk8s.services.SyncClock,std.sys.Net,std.sys.Random} {
     fn routes(mut b:http.RouterBuilder) fails {http.RouteConflict} {
         let id=1u32
         for path in ["/version","/api","/apis","/apis/apps","/api/v1","/apis/apps/v1","/apis/rbac.authorization.k8s.io","/apis/rbac.authorization.k8s.io/v1","/apis/discovery.k8s.io","/apis/discovery.k8s.io/v1","/openapi/v2","/openapi/v3","/openapi/v3/api/v1","/openapi/v3/apis/apps/v1","/openapi/v3/apis/rbac.authorization.k8s.io/v1","/openapi/v3/apis/discovery.k8s.io/v1","/healthz","/livez","/readyz","/metrics"]{b.add(.Get,path,id)?;id+=1}

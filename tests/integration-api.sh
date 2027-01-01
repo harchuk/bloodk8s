@@ -81,6 +81,18 @@ done
 [[ "$(curl --cacert "$work/api.crt" --max-time 5 -sS -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer invalid' https://127.0.0.1:6443/api)" == 401 ]]
 [[ "$(curl --cacert "$work/api.crt" --max-time 5 -sS -o /dev/null -w '%{http_code}' --header "@$work/auth-header" -H 'Authorization: Bearer invalid' https://127.0.0.1:6443/api)" == 401 ]]
 [[ "$(http_code https://127.0.0.1:6443/readyz)" == 503 ]]
+grep -qx 'store=ok' "$work/result"
+grep -qx 'node=not-ready' "$work/result"
+grep -qx 'dns=skipped' "$work/result"
+# A process that cannot read its initialized durable snapshot must not report
+# readiness, even if it can still accept requests. Only the private API test
+# snapshot is moved; the initialized marker prevents an accidental reset.
+mv "$work/cluster.json" "$work/readiness-snapshot"
+[[ "$(http_code https://127.0.0.1:6443/readyz)" == 503 ]]
+grep -qx 'store=unavailable' "$work/result"
+[[ "$(http_code https://127.0.0.1:6443/livez)" == 200 ]]
+mv "$work/readiness-snapshot" "$work/cluster.json"
+
 bash "$root/tests/audit-live.sh" "$work"
 # The systemd helper must distinguish TLS liveness from actual readiness.
 bash "$root/scripts/systemd-health.sh" wait-live

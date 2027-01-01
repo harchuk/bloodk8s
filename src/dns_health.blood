@@ -1,0 +1,113 @@
+namespace bloodk8s.dns_health
+
+// Probe only the dedicated cluster DNS address/name. Never pass user/query
+// data to this function. DNS wire parsing is bounded; no compression pointer
+// is followed. The only accepted answer is ns.cluster.local A 10.244.0.1.
+const DNS_IP:u32=0x0af40001u32
+const DNS_PORT:u16=53u16
+const DEADLINE_NS:u64=250000000u64
+
+fn question()->Vec<u8> {
+    [2u8,110u8,115u8,7u8,99u8,108u8,117u8,115u8,116u8,101u8,114u8,
+     5u8,108u8,111u8,99u8,97u8,108u8,0u8,0u8,1u8,0u8,1u8]
+}
+fn query(id:u16)->std.bytes.Bytes {
+    let b=std.bytes.Bytes.new()
+    b.push_u16_be(id)
+    b.push_u16_be(0x0100u16)
+    b.push_u16_be(1u16)
+    for _ in 0..3 {b.push_u16_be(0u16)}
+    for byte in question() {b.push_byte(byte)}
+    move b
+}
+pub fn valid_answer(data:[u8],id:u16)->bool {
+    let q=question()
+    let qend=12u64+q.len()
+    if data.len()<qend+16u64 || data.len()>512u64 {return false}
+    if std.bytes.load_u16_be(data,0u64)!=id {return false}
+    let flags=std.bytes.load_u16_be(data,2u64)
+    // QR=1, opcode=QUERY, not truncated, RCODE=NOERROR.
+    if flags & 0xfa0fu16 != 0x8000u16 {return false}
+    if std.bytes.load_u16_be(data,4u64)!=1u16 || std.bytes.load_u16_be(data,6u64)<1u16 {return false}
+    for i in 0u64..q.len() {if data[12u64+i]!=q[i] {return false}}
+    let at=qend
+    // The fixed record's owner may be a pointer to the question or the
+    // full uncompressed question name. Do not recursively decode DNS.
+    if data[at]==192u8 && data[at+1u64]==12u8 {
+        at+=2u64
+    } else {
+        let qname_len=q.len()-4u64
+        if data.len()<at+qname_len+14u64 {return false}
+        for i in 0u64..qname_len {if data[at+i]!=q[i] {return false}}
+        at+=qname_len
+    }
+    if data.len()<at+14u64 {return false}
+    // TYPE A, CLASS IN, TTL arbitrary, RDLENGTH exactly four and target IP.
+    if std.bytes.load_u16_be(data,at)!=1u16 || std.bytes.load_u16_be(data,at+2u64)!=1u16 ||
+       std.bytes.load_u16_be(data,at+8u64)!=4u16 {return false}
+    std.bytes.load_u32_be(data,at+10u64)==DNS_IP
+}
+fn check(addr:std.sys.SocketAddr) -> bool needs {std.sys.Net,std.sys.Clock,std.sys.Random} {
+    let .Some(random):Option<Vec<u8>>=try std.sys.Random.bytes(2u64) else{return false}
+    if random.len()!=2u64 {return false}
+    let id=(random[0u64].to_u16()<<8u16)|random[1u64].to_u16()
+    let .Some(socket):Option<std.os.Fd>=try std.sys.Net.socket(.V4,.Datagram) else{return false}
+    defer {let _=try std.sys.Net.close(move socket)}
+    let nonblocking:Option<()>=try std.sys.Net.set_nonblocking(socket,true)
+    if nonblocking.is_none(){return false}
+    let packet=query(id)
+    let sent:Option<u64>=try std.sys.Net.send_to(socket,addr,packet.view_of())
+    if sent!=.Some(packet.len()){return false}
+    let start=std.sys.Clock.now()
+    for _ in 0..25 {
+        let bytes=std.bytes.Bytes.new()
+        let response:Result<std.sys.DatagramInfo,std.sys.IoError>=try {
+            .Ok(std.sys.Net.recv_from(socket,mut bytes,512u64)?)
+        } catch { e=>.Err(e) }
+        match response {
+            .Ok(info)=>{
+                if info.addr==addr && info.len==bytes.len() && valid_answer(bytes.view_of(),id){return true}
+            },
+            .Err(e)=>if !(e.kind is .WouldBlock){return false},
+        }
+        let now=std.sys.Clock.now()
+        if now<start || now-start>=DEADLINE_NS {return false}
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    false
+}
+pub fn ready()->bool needs {std.sys.Net,std.sys.Clock,std.sys.Random} {
+    let expected=std.sys.Ipv4Addr.from_bits(DNS_IP)
+    // Do not route this local health query through an unrelated network if
+    // the dedicated bridge address disappeared.
+    let .Some(addresses):Option<Vec<std.sys.Ipv4Addr>>=try std.sys.Net.local_addrs() else{return false}
+    for addr in addresses {
+        if addr==expected{return check(std.sys.SocketAddr.v4(expected,DNS_PORT))}
+    }
+    false
+}
+
+fn example(id:u16,ip:u32)->std.bytes.Bytes {
+    let b=query(id)
+    b.put_u16_be(2u64,0x8500u16)
+    b.put_u16_be(6u64,1u16)
+    b.push_u16_be(0xc00cu16)
+    b.push_u16_be(1u16)
+    b.push_u16_be(1u16)
+    b.push_u32_be(5u32)
+    b.push_u16_be(4u16)
+    b.push_u32_be(ip)
+    move b
+}
+test "DNS probe accepts only matching successful A response and rejects truncation" {
+    let good=example(0x1234u16,DNS_IP)
+    assert valid_answer(good.view_of(),0x1234u16)
+    assert !valid_answer(good.view_of(),0x4321u16)
+    let wrong=example(0x1234u16,0x0af40002u32)
+    assert !valid_answer(wrong.view_of(),0x1234u16)
+    for n in 0u64..good.len(){assert !valid_answer(good.view_of()[0u64..n],0x1234u16)}
+    good.put_u16_be(2u64,0x8503u16)
+    assert !valid_answer(good.view_of(),0x1234u16)
+    good.put_u16_be(2u64,0x8700u16)
+    assert !valid_answer(good.view_of(),0x1234u16)
+}
