@@ -390,7 +390,7 @@ def verify(mesh_state,state,plan,binary,owner_check,argv):
     require(signal_owned(read_json(state/"watcher.json",4096),argv,0),"owned Service watchdog not live")
     require(signal_owned(read_json(state/"dns-process.json",4096),[str(binary),"-conf",str(state/"Corefile")],0),"owned CoreDNS not live")
     limit=service.cutoff(expires)
-    check_rules("filter",service.FENCE,[["-m","time","--datestop",limit,"-j","RETURN"],["-j","DROP"]])
+    check_rules("filter",service.FENCE,service.fence_rules(local,services_,expires))
     check_rules("filter",DNS_CHAIN,[["-i","lo","-s",gateway+"/32","-j","ACCEPT"],["-i","blood0","-s",cidr,"-m","time","--datestop",limit,"-j","ACCEPT"],["-j","DROP"]])
     verify_dns_hooks(gateway)
     service.verify_hooks()

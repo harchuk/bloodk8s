@@ -94,6 +94,33 @@ def cutoff(expires):
     mesh.exact_int(expires,1,2147483647)
     return datetime.datetime.fromtimestamp(expires-1,datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
 
+def fence_rules(local,services,expires_at=None,closed=False):
+    if closed:return [["-j","DROP"]]
+    cidr=local["podCIDR"];scope=ipaddress.IPv4Network(cidr,strict=True)
+    expiry=["-m","time","--datestop",cutoff(expires_at)]
+    rules=[]
+    # The dedicated bridge can be attached to a restrictive host FORWARD
+    # policy. Accept ONLY explicitly planned local DNAT tuples, in the
+    # original and reply directions, after CNI source identity and before
+    # the ordinary host policy. No peer, host, foreign interface, direct
+    # Pod forwarding or unplanned Service translation gains permission.
+    for _,_,vip,ports in services:
+        for protocol,port,endpoints in ports:
+            for endpoint,target in endpoints:
+                if ipaddress.IPv4Address(endpoint) not in scope:continue
+                proto=protocol.lower();endpoint32=endpoint+"/32"
+                common=["-i","blood0","-o","blood0","-p",proto,"-m","conntrack","--ctstate","DNAT",
+                        "--ctproto",proto,"--ctorigsrc",cidr,"--ctorigdst",vip+"/32","--ctorigdstport",str(port)]
+                rules.append([*common,"--ctdir","ORIGINAL","-s",cidr,"-d",endpoint32,"--dport",str(target),*expiry,"-j","ACCEPT"])
+                rules.append([*common,"--ctdir","REPLY","-s",endpoint32,"-d",cidr,"--sport",str(target),*expiry,"-j","ACCEPT"])
+    # An unplanned or expired local translation is never passed to an
+    # unrelated permissive host policy. Remote DNAT keeps its existing
+    # lease+mesh fence composition; this does not broaden peer forwarding.
+    rules.append(["-i","blood0","-o","blood0","-j","DROP"])
+    rules.append([*expiry,"-j","RETURN"])
+    rules.append(["-j","DROP"])
+    return rules
+
 def install(local,services,closed=False,expires_at=None):
     for chain in (SVC,SNAT):ensure("nat",chain)
     for chain in (BLOCK,FENCE):ensure("filter",chain)
@@ -103,9 +130,9 @@ def install(local,services,closed=False,expires_at=None):
     # translated flows at absolute lease expiry. Independent supervisor
     # also uses a monotonic deadline and empties NAT/DNS.
     rules=f"*filter\n:{BLOCK} - [0:0]\n:{FENCE} - [0:0]\n-F {BLOCK}\n-F {FENCE}\n-A {BLOCK} -j REJECT\n"
-    if not closed:
-        rules+=f"-A {FENCE} -m time --datestop {cutoff(expires_at)} -j RETURN\n"
-    rules+=f"-A {FENCE} -j DROP\nCOMMIT\n"
+    for args in fence_rules(local,services,expires_at,closed):
+        rules+=f"-A {FENCE} "+" ".join(args)+"\n"
+    rules+="COMMIT\n"
     mesh.run("iptables-restore","-w","5","--noflush",data=rules)
     hook("filter","FORWARD",["-i","blood0","-d",VIP],BLOCK)
     hook("filter","INPUT",["-i","blood0","-d",VIP],BLOCK)
@@ -190,7 +217,7 @@ def current_scope(local,services,old_expiry):
     if type(old_expiry) is not int or time.time()>=old_expiry:return False
     try:
         exact_chain("filter",BLOCK,[["-j","REJECT"]])
-        exact_chain("filter",FENCE,[["-m","time","--datestop",cutoff(old_expiry),"-j","RETURN"],["-j","DROP"]])
+        exact_chain("filter",FENCE,fence_rules(local,services,old_expiry))
         for chain in (SVC,SNAT):
             expected=[]
             for line in nat(local,services).splitlines():
