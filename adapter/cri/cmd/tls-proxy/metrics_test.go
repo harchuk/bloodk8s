@@ -66,6 +66,21 @@ func TestLatencyMetricsAuthorizedNativeScrapeAndRealDuration(t *testing.T) {
 	if strings.Contains(text, "private-name") || strings.Contains(text, token) {
 		t.Fatal("private metadata leaked in metrics")
 	}
+	// Stock kubectl --request-timeout=10s get --raw /metrics adds this hint.
+	withTimeout := doStatus(t, client, request("/metrics?timeout=10s", true), 200)
+	if withTimeout != text {
+		t.Fatal("kubectl timeout query lost transport metrics")
+	}
+	withTimeoutDenied := doStatus(t, client, request("/metrics?timeout=10s", false), 401)
+	if strings.Contains(withTimeoutDenied, "bloodk8s_api_request_duration_seconds") {
+		t.Fatal("timeout query bypassed native auth")
+	}
+	for _, query := range []string{"timeout=10s&timeout=20s", "timeout=invalid", "timeout=-1s", "timeout=10s&other=yes", "other=yes"} {
+		unexpected := doStatus(t, client, request("/metrics?"+query, true), 200)
+		if strings.Contains(unexpected, "bloodk8s_api_request_duration_seconds") {
+			t.Fatalf("unexpected query accepted: %s", query)
+		}
+	}
 	second := getMetrics()
 	if second != text {
 		t.Fatal("metrics scrape counted itself")

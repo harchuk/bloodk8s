@@ -78,6 +78,7 @@ nav:
     - Runtime ownership: runtime-owner.md
     - Local storage format: snapshot-format.md
     - State encryption: storage-encryption.md
+    - Local persistent volumes: local-volumes.md
     - Backup and recovery: state-recovery.md
     - Storage architecture: storage-design.md
     - Etcd snapshot backend: etcd-snapshot-store.md

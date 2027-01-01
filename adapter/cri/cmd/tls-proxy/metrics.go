@@ -5,6 +5,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -165,12 +166,27 @@ type appendedMetricsBody struct {
 	io.Closer
 }
 
+// The stock kubectl raw client adds a single timeout query when
+// --request-timeout is set. Accept that transport hint, but no other query
+// shape: native authorization and successful metrics response remain required.
+func metricsQuery(raw string) bool {
+	if raw == "" {
+		return true
+	}
+	q, err := url.ParseQuery(raw)
+	if err != nil || len(q) != 1 || len(q["timeout"]) != 1 {
+		return false
+	}
+	d, err := time.ParseDuration(q["timeout"][0])
+	return err == nil && d > 0
+}
+
 // The only exposition path is the exact native-authorized GET /metrics.
 // Do not expose a second listener, change the native auth decision, append
 // to a forbidden response, or disclose request paths, tokens or errors.
 func (m *proxyMetrics) appendExposition(resp *http.Response) error {
 	if resp.Request == nil || resp.Request.Method != http.MethodGet ||
-		resp.Request.URL.Path != "/metrics" || resp.Request.URL.RawQuery != "" ||
+		resp.Request.URL.Path != "/metrics" || !metricsQuery(resp.Request.URL.RawQuery) ||
 		resp.StatusCode != http.StatusOK || resp.Body == nil ||
 		!strings.HasPrefix(resp.Header.Get("Content-Type"), "text/plain") ||
 		resp.Header.Get("Content-Encoding") != "" {

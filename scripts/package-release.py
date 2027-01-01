@@ -27,7 +27,7 @@ SUPPORT = (
     "README.md", "ARCHITECTURE.md", "ROADMAP.md", "SECURITY.md",
     "CONTRIBUTING.md", "LICENSE", "package.blood", "package.lock",
     "adapter/cri/go.mod", "adapter/cri/go.sum", "adapter/etcd/gateway.py", "adapter/etcd/README.md",
-    "scripts/run.sh", "scripts/serve-api.sh", "scripts/setup-runtime.sh", "scripts/runtime-guard.py", "scripts/guarded-mode.sh",
+    "scripts/run.sh", "scripts/serve-api.sh", "scripts/setup-runtime.sh", "scripts/runtime-guard.py", "scripts/local-volume.py", "scripts/guarded-mode.sh",
     "scripts/systemd-health.sh", "scripts/api-tls.sh", "scripts/auth-token.sh",
     "scripts/auth-readers.sh", "scripts/kubeconfig.sh", "scripts/state-backup.py", "scripts/remote-backup.py",
     "scripts/api-tls-rotate.py", "scripts/auth-admin-rotate.py", "scripts/storage-keys.py",

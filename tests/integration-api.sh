@@ -236,6 +236,7 @@ kc get pods -l app=nginx -o json >"$work/pods-before.json"
 kc get service nginx -o json >"$work/service-before.json"
 bash "$root/tests/statefulset-api.sh" "$work"
 bash "$root/tests/network-policy-api-off.sh" "$work"
+bash "$root/tests/localvolume-api.sh" "$work"
 # Rotate the actual API TLS identity while stopped. Old trust must fail
 # despite unchanged bearer credentials; new trust accesses persisted state.
 cp "$KUBECONFIG" "$work/old-kubeconfig"
@@ -262,6 +263,7 @@ bash "$root/tests/job-api.sh" "$work" after-restart
 bash "$root/tests/cronjob-api.sh" "$work" after-restart
 bash "$root/tests/daemonset-api.sh" "$work" after-restart
 bash "$root/tests/statefulset-api.sh" "$work" after-restart
+bash "$root/tests/localvolume-api.sh" "$work" after-restart
 if curl --cacert "$work/old-api.crt" -fsS --max-time 2 "$base/healthz" >/dev/null 2>&1; then
     echo "Old pinned CA unexpectedly accepted rotated API" >&2; exit 1
 fi

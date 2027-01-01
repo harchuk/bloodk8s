@@ -111,6 +111,7 @@ successful cluster operation.
 - [Checksummed snapshot format](docs/snapshot-format.md)
 - [Authenticated encryption codec and key lifecycle](docs/storage-encryption.md)
 - [Storage and HA design](docs/storage-design.md)
+- [Retained local PV/PVC storage](docs/local-volumes.md)
 - [Verified etcd transport](adapter/etcd/README.md)
 - [Optional etcd-backed snapshot store](docs/etcd-snapshot-store.md)
 - [Optional etcd per-record storage](docs/etcd-records-store.md)

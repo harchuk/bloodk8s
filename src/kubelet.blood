@@ -123,7 +123,7 @@ fn cri_env(env:std.json.Value)->std.json.Value {
     }
     bloodk8s.json.array(pairs)
 }
-fn create_container(p:std.json.Value,c:std.json.Value,sandbox:str,attempt:u64,env:std.json.Value,activation:Option<bloodk8s.network_runtime.Active>)->Option<str> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,bloodk8s.services.SyncClock} {
+fn create_container(p:std.json.Value,c:std.json.Value,sandbox:str,attempt:u64,env:std.json.Value,mounts:std.json.Value,activation:Option<bloodk8s.network_runtime.Active>)->Option<str> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,bloodk8s.services.SyncClock} {
     let cname=s(c,"name")
     let image=s(c,"image")
     if image=="" || cname=="" {return .None}
@@ -144,6 +144,7 @@ fn create_container(p:std.json.Value,c:std.json.Value,sandbox:str,attempt:u64,en
     if !f(c,"command").is_null() {config=set(config,"command",f(c,"command"))}
     if !f(c,"args").is_null() {config=set(config,"args",f(c,"args"))}
     if env.len()>0 {config=set(config,"envs",cri_env(env))}
+    if mounts.len()>0 {config=set(config,"mounts",mounts)}
     if s(c,"workingDir")!="" {config=set(config,"workingDir",f(c,"workingDir"))}
     let linux=set(obj(),"securityContext",security)
     config=set(config,"linux",set(linux,"resources",linux_resources(c)))
@@ -385,13 +386,14 @@ pub fn reconcile() -> bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.s
             let config_error=false
             if id=="" {
                 let env=bloodk8s.configmap_env.resolve(s(meta,"namespace"),f(c,"env"),configmaps)
-                if env.is_none() {
+                let mounts=bloodk8s.localvolume.mounts(p,c)?
+                if env.is_none() || mounts.is_none() {
                     config_error=true
                     healthy=false
                     observed=obj()
                 } else if !bloodk8s.runtime_retry.Retry.allowed(uid,cname,std.sys.Clock.now()) {
                     healthy=false;waiting_retry=true;observed=obj()
-                } else if create_container(p,c,sandbox,attempts,env ?? .Null,activation) is .Some(new_id) {
+                } else if create_container(p,c,sandbox,attempts,env ?? .Null,mounts ?? .Null,activation) is .Some(new_id) {
                     id=new_id
                     bloodk8s.runtime_retry.Retry.clear(uid,cname)
                     if call("container-status",reqid("containerId",id)) is .Some(r) {observed=f(r,"status")} else {healthy=false}

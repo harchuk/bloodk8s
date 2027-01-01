@@ -16,6 +16,7 @@ if [[ "$guard_mode" == guarded ]]; then
     export BLOODK8S_CNI_GUARD_STATE=/var/lib/bloodk8s/network/guard-receipts
 fi
 export BLOODK8S_NETWORK_SYNC="$root/network/service-sync.py"
+export BLOODK8S_LOCAL_VOLUME_HELPER="$root/scripts/local-volume.py"
 export BLOODK8S_RUNTIME_GUARD="$root/scripts/runtime-guard.py"
 # Lock order: fixed per-host runtime owner, then state-dir writer. Both
 # remain held by the supervisor through native/TLS child shutdown and lease release.

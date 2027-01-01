@@ -91,6 +91,7 @@ this gate passes.
 - [x] Native single-node DaemonSets, strict placement and recreate update, real TLS kubectl CRUD/watch/RBAC/UID persistence. Privileged runtime acceptance passed CI 53132639082.
 - [x] Headless Service selection, IPv4 A/SRV and stable explicit peer DNS, actual CoreDNS wire/reload tested; runtime hostname/traffic acceptance pending.
 - [x] Native StatefulSet ordinal and stable headless identity subset, OrderedReady/Parallel, RollingUpdate/OnDelete, scale and restart persistence, actual TLS kubectl; privileged CRI/DNS acceptance pending.
+- [x] Native Retain-only local PV/PVC lifecycle, storage class, dedicated filesystem provisioning, safe CRI mount reference; actual native API and filesystem/CRI wire tests passed, privileged persistence acceptance pending.
 - [ ] Complete Deployment rollout/rollback, StatefulSet persistent volume claims, Secret consumers, service accounts,
   volumes and supported storage lifecycle.
 - [x] Strict Kubernetes protobuf request transport via official pinned API serializers; real TLS native admission remains authoritative.

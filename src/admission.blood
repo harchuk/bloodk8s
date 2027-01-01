@@ -226,9 +226,10 @@ pub fn configmap_update(old:std.json.Value,new:std.json.Value)->bool {
 }
 
 pub fn pod(spec:std.json.Value)->bool {
-    if !only(spec,["containers","restartPolicy","nodeName","nodeSelector","tolerations","securityContext","hostname","subdomain"]) || !string_fields(spec,["restartPolicy","nodeName","hostname","subdomain"]){return false}
+    if !only(spec,["containers","restartPolicy","nodeName","nodeSelector","tolerations","securityContext","hostname","subdomain","volumes"]) || !string_fields(spec,["restartPolicy","nodeName","hostname","subdomain"]){return false}
     for key in ["hostname","subdomain"]{let value=s(spec,key);if value!="" && !dns_label(value){return false}}
     if !optional_map(f(spec,"nodeSelector"),true) || !tolerations(f(spec,"tolerations")){return false}
+    if !bloodk8s.localvolume.volumes_valid(f(spec,"volumes")){return false}
     let pod_security=f(spec,"securityContext")
     if !bloodk8s.security.pod_context(pod_security){return false}
     let policy=s(spec,"restartPolicy")
@@ -240,7 +241,8 @@ pub fn pod(spec:std.json.Value)->bool {
     let names:Vec<str>=[]
     let port_names:Vec<str>=[]
     for c in containers {
-        if !only(c,["name","image","imagePullPolicy","command","args","env","workingDir","ports","resources","securityContext","readinessProbe","livenessProbe"]){return false}
+        if !only(c,["name","image","imagePullPolicy","command","args","env","workingDir","ports","resources","securityContext","readinessProbe","livenessProbe","volumeMounts"]){return false}
+        if !bloodk8s.localvolume.mounts_valid(f(spec,"volumes"),f(c,"volumeMounts")){return false}
         if !string_fields(c,["name","image","imagePullPolicy","workingDir"]){return false}
         if !bloodk8s.probe.optional(f(c,"readinessProbe"),false) || !bloodk8s.probe.optional(f(c,"livenessProbe"),true){return false}
         if bloodk8s.security.container_context(pod_security,f(c,"securityContext")).is_none(){return false}
@@ -465,6 +467,7 @@ pub fn object(kind:str,v:std.json.Value)->bool {
     let spec=f(v,"spec")
     match kind {
         "pods"=>pod(spec),
+        "persistentvolumeclaims"=>bloodk8s.localvolume.claim_spec(spec),
         "deployments"|"replicasets"=>workload(spec,kind),
         "daemonsets"=>daemonset_spec(spec),
         "statefulsets"=>stateful_spec(spec),

@@ -1,0 +1,233 @@
+namespace bloodk8s.localvolume
+pub const CLASS:str="bloodk8s-local"
+pub const VERSION:str="storage.k8s.io/v1"
+const IDENT:str="bloodk8s.io/local-volume-id"
+fn f(v:std.json.Value,k:str)->std.json.Value {bloodk8s.json.field(v,k)}
+fn s(v:std.json.Value,k:str)->str {bloodk8s.json.string(v,k)}
+fn t(v:str)->std.json.Value {bloodk8s.json.text(v)}
+fn obj()->std.json.Value {bloodk8s.json.empty()}
+fn set(v:std.json.Value,k:str,x:std.json.Value)->std.json.Value {bloodk8s.json.set(v,k,x)}
+fn items(v:std.json.Value)->Vec<std.json.Value>{bloodk8s.json.items(v)}
+fn arr(v:Vec<std.json.Value>)->std.json.Value{bloodk8s.json.array(v)}
+fn parse(v:str)->std.json.Value{std.json.Value.parse(v) ?? .Null}
+fn only(v:std.json.Value,fields:Vec<str>)->bool {bloodk8s.admission.only(v,fields)}
+fn bool_field(v:std.json.Value,k:str)->bool {f(v,k).is_null() || f(v,k).as_bool().is_some()}
+fn uid(v:std.json.Value)->str {s(f(v,"metadata"),"uid")}
+fn name(v:std.json.Value)->str {s(f(v,"metadata"),"name")}
+fn ns(v:std.json.Value)->str {s(f(v,"metadata"),"namespace")}
+fn amount(v:std.json.Value)->std.json.Value {f(f(f(f(v,"spec"),"resources"),"requests"),"storage")}
+fn capacity(v:std.json.Value)->u64 {bloodk8s.scheduler.quantity(amount(v),false) ?? 0u64}
+pub fn claim_spec(v:std.json.Value)->bool{
+    if !only(v,["accessModes","resources","storageClassName","volumeMode","volumeName"]){return false}
+    if s(v,"storageClassName")!=CLASS || (!f(v,"volumeMode").is_null() && s(v,"volumeMode")!="Filesystem") {return false}
+    if f(v,"accessModes")!=arr([t("ReadWriteOnce")]){return false}
+    if !f(v,"volumeName").is_null() && f(v,"volumeName").as_str().is_none(){return false}
+    let res=f(v,"resources")
+    if !only(res,["requests"]) || !only(f(res,"requests"),["storage"]){return false}
+    let bytes=bloodk8s.scheduler.quantity(f(f(res,"requests"),"storage"),false) ?? 0u64
+    bytes>=4096u64 && bytes<=1099511627776u64
+}
+pub fn claim_defaults(v:std.json.Value)->std.json.Value{
+    let spec=f(v,"spec")
+    if f(spec,"volumeMode").is_null(){spec=set(spec,"volumeMode",t("Filesystem"))}
+    set(v,"spec",spec)
+}
+pub fn mount_path(path:str)->bool {
+    if !path.starts_with("/") || path=="/" || path.len()>256u64 || path.ends_with("/"){return false}
+    for protected_ in ["/proc","/sys","/dev","/etc/hosts","/etc/resolv.conf","/etc/hostname"]{
+        if path==protected_ || path.starts_with("$protected_/") || protected_.starts_with("$path/"){return false}
+    }
+    let parts=std.text.split(path,"/")
+    for i in 1u64..parts.len() {
+        let segment=parts[i]
+        if segment=="" || segment=="." || segment==".."{return false}
+        let bytes:[u8]=segment
+        for b in bytes{if b<32u8 || b==127u8{return false}}
+    }
+    true
+}
+fn volume_label(v:str)->bool{!v.contains(".") && v.len()<=63u64 && bloodk8s.admission.resource_name("pods",v)}
+pub fn volumes_valid(v:std.json.Value)->bool {
+    if v.is_null(){return true}
+    if !v.is_array() || v.len()>32u64{return false}
+    let names:Vec<str>=[]
+    for entry in items(v){
+        if !only(entry,["name","persistentVolumeClaim"]){return false}
+        let label=s(entry,"name")
+        if !volume_label(label){return false}
+        for prior in names{if prior==label{return false}}
+        names.push(label)
+        let ref_=f(entry,"persistentVolumeClaim")
+        if !only(ref_,["claimName","readOnly"]) || !bloodk8s.admission.resource_name("persistentvolumeclaims",s(ref_,"claimName")) || !bool_field(ref_,"readOnly"){return false}
+    }
+    true
+}
+fn volume_ref(volumes:std.json.Value,label:str)->Option<std.json.Value>{
+    for v in items(volumes){if s(v,"name")==label{return .Some(f(v,"persistentVolumeClaim"))}}
+    .None
+}
+pub fn mounts_valid(volumes:std.json.Value,mounts:std.json.Value)->bool{
+    if mounts.is_null(){return true}
+    if !mounts.is_array() || mounts.len()>32u64{return false}
+    let paths:Vec<str>=[]
+    for m in items(mounts){
+        if !only(m,["name","mountPath","readOnly"]) || !bool_field(m,"readOnly"){return false}
+        if volume_ref(volumes,s(m,"name")).is_none(){return false}
+        let path=s(m,"mountPath")
+        if !mount_path(path){return false}
+        for previous in paths{if path==previous || path.starts_with("$previous/") || previous.starts_with("$path/"){return false}}
+        paths.push(path)
+    }
+    true
+}
+pub fn used_by(v:std.json.Value,claim:str)->bool{
+    for volume in items(f(f(v,"spec"),"volumes")){
+        if s(f(volume,"persistentVolumeClaim"),"claimName")==claim{return true}
+    }
+    false
+}
+pub fn claim_in_use(ns_:str,claim:str)->bool needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
+    for pod in bloodk8s.store.list("pods",ns_)?{if used_by(pod,claim){return true}}
+    false
+}
+fn env(k:str)->str needs {std.sys.Process}{
+    let cmd=std.sys.command("printenv")
+    std.sys.arg(mut cmd,k)
+    let .Some(out):Option<std.sys.Output>=try std.sys.Process.run_status(cmd) else{return ""}
+    if out.status==(.Code{code:0u8}){out.stdout.trim()}else{""}
+}
+fn helper(mode:str,token:str,bytes:u64)->Option<str> needs {std.sys.Process,std.sys.Fs}{
+    if !bloodk8s.etcd_store.valid_epoch(token) || !bloodk8s.runtime_guard.allowed(){return .None}
+    let helper_=env("BLOODK8S_LOCAL_VOLUME_HELPER")
+    if helper_==""{return .None}
+    let cmd=std.sys.command("python3")
+    std.sys.arg(mut cmd,helper_)
+    std.sys.arg(mut cmd,mode)
+    std.sys.arg(mut cmd,token)
+    if mode=="create"{std.sys.arg(mut cmd,"$bytes")}
+    std.sys.timeout(mut cmd,4000000000u64)
+    let .Some(out):Option<std.sys.Output>=try std.sys.Process.run_status(cmd) else{return .None}
+    let path=out.stdout.trim()
+    if out.status!=(.Code{code:0u8}) || !path.starts_with("/") || !path.ends_with("/$token/data"){return .None}
+    .Some(path)
+}
+fn pv_name(claim:std.json.Value)->str {"pvc-${uid(claim)}"}
+fn token(v:std.json.Value)->str{s(f(f(v,"metadata"),"annotations"),IDENT)}
+fn path(v:std.json.Value)->str{s(f(f(v,"spec"),"local"),"path")}
+fn phase(v:std.json.Value)->str{s(f(v,"status"),"phase")}
+fn ref_matches(pv:std.json.Value,pvc:std.json.Value)->bool{
+    let ref_=f(f(pv,"spec"),"claimRef")
+    uid(pvc)!="" && s(ref_,"uid")==uid(pvc) && s(ref_,"namespace")==ns(pvc) && s(ref_,"name")==name(pvc) && name(pv)==pv_name(pvc) && s(f(pv,"spec"),"storageClassName")==CLASS
+}
+fn bound(pv:std.json.Value,pvc:std.json.Value)->bool {
+    ref_matches(pv,pvc) && phase(pv)=="Bound" && phase(pvc)=="Bound" && s(f(pvc,"spec"),"volumeName")==name(pv)
+}
+fn make_pv(pvc:std.json.Value,token_:str,path_:str)->std.json.Value{
+    let v=parse(r#"{"apiVersion":"v1","kind":"PersistentVolume","metadata":{},"spec":{"accessModes":["ReadWriteOnce"],"volumeMode":"Filesystem","storageClassName":"bloodk8s-local","persistentVolumeReclaimPolicy":"Retain","nodeAffinity":{"required":{"nodeSelectorTerms":[{"matchExpressions":[{"key":"kubernetes.io/hostname","operator":"In","values":["bloodk8s"]}]}]}}},"status":{"phase":"Bound"}}"#)
+    let meta=set(set(obj(),"name",t(pv_name(pvc))),"annotations",set(obj(),IDENT,t(token_)))
+    let ref_=set(set(set(parse(r#"{"apiVersion":"v1","kind":"PersistentVolumeClaim"}"#),"name",t(name(pvc))),"namespace",t(ns(pvc))),"uid",t(uid(pvc)))
+    let spec=set(set(set(f(v,"spec"),"claimRef",ref_),"capacity",set(obj(),"storage",amount(pvc))),"local",set(obj(),"path",t(path_)))
+    set(set(v,"metadata",meta),"spec",spec)
+}
+fn claim_status(pvc:std.json.Value,pv:std.json.Value,target:str)->std.json.Value{
+    let status=set(obj(),"phase",t(target))
+    let spec=f(pvc,"spec")
+    if target=="Bound"{
+        status=set(set(status,"capacity",f(f(pv,"spec"),"capacity")),"accessModes",arr([t("ReadWriteOnce")]))
+        spec=set(spec,"volumeName",t(name(pv)))
+    }
+    set(set(pvc,"spec",spec),"status",status)
+}
+fn pv_status(pv:std.json.Value,target:str)->std.json.Value{set(pv,"status",set(obj(),"phase",t(target)))}
+// Filesystem side effects require the real runtime-owner guard. If an
+// operation fails, no fake Bound state is created. The Retain policy never
+// deletes application files or binds a previous claim's directory.
+pub fn bootstrap() needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
+    if bloodk8s.store.get("storageclasses","",CLASS)?.is_none(){
+        let sc=parse(r#"{"apiVersion":"storage.k8s.io/v1","kind":"StorageClass","metadata":{"name":"bloodk8s-local"},"provisioner":"bloodk8s.io/local","reclaimPolicy":"Retain","volumeBindingMode":"Immediate","allowVolumeExpansion":false}"#)
+        let _=bloodk8s.store.put("storageclasses","",CLASS,sc)?
+    }
+}
+pub fn reconcile() needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
+    let claims=bloodk8s.store.list("persistentvolumeclaims","")?
+    let volumes=bloodk8s.store.list("persistentvolumes","")?
+    if claims.len()==0u64 && volumes.len()==0u64{return}
+    for pv in volumes {
+        let found=false
+        for claim in claims{if ref_matches(pv,claim){found=true;break}}
+        if !found && phase(pv)!="Released"{
+            let _=bloodk8s.store.put("persistentvolumes","",name(pv),pv_status(pv,"Released"))?
+        }
+    }
+    if env("BLOODK8S_LOCAL_VOLUME_HELPER")=="" || !bloodk8s.runtime_guard.allowed(){return}
+    for claim in claims {
+        let target=pv_name(claim)
+        let old=bloodk8s.store.get("persistentvolumes","",target)?
+        let pv=old ?? .Null
+        if old.is_none(){
+            if s(f(claim,"spec"),"volumeName")!="" {continue}
+            let new_token=bloodk8s.etcd_store.fresh_epoch()?
+            let .Some(local)=helper("create",new_token,capacity(claim)) else{continue}
+            // Crash after fsync may retain an orphan; the next attempt uses
+            // a new random volume identity rather than adopting old files.
+            pv=bloodk8s.store.put("persistentvolumes","",target,make_pv(claim,new_token,local))?
+        }
+        if !ref_matches(pv,claim) || phase(pv)=="Released"{continue}
+        let verified=helper("verify",token(pv),0)
+        if verified==.Some(path(pv)){
+            if phase(pv)!="Bound"{pv=bloodk8s.store.put("persistentvolumes","",target,pv_status(pv,"Bound"))?}
+            if !bound(pv,claim){let _=bloodk8s.store.put("persistentvolumeclaims",ns(claim),name(claim),claim_status(claim,pv,"Bound"))?}
+        }else{
+            if phase(pv)!="Failed"{let _=bloodk8s.store.put("persistentvolumes","",target,pv_status(pv,"Failed"))?}
+            if phase(claim)!="Lost"{let _=bloodk8s.store.put("persistentvolumeclaims",ns(claim),name(claim),claim_status(claim,pv,"Lost"))?}
+        }
+    }
+}
+fn lookup(p:std.json.Value,ref_:std.json.Value)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
+    let .Some(claim)=bloodk8s.store.get("persistentvolumeclaims",ns(p),s(ref_,"claimName"))? else{return .None}
+    let .Some(pv)=bloodk8s.store.get("persistentvolumes","",s(f(claim,"spec"),"volumeName"))? else{return .None}
+    if !bound(pv,claim){return .None}
+    .Some(pv)
+}
+pub fn claims_bound(p:std.json.Value)->bool needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
+    for vol in items(f(f(p,"spec"),"volumes")){
+        if lookup(p,f(vol,"persistentVolumeClaim"))?.is_none(){return false}
+    }
+    true
+}
+pub fn mounts(p:std.json.Value,c:std.json.Value)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
+    let volumes=f(f(p,"spec"),"volumes")
+    let mount_list=f(c,"volumeMounts")
+    if !volumes_valid(volumes) || !mounts_valid(volumes,mount_list){return .None}
+    let result:Vec<std.json.Value>=[]
+    for m in items(mount_list){
+        let .Some(ref_)=volume_ref(volumes,s(m,"name")) else{return .None}
+        let .Some(pv)=lookup(p,ref_)? else{return .None}
+        let .Some(host)=helper("verify",token(pv),0) else{return .None}
+        if host!=path(pv){return .None}
+        let readonly=f(m,"readOnly").as_bool()==.Some(true) || f(ref_,"readOnly").as_bool()==.Some(true)
+        result.push(set(set(set(parse(r#"{"propagation":"PROPAGATION_PRIVATE"}"#),"hostPath",t(host)),"containerPath",f(m,"mountPath")),"readonly",if readonly {parse("true")} else{parse("false")}))
+    }
+    .Some(arr(result))
+}
+test "claim requirements, volume source and mount safety"{
+    assert claim_spec(parse(r#"{"accessModes":["ReadWriteOnce"],"storageClassName":"bloodk8s-local","resources":{"requests":{"storage":"1Mi"}}}"#))
+    assert !claim_spec(parse(r#"{"accessModes":["ReadWriteMany"],"storageClassName":"bloodk8s-local","resources":{"requests":{"storage":"1Mi"}}}"#))
+    let v=parse(r#"[{"name":"disk","persistentVolumeClaim":{"claimName":"app"}}]"#)
+    assert volumes_valid(v)
+    assert !volumes_valid(parse(r#"[{"name":"disk","hostPath":{"path":"/"}}]"#))
+    assert !volumes_valid(parse(r#"[{"name":"disk","secret":{"secretName":"app"}}]"#))
+    assert mounts_valid(v,parse(r#"[{"name":"disk","mountPath":"/data","readOnly":true}]"#))
+    assert !mounts_valid(v,parse(r#"[{"name":"disk","mountPath":"/data","subPath":"x"}]"#))
+    assert !mounts_valid(v,parse(r#"[{"name":"disk","mountPath":"/data"},{"name":"disk","mountPath":"/data/sub"}]"#))
+    for path in ["/","/dev/sda","/sys","/proc/1","/data/../tmp","/data//other","/etc/hosts","relative"]{assert !mount_path(path)}
+}
+test "PV binds by exact namespace, UID and name, not a reused name"{
+    let claim=parse(r#"{"metadata":{"uid":"bloodk8s-10","name":"data","namespace":"default"},"spec":{"resources":{"requests":{"storage":"1Mi"}}},"status":{"phase":"Pending"}}"#)
+    let pv=make_pv(claim,"token","/trusted/token/data")
+    let bind=claim_status(claim,pv,"Bound")
+    assert bound(pv,bind)
+    assert !bound(pv,set(bind,"metadata",set(f(bind,"metadata"),"uid",t("bloodk8s-11"))))
+    assert !bound(pv,set(bind,"metadata",set(f(bind,"metadata"),"namespace",t("other"))))
+    assert !bound(pv_status(pv,"Released"),bind)
+}

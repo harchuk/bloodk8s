@@ -76,7 +76,7 @@ runtime_config() {
   if [[ ${BLOODK8S_GUARDED_RUNTIME:-} == 1 ]]; then bash "$REPO/scripts/guarded-mode.sh" enable; fi
   local mode
   mode=$(bash "$REPO/scripts/guarded-mode.sh" check)
-  install -d -m 0700 "$HOME_DIR" "$HOME_DIR/cni" "$RUN" /var/lib/bloodk8s/containerd
+  install -d -m 0700 "$HOME_DIR" "$HOME_DIR/cni" "$RUN" /var/lib/bloodk8s/containerd /var/lib/bloodk8s/volumes
   if [[ "$mode" == guarded ]]; then
     install -d -m 0700 "$HOME_DIR/guard-receipts"
     install -d -m 0755 "$LIB/cni"

@@ -305,7 +305,8 @@ pub fn bind_pending() needs { std.sys.Fs,std.sys.Process,std.sys.Random} fails {
         // Reload the reservations after each successful binding, so the next Pod sees
         // all of the CPU/RAM consumed by Pods assigned during this scheduler pass.
         let live = bloodk8s.store.list("pods", "")?
-        if choose_node(pod, live, nodes) is .Some(chosen) {
+        let choice:Option<str>=if bloodk8s.localvolume.claims_bound(pod)? {choose_node(pod,live,nodes)}else{.None}
+        if choice is .Some(chosen) {
             let bound_spec = bloodk8s.json.set(spec, "nodeName", bloodk8s.json.text(chosen))
             let bound = scheduling_status(bloodk8s.json.set(pod, "spec", bound_spec), true)
             let _ = bloodk8s.store.put("pods", bloodk8s.json.string(meta, "namespace"), bloodk8s.json.string(meta, "name"), bound)?

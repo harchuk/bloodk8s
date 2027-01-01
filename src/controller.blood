@@ -330,6 +330,7 @@ pub fn reconcile() needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.
     bloodk8s.job.reconcile()?
     bloodk8s.daemonset.reconcile()?
     bloodk8s.statefulset.reconcile()?
+    bloodk8s.localvolume.reconcile()?
     bloodk8s.scheduler.bind_pending()?
     bloodk8s.daemonset.refresh_status()?
     bloodk8s.statefulset.refresh_status()?

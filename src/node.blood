@@ -61,6 +61,7 @@ pub fn bootstrap() needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Rando
             let _=bloodk8s.store.put("namespaces","",name,set(namespace_,"metadata",set(meta,"labels",labels)))?
         }
     }
+    bloodk8s.localvolume.bootstrap()?
     let _=reconcile()?
 }
 

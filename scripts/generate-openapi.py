@@ -62,9 +62,12 @@ exec_action=define("ExecAction",record({"command":array(S)},["command"],"Command
 probe_fields={"exec":exec_action,"initialDelaySeconds":I,"periodSeconds":I,"timeoutSeconds":I,"successThreshold":I,"failureThreshold":I}
 readiness_probe=define("ReadinessProbe",record(probe_fields,["exec"],"Exec-only readiness; observed successive successes/failures. Delay 0-600s, period 1-60s, timeout 1-3s, thresholds 1-10."))
 liveness_probe=define("LivenessProbe",record(probe_fields,["exec"],"Exec-only liveness; successThreshold=1, failureThreshold 1-10, bounded timeout 1-3s; restart follows Pod policy."))
-container = define("Container", record({"name":S,"image":S,"imagePullPolicy":S,"command":array(S),"args":array(S),"env":merge_array(env,"name"),"workingDir":S,"ports":merge_array(container_port,"containerPort"),"resources":resources,"securityContext":container_security,"readinessProbe":readiness_probe,"livenessProbe":liveness_probe},["name","image"],"Container image, command, environment and resource settings."))
+volume_mount=define("VolumeMount",record({"name":S,"mountPath":S,"readOnly":B},["name","mountPath"],"Mount a same-namespace PVC; no subPath or mount propagation."))
+volume_ref=define("PersistentVolumeClaimVolumeSource",record({"claimName":S,"readOnly":B},["claimName"]))
+volume=define("Volume",record({"name":S,"persistentVolumeClaim":volume_ref},["name","persistentVolumeClaim"],"Only PVC sources are supported."))
+container = define("Container", record({"name":S,"image":S,"imagePullPolicy":S,"command":array(S),"args":array(S),"env":merge_array(env,"name"),"workingDir":S,"ports":merge_array(container_port,"containerPort"),"resources":resources,"securityContext":container_security,"readinessProbe":readiness_probe,"livenessProbe":liveness_probe,"volumeMounts":array(volume_mount)},["name","image"],"Container image, command, environment and resource settings."))
 toleration = define("Toleration", record({"key":S,"operator":S,"value":S,"effect":S},description="Equal (default) or Exists for NoSchedule; omitted effect matches all supported taint effects."))
-pod_spec = define("PodSpec",record({"containers":merge_array(container,"name"),"restartPolicy":S,"nodeName":S,"nodeSelector":labelmap,"tolerations":array(toleration),"securityContext":pod_security,"hostname":S,"subdomain":S},["containers"],"Single-node Pod specification. nodeName is scheduler-owned; nodeSelector matches exact labels."))
+pod_spec = define("PodSpec",record({"containers":merge_array(container,"name"),"restartPolicy":S,"nodeName":S,"nodeSelector":labelmap,"tolerations":array(toleration),"securityContext":pod_security,"hostname":S,"subdomain":S,"volumes":array(volume)},["containers"],"Single-node Pod specification. nodeName is scheduler-owned; nodeSelector matches exact labels."))
 condition = define("Condition", record({"type": S,"status": S,"reason":S,"message":S,"lastTransitionTime":S,"lastHeartbeatTime":S,"lastProbeTime":S,"lastUpdateTime":S}))
 container_state = define("ContainerState", record({"running":record({"startedAt":S}),"waiting":record({"reason":S,"message":S}),"terminated":record({"exitCode":I,"reason":S,"message":S,"startedAt":S,"finishedAt":S,"containerID":S,"signal":I})}))
 container_status = define("ContainerStatus", record({"name":S,"image":S,"imageID":S,"containerID":S,"ready":B,"restartCount":I,"state":container_state,"lastState":container_state}))
@@ -106,6 +109,19 @@ resource("","Pod",pod_spec,pod_status,"A Pod scheduled and managed by bloodk8s."
 resource("","Namespace",namespace_spec,namespace_status,"A namespace for namespaced resources.",False)
 resource("","Node",node_spec,node_status,"Read-only local node.",False)
 resource("","Service",service_spec,service_status,"ClusterIP Service with a Pod label selector.")
+storage_capacity=record({"storage":Q},["storage"])
+pvc_spec=define("PersistentVolumeClaimSpec",record({"accessModes":array(S),"resources":record({"requests":storage_capacity},["requests"]),"storageClassName":S,"volumeMode":S,"volumeName":S},["accessModes","resources","storageClassName"],"Immutable, explicit bloodk8s-local, Filesystem, ReadWriteOnce; volumeName is server-owned."))
+pvc_status=define("PersistentVolumeClaimStatus",record({"phase":S,"accessModes":array(S),"capacity":storage_capacity}))
+pv_ref=record({"kind":S,"apiVersion":S,"name":S,"namespace":S,"uid":S})
+pv_affinity=record({"required":record({"nodeSelectorTerms":array(record({"matchExpressions":array(record({"key":S,"operator":S,"values":array(S)}))}))})})
+pv_spec=define("PersistentVolumeSpec",record({"accessModes":array(S),"capacity":storage_capacity,"storageClassName":S,"volumeMode":S,"persistentVolumeReclaimPolicy":S,"local":record({"path":S}),"claimRef":pv_ref,"nodeAffinity":pv_affinity},description="Read-only controller-managed local filesystem volume; Retain only."))
+resource("","PersistentVolumeClaim",pvc_spec,pvc_status,"Namespaced claim for a retained local directory.")
+resource("","PersistentVolume",pv_spec,record({"phase":S}),"Controller-owned persistent filesystem volume.")
+sc_schema=record({"apiVersion":S,"kind":S,"metadata":meta,"provisioner":S,"reclaimPolicy":S,"volumeBindingMode":S,"allowVolumeExpansion":B},["apiVersion","kind","metadata","provisioner"],"Read-only bloodk8s-local storage class.")
+sc_schema[GVK]=[dict(group="storage.k8s.io",version="v1",kind="StorageClass")]
+sc_ref=define("StorageClass",sc_schema)
+define("StorageClassList",record({"apiVersion":S,"kind":S,"metadata":record({"resourceVersion":S,"continue":S,"remainingItemCount":I}),"items":array(sc_ref)},["items"]))
+
 managed_entry=define("ManagedFieldsEntry",record({"manager":S,"operation":primitive("string",enum=["Apply","Update"]),"apiVersion":S,"fieldsType":primitive("string",enum=["FieldsV1"]),"fieldsV1":{"type":"object","additionalProperties":True}},["manager","operation","apiVersion","fieldsType","fieldsV1"],"Server-owned granular ConfigMap field ownership; do not send in Apply manifests."))
 config_meta=define("ConfigMapMetadata",record({**D["io.bloodk8s.ObjectMeta"]["properties"],"managedFields":array(managed_entry)},description="Object identity, labels and annotations, and server-owned managed fields."))
 config_schema=record({"apiVersion":S,"kind":S,"metadata":config_meta,"data":mapping(S),"immutable":B},["apiVersion","kind","metadata"],"Namespaced non-confidential textual configuration; 64 KiB key/value byte budget.")
@@ -163,6 +179,7 @@ def operation(path, method, group, kind, result, body=None, target=None):
 
 for group, kind, plural, namespaced, writable in [
     ("","Pod","pods",True,True),("","Service","services",True,True),("","ConfigMap","configmaps",True,True),
+    ("","PersistentVolumeClaim","persistentvolumeclaims",True,True),("","PersistentVolume","persistentvolumes",False,False),("storage.k8s.io","StorageClass","storageclasses",False,False),
     ("","Namespace","namespaces",False,True),("","Node","nodes",False,False),
     ("batch","Job","jobs",True,True),("batch","CronJob","cronjobs",True,True),("apps","Deployment","deployments",True,True),("apps","ReplicaSet","replicasets",True,True),("apps","DaemonSet","daemonsets",True,True),("apps","StatefulSet","statefulsets",True,True),
     (rbac_group,"Role","roles",True,True),(rbac_group,"RoleBinding","rolebindings",True,True),
@@ -420,7 +437,7 @@ pub fn response(req:http.Request,secrets_enabled:bool,network_enabled:bool)->htt
 # OAS3 documents share the same authoritative field/operation definitions as
 # v2, converted to native requestBody/content/components structure. A document
 # contains only the routes in its group and their transitive schema references.
-GROUPS = ["api/v1", "apis/apps/v1", "apis/rbac.authorization.k8s.io/v1", "apis/discovery.k8s.io/v1", "apis/batch/v1"]
+GROUPS = ["api/v1", "apis/apps/v1", "apis/rbac.authorization.k8s.io/v1", "apis/discovery.k8s.io/v1", "apis/batch/v1", "apis/storage.k8s.io/v1"]
 
 def convert_schema(value):
     if isinstance(value, list):

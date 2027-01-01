@@ -72,7 +72,7 @@ fn bookmark(w:WatchState)->str {
 }
 fn parse_scope(path:str)->Option<Scope> {
     let parts=std.text.split(path,"/")
-    let base=if path.starts_with("/apis/batch/v1/") || path.starts_with("/apis/apps/v1/") || path.starts_with("/apis/rbac.authorization.k8s.io/v1/") || path.starts_with("/apis/discovery.k8s.io/v1/") || path.starts_with("/apis/networking.k8s.io/v1/"){4u64}else if path.starts_with("/api/v1/"){3u64}else{return .None}
+    let base=if path.starts_with("/apis/batch/v1/") || path.starts_with("/apis/apps/v1/") || path.starts_with("/apis/rbac.authorization.k8s.io/v1/") || path.starts_with("/apis/discovery.k8s.io/v1/") || path.starts_with("/apis/networking.k8s.io/v1/") || path.starts_with("/apis/storage.k8s.io/v1/"){4u64}else if path.starts_with("/api/v1/"){3u64}else{return .None}
     let kind=parts.get(base) ?? ""
     let ns=""
     if parts.len()==base+3 && kind=="namespaces" {
@@ -88,11 +88,13 @@ fn parse_scope(path:str)->Option<Scope> {
         if kind!="networkpolicies"{return .None}
     }else if path.starts_with("/apis/batch/v1/"){
         if kind!="jobs" && kind!="cronjobs"{return .None}
+    }else if path.starts_with("/apis/storage.k8s.io/v1/"){
+        if kind!="storageclasses" || ns!=""{return .None}
     }else if base==4 {
         if kind!="deployments" && kind!="replicasets" && kind!="daemonsets" && kind!="statefulsets" {return .None}
     } else {
-        if kind!="configmaps" && kind!="secrets" && kind!="pods" && kind!="services" && kind!="endpoints" && kind!="nodes" && kind!="namespaces" {return .None}
-        if ns!="" && (kind=="nodes" || kind=="namespaces") {return .None}
+        if kind!="configmaps" && kind!="secrets" && kind!="persistentvolumeclaims" && kind!="persistentvolumes" && kind!="pods" && kind!="services" && kind!="endpoints" && kind!="nodes" && kind!="namespaces" {return .None}
+        if ns!="" && (kind=="nodes" || kind=="namespaces" || kind=="persistentvolumes") {return .None}
     }
     .Some(Scope{kind,ns})
 }

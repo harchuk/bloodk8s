@@ -15,6 +15,8 @@ mkdir -p "$artifacts"
 artifacts="$(realpath "$artifacts")"
 state_dir="$(mktemp -d /tmp/bloodk8s-e2e-state.XXXXXX)"
 export BLOODK8S_STATE_DIR="$state_dir"
+export BLOODK8S_LOCAL_VOLUME_ROOT="$state_dir/volumes"
+install -d -m 0700 "$BLOODK8S_LOCAL_VOLUME_ROOT"
 export KUBECONFIG="$artifacts/kubeconfig"
 export BLOODK8S_CRI_ENDPOINT="$endpoint"
 bash scripts/kubeconfig.sh > "$KUBECONFIG"
@@ -555,6 +557,9 @@ probe_gone() {
   runtime_containers | jq -e '[(.containers // [])[]|select(.labels["io.kubernetes.pod.name"]=="dns-probe")]|length==0'
 }
 wait_for 180 'probe cleanup' probe_gone
+
+source tests/e2e/localvolume.sh
+localvolume_e2e
 
 check 'Dedicated runtime and IPAM leak check'
 all_runtime_reclaimed() {
