@@ -68,7 +68,8 @@ runtime_config() {
   install -d -m 0700 "$HOME_DIR" "$HOME_DIR/cni" "$RUN" /var/lib/bloodk8s/containerd
   install -m 0644 network/10-bloodk8s.conflist "$HOME_DIR/cni/"
   install -m 0644 network/Corefile "$HOME_DIR/Corefile"
-  local defaults major bin_setting
+  local defaults major bin_setting socket_settings
+  containerd --version
   defaults=$(containerd config default)
   major=$(sed -n 's/^version = \([0-9]*\).*$/\1/p' <<<"$defaults" | head -1)
   # Dedicated config and socket; never edit /etc/containerd/config.toml.
@@ -78,6 +79,7 @@ runtime_config() {
 version = 2
 root = "/var/lib/bloodk8s/containerd"
 state = "$RUN/containerd-state"
+imports = []
 [grpc]
   address = "$RUN/containerd.sock"
   uid = 0
@@ -90,20 +92,41 @@ state = "$RUN/containerd-state"
     max_conf_num = 1
 EOF
       ;;
-    3)
+    3|4)
       if grep -q 'bin_dirs =' <<<"$defaults"; then
         bin_setting="bin_dirs = [\"$LIB/cni\"]"
       else
         bin_setting="bin_dir = \"$LIB/cni\""
       fi
-      cat > "$HOME_DIR/containerd.toml" <<EOF
-version = 3
-root = "/var/lib/bloodk8s/containerd"
-state = "$RUN/containerd-state"
+      # Version 4 moved listeners under server plugins; TTRPC must also
+      # get an explicit private address to avoid the system containerd socket.
+      if [[ $major == 4 ]]; then
+        socket_settings=$(cat <<EOF
+[plugins."io.containerd.server.v1.grpc"]
+  address = "$RUN/containerd.sock"
+  uid = 0
+  gid = 0
+[plugins."io.containerd.server.v1.ttrpc"]
+  address = "$RUN/containerd.sock.ttrpc"
+  uid = 0
+  gid = 0
+EOF
+)
+      else
+        socket_settings=$(cat <<EOF
 [grpc]
   address = "$RUN/containerd.sock"
   uid = 0
   gid = 0
+EOF
+)
+      fi
+      cat > "$HOME_DIR/containerd.toml" <<EOF
+version = $major
+root = "/var/lib/bloodk8s/containerd"
+state = "$RUN/containerd-state"
+imports = []
+$socket_settings
 [plugins."io.containerd.cri.v1.images".pinned_images]
   sandbox = "registry.k8s.io/pause:3.10"
 [plugins."io.containerd.cri.v1.runtime".cni]
