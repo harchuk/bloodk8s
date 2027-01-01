@@ -147,9 +147,9 @@ def quarantine_services():
     if SERVICES.exists():
         private_dir(SERVICES)
         if any(SERVICES.iterdir()):
-            helper=ROOT/"network/mesh-service-sync.py"
+            helper=ROOT/"scripts/worker-network-services.py"
             require(helper.is_file())
-            run("python3",helper,"--quarantine","--state-dir",SERVICES,timeout=20)
+            run("python3",helper,"quarantine",timeout=20)
 
 def quarantine_after_owner():
     try:

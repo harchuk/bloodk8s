@@ -1,0 +1,26 @@
+import importlib.util, tempfile, unittest
+from pathlib import Path
+ROOT=Path(__file__).resolve().parents[1]
+spec=importlib.util.spec_from_file_location("worker_service",ROOT/"scripts/worker-network-services.py")
+worker=importlib.util.module_from_spec(spec);spec.loader.exec_module(worker)
+
+class WorkerServicesTest(unittest.TestCase):
+    def test_kernel_cutoff_does_not_extend_lease(self):
+        self.assertEqual(worker.service.cutoff(1798800000),"2027-01-01T10:39:59")
+        for invalid in (0,True,2**31):
+            with self.assertRaises(ValueError):worker.service.cutoff(invalid)
+    def test_coredns_corefile_exact_gateway_zone_only(self):
+        with tempfile.TemporaryDirectory(prefix="worker-dns-") as tmp:
+            data=worker.corefile(Path(tmp),"10.244.7.1")
+            self.assertIn("bind 10.244.7.1",data)
+            self.assertIn("file "+tmp+"/db.cluster.local cluster.local",data)
+            self.assertNotIn("0.0.0.0",data)
+            self.assertNotIn("forward",data)
+        with self.assertRaises(ValueError):worker.corefile(Path("/tmp/non canonical"),"10.244.7.1")
+    def test_dns_name_parser_rejects_loops_and_truncation(self):
+        self.assertEqual(worker.name_at(b"\x01a\x00",0),3)
+        with self.assertRaises(ValueError):worker.name_at(b"\xc0\x00",0)
+        with self.assertRaises(ValueError):worker.name_at(b"\x03a",0)
+    def test_stale_pid_record_does_not_signal_unrelated_argv(self):
+        with self.assertRaises(ValueError):worker.signal_owned({"pid":999999,"start":"0","argv":["unrelated"]},["coredns"],0)
+if __name__=="__main__":unittest.main()

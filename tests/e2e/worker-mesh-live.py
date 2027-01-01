@@ -57,7 +57,7 @@ def main():
             with open(work/"server.log","ab") as out:
                 p=subprocess.Popen(["flock","-w","10","-F",str(state/"cluster.lock"),"bash",str(ROOT/"scripts/serve-api.sh"),str(ROOT/"bin/bloodk8s"),str(ROOT/"bin/blood-tls")],cwd=state,env=env,stdout=out,stderr=out)
             for _ in range(150):
-                assert p.poll() is None
+                assert p.poll() is None, (work/"server.log").read_text()[-2000:]
                 try:
                     if request("GET","/healthz",who="none")[0]==200:return p
                 except (OSError,http.client.HTTPException):pass
@@ -82,7 +82,7 @@ def main():
                 # sandbox or Pod is seeded; actual worker proves host state.
                 node="bloodk8s-"+str(snapshot["revision"]+1)
                 put("nodes","worker-live",node,dict(apiVersion="v1",kind="Node",metadata={},status={"conditions":[{"type":"Ready","status":"False","reason":"NoWorkloadAuthorization"}]}))
-                row=dict(nodeName="worker-live",nodeUID=node,epoch=epoch,podCIDR="10.244.19.0/24",transportIPv4=ip,transportPort=port,publicKey=public,enrollmentUID=enrollment["metadata"]["uid"],enrollmentGeneration=enrollment["spec"]["generation"],slot=19,retired=False)
+                row=dict(nodeName="worker-live",nodeUID=node,epoch=epoch,podCIDR="10.244.1.0/24",transportIPv4=ip,transportPort=port,publicKey=public,enrollmentUID=enrollment["metadata"]["uid"],enrollmentGeneration=enrollment["spec"]["generation"],slot=1,retired=False)
                 ledger_uid="bloodk8s-"+str(snapshot["revision"]+1)
                 for generation in (0,1):
                     put("meshledgers","cluster",ledger_uid,dict(kind="BloodMeshLedger",metadata={},spec=dict(clusterID=cluster,generation=generation,rows=[] if not generation else [row])))

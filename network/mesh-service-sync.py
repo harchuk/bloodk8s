@@ -4,7 +4,7 @@ Native mesh planner is the only endpoint decision-maker. An authenticated
 worker must apply exact current mesh receipt, fresh lease, and quarantine
 this mechanism on expiry. Multi-node NetworkPolicy remains unsupported.
 """
-import argparse, fcntl, importlib.util, ipaddress, json, os, re, stat, time
+import argparse, datetime, fcntl, importlib.util, ipaddress, json, os, re, stat, time
 from pathlib import Path
 
 def module(name,filename):
@@ -81,13 +81,25 @@ def ensure(table,chain):
     try:mesh.run("iptables","-w","5","-t",table,"-N",chain)
     except RuntimeError:mesh.run("iptables","-w","5","-t",table,"-S",chain)
 
-def install(local,services,closed=False):
+def cutoff(expires):
+    # Kernel time match is UTC by default, and datestop is inclusive.
+    # Never extend the signed/native lease past expiresAt.
+    mesh.exact_int(expires,1,2147483647)
+    return datetime.datetime.fromtimestamp(expires-1,datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+
+def install(local,services,closed=False,expires_at=None):
     for chain in (SVC,SNAT):ensure("nat",chain)
     for chain in (BLOCK,FENCE):ensure("filter",chain)
     # Close both original/reply DNAT flows while changing identity mappings.
     # Removing NAT rules alone does not invalidate existing conntrack tuples.
-    action="DROP" if closed else "RETURN"
-    mesh.run("iptables-restore","-w","5","--noflush",data=f"*filter\n:{BLOCK} - [0:0]\n:{FENCE} - [0:0]\n-F {BLOCK}\n-F {FENCE}\n-A {BLOCK} -j REJECT\n-A {FENCE} -j {action}\nCOMMIT\n")
+    # Even if a worker process is killed, the actual kernel hook denies
+    # translated flows at absolute lease expiry. Independent supervisor
+    # also uses a monotonic deadline and empties NAT/DNS.
+    rules=f"*filter\n:{BLOCK} - [0:0]\n:{FENCE} - [0:0]\n-F {BLOCK}\n-F {FENCE}\n-A {BLOCK} -j REJECT\n"
+    if not closed:
+        rules+=f"-A {FENCE} -m time --datestop {cutoff(expires_at)} -j RETURN\n"
+    rules+=f"-A {FENCE} -j DROP\nCOMMIT\n"
+    mesh.run("iptables-restore","-w","5","--noflush",data=rules)
     hook("filter","FORWARD",["-i","blood0","-d",VIP],BLOCK)
     hook("filter","INPUT",["-i","blood0","-d",VIP],BLOCK)
     for direction in ("-i","-o"):
@@ -179,7 +191,7 @@ def apply(data,mesh_state,state):
             for ip in changes:svc.purge_conntrack(ip,purge_address)
             if int(time.time())>=expires:raise ValueError("Service lease expired before publication")
             install(local,services,closed=True);zone(state,local,services,headless)
-            install(local,services)
+            install(local,services,expires_at=expires)
             if int(time.time())>=expires:raise ValueError("Service lease expired during publication")
             record["applied"]=True;record["pendingPurge"]=[]
             mesh.durable(destination,record)

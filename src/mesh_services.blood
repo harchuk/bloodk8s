@@ -97,12 +97,16 @@ pub fn prepare(ledger:bloodk8s.mesh.Ledger,local:bloodk8s.mesh.Attachment,revisi
         for ip in seen_ips{if ip==proof.ip{return .None}}
         for id in seen_sandboxes{if id==sandbox_identity{return .None}}
         seen_uids.push(proof.pod_uid.clone());seen_ips.push(proof.ip.clone());seen_sandboxes.push(sandbox_identity)
-        if !proof.ready{continue}
+        // Verified sandbox reservation is a network binding even before
+        // app containers are Ready. Endpoint projection remains Ready-only.
+        // This avoids a create/start deadlock: worker may reserve a sandbox
+        // under mesh ACK, then await exact Service/DNS binding before start.
         expires=std.num.min<u64>(expires,std.num.min<u64>(a.lease_until,std.u64.saturating_add(proof.observed,15u64)))
-        let status=std.json.Value.parse(r#"{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}"#) ?? obj()
-        projected.push(set(p,"status",set(status,"podIP",t(proof.ip))))
         let b=set(set(set(set(set(obj(),"nodeUID",t(row.uid)),"epoch",t(row.epoch)),"podUID",t(proof.pod_uid)),"sandboxID",t(proof.sandbox_id)),"ip",t(proof.ip))
         bindings.push(b)
+        if !proof.ready{continue}
+        let status=std.json.Value.parse(r#"{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}"#) ?? obj()
+        projected.push(set(p,"status",set(status,"podIP",t(proof.ip))))
     }
     if expires<=now{return .None}
     let local_identity=set(set(set(obj(),"nodeUID",t(local.uid)),"epoch",t(local.epoch)),"podCIDR",t(bloodk8s.mesh.cidr(local.slot) ?? ""))
@@ -203,6 +207,10 @@ test "mesh service endpoints require exact active runtime proof and fenced lease
     assert prepared.transport.encode().contains("10.244.2.2") && !prepared.transport.encode().contains("10.244.1.9")
     let .Some(no_remote)=prepare(ledger,a,5u64,102u64,[svc.clone()],pods,[],[ack_a.clone()],[proof.clone()]) else{assert false;return}
     assert no_remote.verified_pods.len()==0u64
+    let reserved=proof.clone();reserved.ready=false
+    let .Some(before_start)=prepare(ledger,a,5u64,102u64,[svc.clone()],pods,[],[ack_a.clone(),ack_b.clone()],[reserved]) else{assert false;return}
+    assert before_start.verified_pods.len()==0u64 && f(before_start.transport,"podBindings").len()==1u64
+    assert !f(before_start.transport,"services").encode().contains("10.244.2.2")
     let wrong=proof.clone();wrong.ip="10.244.1.3"
     assert prepare(ledger,a,5u64,102u64,[svc.clone()],pods,[],[ack_a.clone(),ack_b.clone()],[wrong]).is_none()
     assert prepare(ledger,a,5u64,102u64,[svc.clone()],pods,[obj()],[ack_a.clone(),ack_b.clone()],[proof.clone()]).is_none()

@@ -76,6 +76,7 @@ nav:
     - Node identity: node-identity.md
     - Worker heartbeat: worker-heartbeat.md
     - Dedicated worker runtime and network: worker-network.md
+    - Dedicated worker Service and DNS: worker-services.md
     - Node-scoped workloads: node-workloads.md
     - Workload security: workload-security.md
     - Audit: audit.md

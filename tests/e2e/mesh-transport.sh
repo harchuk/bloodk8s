@@ -7,6 +7,7 @@ REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 if [[ ${1:-} != --inside ]]; then
   command -v wg >/dev/null || { echo 'Install wireguard-tools'; exit 1; }
   modprobe wireguard
+  modprobe xt_time
   exec unshare --mount --net --propagation private bash "$0" --inside
 fi
 mount -t sysfs sysfs /sys
@@ -15,7 +16,7 @@ prefix=bkmesh-$$
 a=$prefix-a; b=$prefix-b; pa=$prefix-pa; pb=$prefix-pb
 pids=()
 cleanup(){
-  for p in "${pids[@]}";do kill "$p" 2>/dev/null || true;done
+  for p in "${pids[@]}";do if jobs -pr | grep -Fxq "$p";then kill "$p" 2>/dev/null || true;fi;done
   for ns in "$pa" "$pb" "$a" "$b";do ip netns del "$ns" 2>/dev/null || true;done
   rm -rf "$tmp"
 }
@@ -94,7 +95,7 @@ cluster.local:53 {
     errors
 }
 DNS
-  ip netns exec "$a" "$BLOODK8S_MESH_COREDNS" -conf "$tmp/Corefile" > "$tmp/dns.log" 2>&1 & pids+=("$!")
+  ip netns exec "$a" "$BLOODK8S_MESH_COREDNS" -conf "$tmp/Corefile" > "$tmp/dns.log" 2>&1 & dns_pid=$!;pids+=("$dns_pid")
   dns(){ ip netns exec "$pa" dig +short +time=1 +tries=1 @10.244.1.1 "$1" "$2"; }
   vip(){ ip netns exec "$pa" curl --noproxy '*' -fsS --connect-timeout 1 --max-time 2 http://10.96.0.2/; }
   for _ in {1..15};do if dns web.default.svc.cluster.local A | grep -Fxq 10.96.0.2;then break;fi;sleep .3;done
@@ -125,6 +126,63 @@ DNS
   for _ in {1..20};do if nx;then break;fi;sleep .3;done
   nx
   echo 'PASS: actual cross-node ClusterIP DNAT preserves source, real CoreDNS A/SRV, exact binding validation, quarantine and deletion'
+  # Test dedicated worker Service/DNS supervisor using actual current mesh,
+  # existing durable Service state and real authenticated-plan-format spool.
+  # The fixture operates ONLY in the private netns, no production bypass.
+  kill "$dns_pid";wait "$dns_pid" 2>/dev/null || true
+  install -m 0755 "$BLOODK8S_MESH_COREDNS" "$tmp/worker-coredns"
+  install -d -m 0700 "$tmp/worker-a"
+  spool="$tmp/worker-a/service-plan.json"
+  fresh_plan(){
+    local revision=$1 deadline=$(( $(date +%s)+12 ))
+    jq --argjson rv "$revision" --argjson expires "$deadline" '.stateRevision=$rv|.expiresAt=$expires' "$tmp/svc-plan" > "$tmp/worker-a/next"
+    chmod 600 "$tmp/worker-a/next";mv "$tmp/worker-a/next" "$spool"
+  }
+  fixture(){ ip netns exec "$a" python3 "$REPO/tests/e2e/worker-services-fixture.py" "$1" "$tmp/state-a" "$tmp/service-a" "$spool" "$tmp/worker-coredns"; }
+  wait_worker(){
+    local revision=$1
+    for _ in {1..40};do
+      if fixture verify 2>/dev/null | jq -e --argjson rv "$revision" '.applied and .dnsReady and .stateRevision==$rv and .dnsGateway=="10.244.1.1" and (.podBindings|length)==1' > /dev/null;then return 0;fi
+      sleep .2
+    done
+    cat "$tmp/worker-watch.log" >&2; return 1
+  }
+  fresh_plan 5
+  ip netns exec "$a" python3 "$REPO/tests/e2e/worker-services-fixture.py" watch "$tmp/state-a" "$tmp/service-a" "$spool" "$tmp/worker-coredns" > "$tmp/worker-watch.log" 2>&1 & watch_pid=$!;pids+=("$watch_pid")
+  wait_worker 5
+  vip | grep -Fxq 'node-b real HTTP'
+  dns web.default.svc.cluster.local A | grep -Fxq 10.96.0.2
+  # Expiry without a renewed spool automatically withdraws Service/DNS,
+  # including live conntrack; stale file cannot replay.
+  deadline=$(jq -er .expiresAt "$spool")
+  remain=$(( deadline-$(date +%s)+2 ));if (( remain>0 ));then sleep "$remain";fi
+  if vip >/dev/null 2>&1;then echo 'expired worker Service still accessible';exit 1;fi
+  if dns web.default.svc.cluster.local A | grep -Fxq 10.96.0.2;then echo 'expired worker DNS still serves stale record';exit 1;fi
+  jq -e '.applied==false and .dnsReady==false and .stateRevision==5' "$tmp/service-a/worker-services.json"
+  fresh_plan 6
+  wait_worker 6
+  vip | grep -Fxq 'node-b real HTTP'
+  # Kill supervisor itself without cleanup; kernel deadline and child
+  # parent-death fence must prevent stale VIP/DNS even after crash.
+  deadline=$(jq -er .expiresAt "$spool")
+  kill -KILL "$watch_pid"; wait "$watch_pid" 2>/dev/null || true
+  remain=$(( deadline-$(date +%s)+2 ));if (( remain>0 ));then sleep "$remain";fi
+  if vip >/dev/null 2>&1;then echo 'kernel expiry failed after supervisor crash';exit 1;fi
+  if dns web.default.svc.cluster.local A | grep -Fxq 10.96.0.2;then echo 'DNS survived expired crashed supervisor';exit 1;fi
+  if fixture verify > /dev/null 2>&1;then echo 'crashed supervisor proof accepted';exit 1;fi
+  # On restart the stale spool cannot reauthorize old Service state.
+  ip netns exec "$a" python3 "$REPO/tests/e2e/worker-services-fixture.py" watch "$tmp/state-a" "$tmp/service-a" "$spool" "$tmp/worker-coredns" >> "$tmp/worker-watch.log" 2>&1 & watch_pid=$!;pids+=("$watch_pid")
+  sleep .7
+  if fixture verify > /dev/null 2>&1;then echo 'stale plan replayed after restart';exit 1;fi
+  fresh_plan 7
+  wait_worker 7
+  vip | grep -Fxq 'node-b real HTTP'
+  fixture quarantine
+  wait "$watch_pid"
+  jq -e '.applied==false and .dnsReady==false and .stateRevision==7' "$tmp/service-a/worker-services.json"
+  if vip >/dev/null 2>&1;then echo 'quarantined supervisor Service still accessible';exit 1;fi
+  echo 'PASS: real dedicated CoreDNS + Service worker proof, lease expiry, crash-time kernel deadline, no stale replay, exact recovery and quarantine'
+
 # Spoofed source CIDR must not transit from a local node into a remote Pod.
 ip -n "$pa" addr add 10.244.3.2/32 dev pod0
 if ip netns exec "$pa" curl --noproxy '*' --interface 10.244.3.2 -fsS --connect-timeout 1 --max-time 2 http://10.244.2.2:8080/ > /dev/null 2>&1; then

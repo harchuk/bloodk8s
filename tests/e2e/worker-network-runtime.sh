@@ -40,7 +40,7 @@ python3 scripts/worker-network.py verify <"$work/plan" >"$work/verified"
 [[ "$(jq -r '.receiptDigest' "$work/proof")" == "$(jq -r '.receiptDigest' "$work/verified")" ]]
 # Actual CRI sandbox + guarded dynamic CNI (no fake IP or Pod status).
 cat >"$work/sandbox.json" <<JSON
-{"metadata":{"name":"worker-proof","namespace":"default","uid":"bloodk8s-901","attempt":0},"hostname":"worker-proof","logDirectory":"$work","labels":{"bloodk8s.io/managed":"true","bloodk8s.io/worker-managed":"true","bloodk8s.io/worker-node-uid":"$nodeuid","bloodk8s.io/worker-epoch":"$epoch","io.kubernetes.pod.name":"worker-proof","io.kubernetes.pod.namespace":"default","io.kubernetes.pod.uid":"bloodk8s-901"},"linux":{"securityContext":{"namespaceOptions":{"network":0,"pid":1,"ipc":0}}}}
+{"metadata":{"name":"worker-proof","namespace":"default","uid":"bloodk8s-901","attempt":0},"hostname":"worker-proof","log_directory":"$work","labels":{"bloodk8s.io/managed":"true","bloodk8s.io/worker-managed":"true","bloodk8s.io/worker-node-uid":"$nodeuid","bloodk8s.io/worker-epoch":"$epoch","io.kubernetes.pod.name":"worker-proof","io.kubernetes.pod.namespace":"default","io.kubernetes.pod.uid":"bloodk8s-901"},"linux":{"security_context":{"namespace_options":{"network":0,"pid":1,"ipc":0}}}}
 JSON
 sandbox="$(cri runp "$work/sandbox.json")"
 ip="$(cri inspectp "$sandbox" | jq -er '.status.network.ip')"
@@ -48,11 +48,11 @@ ip="$(cri inspectp "$sandbox" | jq -er '.status.network.ip')"
 /usr/local/lib/bloodk8s/cni/bloodk8s-guard --verify-receipt "$state/guard-receipts" "$sandbox" "$ip" "$cidr" "$cluster" "$nodeuid" "$epoch"
 cri pull docker.io/library/busybox:1.36.1
 cat >"$work/container.json" <<JSON
-{"metadata":{"name":"app","attempt":0},"image":{"image":"docker.io/library/busybox:1.36.1"},"command":["sh","-c","echo worker-runtime-marker; exec sleep 120"],"logPath":"app.log","linux":{"securityContext":{"namespaceOptions":{"network":0,"pid":1,"ipc":0},"privileged":false,"noNewPrivs":true,"seccomp":{"profileType":0}}}}
+{"metadata":{"name":"app","attempt":0},"image":{"image":"docker.io/library/busybox:1.36.1"},"command":["sh","-c","echo worker-runtime-marker; exec sleep 120"],"log_path":"app.log","linux":{"security_context":{"namespace_options":{"network":0,"pid":1,"ipc":0},"privileged":false,"no_new_privs":true,"seccomp":{"profile_type":0}}}}
 JSON
 container="$(cri create "$sandbox" "$work/container.json" "$work/sandbox.json")"
 cri start "$container"
-cri inspect "$container" | jq -e --arg id "$container" '.status.id==$id and .status.state=="CONTAINER_RUNNING"'
+cri inspect "$container" | jq -e --arg id "$container" --arg path "$work/app.log" '.status.id==$id and .status.state=="CONTAINER_RUNNING" and .status.logPath==$path'
 for _ in {1..20}; do
   if cri logs "$container" | grep -Fx worker-runtime-marker; then break; fi
   sleep 1
