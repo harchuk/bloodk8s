@@ -111,6 +111,7 @@ kc get namespaces
 bash "$root/tests/placement-api.sh" "$work"
 bash "$root/tests/configmap-api.sh" "$work"
 bash "$root/tests/ssa-live.sh" "$work"
+bash "$root/tests/deployment-ssa-live.sh" "$work"
 bash "$root/tests/job-api.sh" "$work"
 bash "$root/tests/cronjob-api.sh" "$work"
 bash "$root/tests/daemonset-api.sh" "$work"
@@ -237,6 +238,7 @@ kc get service nginx -o json >"$work/service-before.json"
 bash "$root/tests/statefulset-api.sh" "$work"
 bash "$root/tests/network-policy-api-off.sh" "$work"
 bash "$root/tests/localvolume-api.sh" "$work"
+bash "$root/tests/stateful-claims-api.sh" "$work"
 # Rotate the actual API TLS identity while stopped. Old trust must fail
 # despite unchanged bearer credentials; new trust accesses persisted state.
 cp "$KUBECONFIG" "$work/old-kubeconfig"
@@ -259,11 +261,13 @@ PYVERIFY
 start
 bash "$root/tests/configmap-api.sh" "$work" after-restart
 bash "$root/tests/ssa-live.sh" "$work" after-restart
+bash "$root/tests/deployment-ssa-live.sh" "$work" after-restart
 bash "$root/tests/job-api.sh" "$work" after-restart
 bash "$root/tests/cronjob-api.sh" "$work" after-restart
 bash "$root/tests/daemonset-api.sh" "$work" after-restart
 bash "$root/tests/statefulset-api.sh" "$work" after-restart
 bash "$root/tests/localvolume-api.sh" "$work" after-restart
+bash "$root/tests/stateful-claims-api.sh" "$work" after-restart
 if curl --cacert "$work/old-api.crt" -fsS --max-time 2 "$base/healthz" >/dev/null 2>&1; then
     echo "Old pinned CA unexpectedly accepted rotated API" >&2; exit 1
 fi
@@ -322,4 +326,7 @@ bash "$root/tests/apply-live.sh" "$work"
 bash "$root/tests/delete-options-live.sh" "$work"
 bash "$root/tests/log-options-live.sh" "$work"
 bash "$root/tests/probes-api.sh" "$work"
+for mode in secret-plain network-plain daemonset statefulset; do
+    BLOODK8S_PROTOBUF_DISPOSABLE=1 bash "$root/tests/guarded-protobuf-live.sh" "$work" "$mode"
+done
 echo "PASS: real kubectl API/reconciliation/persistence test (no runtime; NotReady/Pending; not E2E)"

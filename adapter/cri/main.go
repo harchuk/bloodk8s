@@ -353,6 +353,9 @@ func runWithDialer(ctx context.Context, args []string, in io.Reader, out io.Writ
 		in = f
 	}
 	if err := readRequest(in, op.request); err != nil {
+		if name == "create-container" {
+			return errors.New("invalid CRI container creation request")
+		}
 		return fmt.Errorf("request: %w", err)
 	}
 	if name == "probe-exec" {
@@ -376,6 +379,9 @@ func runWithDialer(ctx context.Context, args []string, in io.Reader, out io.Writ
 				return probeResult(out, "failure")
 			}
 			return errors.New("CRI probe observation unavailable")
+		}
+		if name == "create-container" || name == "start-container" {
+			return fmt.Errorf("CRI %s failed", name)
 		}
 		return fmt.Errorf("CRI %s: %w", name, err)
 	}

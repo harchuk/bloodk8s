@@ -104,6 +104,7 @@ fn valid_snapshot(s: Snapshot) -> bool {
 // imported current record or retained deleted/previous journal item contains
 // a Secret. Reject record-kind aliases to prevent exposure via ConfigMap etc.
 fn allowed_secret_record(r:Record,encrypted:bool)->bool {
+    if !bloodk8s.secret_consumer.stored_ok(r.kind,r.namespace_,r.value,encrypted){return false}
     let is_secret_kind=bloodk8s.json.string(r.value,"kind")=="Secret"
     if r.kind!="secrets" && !is_secret_kind{return true}
     encrypted && r.kind=="secrets" && is_secret_kind && r.namespace_!="" && bloodk8s.admission.resource_name("namespaces",r.namespace_) && bloodk8s.admission.resource_name("secrets",r.name) && bloodk8s.secret.valid_stored(r.value)

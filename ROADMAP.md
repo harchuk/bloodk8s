@@ -5,6 +5,28 @@ orchestrator in Blood, with reproducible release evidence. The release gates
 below are ordered by dependencies and risk; independent work can proceed in
 parallel. A checkbox denotes verified evidence, not simply merged code.
 
+## HA critical path (current release priority)
+
+The availability goal includes the control plane and actual node agents, not
+merely an etcd quorum. Workstreams proceed in parallel with strict gates:
+
+- [x] Real three-member etcd transport/quorum, authenticated storage, epoch
+  fencing, encrypted snapshots/records and independent cross-cluster DR.
+- [ ] Active/passive control-plane election, explicit active-only readiness,
+  fencing under paused/partitioned leader, recovery with stable resource
+  UID/RV/watch, and a documented load-balancer endpoint. Do not allow a stale
+  process or standby to mutate the runtime. No same-node runtime takeover claim.
+- [ ] Dedicated node-agent CA, enrollment and scoped mTLS identity, durable
+  registration/session epoch and heartbeat sequence, replay and cross-node
+  denial. Report observed CRI state only; do not manufacture Ready nodes.
+- [ ] Multi-node scheduling with real registered node capacity, taints,
+  selectors, reservations, deterministic placement and isolated binding/status.
+- [ ] Actual separate node agents and multi-node CNI/Service/DNS, partition
+  and IP ownership/fencing safety; workload recovery after node loss.
+- [ ] Real multi-machine end-to-end, repeated leader/etcd/node failures under
+  load, compare with upstream Kubernetes on identical workloads, publish tested
+  availability/performance limits, operator runbooks and release artifacts.
+
 ## P0 — Reliable single-node cluster
 
 - [x] Pin and checksum Blood v0.0.29; verify native execution and the required
@@ -19,16 +41,16 @@ parallel. A checkbox denotes verified evidence, not simply merged code.
   admission and replica scale-up against the actual runtime.
 - [x] Verify actual replica scale-down, removed Service DNAT endpoint and Deployment runtime cleanup.
 - [x] Verify final probe sandbox/container reclamation.
-- [ ] Verify dedicated CNI IPAM allocation files reclaimed.
+- [x] Actual dedicated CNI IPAM allocation files reclaimed (CI 53132639082).
 - [x] Actual Pod-to-Pod and ClusterIP HTTP, Service DNS and host-rule drift repair passed.
 - [x] Actual negative DNS after Service removal (authoritative NXDOMAIN), probe cleanup.
 - [x] Restart the control plane with real workloads; preserve resource UIDs and Service/DNS functionality.
 - [ ] Actual runtime recovery through forced process kill and orphan/IP leak checks.
 - [x] Verify deletion of Deployment-owned real sandboxes, containers, Pods and ReplicaSets; unrelated probe survives.
-- [ ] Final CNI allocation leak assertion and failure cases.
+- [x] Final CNI allocation leak assertion passed (CI 53132639082); expanded failures remain separate gates.
 - [x] Actual absent-image failure preserves Pending, backs off, reports error and reclaims sandbox; healthy Pods remain Running.
 - [x] Actual CoreDNS outage/recovery and owned DNAT drift failure injection.
-- [ ] Actual inaccessible CRI scenario, network application failures and process crashes.
+- [x] Actual inaccessible CRI pause/recovery and guarded network application refusal/recovery (CI 53132639082 and 53133812439). Additional host crash and multi-node recovery remain gates.
 
 **Gate:** all required E2E steps run and pass on an unmodified kubectl client
 and real CRI/CNI infrastructure. Link logs and the tested commit in
@@ -82,7 +104,8 @@ this gate passes.
 - [x] Real kubectl client-side apply with supported keyed strategic merge patch, stable generation and explicit directive rejection.
 - [x] Strict DeleteOptions, stale UID/resourceVersion protection and explicit unsupported grace/orphan/foreground rejection.
 - [x] ConfigMap-only server-side apply with durable field ownership, conflicts/force, shared ownership and deletion/pruning; actual kubectl 1.30 and 1.38.
-- [ ] Wider server-side apply (workload associative lists), finalizers/deletion propagation,
+- [x] Bounded Deployment SSA for associative container membership, typed fields, conflicts, force and scale ownership, actual kubectl TLS/restart; rejects unsupported live fields.
+- [ ] Wider server-side apply (remaining workload/list semantics), finalizers/deletion propagation,
   remaining multi-container semantics and termination grace periods.
 - [x] Explicit Deployment RollingUpdate subset (one surge, zero unavailable); native, real API and actual containerd rollout tests passed.
 - [x] Namespaced text ConfigMaps CRUD/watch, immutable and RBAC; native required/optional env key resolution.
@@ -92,7 +115,9 @@ this gate passes.
 - [x] Headless Service selection, IPv4 A/SRV and stable explicit peer DNS, actual CoreDNS wire/reload tested; runtime hostname/traffic acceptance pending.
 - [x] Native StatefulSet ordinal and stable headless identity subset, OrderedReady/Parallel, RollingUpdate/OnDelete, scale and restart persistence, actual TLS kubectl; privileged CRI/DNS acceptance pending.
 - [x] Native Retain-only local PV/PVC lifecycle, storage class, dedicated filesystem provisioning, safe CRI mount reference; actual native API and filesystem/CRI wire tests passed, privileged persistence acceptance pending.
-- [ ] Complete Deployment rollout/rollback, StatefulSet persistent volume claims, Secret consumers, service accounts,
+- [x] Retained per-ordinal StatefulSet volumeClaimTemplates, immutable slot ownership, real TLS kubectl scale/restart/deletion and scoped PVC RBAC; privileged persistence acceptance pending.
+- [x] Authorized required Secret env refs, server-owned provenance, runtime revalidation, CRI stdin and redacted errors; actual native TLS + Go wire, privileged E2E pending.
+- [ ] Complete Deployment rollout/rollback, remaining StatefulSet volume semantics, additional Secret consumers, service accounts,
   volumes and supported storage lifecycle.
 - [x] Strict Kubernetes protobuf request transport via official pinned API serializers; real TLS native admission remains authoritative.
 - [x] Actual checksum-pinned kubectl matrix: 1.30/1.36/1.37/1.38 each 20/20; full strict CI matrix passed 53133341046.

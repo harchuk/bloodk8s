@@ -228,7 +228,7 @@ class Client:
             until(lambda:not self.obj("get","pods","-n",ns,"-l","app=manifest-deploy")["items"],15)
         self.check("delete ConfigMap+Deployment cascade", delete)
         # Unsupported features must not silently succeed, but don't exercise a live runtime.
-        self.check("workload/Service server-side apply explicitly refused", lambda:self.must_reject_ssa(service), "unsupported")
+        self.check("Service server-side apply explicitly refused", lambda:self.must_reject_ssa(service), "unsupported")
         failures = [c for c in self.report["checks"] if c["result"] == "fail"]
         self.report["compatibility"] = (
             "blocked" if any("known_gap" not in c for c in failures)

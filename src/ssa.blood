@@ -14,7 +14,7 @@ fn arr(v:Vec<std.json.Value>)->std.json.Value {bloodk8s.json.array(v)}
 fn items(v:std.json.Value)->Vec<std.json.Value>{bloodk8s.json.items(v)}
 fn has(v:std.json.Value,k:str)->bool {(try v.get(k)) is .Ok(_)}
 pub fn media(content:str)->bool {content=="application/apply-patch+yaml" || content.starts_with("application/apply-patch+yaml;")}
-fn valid_manager(v:str)->bool{
+pub fn valid_manager(v:str)->bool{
     if v.len()==0u64 || v.len()>128u64{return false}
     let bytes:[u8]=v
     // Narrow printable-ASCII subset of Kubernetes field manager names.
@@ -206,7 +206,7 @@ pub fn equal(a:std.json.Value,b:std.json.Value)->bool{
     }
     a==b
 }
-fn duplicate_free(v:std.json.Value)->bool{
+pub fn duplicate_free(v:std.json.Value)->bool{
     if v is .Object{keys,values}{
         let seen:Vec<str>=[]
         for i in 0..keys.len(){

@@ -135,8 +135,15 @@ printf '%s\n' '{"apiVersion":"networking.k8s.io/v1","kind":"NetworkPolicy","meta
 kc create -f "$tmp/watch.json"
 kc patch netpol np-watch --type=merge -p '{"spec":{"ingress":[{}]}}'
 kc delete netpol np-watch --wait=false
-kc get --raw "/apis/networking.k8s.io/v1/namespaces/default/networkpolicies?watch=true&resourceVersion=$rv&timeoutSeconds=2&labelSelector=probe%3Dnp-watch" > "$tmp/watch.jsonl"
-jq -s -e '[.[].type] == ["ADDED","MODIFIED","DELETED"]' "$tmp/watch.jsonl"
+# Guarded reconciliation serially verifies each actual sandbox receipt and
+# publishes rules. With six active workloads, one reconcile can consume a
+# two-second watch deadline before the first reactor pull. Request a realistic
+# bounded timeout and keep the exact event assertion (no retries or relisting).
+echo "NetworkPolicy replay start resourceVersion=$rv"
+kc --request-timeout=60s get --raw "/apis/networking.k8s.io/v1/namespaces/default/networkpolicies?watch=true&resourceVersion=$rv&timeoutSeconds=30&labelSelector=probe%3Dnp-watch" > "$tmp/watch.jsonl"
+# Metadata-only diagnostics, preserving the exact types/order and UID.
+jq -s '[.[] | {type,kind:.object.kind,name:.object.metadata.name,uid:.object.metadata.uid,rv:.object.metadata.resourceVersion,reason:.object.reason,code:.object.code}]' "$tmp/watch.jsonl"
+jq -s -e '([.[].type] == ["ADDED","MODIFIED","DELETED"]) and all(.[]; .object.metadata.name=="np-watch") and ([.[].object.metadata.uid] | unique | length==1) and ([.[].object.metadata.resourceVersion|tonumber] as $r | $r[0]<$r[1] and $r[1]<$r[2])' "$tmp/watch.jsonl"
 kc get netpol -A -o json | jq -e '[.items[]|select(.metadata.name=="isolate-server")]|length==1'
 kc delete netpol namespace-client local-client isolate-server --wait=false
 for name in guarded-client trusted-client other-client; do wait_for 60 "policy deletion restores $name direct/ClusterIP" allow "$name"; done

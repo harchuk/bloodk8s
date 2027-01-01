@@ -51,7 +51,8 @@ owner = define("OwnerReference", record({"apiVersion": S, "kind": S, "name": S, 
 meta = define("ObjectMeta", record({"name": S,"namespace": S,"labels": labelmap,"annotations": labelmap,"uid": S,"resourceVersion": S,"creationTimestamp":S,"generation":I,"ownerReferences":array(owner),"finalizers":array(S),"deletionTimestamp":S}, description="Object metadata. UID, owner references, timestamps and other server-owned fields may not be supplied by arbitrary clients."))
 resources = define("ResourceRequirements", record({"requests":record({"cpu":Q,"memory":Q}),"limits":record({"cpu":Q,"memory":Q})}, description="CPU and memory requests/limits; other resource types are not implemented."))
 config_ref = define("ConfigMapKeySelector", record({"name":S,"key":S,"optional":B}, ["name","key"]))
-env = define("EnvVar", record({"name":S,"value":S,"valueFrom":record({"configMapKeyRef":config_ref},["configMapKeyRef"])}, ["name"]))
+secret_ref = define("SecretKeySelector", record({"name":S,"key":S,"optional":primitive("boolean", "Required Secret key; true is unsupported.", enum=[False])}, ["name","key"], "Requires activated encrypted Secret storage and explicit namespaced Secret get authorization."))
+env = define("EnvVar", record({"name":S,"value":S,"valueFrom":record({"configMapKeyRef":config_ref,"secretKeyRef":secret_ref}, description="Exactly one source. secretKeyRef is accepted only with authenticated encrypted storage and authorized workload provenance.")}, ["name"]))
 container_port = define("ContainerPort", record({"name":S,"containerPort":PORT,"protocol":S}, ["containerPort"]))
 seccomp_profile=define("SeccompProfile",record({"type":S},["type"],"Only RuntimeDefault seccomp is supported."))
 capabilities=define("Capabilities",record({"drop":array(S)},["drop"],"Only drop: [ALL] is supported; capability additions are rejected."))
@@ -67,7 +68,7 @@ volume_ref=define("PersistentVolumeClaimVolumeSource",record({"claimName":S,"rea
 volume=define("Volume",record({"name":S,"persistentVolumeClaim":volume_ref},["name","persistentVolumeClaim"],"Only PVC sources are supported."))
 container = define("Container", record({"name":S,"image":S,"imagePullPolicy":S,"command":array(S),"args":array(S),"env":merge_array(env,"name"),"workingDir":S,"ports":merge_array(container_port,"containerPort"),"resources":resources,"securityContext":container_security,"readinessProbe":readiness_probe,"livenessProbe":liveness_probe,"volumeMounts":array(volume_mount)},["name","image"],"Container image, command, environment and resource settings."))
 toleration = define("Toleration", record({"key":S,"operator":S,"value":S,"effect":S},description="Equal (default) or Exists for NoSchedule; omitted effect matches all supported taint effects."))
-pod_spec = define("PodSpec",record({"containers":merge_array(container,"name"),"restartPolicy":S,"nodeName":S,"nodeSelector":labelmap,"tolerations":array(toleration),"securityContext":pod_security,"hostname":S,"subdomain":S,"volumes":array(volume)},["containers"],"Single-node Pod specification. nodeName is scheduler-owned; nodeSelector matches exact labels."))
+pod_spec = define("PodSpec",record({"containers":{**merge_array(container,"name"),"x-kubernetes-list-type":"map","x-kubernetes-list-map-keys":["name"]},"restartPolicy":S,"nodeName":S,"nodeSelector":labelmap,"tolerations":array(toleration),"securityContext":pod_security,"hostname":S,"subdomain":S,"volumes":array(volume)},["containers"],"Single-node Pod specification. nodeName is scheduler-owned; nodeSelector matches exact labels."))
 condition = define("Condition", record({"type": S,"status": S,"reason":S,"message":S,"lastTransitionTime":S,"lastHeartbeatTime":S,"lastProbeTime":S,"lastUpdateTime":S}))
 container_state = define("ContainerState", record({"running":record({"startedAt":S}),"waiting":record({"reason":S,"message":S}),"terminated":record({"exitCode":I,"reason":S,"message":S,"startedAt":S,"finishedAt":S,"containerID":S,"signal":I})}))
 container_status = define("ContainerStatus", record({"name":S,"image":S,"imageID":S,"containerID":S,"ready":B,"restartCount":I,"state":container_state,"lastState":container_state}))
@@ -77,7 +78,7 @@ selector = define("LabelSelector", record({"matchLabels":labelmap},["matchLabels
 workload_spec = define("WorkloadSpec",record({"replicas":I,"selector":selector,"template":template},["selector","template"],"Replica count and Pod template; the selector must match template labels."))
 deployment_spec = define("DeploymentSpec",record({"replicas":I,"selector":selector,"template":template,"strategy":retain_keys(record({"type":S,"rollingUpdate":record({"maxSurge":I,"maxUnavailable":I},["maxSurge","maxUnavailable"])},description="Recreate by default; explicit RollingUpdate requires maxSurge=1 and maxUnavailable=0."))},["selector","template"]))
 daemon_spec=define("DaemonSetSpec",record({"selector":selector,"template":template,"updateStrategy":record({"type":S,"rollingUpdate":record({"maxUnavailable":I,"maxSurge":I})})},["selector","template"],"Single-local-node daemon; zero surge, fixed maxUnavailable 1, selector immutable."))
-stateful_spec=define("StatefulSetSpec",record({"serviceName":S,"replicas":I,"selector":selector,"template":template,"podManagementPolicy":S,"updateStrategy":record({"type":S,"rollingUpdate":record({"partition":I})})},["serviceName","selector","template"],"Up to 32 stable ordinals with governing headless Service, no persistent volumes. OrderedReady or Parallel, descending zero-surge RollingUpdate or OnDelete."))
+stateful_spec=define("StatefulSetSpec",record({"serviceName":S,"replicas":I,"selector":selector,"template":template,"podManagementPolicy":S,"updateStrategy":record({"type":S,"rollingUpdate":record({"partition":I})}),"volumeClaimTemplates":array(ref("StatefulClaimTemplate")),"persistentVolumeClaimRetentionPolicy":record({"whenDeleted":primitive("string",enum=["Retain"]),"whenScaled":primitive("string",enum=["Retain"])})},["serviceName","selector","template"],"Up to 32 stable ordinals with governing headless Service, optional retained local claims. OrderedReady or Parallel, descending zero-surge RollingUpdate or OnDelete."))
 stateful_status=define("StatefulSetStatus",record({"replicas":I,"readyReplicas":I,"availableReplicas":I,"currentReplicas":I,"updatedReplicas":I,"currentRevision":S,"updateRevision":S,"observedGeneration":I,"conditions":array(condition)}))
 daemon_status=define("DaemonSetStatus",record({"desiredNumberScheduled":I,"currentNumberScheduled":I,"numberMisscheduled":I,"numberReady":I,"updatedNumberScheduled":I,"numberAvailable":I,"numberUnavailable":I,"observedGeneration":I}))
 job_spec=define("JobSpec",record({"completions":I,"parallelism":I,"backoffLimit":I,"completionMode":S,"selector":selector,"template":template},["template"],"NonIndexed completion; 1–128 completions, 0–16 parallelism and 0–32 retry limit. Selector is controller owned."))
@@ -111,6 +112,7 @@ resource("","Node",node_spec,node_status,"Read-only local node.",False)
 resource("","Service",service_spec,service_status,"ClusterIP Service with a Pod label selector.")
 storage_capacity=record({"storage":Q},["storage"])
 pvc_spec=define("PersistentVolumeClaimSpec",record({"accessModes":array(S),"resources":record({"requests":storage_capacity},["requests"]),"storageClassName":S,"volumeMode":S,"volumeName":S},["accessModes","resources","storageClassName"],"Immutable, explicit bloodk8s-local, Filesystem, ReadWriteOnce; volumeName is server-owned."))
+define("StatefulClaimTemplate",record({"apiVersion":S,"kind":S,"metadata":record({"name":S,"labels":labelmap,"annotations":labelmap,"creationTimestamp":S},["name"]),"spec":pvc_spec,"status":record({})},["metadata","spec"],"Up to four immutable local RWO claim templates; retained on deletion/scale-down."))
 pvc_status=define("PersistentVolumeClaimStatus",record({"phase":S,"accessModes":array(S),"capacity":storage_capacity}))
 pv_ref=record({"kind":S,"apiVersion":S,"name":S,"namespace":S,"uid":S})
 pv_affinity=record({"required":record({"nodeSelectorTerms":array(record({"matchExpressions":array(record({"key":S,"operator":S,"values":array(S)}))}))})})
@@ -122,16 +124,18 @@ sc_schema[GVK]=[dict(group="storage.k8s.io",version="v1",kind="StorageClass")]
 sc_ref=define("StorageClass",sc_schema)
 define("StorageClassList",record({"apiVersion":S,"kind":S,"metadata":record({"resourceVersion":S,"continue":S,"remainingItemCount":I}),"items":array(sc_ref)},["items"]))
 
-managed_entry=define("ManagedFieldsEntry",record({"manager":S,"operation":primitive("string",enum=["Apply","Update"]),"apiVersion":S,"fieldsType":primitive("string",enum=["FieldsV1"]),"fieldsV1":{"type":"object","additionalProperties":True}},["manager","operation","apiVersion","fieldsType","fieldsV1"],"Server-owned granular ConfigMap field ownership; do not send in Apply manifests."))
+managed_entry=define("ManagedFieldsEntry",record({"manager":S,"operation":primitive("string",enum=["Apply","Update"]),"apiVersion":S,"fieldsType":primitive("string",enum=["FieldsV1"]),"fieldsV1":{"type":"object","additionalProperties":True}},["manager","operation","apiVersion","fieldsType","fieldsV1"],"Server-owned granular field ownership for supported Apply resources; do not send in Apply manifests."))
 config_meta=define("ConfigMapMetadata",record({**D["io.bloodk8s.ObjectMeta"]["properties"],"managedFields":array(managed_entry)},description="Object identity, labels and annotations, and server-owned managed fields."))
 config_schema=record({"apiVersion":S,"kind":S,"metadata":config_meta,"data":mapping(S),"immutable":B},["apiVersion","kind","metadata"],"Namespaced non-confidential textual configuration; 64 KiB key/value byte budget.")
 config_schema[GVK]=[dict(group="",version="v1",kind="ConfigMap")]
 config_ref_object=define("ConfigMap",config_schema)
 define("ConfigMapList",record({"apiVersion":S,"kind":S,"metadata":record({"resourceVersion":S,"continue":S,"remainingItemCount":I}),"items":array(config_ref_object)},["items"]))
 resource("apps","Deployment",deployment_spec,workload_status,"Deployment reconciled to an owned ReplicaSet.")
+deployment_meta=define("DeploymentMetadata",record({**D["io.bloodk8s.ObjectMeta"]["properties"],"managedFields":array(managed_entry)},description="Object identity, labels and annotations, and server-owned managed fields."))
+D["io.bloodk8s.Deployment"]["properties"]["metadata"]=deployment_meta
 resource("apps","ReplicaSet",workload_spec,workload_status,"ReplicaSet reconciled to owned Pods.")
 resource("apps","DaemonSet",daemon_spec,daemon_status,"Single local-node daemon Pod, scheduler-bound and runtime-observed.")
-resource("apps","StatefulSet",stateful_spec,stateful_status,"Stable ordinal and headless DNS identity; no volume provisioning.")
+resource("apps","StatefulSet",stateful_spec,stateful_status,"Stable ordinal, headless DNS identity, optional per-ordinal retained local claims.")
 resource("batch","Job",job_spec,job_status,"Non-indexed Job reconciled to finite owned Pods.")
 resource("batch","CronJob",cron_spec,cron_status,"UTC schedule creates UID-owned Jobs with durable schedule accounting.")
 resource("autoscaling","Scale",scale_spec,scale_status,"Replica count subresource.")
@@ -196,14 +200,14 @@ for group, kind, plural, namespaced, writable in [
         operation(item,"put",group,kind,ref(kind),ref(kind))
         operation(item,"patch",group,kind,ref(kind),{"type":"object","additionalProperties":True,"description":"RFC 7386 JSON merge patch; admission validates the merged resource."})
         operation(item,"delete",group,kind,status,delete_options)
-    if kind=="ConfigMap":
+    if kind in ("ConfigMap","Deployment"):
         patch=paths[item]["patch"]
         patch["consumes"].append("application/apply-patch+yaml")
         patch["parameters"].extend([
             {"name":"fieldManager","in":"query","required":False,"type":"string","description":"Required for Apply; supported printable ASCII names, 1–128 bytes."},
             {"name":"force","in":"query","required":False,"type":"boolean","description":"Apply-only: transfer conflicting changed fields."},
         ])
-        patch["description"]="JSON merge, supported strategic merge, or server-side apply with a JSON object body in application/apply-patch+yaml (kubectl format). ConfigMap granular key ownership only."
+        patch["description"]="JSON merge, supported strategic merge, or server-side apply with a JSON object body in application/apply-patch+yaml (kubectl format). "+("ConfigMap granular key ownership only." if kind=="ConfigMap" else "Bounded Deployment replicas, selectors, metadata and associative containers by name; consult the Apply contract for unsupported paths.")
     if kind in ("Deployment","ReplicaSet","StatefulSet"):
         for method in ("get","put","patch"):
             operation(item+"/scale",method,"autoscaling","Scale",ref("Scale"),None if method=="get" else ({"type":"object","additionalProperties":True} if method=="patch" else ref("Scale")))
@@ -229,7 +233,7 @@ secret_schema=record({
     "stringData":{**mapping(S),"description":"Write-only strings, overriding matching data keys; not returned by reads.","x-bloodk8s-write-only":True},
     "immutable":B,
 },["apiVersion","kind","metadata"],
-   "Opaque Secret; available only with authenticated encrypted storage. 24 KiB decoded key/value and 48 KiB serialized limits. No workload Secret consumers.")
+   "Opaque Secret; available only with authenticated encrypted storage. 24 KiB decoded key/value and 48 KiB serialized limits. Required secretKeyRef environment consumption only with explicit authorization; no volume, envFrom or imagePullSecrets consumers.")
 secret_schema[GVK]=[dict(group="",version="v1",kind="Secret")]
 SECRET_D={
     "io.bloodk8s.Secret":secret_schema,
@@ -315,7 +319,7 @@ def schema(s):
     if "type" in s: out+=wire(22,wire(1,s["type"]))
     if "items" in s: out+=wire(23,wire(1,schema(s["items"])))
     if "properties" in s: out+=wire(25,b"".join(wire(1,named(k,schema(v))) for k,v in s["properties"].items()))
-    for key in (GVK,"x-kubernetes-patch-strategy","x-kubernetes-patch-merge-key","x-bloodk8s-write-only"):
+    for key in (GVK,"x-kubernetes-patch-strategy","x-kubernetes-patch-merge-key","x-kubernetes-list-type","x-kubernetes-list-map-keys","x-bloodk8s-write-only"):
         if key in s: out+=wire(31,ext(key,s[key]))
     return out
 def parameter(p):

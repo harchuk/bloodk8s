@@ -2216,6 +2216,131 @@ conditionsH
 UncountedTerminatedPods
 	succeeded (	R	succeeded
 failed (	RfailedBZk8s.io/api/batch/v1
+Ð)
+(k8s.io/api/networking/v1/generated.protok8s.io.api.networking.v1"k8s.io/api/core/v1/generated.proto4k8s.io/apimachinery/pkg/apis/meta/v1/generated.proto/k8s.io/apimachinery/pkg/runtime/generated.proto6k8s.io/apimachinery/pkg/runtime/schema/generated.proto3k8s.io/apimachinery/pkg/util/intstr/generated.proto"…
+HTTPIngressPath
+path (	Rpath
+pathType (	RpathTypeB
+backend (2(.k8s.io.api.networking.v1.IngressBackendRbackend"W
+HTTPIngressRuleValue?
+paths (2).k8s.io.api.networking.v1.HTTPIngressPathRpaths"–
+	IPAddressL
+metadata (20.k8s.io.apimachinery.pkg.apis.meta.v1.ObjectMetaRmetadata;
+spec (2'.k8s.io.api.networking.v1.IPAddressSpecRspec"–
+IPAddressListJ
+metadata (2..k8s.io.apimachinery.pkg.apis.meta.v1.ListMetaRmetadata9
+items (2#.k8s.io.api.networking.v1.IPAddressRitems"X
+IPAddressSpecG
+	parentRef (2).k8s.io.api.networking.v1.ParentReferenceR	parentRef"5
+IPBlock
+cidr (	Rcidr
+except (	Rexcept"Ó
+IngressL
+metadata (20.k8s.io.apimachinery.pkg.apis.meta.v1.ObjectMetaRmetadata9
+spec (2%.k8s.io.api.networking.v1.IngressSpecRspec?
+status (2'.k8s.io.api.networking.v1.IngressStatusRstatus"¦
+IngressBackendI
+service (2/.k8s.io.api.networking.v1.IngressServiceBackendRserviceI
+resource (2-.k8s.io.api.core.v1.TypedLocalObjectReferenceRresource"œ
+IngressClassL
+metadata (20.k8s.io.apimachinery.pkg.apis.meta.v1.ObjectMetaRmetadata>
+spec (2*.k8s.io.api.networking.v1.IngressClassSpecRspec"œ
+IngressClassListJ
+metadata (2..k8s.io.apimachinery.pkg.apis.meta.v1.ListMetaRmetadata<
+items (2&.k8s.io.api.networking.v1.IngressClassRitems"™
+IngressClassParametersReference
+aPIGroup (	RaPIGroup
+kind (	Rkind
+name (	Rname
+scope (	Rscope
+	namespace (	R	namespace"
+IngressClassSpec
+
+controller (	R
+controllerY
+
+parameters (29.k8s.io.api.networking.v1.IngressClassParametersReferenceR
+parameters"’
+IngressListJ
+metadata (2..k8s.io.apimachinery.pkg.apis.meta.v1.ListMetaRmetadata7
+items (2!.k8s.io.api.networking.v1.IngressRitems"‹
+IngressLoadBalancerIngress
+ip (	Rip
+hostname (	RhostnameA
+ports (2+.k8s.io.api.networking.v1.IngressPortStatusRports"k
+IngressLoadBalancerStatusN
+ingress (24.k8s.io.api.networking.v1.IngressLoadBalancerIngressRingress"Y
+IngressPortStatus
+port (Rport
+protocol (	Rprotocol
+error (	Rerror"y
+IngressRule
+host (	RhostV
+ingressRuleValue (2*.k8s.io.api.networking.v1.IngressRuleValueRingressRuleValue"V
+IngressRuleValueB
+http (2..k8s.io.api.networking.v1.HTTPIngressRuleValueRhttp"m
+IngressServiceBackend
+name (	Rname@
+port (2,.k8s.io.api.networking.v1.ServiceBackendPortRport"€
+IngressSpec*
+ingressClassName (	RingressClassNameP
+defaultBackend (2(.k8s.io.api.networking.v1.IngressBackendRdefaultBackend6
+tls (2$.k8s.io.api.networking.v1.IngressTLSRtls;
+rules (2%.k8s.io.api.networking.v1.IngressRuleRrules"h
+IngressStatusW
+loadBalancer (23.k8s.io.api.networking.v1.IngressLoadBalancerStatusRloadBalancer"B
+
+IngressTLS
+hosts (	Rhosts
+
+secretName (	R
+secretName"ž
+NetworkPolicyL
+metadata (20.k8s.io.apimachinery.pkg.apis.meta.v1.ObjectMetaRmetadata?
+spec (2+.k8s.io.api.networking.v1.NetworkPolicySpecRspec"™
+NetworkPolicyEgressRuleA
+ports (2+.k8s.io.api.networking.v1.NetworkPolicyPortRports;
+to (2+.k8s.io.api.networking.v1.NetworkPolicyPeerRto"ž
+NetworkPolicyIngressRuleA
+ports (2+.k8s.io.api.networking.v1.NetworkPolicyPortRports?
+from (2+.k8s.io.api.networking.v1.NetworkPolicyPeerRfrom"ž
+NetworkPolicyListJ
+metadata (2..k8s.io.apimachinery.pkg.apis.meta.v1.ListMetaRmetadata=
+items (2'.k8s.io.api.networking.v1.NetworkPolicyRitems"Š
+NetworkPolicyPeerU
+podSelector (23.k8s.io.apimachinery.pkg.apis.meta.v1.LabelSelectorRpodSelectora
+namespaceSelector (23.k8s.io.apimachinery.pkg.apis.meta.v1.LabelSelectorRnamespaceSelector;
+ipBlock (2!.k8s.io.api.networking.v1.IPBlockRipBlock"
+NetworkPolicyPort
+protocol (	RprotocolD
+port (20.k8s.io.apimachinery.pkg.util.intstr.IntOrStringRport
+endPort (RendPort"¥
+NetworkPolicySpecU
+podSelector (23.k8s.io.apimachinery.pkg.apis.meta.v1.LabelSelectorRpodSelectorL
+ingress (22.k8s.io.api.networking.v1.NetworkPolicyIngressRuleRingressI
+egress (21.k8s.io.api.networking.v1.NetworkPolicyEgressRuleRegress 
+policyTypes (	RpolicyTypes"u
+ParentReference
+group (	Rgroup
+resource (	Rresource
+	namespace (	R	namespace
+name (	Rname"@
+ServiceBackendPort
+name (	Rname
+number (Rnumber"ß
+ServiceCIDRL
+metadata (20.k8s.io.apimachinery.pkg.apis.meta.v1.ObjectMetaRmetadata=
+spec (2).k8s.io.api.networking.v1.ServiceCIDRSpecRspecC
+status (2+.k8s.io.api.networking.v1.ServiceCIDRStatusRstatus"š
+ServiceCIDRListJ
+metadata (2..k8s.io.apimachinery.pkg.apis.meta.v1.ListMetaRmetadata;
+items (2%.k8s.io.api.networking.v1.ServiceCIDRRitems"'
+ServiceCIDRSpec
+cidrs (	Rcidrs"d
+ServiceCIDRStatusO
+
+conditions (2/.k8s.io.apimachinery.pkg.apis.meta.v1.ConditionR
+conditionsBZk8s.io/api/networking/v1
 Å
 "k8s.io/api/rbac/v1/generated.protok8s.io.api.rbac.v14k8s.io/apimachinery/pkg/apis/meta/v1/generated.proto/k8s.io/apimachinery/pkg/runtime/generated.proto6k8s.io/apimachinery/pkg/runtime/schema/generated.proto"z
 AggregationRuleg

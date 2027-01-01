@@ -18,15 +18,17 @@ fn operation_deadline_seconds(op:str)->u64 {
 pub fn call(op: str, input: std.json.Value) -> Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} {
     call_with_args(op,input,[])
 }
+fn invoke_pipe(cmd:std.sys.Command,payload:str)->std.sys.Output needs {std.sys.Process} fails {std.sys.IoError} {
+    let child=std.sys.spawn_stdin(cmd)?
+    try {child.write_all(std.bytes.of_str(payload))?} catch {e=>{child.abort();fail e}}
+    child.close()?
+}
 fn call_with_args(op: str, input: std.json.Value, extra:Vec<str>) -> Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} {
+    // CRI create may include resolved Secret values: never write a request
+    // file or put JSON in argv/env. Pass bounded JSON over child stdin only.
     let payload = std.json.Value.encode(input)
-    let written: Option<()> = try std.sys.write_text("cri-request.json", payload)
-    if written.is_none() { return .None }
+    if payload.len()>4194304u64{return .None}
     let cmd = std.sys.command("blood-cri")
-    std.sys.arg(mut cmd,"--request-file")
-    std.sys.arg(mut cmd,"cri-request.json")
-    // Leave time for the dedicated runtime's 1-second IO drain plus
-    // transport overhead after the actual ExecSync command deadline.
     let seconds=if op=="probe-exec" {std.num.min<u64>(3u64,f(input,"timeout").as_u64() ?? 1u64)+2u64}else{operation_deadline_seconds(op)}
     std.sys.arg(mut cmd,"--timeout")
     std.sys.arg(mut cmd,"${seconds}s")
@@ -37,12 +39,12 @@ fn call_with_args(op: str, input: std.json.Value, extra:Vec<str>) -> Option<std.
         std.sys.Stdio.eprintln("CRI mutation refused: runtime owner or etcd lease unavailable")
         return .None
     }
-    let result: Option<std.sys.Output> = try std.sys.Process.run_status(cmd)
+    let result:Option<std.sys.Output>=try invoke_pipe(cmd,payload)
     if result is .Some(out) {
-        if out.status == (.Code {code:0u8}) { return try std.json.Value.parse(out.stdout) }
-        // Runtime errors may contain rejected environment data. Never log raw CRI errors from container creation.
-        if op=="create-container" || op=="start-container" || op=="probe-exec" {std.sys.Stdio.eprintln("CRI $op failed")}
-        else {std.sys.Stdio.eprintln("CRI $op failed: ${out.stderr}")}
+        if out.status==(.Code{code:0u8}){return try std.json.Value.parse(out.stdout)}
+        // A runtime error may echo confidential environment values. Diagnostics
+        // identify the operation only; never log arbitrary adapter stderr.
+        std.sys.Stdio.eprintln("CRI $op failed")
     }
     .None
 }
@@ -123,7 +125,7 @@ fn cri_env(env:std.json.Value)->std.json.Value {
     }
     bloodk8s.json.array(pairs)
 }
-fn create_container(p:std.json.Value,c:std.json.Value,sandbox:str,attempt:u64,env:std.json.Value,mounts:std.json.Value,activation:Option<bloodk8s.network_runtime.Active>)->Option<str> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,bloodk8s.services.SyncClock} {
+fn create_container(p:std.json.Value,c:std.json.Value,sandbox:str,attempt:u64,env:std.json.Value,mounts:std.json.Value,configmaps:Vec<std.json.Value>,activation:Option<bloodk8s.network_runtime.Active>)->Option<str> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock,bloodk8s.services.SyncClock} {
     let cname=s(c,"name")
     let image=s(c,"image")
     if image=="" || cname=="" {return .None}
@@ -143,6 +145,12 @@ fn create_container(p:std.json.Value,c:std.json.Value,sandbox:str,attempt:u64,en
     let config=set(set(set(set(obj(),"metadata",m),"image",image_spec),"labels",labels),"logPath",t("$cname-$attempt.log"))
     if !f(c,"command").is_null() {config=set(config,"command",f(c,"command"))}
     if !f(c,"args").is_null() {config=set(config,"args",f(c,"args"))}
+    // Authorization and current values are checked again after potentially long
+    // image pull, just before actual CRI creation. Never persist resolved data.
+    let env=if bloodk8s.secret_consumer.has_env_refs(f(c,"env")) {
+        let .Some(current)=bloodk8s.secret_consumer.resolve(p,f(c,"env"),configmaps) else{return .None}
+        current
+    } else {env.clone()}
     if env.len()>0 {config=set(config,"envs",cri_env(env))}
     if mounts.len()>0 {config=set(config,"mounts",mounts)}
     if s(c,"workingDir")!="" {config=set(config,"workingDir",f(c,"workingDir"))}
@@ -152,7 +160,10 @@ fn create_container(p:std.json.Value,c:std.json.Value,sandbox:str,attempt:u64,en
     if !bloodk8s.network_runtime.allow_workload(activation,p,sandbox){return .None}
     if call("create-container",req) is .Some(result) {
         let id=s(result,"containerId")
-        if id!="" && bloodk8s.network_runtime.allow_workload(activation,p,sandbox) && call("start-container",reqid("containerId",id)).is_some() {return .Some(id)}
+        // A CREATED container already has its env but must not start after
+        // principal revocation / required key removal in the meantime.
+        let can_start=if bloodk8s.secret_consumer.has_env_refs(f(c,"env")) {bloodk8s.secret_consumer.resolve(p,f(c,"env"),configmaps).is_some()} else {true}
+        if id!="" && can_start && bloodk8s.network_runtime.allow_workload(activation,p,sandbox) && call("start-container",reqid("containerId",id)).is_some() {return .Some(id)}
     }
     .None
 }
@@ -385,7 +396,7 @@ pub fn reconcile() -> bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.s
             let waiting_retry=false
             let config_error=false
             if id=="" {
-                let env=bloodk8s.configmap_env.resolve(s(meta,"namespace"),f(c,"env"),configmaps)
+                let env=bloodk8s.secret_consumer.resolve(p,f(c,"env"),configmaps)
                 let mounts=bloodk8s.localvolume.mounts(p,c)?
                 if env.is_none() || mounts.is_none() {
                     config_error=true
@@ -393,7 +404,7 @@ pub fn reconcile() -> bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.s
                     observed=obj()
                 } else if !bloodk8s.runtime_retry.Retry.allowed(uid,cname,std.sys.Clock.now()) {
                     healthy=false;waiting_retry=true;observed=obj()
-                } else if create_container(p,c,sandbox,attempts,env ?? .Null,mounts ?? .Null,activation) is .Some(new_id) {
+                } else if create_container(p,c,sandbox,attempts,env ?? .Null,mounts ?? .Null,configmaps,activation) is .Some(new_id) {
                     id=new_id
                     bloodk8s.runtime_retry.Retry.clear(uid,cname)
                     if call("container-status",reqid("containerId",id)) is .Some(r) {observed=f(r,"status")} else {healthy=false}
@@ -402,7 +413,13 @@ pub fn reconcile() -> bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.s
                     bloodk8s.runtime_retry.Retry.failed(uid,cname,std.sys.Clock.now())
                 }
             } else if state=="CONTAINER_CREATED" {
-                if !bloodk8s.runtime_retry.Retry.allowed(uid,cname,std.sys.Clock.now()) {healthy=false;waiting_retry=true}
+                if bloodk8s.secret_consumer.has_env_refs(f(c,"env")) && bloodk8s.secret_consumer.resolve(p,f(c,"env"),configmaps).is_none() {
+                    config_error=true;healthy=false
+                    // Discard a never-started container holding old injected
+                    // values. A later authorized retry resolves fresh data.
+                    if clear_container(id){id="";observed=obj();attempts+=1u64}
+                }
+                else if !bloodk8s.runtime_retry.Retry.allowed(uid,cname,std.sys.Clock.now()) {healthy=false;waiting_retry=true}
                 else if !bloodk8s.network_runtime.allow_workload(activation,p,sandbox) || call("start-container",reqid("containerId",id)).is_none() {
                     healthy=false;waiting_retry=true
                     bloodk8s.runtime_retry.Retry.failed(uid,cname,std.sys.Clock.now())

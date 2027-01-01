@@ -188,7 +188,9 @@ fn env_var(value:std.json.Value)->bool {
     if !only(value,["name","value","valueFrom"]) || !env_name(s(value,"name")) || !string_fields(value,["name","value"]) || !env_text(s(value,"value")){return false}
     let src=f(value,"valueFrom")
     if src.is_null(){return true}
-    if s(value,"value")!="" || !only(src,["configMapKeyRef"]){return false}
+    if s(value,"value")!=""{return false}
+    if !f(src,"secretKeyRef").is_null(){return only(src,["secretKeyRef"]) && bloodk8s.secret_consumer.valid_selector(f(src,"secretKeyRef"))}
+    if !only(src,["configMapKeyRef"]){return false}
     let ref_=f(src,"configMapKeyRef")
     if !only(ref_,["name","key","optional"]) || !resource_name("configmaps",s(ref_,"name")) || !config_key(s(ref_,"key")){return false}
     f(ref_,"optional").is_null() || f(ref_,"optional").as_bool().is_some()
@@ -321,7 +323,7 @@ fn daemonset_spec(v:std.json.Value)->bool {
 }
 
 fn stateful_spec(v:std.json.Value)->bool {
-    if !only(v,["replicas","selector","template","serviceName","podManagementPolicy","updateStrategy"]){return false}
+    if !only(v,["replicas","selector","template","serviceName","podManagementPolicy","updateStrategy","volumeClaimTemplates","persistentVolumeClaimRetentionPolicy"]){return false}
     if !dns_label(s(v,"serviceName")){return false}
     let replicas=f(v,"replicas")
     if !replicas.is_null() && (replicas.as_u64() ?? 33)>bloodk8s.statefulset.LIMIT{return false}
@@ -346,7 +348,27 @@ fn stateful_spec(v:std.json.Value)->bool {
     for key in ["controller-revision-hash","statefulset.kubernetes.io/pod-name","apps.kubernetes.io/pod-index"]{
         if !f(labels,key).is_null(){return false}
     }
-    let common=bloodk8s.json.unset(bloodk8s.json.unset(bloodk8s.json.unset(v,"serviceName"),"podManagementPolicy"),"updateStrategy")
+    if !bloodk8s.stateful_claim.retain_policy(f(v,"persistentVolumeClaimRetentionPolicy")){return false}
+    let raw_claims=f(v,"volumeClaimTemplates")
+    if !raw_claims.is_null() && (!raw_claims.is_array() || raw_claims.len()>4u64){return false}
+    let claim_names:Vec<str>=[]
+    for claim in items(raw_claims){
+        if !only(claim,["apiVersion","kind","metadata","spec","status"]){return false}
+        if !f(claim,"apiVersion").is_null() && f(claim,"apiVersion").as_str()!=.Some("v1"){return false}
+        if !f(claim,"kind").is_null() && f(claim,"kind").as_str()!=.Some("PersistentVolumeClaim"){return false}
+        if !f(claim,"status").is_null() && (!f(claim,"status").is_object() || f(claim,"status").len()!=0u64){return false}
+        let m=f(claim,"metadata")
+        let claim_name=s(m,"name")
+        if !dns_label(claim_name) || !metadata(bloodk8s.json.unset(m,"name"),true) || bloodk8s.stateful_claim.reserved(claim){return false}
+        for previous in claim_names{if previous==claim_name{return false}}
+        claim_names.push(claim_name)
+        if !bloodk8s.localvolume.claim_spec(f(claim,"spec")) || !f(f(claim,"spec"),"volumeName").is_null(){return false}
+    }
+    let shell_=bloodk8s.json.set(bloodk8s.json.set(bloodk8s.json.empty(),"spec",v),"metadata",parse(r#"{"name":"template"}"#))
+    let .Some(expanded)=bloodk8s.stateful_claim.pod_spec(shell_,p,0u64) else{return false}
+    let common=v.clone()
+    for field in ["serviceName","podManagementPolicy","updateStrategy","volumeClaimTemplates","persistentVolumeClaimRetentionPolicy"]{common=bloodk8s.json.unset(common,field)}
+    common=bloodk8s.json.set(common,"template",bloodk8s.json.set(template_,"spec",expanded))
     workload(common,"replicasets")
 }
 
@@ -546,10 +568,12 @@ test "ConfigMap admission accepts text only, safe keys and immutable updates" {
     assert !configmap_update(old,parse(r#"{"metadata":{"name":"app"},"data":{"_key":"value",".file":""},"immutable":false}"#))
     assert !configmap_update(old,parse(r#"{"metadata":{"name":"app"},"data":{"_key":"modified",".file":""},"immutable":true}"#))
 }
-test "env ConfigMap references reject unsupported sources and malformed fields" {
+test "env ConfigMap and required Secret references reject malformed or unsupported fields" {
     assert env_var(parse(r#"{"name":"OPTION","valueFrom":{"configMapKeyRef":{"name":"config","key":".file","optional":true}}}"#))
     assert !env_var(parse(r#"{"name":"OPTION","value":"literal","valueFrom":{"configMapKeyRef":{"name":"config","key":".file"}}}"#))
-    assert !env_var(parse(r#"{"name":"OPTION","valueFrom":{"secretKeyRef":{"name":"config","key":".file"}}}"#))
+    assert env_var(parse(r#"{"name":"OPTION","valueFrom":{"secretKeyRef":{"name":"config","key":".file"}}}"#))
+    assert !env_var(parse(r#"{"name":"OPTION","valueFrom":{"secretKeyRef":{"name":"config","key":".file","optional":true}}}"#))
+    assert !env_var(parse(r#"{"name":"OPTION","valueFrom":{"secretKeyRef":{"name":"config","key":".file"},"configMapKeyRef":{"name":"config","key":".file"}}}"#))
     assert !env_var(parse(r#"{"name":"OPTION","valueFrom":{"configMapKeyRef":{"name":"config","key":".file","optional":"true"}}}"#))
     assert !env_var(parse(r#"{"name":"OPTION","valueFrom":{"configMapKeyRef":{"name":"config","key":".file","namespace":"other"}}}"#))
     assert !env_var(parse(r#"{"name":"OPTION","valueFrom":{"configMapKeyRef":{"name":"config"}}}"#))

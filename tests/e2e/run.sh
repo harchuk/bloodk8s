@@ -560,6 +560,10 @@ wait_for 180 'probe cleanup' probe_gone
 
 source tests/e2e/localvolume.sh
 localvolume_e2e
+source tests/e2e/stateful-claims.sh
+stateful_claims_e2e
+source tests/e2e/secret-env.sh
+secret_env_e2e
 
 check 'Dedicated runtime and IPAM leak check'
 all_runtime_reclaimed() {

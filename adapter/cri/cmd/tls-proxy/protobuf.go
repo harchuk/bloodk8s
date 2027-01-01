@@ -23,6 +23,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -48,11 +49,17 @@ var protoRoutes = []protoRoute{
 	{"", "Namespace", "namespaces", "k8s.io.api.core.v1.Namespace", &corev1.Namespace{}},
 	{"", "Pod", "pods", "k8s.io.api.core.v1.Pod", &corev1.Pod{}},
 	{"", "ConfigMap", "configmaps", "k8s.io.api.core.v1.ConfigMap", &corev1.ConfigMap{}},
+	// The native API owns the authenticated encrypted storage gate.
+	{"", "Secret", "secrets", "k8s.io.api.core.v1.Secret", &corev1.Secret{}},
 	{"", "Service", "services", "k8s.io.api.core.v1.Service", &corev1.Service{}},
 	{"apps", "Deployment", "deployments", "k8s.io.api.apps.v1.Deployment", &appsv1.Deployment{}},
 	{"apps", "ReplicaSet", "replicasets", "k8s.io.api.apps.v1.ReplicaSet", &appsv1.ReplicaSet{}},
+	{"apps", "DaemonSet", "daemonsets", "k8s.io.api.apps.v1.DaemonSet", &appsv1.DaemonSet{}},
+	{"apps", "StatefulSet", "statefulsets", "k8s.io.api.apps.v1.StatefulSet", &appsv1.StatefulSet{}},
 	{"batch", "Job", "jobs", "k8s.io.api.batch.v1.Job", &batchv1.Job{}},
 	{"batch", "CronJob", "cronjobs", "k8s.io.api.batch.v1.CronJob", &batchv1.CronJob{}},
+	// The native API owns the guarded-network runtime and authorization gates.
+	{"networking.k8s.io", "NetworkPolicy", "networkpolicies", "k8s.io.api.networking.v1.NetworkPolicy", &networkingv1.NetworkPolicy{}},
 	{"rbac.authorization.k8s.io", "Role", "roles", "k8s.io.api.rbac.v1.Role", &rbacv1.Role{}},
 	{"rbac.authorization.k8s.io", "RoleBinding", "rolebindings", "k8s.io.api.rbac.v1.RoleBinding", &rbacv1.RoleBinding{}},
 }
@@ -326,6 +333,10 @@ func translateProtobuf(req *http.Request, data []byte, maxBytes int64) ([]byte, 
 		return nil, err
 	}
 	var unknown runtime.Unknown
+	// Release the decoded envelope copy as early as possible. The official
+	// serializer and Go strings may retain additional copies, so this is
+	// not a promise of complete process-memory erasure.
+	defer func() { clear(unknown.Raw) }()
 	if err := unknown.Unmarshal(data[4:]); err != nil {
 		return nil, errBadWire
 	}
@@ -342,6 +353,13 @@ func translateProtobuf(req *http.Request, data []byte, maxBytes int64) ([]byte, 
 	object, actual, err := protobufSerializer.Decode(data, nil, nil)
 	if err != nil || actual == nil || *actual != r.gvk() {
 		return nil, errBadWire
+	}
+	if secret, ok := object.(*corev1.Secret); ok {
+		defer func() {
+			for _, value := range secret.Data {
+				clear(value)
+			}
+		}()
 	}
 	body, err := json.Marshal(object)
 	if err != nil {

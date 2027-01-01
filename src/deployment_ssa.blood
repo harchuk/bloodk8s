@@ -1,0 +1,392 @@
+// Deliberately bounded Deployment field ownership. The schema is fixed here,
+// not inferred from arbitrary JSON. Container list items are associative by
+// name; other list/object families are rejected, never treated as atomic.
+namespace bloodk8s.deployment_ssa
+const MAX_FIELDS:u64=1024u64
+const MAX_MANAGERS:u64=32u64
+const MAX_BYTES:u64=32768u64
+const PROTECTED_ANNOTATION:str="bloodk8s.io/secret-consumer"
+fn f(v:std.json.Value,k:str)->std.json.Value {bloodk8s.json.field(v,k)}
+fn s(v:std.json.Value,k:str)->str {bloodk8s.json.string(v,k)}
+fn t(v:str)->std.json.Value {bloodk8s.json.text(v)}
+fn obj()->std.json.Value {bloodk8s.json.empty()}
+fn set(v:std.json.Value,k:str,x:std.json.Value)->std.json.Value {bloodk8s.json.set(v,k,x)}
+fn unset(v:std.json.Value,k:str)->std.json.Value {bloodk8s.json.unset(v,k)}
+fn arr(v:Vec<std.json.Value>)->std.json.Value {bloodk8s.json.array(v)}
+fn items(v:std.json.Value)->Vec<std.json.Value>{bloodk8s.json.items(v)}
+fn has(v:std.json.Value,k:str)->bool {(try v.get(k)) is .Ok(_)}
+fn eq(a:std.json.Value,b:std.json.Value)->bool{bloodk8s.ssa.equal(a,b)}
+fn prefix(path:Vec<str>,base:Vec<str>)->bool{
+    if path.len()<base.len(){return false}
+    for i in 0..base.len(){if path[i]!=base[i]{return false}}
+    true
+}
+fn appended(path:Vec<str>,key:str)->Vec<str>{let out=path.clone();out.push(key.clone());out}
+fn key_name(segment:str)->Option<str>{
+    let .Some(raw):Option<str>=try segment.strip_prefix("k:") else{return .None}
+    let .Some(v):Option<std.json.Value>=try std.json.Value.parse(raw) else{return .None}
+    if !bloodk8s.admission.only(v,["name"]){return .None}
+    let name=s(v,"name")
+    if !bloodk8s.admission.resource_name("namespaces",name) || key_segment(name)!=segment{return .None}
+    .Some(name.clone())
+}
+fn key_segment(name:str)->str{"k:${set(obj(),"name",t(name)).encode()}"}
+fn field_name(segment:str)->Option<str>{let .Some(k):Option<str>=try segment.strip_prefix("f:") else{return .None};.Some(k.clone())}
+fn container_prefix()->Vec<str>{["f:spec","f:template","f:spec","f:containers"]}
+fn map_bases()->Vec<Vec<str>>{[["f:metadata","f:labels"],["f:metadata","f:annotations"],["f:spec","f:selector","f:matchLabels"],["f:spec","f:template","f:metadata","f:labels"],["f:spec","f:template","f:metadata","f:annotations"]]}
+fn scalar_paths()->Vec<Vec<str>>{[["f:spec","f:replicas"],["f:spec","f:template","f:spec","f:restartPolicy"]]}
+struct Field {path:Vec<str>}
+struct Owner {manager:str,operation:str,fields:Vec<Field>}
+fn same(a:Field,b:Field)->bool{a.path.len()==b.path.len() && prefix(a.path,b.path)}
+fn owns(fields:Vec<Field>,p:Field)->bool{for q in fields{if same(q,p){return true}};false}
+fn removing(fields:Vec<Field>,p:Field)->Vec<Field>{
+    let out:Vec<Field>=[];for q in fields{if !same(q,p){out.push(q.clone())}};out
+}
+fn membership(p:Field)->bool{p.path.len()==6u64 && prefix(p.path,container_prefix()) && p.path[5u64]=="."}
+fn same_container(a:Field,b:Field)->bool{
+    a.path.len()==6u64 && b.path.len()==6u64 && prefix(a.path,container_prefix()) && prefix(b.path,container_prefix()) && a.path[4u64]==b.path[4u64]
+}
+fn known(path:Vec<str>)->bool{
+    if path.len()==2u64 && path[0u64]=="f:spec" && path[1u64]=="f:replicas"{return true}
+    if path.len()==4u64 && prefix(path,["f:spec","f:template","f:spec"]) && path[3u64]=="f:restartPolicy"{return true}
+    for base in map_bases(){
+        if path.len()==base.len()+1u64 && prefix(path,base){
+            let .Some(k)=field_name(path[path.len()-1u64]) else{return false}
+            return bloodk8s.admission.qualified_key(k) && !(base[base.len()-1u64]=="f:annotations" && k==PROTECTED_ANNOTATION)
+        }
+    }
+    if path.len()==6u64 && prefix(path,container_prefix()) && key_name(path[4u64]).is_some(){
+        let leaf=path[5u64]
+        return leaf=="." || leaf=="f:image" || leaf=="f:imagePullPolicy" || leaf=="f:workingDir" || leaf=="f:command" || leaf=="f:args"
+    }
+    false
+}
+fn at_path(v:std.json.Value,path:Vec<str>,index:u64)->std.json.Value{
+    if index>=path.len(){return v.clone()}
+    let segment=path[index]
+    if segment=="."{return if v.is_object(){t("present")}else{.Null}}
+    if field_name(segment) is .Some(k){return at_path(f(v,k),path,index+1u64)}
+    if key_name(segment) is .Some(name){
+        for item in items(v){if s(item,"name")==name{return at_path(item,path,index+1u64)}}
+    }
+    .Null
+}
+fn field_at(v:std.json.Value,p:Field)->std.json.Value{at_path(v,p.path,0u64)}
+fn write_path(v:std.json.Value,path:Vec<str>,index:u64,x:std.json.Value)->std.json.Value{
+    if index>=path.len(){return x.clone()}
+    let segment=path[index]
+    if segment=="."{return if x.is_null(){.Null}else{v.clone()}}
+    if field_name(segment) is .Some(k){
+        let inner=write_path(f(v,k),path,index+1u64,x)
+        let out=if inner.is_null(){unset(v,k)}else{set(v,k,inner)}
+        // Prune empty intermediate maps on removal, not an explicitly applied
+        // atomic empty command/args list.
+        if x.is_null() && out.len()==0u64 && index>0u64{return .Null}
+        return out
+    }
+    if key_name(segment) is .Some(name){
+        let out:Vec<std.json.Value>=[]
+        let found=false
+        for item in items(v){
+            if s(item,"name")==name {
+                found=true
+                let inner=write_path(item,path,index+1u64,x)
+                if !inner.is_null(){out.push(inner)}
+            }else{out.push(item.clone())}
+        }
+        if !found && !x.is_null(){
+            let inner=write_path(set(obj(),"name",t(name)),path,index+1u64,x)
+            if !inner.is_null(){out.push(inner)}
+        }
+        if out.len()==0u64 && x.is_null(){return .Null}
+        return arr(out)
+    }
+    v.clone()
+}
+fn write(v:std.json.Value,p:Field,x:std.json.Value)->std.json.Value{write_path(v,p.path,0u64,x)}
+fn map_paths(v:std.json.Value,base:Vec<str>)->Vec<Field>{
+    let out:Vec<Field>=[]
+    if at_path(v,base,0u64) is .Object{keys,values:_}{
+        for i in 0..keys.len(){
+            let k=keys.get(i)
+            if base[base.len()-1u64]=="f:annotations" && k==PROTECTED_ANNOTATION{continue}
+            out.push(Field{path:appended(base,"f:$k")})
+        }
+    }
+    out
+}
+fn paths(v:std.json.Value)->Vec<Field>{
+    let out:Vec<Field>=[]
+    for base in map_bases(){
+        for p in map_paths(v,base){out.push(p.clone())}
+    }
+    for p in scalar_paths(){
+        if !at_path(v,p,0u64).is_null(){out.push(Field{path:p.clone()})}
+    }
+    for c in items(at_path(v,container_prefix(),0u64)){
+        let base=appended(container_prefix(),key_segment(s(c,"name")))
+        out.push(Field{path:appended(base,".")})
+        for leaf in ["image","imagePullPolicy","workingDir","command","args"]{
+            if !f(c,leaf).is_null(){out.push(Field{path:appended(base,"f:$leaf")})}
+        }
+    }
+    out
+}
+fn checked_map(o:std.json.Value,key:str)->bool{
+    if !has(o,key){return true}
+    let v=f(o,key)
+    if !v.is_object() || v.len()>MAX_FIELDS{return false}
+    if v is .Object{keys,values}{
+        for i in 0..keys.len(){if !bloodk8s.admission.qualified_key(keys.get(i)) || values.get(i).as_str().is_none(){return false}}
+    }
+    true
+}
+fn labels(o:std.json.Value)->bool{checked_map(o,"labels") && checked_map(o,"annotations") && !has(f(o,"annotations"),PROTECTED_ANNOTATION)}
+fn valid_spec(spec:std.json.Value)->bool{
+    if !bloodk8s.admission.only(spec,["replicas","selector","template"]){return false}
+    if has(spec,"replicas") && (f(spec,"replicas").as_u64() ?? 1025u64)>1024u64{return false}
+    if has(spec,"selector"){
+        let selector=f(spec,"selector")
+        if !bloodk8s.admission.only(selector,["matchLabels"]) || !checked_map(selector,"matchLabels"){return false}
+    }
+    if !has(spec,"template"){return true}
+    let template=f(spec,"template")
+    if !bloodk8s.admission.only(template,["metadata","spec"]){return false}
+    if has(template,"metadata"){
+        let meta=f(template,"metadata")
+        if !bloodk8s.admission.only(meta,["labels","annotations"]) || !labels(meta){return false}
+    }
+    if !has(template,"spec"){return true}
+    let pod=f(template,"spec")
+    if !bloodk8s.admission.only(pod,["containers","restartPolicy"]){return false}
+    if has(pod,"restartPolicy") && f(pod,"restartPolicy").as_str()!=.Some("Always"){return false}
+    if !has(pod,"containers"){return true}
+    let list=f(pod,"containers")
+    if !list.is_array() || list.len()>32u64{return false}
+    let seen:Vec<str>=[]
+    for c in items(list){
+        if !bloodk8s.admission.only(c,["name","image","imagePullPolicy","workingDir","command","args"]){return false}
+        let name=s(c,"name")
+        if !bloodk8s.admission.resource_name("namespaces",name){return false}
+        for old in seen{if old==name{return false}}
+        seen.push(name.clone())
+        for key in ["image","imagePullPolicy","workingDir"]{if has(c,key) && f(c,key).as_str().is_none(){return false}}
+        for key in ["command","args"]{
+            if has(c,key){
+                let values=f(c,key)
+                if !values.is_array(){return false}
+                for item in items(values){if item.as_str().is_none(){return false}}
+            }
+        }
+    }
+    true
+}
+pub fn valid_body(body:std.json.Value)->bool{
+    if !bloodk8s.admission.only(body,["apiVersion","kind","metadata","spec"]){return false}
+    let meta=f(body,"metadata")
+    if !bloodk8s.admission.only(meta,["name","namespace","labels","annotations"]) || !labels(meta){return false}
+    if s(body,"apiVersion")!="apps/v1" || s(body,"kind")!="Deployment" || s(meta,"name")==""{return false}
+    if has(meta,"namespace") && f(meta,"namespace").as_str().is_none(){return false}
+    if has(body,"spec") && !valid_spec(f(body,"spec")){return false}
+    bloodk8s.ssa.duplicate_free(body) && paths(body).len()<=MAX_FIELDS
+}
+fn valid_live(v:std.json.Value)->bool{
+    v.is_null() || (valid_spec(f(v,"spec")) && labels(f(v,"metadata")) && bloodk8s.ssa.duplicate_free(f(v,"spec")) && bloodk8s.ssa.duplicate_free(f(v,"metadata")) && paths(v).len()<=MAX_FIELDS)
+}
+fn encode_path(v:std.json.Value,path:Vec<str>,i:u64)->std.json.Value{
+    if i==path.len(){return obj()}
+    let key=path[i]
+    let out=set(v,key,encode_path(f(v,key),path,i+1u64))
+    // Kubernetes FieldsV1 encodes list membership with both "." and key
+    // field ownership; internally we use one marker (the key never changes).
+    if key=="."{out=set(out,"f:name",obj())}
+    out
+}
+fn encode(fields:Vec<Field>)->std.json.Value{
+    let out=obj()
+    for p in fields{out=encode_path(out,p.path,0u64)}
+    out
+}
+fn decode_tree(v:std.json.Value,path:Vec<str>)->Option<Vec<Field>>{
+    if path.len()>6u64 || !v.is_object() || v.len()>MAX_FIELDS{return .None}
+    if v.len()==0u64{
+        if known(path){return .Some([Field{path:path.clone()}])}
+        return .None
+    }
+    let out:Vec<Field>=[]
+    if v is .Object{keys,values}{
+        for i in 0..keys.len(){
+            let key=keys.get(i)
+            if path.len()==5u64 && prefix(path,container_prefix()) && key=="f:name"{
+                if !has(v,".") || !values.get(i).is_object() || values.get(i).len()!=0u64{return .None}
+                continue
+            }
+            if key=="." && !has(v,"f:name"){return .None}
+            let .Some(ps)=decode_tree(values.get(i),appended(path,key)) else{return .None}
+            for p in ps{
+                if out.len()>=MAX_FIELDS || owns(out,p){return .None}
+                out.push(p.clone())
+            }
+        }
+    }
+    .Some(out)
+}
+fn decode(v:std.json.Value)->Option<Vec<Owner>>{
+    let managed=bloodk8s.ssa.managed_fields(v)
+    let owners:Vec<Owner>=[]
+    if managed.is_null(){return .Some(owners)}
+    if !managed.is_array() || managed.len()>MAX_MANAGERS || managed.encode().len()>MAX_BYTES || !bloodk8s.ssa.duplicate_free(managed){return .None}
+    let total=0u64
+    for e in items(managed){
+        if !bloodk8s.admission.only(e,["manager","operation","apiVersion","fieldsType","fieldsV1"]){return .None}
+        let manager=s(e,"manager");let operation=s(e,"operation")
+        if !bloodk8s.ssa.valid_manager(manager) || (operation!="Apply" && operation!="Update") || s(e,"apiVersion")!="apps/v1" || s(e,"fieldsType")!="FieldsV1"{return .None}
+        let .Some(fields)=decode_tree(f(e,"fieldsV1"),[]) else{return .None}
+        total+=fields.len()
+        if fields.len()==0u64 || total>MAX_FIELDS{return .None}
+        for p in fields{if field_at(v,p).is_null(){return .None}}
+        for owner in owners{if owner.manager==manager && owner.operation==operation{return .None}}
+        owners.push(Owner{manager,operation,fields})
+    }
+    .Some(owners)
+}
+fn with_owners(v:std.json.Value,owners:Vec<Owner>)->Option<std.json.Value>{
+    if paths(v).len()>MAX_FIELDS{return .None}
+    let entries:Vec<std.json.Value>=[]
+    let total=0u64
+    for owner in owners{
+        if owner.fields.len()==0u64{continue}
+        total+=owner.fields.len()
+        if total>MAX_FIELDS || entries.len()>=MAX_MANAGERS{return .None}
+        for p in owner.fields{if field_at(v,p).is_null(){return .None}}
+        entries.push(set(set(set(set(set(obj(),"manager",t(owner.manager)),"operation",t(owner.operation)),"apiVersion",t("apps/v1")),"fieldsType",t("FieldsV1")),"fieldsV1",encode(owner.fields)))
+    }
+    let meta=f(v,"metadata")
+    if entries.len()==0u64{meta=unset(meta,"managedFields")}
+    else{let encoded=arr(entries);if encoded.encode().len()>MAX_BYTES{return .None};meta=set(meta,"managedFields",encoded)}
+    .Some(set(v,"metadata",meta))
+}
+fn denied(code:u16,message:str)->bloodk8s.ssa.Outcome{bloodk8s.ssa.Outcome{code,message:message.clone()}}
+fn other_owner(owners:Vec<Owner>,field:Field,manager:str,container:bool)->bool{
+    for owner in owners{
+        if owner.manager==manager && owner.operation=="Apply"{continue}
+        for p in owner.fields{
+            if same(field,p) || (container && same_container(field,p)){return true}
+        }
+    }
+    false
+}
+// Preserve semantically identical selector/template representation so member
+// order and object-key order do not spuriously roll a workload.
+pub fn preserve(old:std.json.Value,new:std.json.Value)->std.json.Value{
+    if old.is_null(){return new.clone()}
+    let spec=f(new,"spec")
+    for key in ["selector","template"]{
+        if eq(f(f(old,"spec"),key),f(spec,key)){spec=set(spec,key,f(f(old,"spec"),key))}
+    }
+    if eq(f(old,"spec"),spec){spec=f(old,"spec")}
+    set(new,"spec",spec)
+}
+pub fn apply(old:std.json.Value,body:std.json.Value,manager:str,force:bool)->bloodk8s.ssa.Outcome{
+    if !valid_body(body) || !valid_live(old){return denied(422u16,"Unsupported Deployment Apply field or existing workload shape")}
+    let .Some(owners)=decode(old) else{return denied(503u16,"Stored managed field ownership unavailable")}
+    let wanted=paths(body)
+    let out=if old.is_null(){body.clone()}else{old.clone()}
+    // Remove own obsolete leaf fields first; only then remove a list entry
+    // when nobody else owns any part of that entry.
+    for owner in owners{
+        if owner.manager!=manager || owner.operation!="Apply"{continue}
+        for p in owner.fields{
+            if !membership(p) && !owns(wanted,p) && !other_owner(owners,p,manager,false){out=write(out,p,.Null)}
+        }
+        for p in owner.fields{
+            if membership(p) && !owns(wanted,p) && !other_owner(owners,p,manager,true){out=write(out,p,.Null)}
+        }
+    }
+    for p in wanted{
+        let value=field_at(body,p)
+        if !eq(field_at(old,p),value){
+            if other_owner(owners,p,manager,false) && !force{
+                let description=""
+                for segment in p.path{if description!=""{description.push("/")};description.push(segment)}
+                return denied(409u16,"Apply conflict on $description (use --force-conflicts to take ownership)")
+            }
+            out=write(out,p,value)
+        }
+    }
+    let next:Vec<Owner>=[]
+    let found=false
+    for owner in owners{
+        if owner.manager==manager && owner.operation=="Apply"{
+            next.push(Owner{manager:manager.clone(),operation:"Apply",fields:wanted.clone()});found=true
+        }else{
+            let remaining=owner.fields.clone()
+            for p in wanted{if !eq(field_at(old,p),field_at(body,p)){remaining=removing(remaining,p)}}
+            next.push(Owner{manager:owner.manager.clone(),operation:owner.operation.clone(),fields:remaining})
+        }
+    }
+    if !found{next.push(Owner{manager:manager.clone(),operation:"Apply",fields:wanted})}
+    let .Some(value)=with_owners(preserve(old,out),next) else{return denied(422u16,"Managed field ownership limit exceeded or required field removed")}
+    bloodk8s.ssa.Outcome{value:if eq(old,value){old.clone()}else{value}}
+}
+pub fn update(old:std.json.Value,new:std.json.Value,manager:str)->bloodk8s.ssa.Outcome{
+    if !bloodk8s.ssa.duplicate_free(new){return denied(422u16,"Ambiguous Deployment field ownership")}
+    let oldpaths=paths(old);let newpaths=paths(new)
+    if oldpaths.len()>MAX_FIELDS || newpaths.len()>MAX_FIELDS{return denied(422u16,"Managed field ownership limit exceeded")}
+    let .Some(owners)=decode(old) else{return denied(503u16,"Stored managed field ownership unavailable")}
+    let changed:Vec<Field>=[];let removed:Vec<Field>=[]
+    for p in newpaths{if !eq(field_at(old,p),field_at(new,p)){changed.push(p.clone())}}
+    for p in oldpaths{if field_at(new,p).is_null(){removed.push(p.clone())}}
+    let next:Vec<Owner>=[];let found=false
+    for owner in owners{
+        let remaining=owner.fields.clone()
+        for p in removed{remaining=removing(remaining,p)}
+        if owner.manager==manager && owner.operation=="Update"{
+            for p in changed{if !owns(remaining,p){remaining.push(p.clone())}}
+            found=true
+        }else{for p in changed{remaining=removing(remaining,p)}}
+        next.push(Owner{manager:owner.manager.clone(),operation:owner.operation.clone(),fields:remaining})
+    }
+    if !found{next.push(Owner{manager:manager.clone(),operation:"Update",fields:changed})}
+    let .Some(value)=with_owners(preserve(old,new),next) else{return denied(422u16,"Managed field ownership limit exceeded")}
+    bloodk8s.ssa.Outcome{value:if eq(old,value){old.clone()}else{value}}
+}
+fn parse(raw:str)->std.json.Value{std.json.Value.parse(raw) ?? .Null}
+test "Deployment SSA associative membership and independent fields"{
+    let a=parse(r#"{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"demo"},"spec":{"replicas":1,"selector":{"matchLabels":{"app":"demo"}},"template":{"metadata":{"labels":{"app":"demo"}},"spec":{"containers":[{"name":"main","image":"nginx"},{"name":"side","image":"busybox"}]}}}}"#)
+    let b=parse(r#"{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"demo"},"spec":{"template":{"spec":{"containers":[{"name":"main","args":["x"]}]}}}}"#)
+    let c=parse(r#"{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"demo"},"spec":{"replicas":1,"selector":{"matchLabels":{"app":"demo"}},"template":{"metadata":{"labels":{"app":"demo"}},"spec":{"containers":[{"name":"main","image":"nginx"}]}}}}"#)
+    let first=apply(.Null,a,"one",false)
+    assert first.code==200u16
+    let second=apply(first.value,b,"two",false)
+    assert second.code==200u16
+    let third=apply(second.value,c,"one",false)
+    assert third.code==200u16
+    let containers=items(at_path(third.value,container_prefix(),0u64))
+    assert containers.len()==1u64
+    assert s(containers[0],"name")=="main" && s(containers[0],"image")=="nginx" && items(f(containers[0],"args"))[0]==t("x")
+    assert apply(third.value,c,"one",false).value==third.value
+    let .Some(owners)=decode(third.value) else{assert false;return}
+    assert owners.len()==2u64
+}
+test "Deployment SSA rejects unknown shape and conflicting force takes only changed fields"{
+    let a=parse(r#"{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"demo"},"spec":{"replicas":0,"selector":{"matchLabels":{"app":"demo"}},"template":{"metadata":{"labels":{"app":"demo"}},"spec":{"containers":[{"name":"main","image":"nginx"}]}}}}"#)
+    let b=parse(r#"{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"demo"},"spec":{"template":{"spec":{"containers":[{"name":"main","image":"other"}]}}}}"#)
+    let first=apply(.Null,a,"one",false)
+    assert first.code==200u16
+    assert apply(first.value,b,"two",false).code==409u16
+    let forced=apply(first.value,b,"two",true)
+    assert forced.code==200u16
+    assert f(f(forced.value,"spec"),"replicas").as_u64()==.Some(0u64)
+    assert !valid_body(parse(r#"{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"demo"},"spec":{"template":{"spec":{"containers":[{"name":"main","env":[{"name":"SECRET","valueFrom":{"secretKeyRef":{"name":"s","key":"k"}}}]}]}}}}"#))
+    assert !valid_body(parse(r#"{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"demo"},"spec":{"template":{"spec":{"containers":[{"name":"main","image":"a"},{"name":"main","image":"b"}]}}}}"#))
+}
+
+test "server-owned Secret provenance never enters Deployment managed fields"{
+    let a=parse(r#"{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"demo"},"spec":{"selector":{"matchLabels":{"app":"demo"}},"template":{"metadata":{"labels":{"app":"demo"},"annotations":{"bloodk8s.io/secret-consumer":"v1:default:admin:local"}},"spec":{"containers":[{"name":"main","image":"nginx","env":[{"name":"P","valueFrom":{"secretKeyRef":{"name":"s","key":"k"}}}]}]}}}}"#)
+    assert !valid_body(a)
+    let result=update(.Null,a,"ordinary")
+    assert result.code==200u16
+    assert !bloodk8s.ssa.managed_fields(result.value).encode().contains(PROTECTED_ANNOTATION)
+    assert !valid_live(result.value)
+}

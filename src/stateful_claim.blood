@@ -1,0 +1,112 @@
+// Per-ordinal retained claims; the local volume controller performs actual
+// binding. Reserved annotations bind a claim to a StatefulSet UID and slot,
+// without GC ownerReferences (Retain on both deletion and scale-down).
+namespace bloodk8s.stateful_claim
+const OWNER:str="bloodk8s.io/statefulset-uid"
+const SLOT:str="bloodk8s.io/statefulset-claim-slot"
+fn f(v:std.json.Value,k:str)->std.json.Value{bloodk8s.json.field(v,k)}
+fn s(v:std.json.Value,k:str)->str{bloodk8s.json.string(v,k)}
+fn t(v:str)->std.json.Value{bloodk8s.json.text(v)}
+fn obj()->std.json.Value{bloodk8s.json.empty()}
+fn set(v:std.json.Value,k:str,x:std.json.Value)->std.json.Value{bloodk8s.json.set(v,k,x)}
+fn items(v:std.json.Value)->Vec<std.json.Value>{bloodk8s.json.items(v)}
+fn arr(v:Vec<std.json.Value>)->std.json.Value{bloodk8s.json.array(v)}
+fn meta(v:std.json.Value)->std.json.Value{f(v,"metadata")}
+fn spec(v:std.json.Value)->std.json.Value{f(v,"spec")}
+fn name(v:std.json.Value)->str{s(meta(v),"name")}
+fn ns(v:std.json.Value)->str{s(meta(v),"namespace")}
+fn uid(v:std.json.Value)->str{s(meta(v),"uid")}
+fn annotations(v:std.json.Value)->std.json.Value{f(meta(v),"annotations")}
+fn templates(sts:std.json.Value)->Vec<std.json.Value>{items(f(spec(sts),"volumeClaimTemplates"))}
+pub fn reserved(v:std.json.Value)->bool{
+    !f(annotations(v),OWNER).is_null() || !f(annotations(v),SLOT).is_null()
+}
+pub fn protected(old:std.json.Value,new:std.json.Value)->bool{
+    f(annotations(old),OWNER)==f(annotations(new),OWNER) && f(annotations(old),SLOT)==f(annotations(new),SLOT)
+}
+pub fn retain_policy(v:std.json.Value)->bool{
+    if v.is_null(){return true}
+    if !bloodk8s.admission.only(v,["whenDeleted","whenScaled"]){return false}
+    for k in ["whenDeleted","whenScaled"]{if !f(v,k).is_null() && f(v,k).as_str()!=.Some("Retain"){return false}}
+    true
+}
+pub fn slot_name(sts:std.json.Value,claim:std.json.Value,ordinal:u64)->str{
+    let claim_=name(claim);let sts_=name(sts)
+    "$claim_-$sts_-$ordinal"
+}
+fn slot(claim:std.json.Value,index:u64)->str{let label_=name(claim);"$label_/$index"}
+fn volume(label_:str,claim_:str)->std.json.Value{set(set(obj(),"name",t(label_)),"persistentVolumeClaim",set(obj(),"claimName",t(claim_)))}
+// Expand only synthesized Pod volumes, not the stored StatefulSet template;
+// template and explicit volume names must be distinct.
+pub fn pod_spec(sts:std.json.Value,base:std.json.Value,index:u64)->Option<std.json.Value>{
+    let raw=f(base,"volumes")
+    if !bloodk8s.localvolume.volumes_valid(raw){return .None}
+    let volumes=items(raw)
+    for claim in templates(sts){
+        let label_=name(claim)
+        for v in volumes{if s(v,"name")==label_{return .None}}
+        volumes.push(volume(label_,slot_name(sts,claim,index)))
+    }
+    if volumes.len()==0u64{return .Some(base.clone())}
+    .Some(set(base,"volumes",arr(volumes)))
+}
+pub fn defaults(sts:std.json.Value)->std.json.Value{
+    let cfg=spec(sts)
+    let declared=f(cfg,"volumeClaimTemplates")
+    if !declared.is_null(){
+        let claims:Vec<std.json.Value>=[]
+        for claim in items(declared){claims.push(bloodk8s.localvolume.claim_defaults(claim))}
+        cfg=set(cfg,"volumeClaimTemplates",arr(claims))
+    }
+    let policy=f(cfg,"persistentVolumeClaimRetentionPolicy")
+    if !policy.is_null(){
+        cfg=set(cfg,"persistentVolumeClaimRetentionPolicy",set(set(obj(),"whenDeleted",t("Retain")),"whenScaled",t("Retain")))
+    }
+    set(sts,"spec",cfg)
+}
+fn make_claim(sts:std.json.Value,claim:std.json.Value,index:u64)->std.json.Value{
+    let m=meta(claim)
+    m=set(set(m,"name",t(slot_name(sts,claim,index))),"namespace",t(ns(sts)))
+    m=set(m,"annotations",set(set(annotations(claim),OWNER,t(uid(sts))),SLOT,t(slot(claim,index))))
+    m=bloodk8s.json.unset(m,"creationTimestamp")
+    set(set(set(set(set(obj(),"apiVersion",t("v1")),"kind",t("PersistentVolumeClaim")),"metadata",m),"spec",spec(bloodk8s.localvolume.claim_defaults(claim))),"status",set(obj(),"phase",t("Pending")))
+}
+fn matches(sts:std.json.Value,template_:std.json.Value,claim:std.json.Value,index:u64)->bool{
+    uid(sts)!="" && ns(claim)==ns(sts) && name(claim)==slot_name(sts,template_,index) &&
+        s(annotations(claim),OWNER)==uid(sts) && s(annotations(claim),SLOT)==slot(template_,index) &&
+        bloodk8s.json.unset(spec(claim),"volumeName")==spec(bloodk8s.localvolume.claim_defaults(template_))
+}
+pub fn ensure(sts:std.json.Value,index:u64)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
+    // Preflight all names first, avoiding partial creation when existing
+    // claims belong to unrelated Pods or a deleted StatefulSet's old UID.
+    for template_ in templates(sts){
+        let existing=bloodk8s.store.get("persistentvolumeclaims",ns(sts),slot_name(sts,template_,index))?
+        if existing.is_some() && !matches(sts,template_,existing ?? obj(),index){return false}
+    }
+    for template_ in templates(sts){
+        let name_=slot_name(sts,template_,index)
+        if bloodk8s.store.get("persistentvolumeclaims",ns(sts),name_)?.is_none(){
+            let _=bloodk8s.store.put("persistentvolumeclaims",ns(sts),name_,make_claim(sts,template_,index))?
+        }
+    }
+    true
+}
+pub fn collision(sts:std.json.Value,count:u64)->bool needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
+    for index in 0u64..count{
+        for template_ in templates(sts){
+            let existing=bloodk8s.store.get("persistentvolumeclaims",ns(sts),slot_name(sts,template_,index))?
+            if existing.is_some() && !matches(sts,template_,existing ?? obj(),index){return true}
+        }
+    }
+    false
+}
+test "retained ordinal claims cannot adopt the same name from a different StatefulSet UID"{
+    let sts=std.json.Value.parse(r#"{"metadata":{"name":"set","namespace":"default","uid":"owner"},"spec":{"volumeClaimTemplates":[{"metadata":{"name":"disk"},"spec":{"accessModes":["ReadWriteOnce"],"storageClassName":"bloodk8s-local","resources":{"requests":{"storage":"1Mi"}}}}]}}"#)?
+    let template_=templates(sts)[0]
+    let claim=make_claim(sts,template_,1)
+    assert name(claim)=="disk-set-1" && matches(sts,template_,claim,1)
+    assert f(meta(claim),"ownerReferences").is_null()
+    assert !matches(set(sts,"metadata",set(meta(sts),"uid",t("other"))),template_,claim,1)
+    assert !protected(claim,set(claim,"metadata",set(meta(claim),"annotations",obj())))
+    assert reserved(claim)
+}

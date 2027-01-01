@@ -1,4 +1,4 @@
-# Stable ordinal workloads (without persistent volumes)
+# Stable ordinal workloads (with optional retained local volumes)
 
 Create a selector-based governing headless Service before a StatefulSet:
 
@@ -71,11 +71,32 @@ cascades to Pods and actual CRI resources. Runtime failures can delay cleanup;
 the desired-state controller does not claim exactly-once running instances
 across cleanup failures.
 
-**Important:** this is stable ordinal and network identity, not storage
-provisioning. PersistentVolume/PersistentVolumeClaim, volumeClaimTemplates,
-PVC retention, nonzero start ordinals, minReadySeconds, rolling partitions,
-ControllerRevision history and multi-node HA remain unsupported. Such API
+**Important:** storage provisioning is limited to the retained local-volume
+subset below. Dynamic CSI, volume expansion, Delete reclaim or retention,
+nonzero start ordinals, minReadySeconds, rolling partitions,
+ControllerRevision history and multi-node HA remain unsupported. Such
 fields are rejected rather than accepted and silently ignored. Container
 writable layers and ephemeral data are not preserved across Pod replacement.
 
 Reference: [Kubernetes StatefulSets](https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/).
+
+## Per-ordinal retained local claims
+
+A StatefulSet may declare up to four immutable `volumeClaimTemplates`, each
+using `storageClassName: bloodk8s-local`, `ReadWriteOnce` and Filesystem.
+Use the template metadata name in container `volumeMounts`; the controller
+creates a distinct claim named `<template>-<statefulset>-<ordinal>`, then adds
+the matching same-namespace claim reference to the ordinal's Pod. Scheduling
+waits for the real local filesystem binding. Scaling down and deleting a
+StatefulSet retain all its claims and data; `Delete` retention policies are
+rejected. Existing claims must match their controller-owned StatefulSet UID
+and ordinal/template slot; unrelated claim names (including claims retained
+by a previously deleted StatefulSet) block the ordinal, not trigger adoption.
+A same-name StatefulSet recreation with a new UID intentionally does not adopt
+the old claim. An operator must manage existing retained claims/data explicitly.
+The current subset does not implement automatic data migration or adoption.
+
+See [local volumes](local-volumes.md) for disk, security, backup and reclaim
+constraints. API tests prove real claim identities and collision handling;
+privileged E2E additionally checks two distinct actual data directories,
+scale-down/up, true CRI mounts, surviving per-ordinal files, and Retain.

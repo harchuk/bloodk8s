@@ -1,0 +1,114 @@
+{
+  "errors": [
+    {
+      "operation": "namespace_label",
+      "reason": "process_timeout"
+    },
+    {
+      "operation": "namespace_label",
+      "reason": "process_timeout"
+    },
+    {
+      "operation": "namespace_label",
+      "reason": "process_timeout"
+    },
+    {
+      "operation": "namespace_label",
+      "reason": "process_timeout"
+    }
+  ],
+  "histograms": {
+    "bloodk8s_api_handler_duration_seconds{verb=\"GET\",status_class=\"2xx\"}": {
+      "count": 35,
+      "mean_ms": 76.237,
+      "sum_s": 2.668307179
+    },
+    "bloodk8s_api_handler_duration_seconds{verb=\"POST\",status_class=\"2xx\"}": {
+      "count": 1,
+      "mean_ms": 1017.923,
+      "sum_s": 1.017923328
+    },
+    "bloodk8s_api_request_duration_seconds{verb=\"GET\",status_class=\"2xx\"}": {
+      "count": 23,
+      "mean_ms": 14477.159,
+      "sum_s": 332.974653523
+    },
+    "bloodk8s_api_request_duration_seconds{verb=\"GET\",status_class=\"5xx\"}": {
+      "count": 48,
+      "mean_ms": 608.67,
+      "sum_s": 29.216163199
+    },
+    "bloodk8s_api_request_duration_seconds{verb=\"POST\",status_class=\"2xx\"}": {
+      "count": 1,
+      "mean_ms": 1020.552,
+      "sum_s": 1.020551931
+    },
+    "bloodk8s_reconcile_duration_seconds{component=\"controller\",outcome=\"success\"}": {
+      "count": 12,
+      "mean_ms": 9404.236,
+      "sum_s": 112.850830471
+    },
+    "bloodk8s_reconcile_duration_seconds{component=\"cycle\",outcome=\"failure\"}": {
+      "count": 12,
+      "mean_ms": 12400.124,
+      "sum_s": 148.801489127
+    },
+    "bloodk8s_reconcile_duration_seconds{component=\"kubelet\",outcome=\"failure\"}": {
+      "count": 12,
+      "mean_ms": 768.261,
+      "sum_s": 9.219137939
+    },
+    "bloodk8s_reconcile_duration_seconds{component=\"node\",outcome=\"failure\"}": {
+      "count": 12,
+      "mean_ms": 773.491,
+      "sum_s": 9.281897958
+    },
+    "bloodk8s_reconcile_duration_seconds{component=\"services\",outcome=\"failure\"}": {
+      "count": 12,
+      "mean_ms": 1453.778,
+      "sum_s": 17.445335981
+    }
+  },
+  "process_timeout_s": 32,
+  "profile": "three-member authenticated etcd snapshot, no CRI runtime",
+  "request_timeout_s": 25,
+  "requests": {
+    "concurrent_list": {
+      "count": 8,
+      "max_ms": 24169.099,
+      "mean_ms": 14090.85,
+      "p50_ms": 12388.725,
+      "p95_ms": 24169.099
+    },
+    "concurrent_liveness": {
+      "count": 8,
+      "max_ms": 24265.713,
+      "mean_ms": 14051.478,
+      "p50_ms": 12637.466,
+      "p95_ms": 24265.713
+    },
+    "metrics_scrape": {
+      "count": 1,
+      "max_ms": 23534.024,
+      "mean_ms": 23534.024,
+      "p50_ms": 23534.024,
+      "p95_ms": 23534.024
+    },
+    "namespace_create": {
+      "count": 1,
+      "max_ms": 1188.226,
+      "mean_ms": 1188.226,
+      "p50_ms": 1188.226,
+      "p95_ms": 1188.226
+    },
+    "namespace_label": {
+      "count": 4,
+      "max_ms": 32048.441,
+      "mean_ms": 32041.041,
+      "p50_ms": 32038.845,
+      "p95_ms": 32048.441
+    }
+  },
+  "snapshot_bytes": 5391,
+  "startup_ms": 8457.431
+}

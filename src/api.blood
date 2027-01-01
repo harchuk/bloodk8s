@@ -319,12 +319,27 @@ fn scale_view(v:std.json.Value)->std.json.Value {
         for i in 0..keys.len(){if i>0{select.push(",")}; select.push(keys.get(i));select.push("=");select.push(values.get(i).as_str() ?? "")}
     }
     let status=set(set(obj(),"replicas",num(f(f(v,"status"),"replicas").as_u64() ?? 0)),"selector",t(select))
-    set(set(set(parse(r#"{"apiVersion":"autoscaling/v1","kind":"Scale"}"#),"metadata",f(v,"metadata")),"spec",set(obj(),"replicas",num(f(f(v,"spec"),"replicas").as_u64() ?? 1))),"status",status)
+    set(set(set(parse(r#"{"apiVersion":"autoscaling/v1","kind":"Scale"}"#),"metadata",bloodk8s.json.unset(f(v,"metadata"),"managedFields")),"spec",set(obj(),"replicas",num(f(f(v,"spec"),"replicas").as_u64() ?? 1))),"status",status)
 }
 fn parse_body(req:http.Request)->Option<std.json.Value> {
     let raw=std.bytes.to_str(req.body_bytes()) ?? ""
     try std.json.Value.parse(raw)
 }
+// Typed Kubernetes clients serialize required zero-valued status fields even on
+// create. Accept only that exact empty status; it is discarded below and never
+// becomes stored runtime state. Nonzero or optional status fields remain illegal.
+fn default_zero_workload_status(kind:str,state:std.json.Value)->bool {
+    if !state.is_object(){return false}
+    if kind=="daemonsets" {
+        if state.len()!=4u64{return false}
+        for key in ["currentNumberScheduled","numberMisscheduled","desiredNumberScheduled","numberReady"] {
+            if f(state,key).as_u64()!=.Some(0u64){return false}
+        }
+        return true
+    }
+    kind=="statefulsets" && state.len()==2u64 && f(state,"replicas").as_u64()==.Some(0u64) && f(state,"availableReplicas").as_u64()==.Some(0u64)
+}
+
 fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->http.Response needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Random,bloodk8s.services.SyncClock} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     if read_only(kind){return failure(405,"MethodNotAllowed","Resource is controller managed")}
     if namespaced(kind) && ns==""{return failure(400,"BadRequest","Namespace required")}
@@ -333,7 +348,8 @@ fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->h
     let content=req.header("Content-Type") ?? ""
     let strategic=content=="application/strategic-merge-patch+json" || content.starts_with("application/strategic-merge-patch+json;")
     let applying=method==.Patch && bloodk8s.ssa.media(content)
-    if applying && kind!="configmaps"{return failure(415,"UnsupportedMediaType","Server-side apply is supported only for text ConfigMaps")}
+    let managed=kind=="configmaps" || kind=="deployments"
+    if applying && !managed{return failure(415,"UnsupportedMediaType","Server-side apply is supported only for text ConfigMaps and bounded Deployments")}
     let merge=content=="application/merge-patch+json" || content.starts_with("application/merge-patch+json;")
     let json_body=content=="application/json" || content.starts_with("application/json;")
     if (method==.Patch && !merge && !strategic && !applying) || (method!=.Patch && !json_body){return failure(415,"UnsupportedMediaType","JSON, JSON merge patch and supported strategic merge patch only")}
@@ -341,7 +357,7 @@ fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->h
     if !body.is_object(){return invalid("Object required")}
     if kind=="networkpolicies" && !bloodk8s.networkpolicy.unique(body){return invalid("Ambiguous NetworkPolicy JSON")}
     let opts=bloodk8s.ssa.options(q,applying)
-    if kind=="configmaps" && opts.message!=""{return failure(400,"BadRequest",opts.message)}
+    if managed && opts.message!=""{return failure(400,"BadRequest",opts.message)}
     if applying && query(q,"dryRun")!=""{return failure(400,"BadRequest","Dry run unsupported")}
     let body_name=s(f(body,"metadata"),"name")
     let actual=if method==.Post {body_name} else {name}
@@ -359,9 +375,9 @@ fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->h
     if !creating && rv!="" && rv!=s(f(previous,"metadata"),"resourceVersion"){return failure(409,"Conflict","Stale resourceVersion")}
     if method==.Put && rv==""{return invalid("Update requires resourceVersion")}
     if applying && (body_name!=actual || (s(f(body,"metadata"),"namespace")!="" && s(f(body,"metadata"),"namespace")!=ns)){return invalid("Apply identity mismatch")}
-    if !applying && kind=="configmaps" && (try f(body,"metadata").get("managedFields")) is .Ok(supplied) && !bloodk8s.ssa.equal(supplied,bloodk8s.ssa.managed_fields(previous)){return invalid("managedFields are server-owned")}
+    if !applying && managed && (try f(body,"metadata").get("managedFields")) is .Ok(supplied) && !bloodk8s.ssa.equal(supplied,bloodk8s.ssa.managed_fields(previous)){return invalid("managedFields are server-owned")}
     let value=if applying {
-        let result=bloodk8s.ssa.apply(if creating {.Null}else{previous.clone()},body,opts.manager,opts.force)
+        let result=if kind=="deployments"{bloodk8s.deployment_ssa.apply(if creating {.Null}else{previous.clone()},body,opts.manager,opts.force)}else{bloodk8s.ssa.apply(if creating {.Null}else{previous.clone()},body,opts.manager,opts.force)}
         if result.code!=200u16{return failure(result.code,if result.code==409u16{"Conflict"}else if result.code==503u16{"ServiceUnavailable"}else{"Invalid"},result.message)}
         result.value
     }else if method==.Patch && strategic {
@@ -373,8 +389,8 @@ fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->h
         let .Some(normalized)=bloodk8s.secret.normalize(value) else{return invalid("Unsupported or invalid Secret fields")}
         value=normalized
     }
-    if kind=="configmaps" && !applying && !bloodk8s.ssa.managed_fields(value).is_null() && !bloodk8s.ssa.equal(bloodk8s.ssa.managed_fields(value),bloodk8s.ssa.managed_fields(previous)){return invalid("managedFields are server-owned")}
-    let admission_value=if kind=="configmaps"{bloodk8s.ssa.strip(value)}else{value.clone()}
+    if managed && !applying && !bloodk8s.ssa.managed_fields(value).is_null() && !bloodk8s.ssa.equal(bloodk8s.ssa.managed_fields(value),bloodk8s.ssa.managed_fields(previous)){return invalid("managedFields are server-owned")}
+    let admission_value=if managed{bloodk8s.ssa.strip(value)}else{value.clone()}
     if !bloodk8s.admission.object(kind,admission_value){return invalid("Unsupported or invalid field in object")}
     let meta=f(value,"metadata")
     if s(meta,"name")!=actual{return invalid("Metadata.name is required and immutable")}
@@ -391,7 +407,8 @@ fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->h
     }
     let state=f(value,"status")
     let default_service=kind=="services" && state==parse(r#"{"loadBalancer":{}}"#)
-    if !state.is_null() && state.len()>0 && !default_service && state!=f(previous,"status"){return invalid("Runtime status is server-owned")}
+    let default_status=default_service || (creating && default_zero_workload_status(kind,state))
+    if !state.is_null() && state.len()>0 && !default_status && state!=f(previous,"status"){return invalid("Runtime status is server-owned")}
     for key in ["ownerReferences","finalizers","deletionTimestamp","uid","creationTimestamp"] {
         let v=f(meta,key)
         if !v.is_null() && v!=f(oldmeta,key){return invalid("Server-owned metadata: $key")}
@@ -402,16 +419,23 @@ fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->h
     if creating {meta=set(set(meta,"creationTimestamp",t(std.time.format_rfc3339(std.sys.Clock.wall()))),"generation",num(1))}
     else {
         let generation=f(oldmeta,"generation").as_u64() ?? 1
-        if f(value,"spec")!=f(previous,"spec"){generation=std.u64.saturating_add(generation,1)}
+        if kind!="deployments" && f(value,"spec")!=f(previous,"spec"){generation=std.u64.saturating_add(generation,1)}
         meta=set(meta,"generation",num(generation))
     }
     value=defaults(kind,set(value,"metadata",meta))
+    if kind=="deployments" && !creating{
+        value=bloodk8s.deployment_ssa.preserve(previous,value)
+        let generation=f(oldmeta,"generation").as_u64() ?? 1u64
+        if !bloodk8s.ssa.equal(f(value,"spec"),f(previous,"spec")){generation=std.u64.saturating_add(generation,1u64)}
+        value=set(value,"metadata",set(f(value,"metadata"),"generation",num(generation)))
+    }
     if kind=="networkpolicies" {
         let preview=bloodk8s.network_runtime.preview_policy(value,ns,actual)?
         if preview==.Some(false){return invalid("NetworkPolicy rule expansion exceeds guarded runtime limits")}
         if creating && preview.is_none(){return failure(503,"ServiceUnavailable","New NetworkPolicy requires a current guarded plan")}
     }
     if kind=="persistentvolumeclaims"{
+        if (creating && bloodk8s.stateful_claim.reserved(value)) || (!creating && !bloodk8s.stateful_claim.protected(previous,value)){return invalid("StatefulSet PVC identity is controller-owned")}
         if creating && !f(f(value,"spec"),"volumeName").is_null(){return invalid("PVC volumeName is controller-owned")}
         if !creating && f(value,"spec")!=f(previous,"spec"){return invalid("PVC spec immutable")}
         if creating{value=set(value,"status",parse(r#"{"phase":"Pending"}"#))}
@@ -423,6 +447,7 @@ fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->h
     if !creating && kind=="pods" && f(value,"spec")!=f(previous,"spec"){return invalid("Pod spec immutable")}
     if !creating && kind=="pods" && !bloodk8s.statefulset.protected_labels(previous,value){return invalid("StatefulSet ordinal/revision labels are controller-owned")}
     if kind=="statefulsets"{
+        if !creating && f(f(value,"spec"),"volumeClaimTemplates")!=f(f(previous,"spec"),"volumeClaimTemplates"){return invalid("StatefulSet volumeClaimTemplates are immutable")}
         if creating{
             let service_name=s(f(value,"spec"),"serviceName")
             let .Some(governing)=bloodk8s.store.get("services",ns,service_name)? else{return invalid("StatefulSet requires an existing governing headless Service")}
@@ -447,15 +472,20 @@ fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->h
     if creating && kind=="namespaces"{value=set(value,"status",parse(r#"{"phase":"Active"}"#))}
     if creating && kind=="pods"{value=set(value,"status",parse(r#"{"phase":"Pending"}"#))}
     if query(q,"dryRun")!=""{return failure(400,"BadRequest","Dry run unsupported")}
-    if kind=="configmaps" && !applying{
-        let result=bloodk8s.ssa.update(if creating {.Null}else{previous.clone()},value,opts.manager)
+    if bloodk8s.secret_consumer.needs_admission(kind,previous,value) {
+        let access=bloodk8s.auth.authorize(req)
+        let .Some(approved)=bloodk8s.secret_consumer.prepare(kind,ns,previous,value,access) else{return failure(403,"Forbidden","Secret consumer authorization or storage unavailable")}
+        value=approved
+    }
+    if managed && !applying{
+        let result=if kind=="deployments"{bloodk8s.deployment_ssa.update(if creating {.Null}else{previous.clone()},value,opts.manager)}else{bloodk8s.ssa.update(if creating {.Null}else{previous.clone()},value,opts.manager)}
         if result.code!=200u16{return failure(result.code,if result.code==503u16{"ServiceUnavailable"}else{"Invalid"},result.message)}
         value=result.value
     }
-    if kind=="configmaps" && !creating && bloodk8s.ssa.equal(previous,value){return json(200,previous)}
+    if managed && !creating && bloodk8s.ssa.equal(previous,value){return json(200,previous)}
     json(if creating {201} else {200},bloodk8s.store.put(kind,ns,actual,value)?)
 }
-fn scale(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->http.Response needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+fn scale(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->http.Response needs {std.sys.Fs,std.sys.Process,std.sys.Random,std.sys.Clock} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let .Some(old)=bloodk8s.store.get(kind,ns,name)? else{return missing(kind,name)}
     if req.method()==.Get{return json(200,scale_view(old))}
     let content=req.header("Content-Type") ?? ""
@@ -481,6 +511,18 @@ fn scale(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->http.Respo
     let g=f(meta,"generation").as_u64() ?? 1
     let current=f(f(old,"spec"),"replicas").as_u64() ?? 1u64
     let changed=if current==reps {old.clone()} else{set(set(old,"spec",set(f(old,"spec"),"replicas",num(reps))),"metadata",set(meta,"generation",num(std.u64.saturating_add(g,1))))}
+    if bloodk8s.secret_consumer.needs_admission(kind,old,changed) {
+        let access=bloodk8s.auth.authorize(req)
+        let .Some(approved)=bloodk8s.secret_consumer.prepare(kind,ns,old,changed,access) else{return failure(403,"Forbidden","Secret consumer authorization or storage unavailable")}
+        changed=approved
+    }
+    if kind=="deployments" {
+        let opts=bloodk8s.ssa.options(q,false)
+        if opts.message!=""{return failure(400,"BadRequest",opts.message)}
+        let result=bloodk8s.deployment_ssa.update(old,changed,opts.manager)
+        if result.code!=200u16{return failure(result.code,if result.code==503u16{"ServiceUnavailable"}else{"Invalid"},result.message)}
+        changed=result.value
+    }
     json(200,scale_view(bloodk8s.store.put(kind,ns,name,changed)?))
 }
 fn dispatch(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio,bloodk8s.reconcile_metrics.Stats,bloodk8s.services.SyncClock,std.sys.Net,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
@@ -643,4 +685,18 @@ test "explicit unsupported service type does not silently become ClusterIP" {
     assert !bloodk8s.admission.object("services",set(defaults("services",service),"metadata",obj()))
     let named=parse(r#"{"spec":{"selector":{"app":"web"},"ports":[{"port":53,"protocol":"UDP","targetPort":"dns"}]}}"#)
     assert bloodk8s.admission.object("services",set(defaults("services",named),"metadata",obj()))
+}
+
+
+test "typed workload create status only accepts exact required zero defaults" {
+    assert default_zero_workload_status("daemonsets",parse(r#"{"numberReady":0,"desiredNumberScheduled":0,"currentNumberScheduled":0,"numberMisscheduled":0}"#))
+    assert default_zero_workload_status("statefulsets",parse(r#"{"replicas":0,"availableReplicas":0}"#))
+    assert !default_zero_workload_status("statefulsets",parse(r#"{"replicas":0,"availableReplicas":1}"#))
+    assert !default_zero_workload_status("statefulsets",parse(r#"{"replicas":0}"#))
+    assert !default_zero_workload_status("daemonsets",parse(r#"{"numberReady":1,"desiredNumberScheduled":0,"currentNumberScheduled":0,"numberMisscheduled":0}"#))
+    assert !default_zero_workload_status("daemonsets",parse(r#"{"numberReady":0,"desiredNumberScheduled":0,"currentNumberScheduled":0,"numberMisscheduled":0,"collisionCount":0}"#))
+    assert !default_zero_workload_status("statefulsets",parse(r#"{"replicas":0,"availableReplicas":0,"collisionCount":0}"#))
+    assert !default_zero_workload_status("statefulsets",parse(r#"{"replicas":"0","availableReplicas":0}"#))
+    assert !default_zero_workload_status("statefulsets",parse(r#"{"replicas":1,"availableReplicas":0}"#))
+    assert !default_zero_workload_status("deployments",parse(r#"{"replicas":0}"#))
 }

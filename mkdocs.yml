@@ -112,4 +112,5 @@ nav:
     - Contributing and tests: developer-guide.md
     - Validation evidence: validation.md
     - API benchmarks: api-benchmark.md
+    - Authenticated etcd pacing: benchmarks/authenticated-etcd-pacing.md
     - Roadmap: roadmap.md

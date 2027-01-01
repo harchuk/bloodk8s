@@ -6,8 +6,8 @@ the existing Go TLS transport adapter decodes only the exact supported
 built-in **POST collection create** routes. It does not implement
 authorization, admission, storage, controllers or Kubernetes defaults.
 
-Supported GVKs: core/v1 Namespace, Pod, ConfigMap, Service; apps/v1
-Deployment, ReplicaSet; batch/v1 Job, CronJob; rbac.authorization.k8s.io/v1
+Supported GVKs: core/v1 Namespace, Pod, ConfigMap, Service, guarded Secret; apps/v1
+Deployment, ReplicaSet, DaemonSet, StatefulSet; batch/v1 Job, CronJob; guarded networking.k8s.io/v1 NetworkPolicy; rbac.authorization.k8s.io/v1
 Role and RoleBinding. The adapter requires the Kubernetes `k8s\x00`
 magic prefix, official runtime.Unknown envelope, uncompressed payload,
 explicit matching apiVersion/kind and exact collection route. It uses
@@ -31,6 +31,23 @@ omission of default-valued fields; non-default unsupported API semantics
 remain Blood's admission decision. No opaque arbitrary protobuf GVK or
 custom resource is decoded.
 
+Secret and NetworkPolicy remain controlled by the native encrypted-storage
+and guarded-network gates respectively. A valid wire request to a disabled
+resource is forwarded to the normal native denial (404); translation never
+enables a resource. Secret binary data is converted by the official
+serializer to canonical base64 JSON, preserving empty bytes and input-only
+stringData fields for native normalization. No body values enter transport
+logs, error messages, or metric labels. Clear decoded envelope and Secret
+Data buffers when they are no longer used, but do not claim complete Go
+process-memory erasure. Privileged guard behavior is validated separately.
+
+The official DaemonSet and StatefulSet serializers emit mandatory zero
+status fields even for newly constructed desired objects. Native Blood
+accepts only their exact standard zero status shape on create (DaemonSet’s
+four required counters, StatefulSet’s `replicas` and `availableReplicas`), then
+discards status before storing desired state; nonzero or extra fields
+remain rejected. The TLS codec does not remove or normalize status.
+
 The response stays JSON, including watches and Status errors. Protobuf
 PATCH, PUT, DELETE bodies, other GVK/routes, alternate encodings,
 arbitrary API versions, and protobuf-only clients expecting a protobuf
@@ -47,7 +64,7 @@ module checksums). The generator uses protocolbuffers/protobuf
 Linux amd64 release with pinned SHA-256
 `46f17ec11a31c78aee697c1e588924b8a3c85d72ffbd10690f6b617a331e4bd8`.
 The resulting descriptor SHA-256 is
-`dc6b1d37a21f412fbedace85a062a983b9875f8cdc5eb30408eb7b73f905f3c2`.
+`163ab429d203d7f1ad1843ce45cde41c759d934e93dd3c65e5e07c64b01ff6b1`.
 
 ```sh
 # Verify exact checked-in descriptors against official schema sources.

@@ -73,6 +73,7 @@ jobs:
           bash tests/encrypted-storage-live.sh
           bash tests/encrypted-backup-live.sh
           bash tests/secret-api-live.sh
+          bash tests/secret-env-api-live.sh
 
   etcd-native:
     needs: build

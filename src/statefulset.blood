@@ -1,6 +1,6 @@
 // Bounded single-node StatefulSet semantics: stable ordinal names and DNS
-// identities backed by a selector-based governing headless Service. Workload
-// storage is not provisioned here; nonempty volume templates fail admission.
+// identities backed by a selector-based governing headless Service. Optional
+// ordinal claims are bound by the dedicated local-volume reconciler.
 namespace bloodk8s.statefulset
 
 pub const LIMIT:u64=32
@@ -37,7 +37,7 @@ pub fn defaults(v:std.json.Value)->std.json.Value {
     let template_=f(cfg,"template")
     let ps=spec(template_)
     if s(ps,"restartPolicy")==""{ps=set(ps,"restartPolicy",t("Always"))}
-    set(v,"spec",set(cfg,"template",set(template_,"spec",ps)))
+    bloodk8s.stateful_claim.defaults(set(v,"spec",set(cfg,"template",set(template_,"spec",ps))))
 }
 pub fn governs(sts:std.json.Value,svc:std.json.Value)->bool {
     if ns(sts)!=ns(svc) || name(svc)!=s(spec(sts),"serviceName") ||
@@ -87,7 +87,7 @@ fn revision(sts:std.json.Value)->str {
     hash[0..32].clone()
 }
 fn pod_revision(p:std.json.Value)->str {s(f(meta(p),"labels"),REVISION)}
-fn make_pod(sts:std.json.Value,index:u64)->std.json.Value {
+fn make_pod(sts:std.json.Value,index:u64)->Option<std.json.Value> {
     let template_=tpl(sts)
     let pname=ordinal_name(sts,index)
     let r=set(set(set(set(set(obj(),"apiVersion",t("apps/v1")),"kind",t("StatefulSet")),"name",t(name(sts))),"uid",t(uid(sts))),"controller",.Bool{value:true})
@@ -97,7 +97,8 @@ fn make_pod(sts:std.json.Value,index:u64)->std.json.Value {
     if !annotations.is_null(){m=set(m,"annotations",annotations)}
     let ps=set(set(spec(template_),"hostname",t(pname)),"subdomain",t(s(spec(sts),"serviceName")))
     if s(ps,"restartPolicy")==""{ps=set(ps,"restartPolicy",t("Always"))}
-    set(set(set(set(set(obj(),"apiVersion",t("v1")),"kind",t("Pod")),"metadata",m),"spec",ps),"status",set(obj(),"phase",t("Pending")))
+    let .Some(expanded)=bloodk8s.stateful_claim.pod_spec(sts,ps,index) else{return .None}
+    .Some(set(set(set(set(set(obj(),"apiVersion",t("v1")),"kind",t("Pod")),"metadata",m),"spec",expanded),"status",set(obj(),"phase",t("Pending"))))
 }
 fn ready(p:std.json.Value)->bool {
     if s(f(p,"status"),"phase")!="Running" || s(spec(p),"nodeName")==""{return false}
@@ -176,7 +177,9 @@ fn reconcile_set(sts:std.json.Value) needs {std.sys.Fs,std.sys.Process,std.sys.R
             if pod_revision(p)!=update{stale=.Some(p.clone())}
         }else{
             all_present=false;all_ready=false
-            let _=bloodk8s.store.put("pods",ns(sts),pname,make_pod(sts,i))?
+            let .Some(pod)=make_pod(sts,i) else{if !parallel{return};continue}
+            if !bloodk8s.stateful_claim.ensure(sts,i)?{if !parallel{return};continue}
+            let _=bloodk8s.store.put("pods",ns(sts),pname,pod)?
             made+=1
             if !parallel || made>=16{return}
         }
@@ -234,6 +237,10 @@ pub fn refresh_status() needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails 
     let pods=bloodk8s.store.list("pods","")?
     for sts in bloodk8s.store.list("statefulsets","")?{
         let actual=status(sts,pods,governing(sts)?)
+        if bloodk8s.stateful_claim.collision(sts,std.num.min<u64>(wanted(sts),LIMIT))?{
+            let cond=set(set(set(obj(),"type",t("ReplicaFailure")),"status",t("True")),"reason",t("PVCNameCollision"))
+            actual=set(actual,"conditions",arr([cond]))
+        }
         if actual!=f(sts,"status"){let _=bloodk8s.store.put("statefulsets",ns(sts),name(sts),set(sts,"status",actual))?}
     }
 }

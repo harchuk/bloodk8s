@@ -200,6 +200,15 @@ pub fn authorize(req: http.Request)->Access needs {std.sys.Fs,std.sys.Process,st
 
 // A streaming watch is checked before each new data batch. An old,
 // removed, expired or scope-changed credential cannot keep its stream alive.
+// Runtime checks current named identity validity, never stores bearer material.
+pub fn active_admin()->bool needs {std.sys.Fs} {load().is_some()}
+pub fn active_secret_principal(user:str)->bool needs {std.sys.Fs,std.sys.Clock} {
+    let .Some(raw):Option<str>=try std.sys.Fs.read_text(READER_FILE) else{return false}
+    let .Some(rows)=parse_readers(raw) else{return false}
+    let now=wall_seconds()
+    for row in rows {if row.name==user && row.ns=="-" && active_at(row.expires,now){return true}}
+    false
+}
 pub fn still_valid(a:Access)->bool needs {std.sys.Fs,std.sys.Clock} {
     if a.decision!=.Allow || !valid_token(a.proof){return false}
     let .Some(admin)=load() else{return false}

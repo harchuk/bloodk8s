@@ -70,6 +70,7 @@ stop
 if grep -q 'synthetic-not-stored' "$state/cluster.json";then echo 'Plaintext Secret persisted' >&2;exit 1;fi
 python3 "$root/scripts/storage-keys.py" --state-dir "$state" --binary "$server" activate-local
 start
+BLOODK8S_PROTOBUF_DISPOSABLE=1 bash "$root/tests/guarded-protobuf-live.sh" "$state" secret-encrypted
 kc get --raw /api/v1 >"$work/discovery-encrypted"
 python3 - "$work/discovery-encrypted" <<'PY'
 import json,sys
@@ -142,7 +143,7 @@ kc delete secret apply-secret-probe
 # Reject malformed data, unsupported type and consuming secretKeyRef/volume.
 [[ "$(http_code admin -X POST -H 'Content-Type: application/json' -d '{"apiVersion":"v1","kind":"Secret","metadata":{"name":"malformed"},"data":{"x":"not-base64"}}' "$base/api/v1/namespaces/default/secrets")" == 422 ]]
 [[ "$(http_code admin -X POST -H 'Content-Type: application/json' -d '{"apiVersion":"v1","kind":"Secret","metadata":{"name":"unsupported"},"type":"kubernetes.io/tls"}' "$base/api/v1/namespaces/default/secrets")" == 422 ]]
-[[ "$(http_code admin -X POST -H 'Content-Type: application/json' -d '{"apiVersion":"v1","kind":"Pod","metadata":{"name":"secret-consumer"},"spec":{"containers":[{"name":"test","image":"busybox","env":[{"name":"X","valueFrom":{"secretKeyRef":{"name":"private-probe","key":"overlap"}}}]}]}}' "$base/api/v1/namespaces/default/pods")" == 422 ]]
+[[ "$(http_code admin -X POST -H 'Content-Type: application/json' -d '{"apiVersion":"v1","kind":"Pod","metadata":{"name":"secret-consumer"},"spec":{"containers":[{"name":"test","image":"busybox","env":[{"name":"X","valueFrom":{"secretKeyRef":{"name":"private-probe","key":"overlap","optional":true}}}]}]}}' "$base/api/v1/namespaces/default/pods")" == 422 ]]
 # No grant for namespace reader, RBAC-only reader until explicit RoleBinding.
 policy add static-probe default
 policy add-rbac secret-reader

@@ -14,6 +14,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -68,11 +69,15 @@ func TestKubernetesProtobufOfficialRoundTrip(t *testing.T) {
 		{"Namespace", "", "/api/v1/namespaces", &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "probe"}}},
 		{"ConfigMap", "", "/api/v1/namespaces/test/configmaps", &corev1.ConfigMap{ObjectMeta: meta, Data: map[string]string{"a": "b"}, BinaryData: map[string][]byte{"raw": {0, 255}}}},
 		{"Pod", "", "/api/v1/namespaces/test/pods", &corev1.Pod{ObjectMeta: meta, Spec: pod}},
+		{"Secret", "", "/api/v1/namespaces/test/secrets", &corev1.Secret{ObjectMeta: meta, Type: corev1.SecretTypeOpaque, Data: map[string][]byte{"binary": {0, 255}, "empty": {}}, StringData: map[string]string{"key": "synthetic-private"}, Immutable: new(bool)}},
 		{"Service", "", "/api/v1/namespaces/test/services", &corev1.Service{ObjectMeta: meta, Spec: corev1.ServiceSpec{Selector: map[string]string{"app": "probe"}, Ports: []corev1.ServicePort{{Port: 80}}}}},
 		{"Deployment", "apps", "/apis/apps/v1/namespaces/test/deployments", &appsv1.Deployment{ObjectMeta: meta, Spec: appsv1.DeploymentSpec{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "probe"}}, Template: template}}},
 		{"ReplicaSet", "apps", "/apis/apps/v1/namespaces/test/replicasets", &appsv1.ReplicaSet{ObjectMeta: meta, Spec: appsv1.ReplicaSetSpec{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "probe"}}, Template: template}}},
+		{"DaemonSet", "apps", "/apis/apps/v1/namespaces/test/daemonsets", &appsv1.DaemonSet{ObjectMeta: meta, Spec: appsv1.DaemonSetSpec{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "probe"}}, Template: template}}},
+		{"StatefulSet", "apps", "/apis/apps/v1/namespaces/test/statefulsets", &appsv1.StatefulSet{ObjectMeta: meta, Spec: appsv1.StatefulSetSpec{Replicas: new(int32), ServiceName: "peers", Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "probe"}}, Template: template}}},
 		{"Job", "batch", "/apis/batch/v1/namespaces/test/jobs", &batchv1.Job{ObjectMeta: meta, Spec: batchv1.JobSpec{Template: template}}},
 		{"CronJob", "batch", "/apis/batch/v1/namespaces/test/cronjobs", &batchv1.CronJob{ObjectMeta: meta, Spec: batchv1.CronJobSpec{Schedule: "0 0 1 1 *", JobTemplate: batchv1.JobTemplateSpec{Spec: batchv1.JobSpec{Template: template}}}}},
+		{"NetworkPolicy", "networking.k8s.io", "/apis/networking.k8s.io/v1/namespaces/test/networkpolicies", &networkingv1.NetworkPolicy{ObjectMeta: meta, Spec: networkingv1.NetworkPolicySpec{PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{"app": "wire-probe"}}, PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress}}}},
 		{"Role", "rbac.authorization.k8s.io", "/apis/rbac.authorization.k8s.io/v1/namespaces/test/roles", &rbacv1.Role{ObjectMeta: meta, Rules: []rbacv1.PolicyRule{{Verbs: []string{"get"}, Resources: []string{"pods"}, APIGroups: []string{""}}}}},
 		{"RoleBinding", "rbac.authorization.k8s.io", "/apis/rbac.authorization.k8s.io/v1/namespaces/test/rolebindings", &rbacv1.RoleBinding{ObjectMeta: meta, RoleRef: rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "Role", Name: "probe"}, Subjects: []rbacv1.Subject{{Kind: "User", Name: "test"}}}},
 	}
@@ -132,7 +137,7 @@ func TestKubernetesProtobufStrictWireAndRoute(t *testing.T) {
 		{"compressed envelope", "POST", "/api/v1/namespaces/test/configmaps", wrapUnknown(t, compressed)},
 		{"wrong envelope media", "POST", "/api/v1/namespaces/test/configmaps", wrapUnknown(t, wrongContent)},
 		{"kind mismatch", "POST", "/api/v1/namespaces/test/pods", good},
-		{"unregistered route", "POST", "/api/v1/namespaces/test/secrets", good},
+		{"unregistered route", "POST", "/api/v1/namespaces/test/persistentvolumeclaims", good},
 		{"item write refused", "PUT", "/api/v1/namespaces/test/configmaps/probe", good},
 		{"encoded path", "POST", "/api/v1/namespaces/test/config%6daps", good},
 	} {
@@ -179,7 +184,7 @@ func TestKubernetesProtobufTransportNoPartialForward(t *testing.T) {
 	for _, bad := range [][]byte{nil, wire[:3], append(append([]byte(nil), wire...), varintField(999, 1)...)} {
 		doStatus(t, client, request("/api/v1/namespaces/test/configmaps", bad, runtime.ContentTypeProtobuf), 400)
 	}
-	doStatus(t, client, request("/api/v1/namespaces/test/secrets", wire, runtime.ContentTypeProtobuf), 415)
+	doStatus(t, client, request("/api/v1/namespaces/test/persistentvolumeclaims", wire, runtime.ContentTypeProtobuf), 415)
 	doStatus(t, client, request("/api/v1/namespaces/test/configmaps", wire, runtime.ContentTypeProtobuf+";foo=bar"), 415)
 	ambiguous := request("/api/v1/namespaces/test/configmaps", wire, runtime.ContentTypeProtobuf)
 	ambiguous.Header.Add("Content-Type", "application/json")
