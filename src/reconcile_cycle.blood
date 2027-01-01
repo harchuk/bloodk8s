@@ -1,0 +1,90 @@
+namespace bloodk8s.reconcile_cycle
+
+// The pinned Exchange ticker schedules from the reactor's pre-callback time.
+// A blocking reconcile must never cause overdue callbacks to run another long
+// stage after only one socket dispatch turn. Use actual monotonic completion
+// time and a small guaranteed API breathing interval instead.
+const API_GAP_NS:u64=200000000u64
+const CYCLE_PERIOD_NS:u64=1000000000u64
+
+pub struct Cursor {
+    stage:bloodk8s.reconcile_metrics.Stage=.Node,
+    deadline:u64=0u64,
+    cycle_start:u64=0u64,
+    healthy:bool=true,
+}
+pub struct Step {
+    next:Cursor,
+    cycle:Option<bloodk8s.reconcile_metrics.Outcome>=.None,
+    cycle_start:u64,
+}
+pub fn due(c:Cursor,now:u64)->bool {now>=c.deadline}
+pub fn defer_after(c:Cursor,finish:u64)->Cursor {
+    let next=c.clone()
+    let gap=std.u64.saturating_add(finish,API_GAP_NS)
+    if gap>next.deadline {next.deadline=gap}
+    move next
+}
+
+pub fn complete(c:Cursor,result:bloodk8s.reconcile_metrics.Outcome,start:u64,finish:u64)->Step {
+    let began=if c.stage is .Node {start}else{c.cycle_start}
+    let healthy=c.healthy && (result is .Success)
+    let stop=result is .Io || result is .Malformed || result is .Json || c.stage is .Services || c.stage is .Cycle
+    let gap=std.u64.saturating_add(finish,API_GAP_NS)
+    if stop {
+        let period=std.u64.saturating_add(began,CYCLE_PERIOD_NS)
+        let deadline=if gap>period {gap}else{period}
+        return Step{next:Cursor{deadline:deadline},cycle:.Some(if healthy {.Success}else{.StageFailed}),cycle_start:began}
+    }
+    let next:bloodk8s.reconcile_metrics.Stage=match c.stage {.Node=>.Controller,.Controller=>.Kubelet,.Kubelet=>.Services,.Services=>.Node,.Cycle=>.Node}
+    Step{next:Cursor{stage:next,deadline:gap,cycle_start:began,healthy:healthy},cycle_start:began}
+}
+
+test "one stage at a time with guaranteed real completion gap and complete-cycle metrics" {
+    let c=Cursor{}
+    assert due(c,100u64)
+    let node=complete(c,.Success,100u64,6000000100u64)
+    assert node.next.stage is .Controller
+    assert node.cycle.is_none()
+    // A six-second stage did not cause immediately overdue work.
+    assert !due(node.next,6000000100u64)
+    assert !due(node.next,6200000099u64)
+    assert due(node.next,6200000100u64)
+    let reported=defer_after(node.next,6050000100u64)
+    assert !due(reported,6200000100u64)
+    assert due(reported,6250000100u64)
+    let controller=complete(node.next,.Success,6200000100u64,6300000100u64)
+    assert controller.next.stage is .Kubelet
+    let kubelet=complete(controller.next,.StageFailed,6500000100u64,6600000100u64)
+    assert kubelet.next.stage is .Services
+    let services=complete(kubelet.next,.Success,6800000100u64,6900000100u64)
+    assert (services.cycle ?? .Success) is .StageFailed
+    assert services.cycle_start==100u64
+    assert services.next.stage is .Node
+    assert !due(services.next,7000000100u64)
+    assert due(services.next,7100000100u64)
+}
+test "typed errors abort current cycle but preserve pacing and reset stage order" {
+    let node=complete(Cursor{},.NodeNotReady,100,200)
+    // Unhealthy runtime still reaches controller/kubelet status invalidation.
+    assert node.next.stage is .Controller
+    let failed=complete(node.next,.Io,200000200,200000300)
+    assert (failed.cycle ?? .Success) is .StageFailed
+    assert failed.next.stage is .Node
+    assert failed.next.healthy
+    assert !due(failed.next,1000000099)
+    assert due(failed.next,1000000100)
+}
+
+test "successful complete cycle advances freshness only after all ordered stages" {
+    let a=complete(Cursor{},.Success,100,200)
+    let b=complete(a.next,.Success,200000200,200000300)
+    let c=complete(b.next,.Success,400000300,400000400)
+    assert a.cycle.is_none() && b.cycle.is_none() && c.cycle.is_none()
+    let d=complete(c.next,.Success,600000400,600000500)
+    assert (d.cycle ?? .StageFailed) is .Success
+    assert d.cycle_start==100u64
+    assert d.next.stage is .Node
+    assert !due(d.next,1000000099)
+    assert due(d.next,1000000100)
+}

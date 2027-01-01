@@ -169,8 +169,10 @@ def exercise_compaction(api):
     cluster = api.cluster
     # Durable records can outlive an expired ownership lease; seed no epoch.
     ops = [put(PREFIX + b"format", "bloodk8s-records-v1"), put(RV, "5")]
-    for revision, name in enumerate(("default", "kube-system", "kube-public",
-                                     "kube-node-lease", "records-probe"), 1):
+    # Intentionally seed the legacy Namespace shape: startup must normalize
+    # the immutable kubernetes.io/metadata.name label before creating its Node.
+    legacy_names = ("default", "kube-system", "kube-public", "kube-node-lease", "records-probe")
+    for revision, name in enumerate(legacy_names, 1):
         record = {"kind": "namespaces", "namespace_": "", "name": name,
                   "value": {"apiVersion": "v1", "kind": "Namespace",
                             "metadata": {"name": name, "uid": f"bloodk8s-{revision}",
@@ -187,18 +189,48 @@ def exercise_compaction(api):
     api.write_config()
     api.start()
     state = records(cluster)
-    assert int(state[RV][0]) == 2049 and event_key(1) not in state and event_key(2) in state
-    assert state[RV][1] == state[event_key(2049)][1]
-    assert len([k for k in state if k.startswith(JOURNAL)]) == 2048
+    # Exactly one native MODIFIED per legacy Namespace, then exactly one
+    # native Node ADDED. Every atomic mutation advances logical RV by one
+    # and compacts precisely one oldest event, not an approximate >= check.
+    startup = 2048 + len(legacy_names) + 1
+    assert int(state[RV][0]) == startup, (int(state[RV][0]), startup)
+    journal = {k for k in state if k.startswith(JOURNAL)}
+    assert journal == {event_key(r) for r in range(startup - 2048 + 1, startup + 1)}
+    migrated = set()
+    for revision in range(2049, startup):
+        event = unpack(state[event_key(revision)][0], "bloodk8s-event-v1")
+        record = event["record"]
+        prior = event["previous"]
+        name = record["name"]
+        assert event["action"] == "MODIFIED" and record["kind"] == "namespaces"
+        assert name in legacy_names and name not in migrated
+        migrated.add(name)
+        old_meta = prior["value"]["metadata"]
+        new_meta = record["value"]["metadata"]
+        assert prior["name"] == name and old_meta["uid"] == new_meta["uid"]
+        assert int(new_meta["resourceVersion"]) == revision > int(old_meta["resourceVersion"])
+        assert "kubernetes.io/metadata.name" not in old_meta.get("labels", {})
+        assert new_meta["labels"]["kubernetes.io/metadata.name"] == name
+        key = key_for("namespaces", "", name)
+        assert unpack(state[key][0], "bloodk8s-record-v1") == record
+        assert state[key][1] == state[event_key(revision)][1]
+    assert migrated == set(legacy_names)
+    added = unpack(state[event_key(startup)][0], "bloodk8s-event-v1")
+    assert added["action"] == "ADDED" and added["record"]["kind"] == "nodes"
+    assert added["record"]["name"] == "bloodk8s"
+    node = key_for("nodes", "", "bloodk8s")
+    assert state[RV][1] == state[event_key(startup)][1] == state[node][1]
+    assert unpack(state[node][0], "bloodk8s-record-v1") == added["record"]
     api.kc("delete", "--raw", "/api/v1/namespaces/records-probe")
     state = records(cluster)
-    assert int(state[RV][0]) == 2050
-    assert event_key(2) not in state and event_key(3) in state and probe not in state
-    assert state[RV][1] == state[event_key(2050)][1]
-    assert len([k for k in state if k.startswith(JOURNAL)]) == 2048
-    deleted = unpack(state[event_key(2050)][0], "bloodk8s-event-v1")
+    deleted_rv = startup + 1
+    assert int(state[RV][0]) == deleted_rv and probe not in state
+    assert {k for k in state if k.startswith(JOURNAL)} == {
+        event_key(r) for r in range(deleted_rv - 2048 + 1, deleted_rv + 1)}
+    assert state[RV][1] == state[event_key(deleted_rv)][1]
+    deleted = unpack(state[event_key(deleted_rv)][0], "bloodk8s-event-v1")
     assert deleted["action"] == "DELETED" and deleted["previous"]["value"]["metadata"]["uid"] == "bloodk8s-5"
-    print("PASS native startup create + DELETE journal compaction at 2048-event boundary", flush=True)
+    print("PASS legacy Namespace normalization + native Node create + DELETE exact atomic compaction at 2048-event boundary", flush=True)
 
 
 def main():

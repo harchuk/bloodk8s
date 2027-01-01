@@ -113,7 +113,7 @@ seconds, a `+Inf` bucket, monotonic count and exact cumulative duration sum:
 | --- | --- | --- |
 | `bloodk8s_api_request_duration_seconds` | verb, status_class | TLS HTTP handler entry through completion of response writes, including native reactor wait and bounded body parsing/translation; WATCH measures full stream lifetime. |
 | `bloodk8s_api_handler_duration_seconds` | verb, status_class | Native Blood dispatch entry through response decision, including auth, admission, store and audit; WATCH measures setup only. |
-| `bloodk8s_reconcile_duration_seconds` | component, outcome | Actual completed stage or complete cycle monotonic duration, split into successful and failed passes. |
+| `bloodk8s_reconcile_duration_seconds` | component, outcome | Actual completed stage or complete cycle monotonic duration, split into successful and failed passes. Complete-cycle wall time includes bounded inter-stage API breathing intervals; cycle freshness advances only when all stages finish or a typed error aborts the cycle. |
 
 API verbs are GET, WATCH, POST, PUT, PATCH, DELETE, OTHER; classes are
 2xx, 3xx, 4xx, 5xx, none and other. Paths, object identifiers, credentials,

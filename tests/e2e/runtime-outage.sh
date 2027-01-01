@@ -33,6 +33,11 @@ runtime_outage_e2e() (
   }
   wait_for 60 'actual CRI unavailable -> Node NotReady and Pods Unknown' runtime_unavailable
   wait_for 15 'API remains live during the actual CRI outage' kubec get --raw /livez
+  # More than one successful request while containerd is still SIGSTOP'd:
+  # accept/read/write turns must not be starved behind overdue reconcile ticks.
+  for _ in 1 2 3; do
+    kubec get --raw /livez >/dev/null || die 'API became unresponsive during actual CRI outage'
+  done
   resume_runtime
   trap - EXIT
   wait_for 90 'real runtime recovered and two Pods Running' real_nginx 2

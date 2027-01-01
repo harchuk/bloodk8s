@@ -15,24 +15,26 @@ fn stage_result(stage:reconcile_metrics.Stage)->reconcile_metrics.Outcome needs 
         std.json.Bad {..}=>.Json,
     }
 }
-fn tick() needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock,reconcile_metrics.Stats,runtime_retry.Retry,probe.Probes,services.SyncClock,std.sys.Random} {
-    let cycle_start=std.sys.Clock.now()
-    let healthy=true
-    for stage in [reconcile_metrics.Stage.Node,.Controller,.Kubelet,.Services] {
-        let start=std.sys.Clock.now()
-        let result=stage_result(stage)
-        reconcile_metrics.report(stage,result,start,std.sys.Clock.now())
-        if !(result is .Success) {healthy=false}
-        // Retain the existing short-circuit on typed/storage errors. An
-        // unhealthy node or failed dataplane sync does not prevent retries.
-        if result is .Io || result is .Malformed || result is .Json {break}
-    }
-    reconcile_metrics.report(.Cycle,if healthy {.Success} else {.StageFailed},cycle_start,std.sys.Clock.now())
-}
-
 layer Reconcile: http.Ticker needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock,reconcile_metrics.Stats,runtime_retry.Retry,probe.Probes,services.SyncClock,std.sys.Random} {
+    let cursor:std.sync.Mutex<reconcile_cycle.Cursor>=std.sync.Mutex.new<reconcile_cycle.Cursor>(reconcile_cycle.Cursor{})
     fn on_tick(_now_ms:u64)->http.TickAction {
-        tick()
+        // The callback is serial; never run controller/kubelet/store mutation
+        // concurrently. A skipped callback releases the reactor immediately.
+        let c=std.sync.Mutex.with<reconcile_cycle.Cursor,reconcile_cycle.Cursor>(cursor,
+            |mut value:reconcile_cycle.Cursor|{value.clone()})
+        let start=std.sys.Clock.now()
+        if !reconcile_cycle.due(c,start) {return .Continue}
+        let result=stage_result(c.stage)
+        let finish=std.sys.Clock.now()
+        reconcile_metrics.report(c.stage,result,start,finish)
+        let step=reconcile_cycle.complete(c,result,start,finish)
+        if step.cycle is .Some(outcome) {
+            reconcile_metrics.report(.Cycle,outcome,step.cycle_start,std.sys.Clock.now())
+        }
+        // Report/metric work is part of the callback too; the gap starts
+        // after it, not from an earlier sampled reactor or stage timestamp.
+        let next=reconcile_cycle.defer_after(step.next,std.sys.Clock.now())
+        std.sync.Mutex.with<reconcile_cycle.Cursor,()>(cursor,|mut value:reconcile_cycle.Cursor|{value=next.clone();()})
         .Continue
     }
 }
@@ -77,7 +79,7 @@ pub fn main() fails {std.sys.IoError,std.Malformed,std.json.Bad,http.RouteConfli
         let _=services.resync()?
         std.sys.Stdio.eprintln("bloodk8s API listening on 127.0.0.1:8080")
         http.serve_exchange(8080,http.ServeOptions {
-            tick_ms:.Some(1000u64),max_conns:64u64,
+            tick_ms:.Some(100u64),max_conns:64u64,
             config:http.Config{max_body:1048576u64,max_chunked_wire:2162688u64,max_head:8192u64,max_headers:32u64,
                 idle_ms:30000u64,read_progress_ms:5000u64,write_ms:30000u64,linger_max_bytes:65536u64,max_requests:1000u64}
         })?

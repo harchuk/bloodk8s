@@ -64,3 +64,7 @@ accepts the official Kubernetes protobuf envelope and applies the same
 body cap to both wire bytes and translated JSON. Unknown wire fields,
 unsupported routes, ambiguous repeated fields and malformed envelopes are
 rejected before forwarding. See [protobuf request transport](protobuf-transport.md).
+
+Reconciliation now runs one serial stage per deadline (Node → Controller → Kubelet → Services), with at least a 200 ms monotonic gap after completion/reporting before another stage. This avoids overdue full cycles starving the HTTP accept/read/write reactor, especially with authenticated etcd subprocess round trips. It is not concurrent mutation or asynchronous CRI: an individual blocking stage can still delay a request, and existing request deadlines are unchanged.
+
+Observed in the disposable three-member **authenticated** etcd fixture with simultaneous kubectl readers and label writes: 53 requests, median 2.538 s, p95 13.522 s, maximum 14.609 s, no timeout under the unchanged 25 s kubectl request/32 s process deadlines. This is one executor measurement under shared load, **not** a production SLA or proof that individual stage stalls are bounded below those limits.
