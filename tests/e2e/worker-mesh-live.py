@@ -69,7 +69,7 @@ def main():
             p.terminate();p.wait(timeout=15);raise AssertionError("control plane unavailable")
         def stop(p):
             if p is not None and p.poll() is None:p.terminate();p.wait(timeout=30)
-        launch_env={**os.environ,"BLOODK8S_WORKER_STATE_DIR":str(workerstate),"BLOODK8S_WORKER_WIREGUARD_KEY":str(key),"BLOODK8S_CRI_ENDPOINT":"unix:///run/bloodk8s/containerd.sock"}
+        launch_env={**os.environ,"BLOODK8S_WORKER_DIAGNOSTICS":"1","BLOODK8S_WORKER_STATE_DIR":str(workerstate),"BLOODK8S_WORKER_WIREGUARD_KEY":str(key),"BLOODK8S_CRI_ENDPOINT":"unix:///run/bloodk8s/containerd.sock"}
         cfg=work/"worker.json"
         cfg.write_text(json.dumps({"endpoint":"https://127.0.0.1:6443","nodeName":"worker-live","caFile":str(state/"api.crt"),"certFile":str(client[0]),"keyFile":str(client[1]),"maxPods":20}));cfg.chmod(0o600)
         p=start();worker=None
@@ -157,7 +157,13 @@ def main():
                     ready=any(c.get("type")=="Ready" and c.get("status")=="True" for c in pod.get("status",{}).get("conditions",[]))
                     if phase=="Running" and ready:break
                     time.sleep(.5)
-                else:raise AssertionError("actual worker workload never Running/Ready: "+(work/"worker.log").read_text()[-2000:])
+                else:
+                    status_code,last=request("GET",endpoint)
+                    plan_code,last_plan=request("GET",service_url,who="worker")
+                    local_path=runtime/"mesh-services/worker-services.json"
+                    local=json.loads(local_path.read_text()) if local_path.exists() else {}
+                    diagnostic={"podHTTP":status_code,"phase":last.get("status",{}).get("phase"),"conditions":last.get("status",{}).get("conditions",[]),"hasSandboxProof":"bloodk8s.io/node-sandbox-proof" in last.get("metadata",{}).get("annotations",{}),"reportSequence":last.get("metadata",{}).get("annotations",{}).get("bloodk8s.io/node-report-sequence"),"serviceHTTP":plan_code,"serviceBindings":len(last_plan.get("podBindings",[])) if isinstance(last_plan,dict) else 0,"localServiceApplied":local.get("applied"),"localDNSReady":local.get("dnsReady"),"localStateRevision":local.get("stateRevision"),"localBindings":len(local.get("podBindings",[])),"actualSandboxes":len(cri_json("pods","-o","json").get("items",[])),"actualContainers":len(cri_json("ps","-a","-o","json").get("containers",[]))}
+                    raise AssertionError("actual worker workload never Running/Ready: "+json.dumps(diagnostic)+"\n"+(work/"worker.log").read_text()[-6000:])
                 ip=pod["status"]["podIP"];uid=pod["metadata"]["uid"]
                 containers=cri_json("ps","-o","json").get("containers",[])
                 cid=next(c["id"] for c in containers if c.get("labels",{}).get("io.kubernetes.pod.uid")==uid and c["metadata"]["name"]=="web")

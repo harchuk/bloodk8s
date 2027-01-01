@@ -4,7 +4,7 @@ Native mesh planner is the only endpoint decision-maker. An authenticated
 worker must apply exact current mesh receipt, fresh lease, and quarantine
 this mechanism on expiry. Multi-node NetworkPolicy remains unsupported.
 """
-import argparse, datetime, fcntl, importlib.util, ipaddress, json, os, re, stat, time
+import argparse, datetime, fcntl, importlib.util, ipaddress, json, os, re, shlex, stat, subprocess, time
 from pathlib import Path
 
 def module(name,filename):
@@ -161,7 +161,43 @@ def real_mesh(receipt):
     if peers!={p["publicKey"]:p["podCIDR"] for p in receipt["peers"]}:
         raise ValueError("actual encrypted peer scope differs")
 
-def apply(data,mesh_state,state):
+def semantic_digest(data):
+    # Only storage revision and absolute bounded lease expiry are volatile.
+    # Every binding, endpoint, DNS record, epoch and mesh identity remains
+    # part of this exact digest; changed semantics always use full fencing.
+    return mesh.digest({k:v for k,v in data.items() if k not in ("stateRevision","expiresAt")})
+
+def exact_chain(table,chain,expected):
+    actual=[line for line in mesh.run("iptables","-w","5","-t",table,"-S",chain).splitlines() if line.startswith("-A "+chain+" ")]
+    if len(actual)!=len(expected):raise ValueError("owned firewall rule count differs")
+    for args,line in zip(expected,actual):
+        mesh.run("iptables","-w","5","-t",table,"-C",chain,*args)
+        parts=shlex.split(line)
+        if parts[parts.index("-j")+1]!=args[args.index("-j")+1]:raise ValueError("owned firewall target order differs")
+
+def current_scope(local,services,old_expiry):
+    # No optimization solely from a durable receipt. Require current actual
+    # owned NAT/SNAT rows, exact absolute FENCE and the narrow expected hooks.
+    if type(old_expiry) is not int or time.time()>=old_expiry:return False
+    try:
+        exact_chain("filter",BLOCK,[["-j","REJECT"]])
+        exact_chain("filter",FENCE,[["-m","time","--datestop",cutoff(old_expiry),"-j","RETURN"],["-j","DROP"]])
+        for chain in (SVC,SNAT):
+            expected=[]
+            for line in nat(local,services).splitlines():
+                words=shlex.split(line)
+                if words[:2]==["-A",chain]:expected.append(words[2:])
+            exact_chain("nat",chain,expected)
+        for parent in ("FORWARD","INPUT"):
+            mesh.run("iptables","-w","5","-t","filter","-C",parent,"-i","blood0","-d",VIP,"-j",BLOCK)
+        for direction in ("-i","-o"):
+            mesh.run("iptables","-w","5","-t","filter","-C","FORWARD",direction,"blood0","-m","conntrack","--ctstate","DNAT","--ctorigdst",VIP,"-j",FENCE)
+        mesh.run("iptables","-w","5","-t","nat","-C","PREROUTING","-i","blood0","-d",VIP,"-j",SVC)
+        mesh.run("iptables","-w","5","-t","nat","-C","POSTROUTING","-o","blood0","-j",SNAT)
+        return time.time()<old_expiry
+    except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):return False
+
+def apply(data,mesh_state,state,before_full=None):
     mesh.secure_dir(mesh_state);mesh.secure_dir(state)
     if mesh_state.resolve()==state.resolve():raise ValueError("mesh and Service state must be isolated")
     # Lock mesh plan read while applying Services to avoid an ownership
@@ -183,14 +219,24 @@ def apply(data,mesh_state,state):
             raise ValueError("stale or conflicting Service plan")
         record={k:data[k] for k in ("clusterID","local","stateRevision","meshGeneration","expiresAt")}
         changes=sorted(set(changed_ips(old or {},data)) | set(old.get("pendingPurge",[]) if old else []))
-        record.update(digest=digest,applied=False,podBindings=data["podBindings"],services=data["services"],pendingPurge=changes)
+        semantic=semantic_digest(data)
+        renewal=bool(old and old.get("applied") is True and old.get("semanticDigest")==semantic and not changes and current_scope(local,services,old.get("expiresAt")))
+        record.update(digest=digest,semanticDigest=semantic,applied=False,podBindings=data["podBindings"],services=data["services"],pendingPurge=changes)
         mesh.durable(destination,record)
         try:
-            install(local,[],closed=True)
-            zone(state,local,[],[])
-            for ip in changes:svc.purge_conntrack(ip,purge_address)
+            if not renewal:
+                if before_full is not None:before_full()
+                install(local,[],closed=True)
+                zone(state,local,[],[])
+                for ip in changes:svc.purge_conntrack(ip,purge_address)
+                if int(time.time())>=expires:raise ValueError("Service lease expired before publication")
+                install(local,services,closed=True)
+            # On an exact semantic renewal retain the current authoritative
+            # records. zone() rewrites only when actual file content differs.
+            # Re-apply exact owned NAT and time fences before proof, without
+            # deliberately closing unchanged live connections.
+            zone(state,local,services,headless)
             if int(time.time())>=expires:raise ValueError("Service lease expired before publication")
-            install(local,services,closed=True);zone(state,local,services,headless)
             install(local,services,expires_at=expires)
             if int(time.time())>=expires:raise ValueError("Service lease expired during publication")
             record["applied"]=True;record["pendingPurge"]=[]

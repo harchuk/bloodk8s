@@ -152,6 +152,57 @@ pub fn current_ack(snapshot:bloodk8s.store.Snapshot,name:str,now:u64)->Option<st
     if when>now || until<=now || until>ctx.heartbeat_until || !plan_matches(spec,ctx){return .None}
     .Some(spec.clone())
 }
+// A renewed ACK for the exact same mesh generation and identity should not
+// invalidate a still-fresh sandbox proof. Walk only the durable authenticated
+// event journal for a contiguous, unexpired predecessor chain. A gap, changed
+// scope, missing/truncated history, or malformed predecessor yields the latest
+// observation floor; no old proof survives an uncertain lease discontinuity.
+fn verified_floor(snapshot:bloodk8s.store.Snapshot,name:str,now:u64,ack:std.json.Value)->u64 {
+    let latest=f(ack,"observedUnixSeconds").as_u64() ?? 0u64
+    let .Some(current)=lookup(snapshot,RECORD_KIND,name) else{return latest}
+    if f(current,"spec")!=ack || !valid_spec(ack){return latest}
+    let floor=latest
+    let cutoff=std.u64.saturating_sub(now,14u64)
+    if floor<=cutoff{return floor}
+    let index=snapshot.events.len()
+    while index>0u64{
+        index-=1u64
+        let event=snapshot.events[index]
+        if event.record.kind!=RECORD_KIND || event.record.name!=name || event.record.namespace_!=""{continue}
+        if event.record.value!=current{return latest}
+        if event.action=="ADDED" && event.previous.is_none(){return if record_initial(event.record.value){floor}else{latest}}
+        if event.action!="MODIFIED"{return latest}
+        let .Some(previous)=event.previous else{return latest}
+        if previous.kind!=RECORD_KIND || previous.name!=name || previous.namespace_!="" ||
+          s(f(previous.value,"metadata"),"uid")!=s(f(current,"metadata"),"uid"){return latest}
+        let old=f(previous.value,"spec");let next=f(current,"spec")
+        if !record_valid(RECORD_KIND,"",name,previous.value) || !record_transition(previous.value,current){return latest}
+        if identity(old)!=identity(next) || f(old,"clusterID")!=f(next,"clusterID") ||
+          f(old,"meshGeneration")!=f(next,"meshGeneration") || f(old,"receiptDigest")!=f(next,"receiptDigest") ||
+          sequence(old)+1u64!=sequence(next){return latest}
+        let earlier=f(old,"observedUnixSeconds").as_u64() ?? 0u64
+        let until=f(old,"leaseUntilUnixSeconds").as_u64() ?? 0u64
+        if earlier==0u64 || earlier>floor || until<=floor{return latest}
+        floor=earlier
+        // Proof age is strictly less than 15s. Once the proven chain reaches
+        // that entire relevant observation window, older compacted events
+        // cannot improve or weaken the answer.
+        if floor<=cutoff{return floor}
+        current=previous.value.clone()
+    }
+    latest
+}
+pub fn current_ack_with_floor(snapshot:bloodk8s.store.Snapshot,name:str,now:u64)->Option<(std.json.Value,u64)> {
+    let .Some(ack)=current_ack(snapshot,name,now) else{return .None}
+    let floor=verified_floor(snapshot,name,now,ack)
+    if floor==0u64{return .None}
+    .Some((ack.clone(),floor))
+}
+pub fn continuity_floor(snapshot:bloodk8s.store.Snapshot,name:str,now:u64)->Option<u64>{
+    let .Some((_,floor))=current_ack_with_floor(snapshot,name,now) else{return .None}
+    .Some(floor)
+}
+
 fn reply(code:u16,v:std.json.Value)->http.Response {http.Response.text(code,v.encode()).with_content_type("application/json").with_added_header("Cache-Control","no-store")}
 fn failure(code:u16,reason:str,message:str)->http.Response {reply(code,set(set(set(set(set(obj(),"kind",t("Status")),"status",t("Failure")),"reason",t(reason)),"message",t(message)),"code",n(code.to_u64())))}
 fn denied()->http.Response {failure(403u16,"Forbidden","Mesh attachment or fresh enrolled session unavailable")}
@@ -244,8 +295,30 @@ test "mesh ACK lease is exact current durable plan, monotonic CAS and expiry" {
         assert !record_transition(saved,saved)
         let deletion:Option<bool>=try bloodk8s.store.remove(RECORD_KIND,"","node-a")
         assert deletion.is_none()
+        assert continuity_floor(current,"node-a",100u64)==.Some(100u64)
+        // Genuine durable renewal while the previous ACK is still live.
+        let status=set(set(f(agent,"status"),"sequence",n(2u64)),"lastHeartbeatUnixSeconds",n(105u64))
+        let updated_agent=set(agent,"status",status)
+        let _=bloodk8s.store.put("nodeagents","","node-a",updated_agent)?
+        let prior=bloodk8s.store.read()?
+        let spec2=set(set(set(spec,"sequence",n(2u64)),"observedUnixSeconds",n(105u64)),"leaseUntilUnixSeconds",n(135u64))
+        let ack2=set(ack,"spec",spec2)
+        let .Some(saved2)=bloodk8s.store.put_if_version_at_revision(RECORD_KIND,"","node-a",s(f(saved,"metadata"),"uid"),s(f(saved,"metadata"),"resourceVersion"),prior.revision,ack2)? else{assert false;return}
+        let live=bloodk8s.store.read()?
+        assert continuity_floor(live,"node-a",106u64)==.Some(100u64)
+        let pruned=live.clone();pruned.events=[]
+        assert continuity_floor(pruned,"node-a",106u64)==.Some(105u64)
+        // Lease gap: a correctly current re-ACK cannot resurrect proofs
+        // from the old expired authorization window.
+        let status3=set(set(status,"sequence",n(3u64)),"lastHeartbeatUnixSeconds",n(136u64))
+        let _=bloodk8s.store.put("nodeagents","","node-a",set(agent,"status",status3))?
+        let before3=bloodk8s.store.read()?
+        let spec3=set(set(set(spec,"sequence",n(3u64)),"observedUnixSeconds",n(136u64)),"leaseUntilUnixSeconds",n(166u64))
+        let .Some(_)=bloodk8s.store.put_if_version_at_revision(RECORD_KIND,"","node-a",s(f(saved2,"metadata"),"uid"),s(f(saved2,"metadata"),"resourceVersion"),before3.revision,set(ack,"spec",spec3))? else{assert false;return}
+        assert continuity_floor(bloodk8s.store.read()?,"node-a",137u64)==.Some(136u64)
         let changed=set(enrollment,"spec",set(set(f(enrollment,"spec"),"active",.Bool{value:false}),"generation",n(2u64)))
         let _=bloodk8s.store.put("nodeenrollments","","node-a",changed)?
-        assert current_ack(bloodk8s.store.read()?,"node-a",100u64).is_none()
+        assert current_ack(bloodk8s.store.read()?,"node-a",137u64).is_none()
+        assert continuity_floor(bloodk8s.store.read()?,"node-a",137u64).is_none()
     }
 }

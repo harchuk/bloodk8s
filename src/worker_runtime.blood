@@ -1,6 +1,14 @@
 // Remote workload client and CRI request planning. No CRI mutation is
 // activated without a separate real current mesh lease/host-owner gate.
 namespace bloodk8s.worker_runtime
+// Opt-in bounded code-only diagnostics. Never emit runtime specs,
+// request/response bodies, credentials, labels, arguments or arbitrary errors.
+fn trace(message:str) needs {std.sys.Process,std.sys.Stdio}{
+    let cmd=std.sys.command("printenv")
+    std.sys.arg(mut cmd,"BLOODK8S_WORKER_DIAGNOSTICS")
+    let .Some(out):Option<std.sys.Output>=try std.sys.Process.run_status(cmd) else{return}
+    if out.status==(.Code{code:0u8}) && out.stdout.trim()=="1"{std.sys.Stdio.eprintln("Worker runtime diagnostic: $message")}
+}
 fn f(v:std.json.Value,k:str)->std.json.Value{bloodk8s.json.field(v,k)}
 fn s(v:std.json.Value,k:str)->str{bloodk8s.json.string(v,k)}
 fn t(v:str)->std.json.Value{bloodk8s.json.text(v)}
@@ -316,7 +324,8 @@ fn guard_receipt(g:Gate,sandbox:std.json.Value)->bool needs {std.sys.Process}{
 fn sandbox_status(g:Gate,work:std.json.Value,id:str)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
     let .Some(out)=bloodk8s.kubelet.call("sandbox-status",reqid("podSandboxId",id)) else{return .None}
     let status=f(out,"status")
-    if !sandbox_observed(work,status,gate_cidr(g)) || s(status,"id")!=id || !guard_receipt(g,status){return .None}
+    if !sandbox_observed(work,status,gate_cidr(g)) || s(status,"id")!=id{trace("sandbox CRI identity/state mismatch");return .None}
+    if !guard_receipt(g,status){trace("sandbox actual CNI receipt verification failed");return .None}
     .Some(status)
 }
 fn owned_sandbox(work:std.json.Value)->Option<str> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
@@ -366,9 +375,11 @@ pub fn service_proof_matches(g:Gate,work:std.json.Value,sandbox:std.json.Value,p
     }
     exact==1u64
 }
-fn service_allowed(g:Gate,work:std.json.Value,sandbox:std.json.Value)->bool needs {std.sys.Process}{
-    let .Some(p)=bloodk8s.worker.mesh_helper("BLOODK8S_WORKER_SERVICE_HELPER","verify","",obj(),10000000000u64) else{return false}
-    service_proof_matches(g,work,sandbox,p)
+fn service_allowed(g:Gate,work:std.json.Value,sandbox:std.json.Value)->bool needs {std.sys.Process,std.sys.Stdio}{
+    let .Some(p)=bloodk8s.worker.mesh_helper("BLOODK8S_WORKER_SERVICE_HELPER","verify","",obj(),10000000000u64) else{trace("actual Service/DNS verifier unavailable");return false}
+    let matched=service_proof_matches(g,work,sandbox,p)
+    if !matched{trace("actual Service/DNS proof lacks exact sandbox binding")}
+    matched
 }
 fn actual_containers(work:std.json.Value,sandbox:str)->Option<Vec<std.json.Value>> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
     let .Some(out)=bloodk8s.kubelet.call("list-containers",set(obj(),"filter",reqid("podSandboxId",sandbox))) else{return .None}
@@ -449,14 +460,14 @@ pub fn container_step_actual(config:str,session:bloodk8s.worker.Session,prior:Ga
 pub fn actual_report(config:str,session:bloodk8s.worker.Session,prior:Gate,work:std.json.Value,sandbox:std.json.Value)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
     let .Some(g)=current_gate(session,prior) else{return false}
     let .Some(observed)=sandbox_status(g,work,s(sandbox,"id")) else{return false}
-    let .Some(statuses)=actual_containers(work,s(observed,"id")) else{return false}
-    let .Some(view)=inspect(config,session) else{return false}
+    let .Some(statuses)=actual_containers(work,s(observed,"id")) else{trace("report actual container inventory unavailable");return false}
+    let .Some(view)=inspect(config,session) else{trace("report current assignment inspection unavailable");return false}
     let row:std.json.Value=.Null
     for candidate in items(f(view.assignments,"items")){if uid(candidate)==uid(work) && binding(candidate)==binding(work) && name(candidate)==name(work) && ns(candidate)==ns(work){row=candidate.clone()}}
-    if row.is_null() || s(row,"desiredState")!="Assigned"{return false}
+    if row.is_null() || s(row,"desiredState")!="Assigned"{trace("report current assigned row mismatch");return false}
     let matched=false
     for candidate in view.specs{if uid(candidate)==uid(work) && f(candidate,"spec")==f(work,"spec"){matched=true}}
-    if !matched{return false}
+    if !matched{trace("report exact runtime spec changed");return false}
     let seq=f(row,"reportSequence").as_u64() ?? 9007199254740991u64
     if seq>=9007199254740991u64{return false}
     let containers:Vec<std.json.Value>=[]
@@ -473,10 +484,17 @@ pub fn actual_report(config:str,session:bloodk8s.worker.Session,prior:Gate,work:
         }
         containers.push(entry)
     }
-    if current_gate(session,g).is_none() || !guard_receipt(g,observed){return false}
+    if current_gate(session,g).is_none() || !guard_receipt(g,observed){trace("report current mesh or CNI proof unavailable");return false}
     let body=set(set(set(set(set(set(set(obj(),"uid",t(uid(row))),"resourceVersion",t(rv(row))),"sequence",n(seq+1u64)),"meshGeneration",f(g.ack,"meshGeneration")),"receiptDigest",f(g.ack,"receiptDigest")),"sandbox",set(reqid("id",s(observed,"id")),"podIP",f(f(observed,"network"),"ip"))),"containers",arr(containers))
     let path=set(set(set(set(obj(),"epoch",t(session.epoch)),"namespace",t(ns(row))),"pod",t(name(row))),"report",body)
-    success(bloodk8s.worker.request(config,"runtime-status",path)).is_some()
+    let response=bloodk8s.worker.request(config,"runtime-status",path)
+    if response is .Some(reply){
+        let code=f(reply,"status").as_u64() ?? 0u64
+        trace("runtime status HTTP $code")
+        return code==200u64
+    }
+    trace("runtime status transport unavailable")
+    false
 }
 test "remote Service and DNS proof must include exact current reserved sandbox and mesh tuple"{
     let digest="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -656,9 +674,10 @@ pub fn service_tick(config:str,session:bloodk8s.worker.Session)->bool needs {std
     // A normal mesh heartbeat renewal briefly has no active current
     // sequence. Existing independently bounded Service lease still fences.
     let .Some(g)=active_gate(session) else{return true}
-    let .Some(plan)=success(bloodk8s.worker.request(config,"service-plan",reqid("epoch",session.epoch))) else{
-        return withdraw_service()
-    }
+    let response=bloodk8s.worker.request(config,"service-plan",reqid("epoch",session.epoch))
+    if response is .Some(reply){let code=f(reply,"status").as_u64() ?? 0u64;trace("Service plan HTTP $code")}
+    else{trace("Service plan transport unavailable")}
+    let .Some(plan)=success(response) else{return withdraw_service()}
     let local=f(plan,"local")
     if f(plan,"clusterID")!=f(g.ack,"clusterID") || f(plan,"meshGeneration")!=f(g.ack,"meshGeneration") ||
       s(plan,"meshReceiptDigest")!=gate_digest(g) || s(local,"nodeUID")!=gate_node(g) || s(local,"epoch")!=gate_epoch(g) ||
@@ -668,9 +687,9 @@ pub fn service_tick(config:str,session:bloodk8s.worker.Session)->bool needs {std
     // The narrow actual host helper validates the complete plan, applies
     // it via the independently supervised watcher and checks actual DNS,
     // kernel rules and expiry before it emits a proof for app start.
-    let .Some(proof)=bloodk8s.worker.mesh_helper("BLOODK8S_WORKER_SERVICE_HELPER","apply","",plan,12000000000u64) else{return withdraw_service()}
+    let .Some(proof)=bloodk8s.worker.mesh_helper("BLOODK8S_WORKER_SERVICE_HELPER","apply","",plan,12000000000u64) else{trace("actual Service/DNS apply proof unavailable");return withdraw_service()}
     if f(proof,"applied").as_bool()!=.Some(true) || f(proof,"dnsReady").as_bool()!=.Some(true) ||
-      f(proof,"stateRevision")!=f(plan,"stateRevision") || s(proof,"meshReceiptDigest")!=gate_digest(g){return withdraw_service()}
+      f(proof,"stateRevision")!=f(plan,"stateRevision") || s(proof,"meshReceiptDigest")!=gate_digest(g){trace("actual Service/DNS applied proof mismatch");return withdraw_service()}
     // Capability is a short-lived controller-side readiness prerequisite,
     // never local authorization for workload start. Failure cannot mark the
     // worker Ready; the existing actual data-plane lease remains bounded.

@@ -51,13 +51,16 @@ struct BackendGroup {
     addresses:Vec<std.json.Value>,
     key:str,
 }
-fn groups(service:std.json.Value,pods:Vec<std.json.Value>)->Vec<BackendGroup> {
+fn ready(pod:std.json.Value,remote:bool)->bool{
+    if remote{bloodk8s.services.projected_mesh_ready(pod)}else{bloodk8s.services.pod_ready(pod)}
+}
+fn groups(service:std.json.Value,pods:Vec<std.json.Value>,remote:bool)->Vec<BackendGroup> {
     let out:Vec<BackendGroup>=[]
     let spec=f(service,"spec")
     if s(spec,"clusterIP")=="None" && f(spec,"ports").len()==0{
         let addresses:Vec<std.json.Value>=[]
         for pod in pods{
-            if ns(pod)==ns(service) && uid(pod)!="" && name(pod)!="" && bloodk8s.services.pod_ready(pod) && bloodk8s.services.matches(f(spec,"selector"),pod){addresses.push(address(pod,service))}
+            if ns(pod)==ns(service) && uid(pod)!="" && name(pod)!="" && ready(pod,remote) && bloodk8s.services.matches(f(spec,"selector"),pod){addresses.push(address(pod,service))}
         }
         if addresses.len()>0{out.push(BackendGroup{port:.Null,addresses:move addresses,key:"headless-addresses"})}
         return move out
@@ -67,7 +70,7 @@ fn groups(service:std.json.Value,pods:Vec<std.json.Value>)->Vec<BackendGroup> {
         let service_port=f(p,"port").as_u64() ?? 0u64
         if service_port==0 || service_port>65535 || (protocol!="TCP" && protocol!="UDP"){continue}
         for pod in pods {
-            if ns(pod)!=ns(service) || uid(pod)=="" || name(pod)=="" || !bloodk8s.services.pod_ready(pod) || !bloodk8s.services.matches(f(spec,"selector"),pod){continue}
+            if ns(pod)!=ns(service) || uid(pod)=="" || name(pod)=="" || !ready(pod,remote) || !bloodk8s.services.matches(f(spec,"selector"),pod){continue}
             let .Some(target)=bloodk8s.services.target_port(p,pod) else{continue}
             let port_name=s(p,"name")
             let backend=set(set(obj(),"port",n(target)),"protocol",t(protocol))
@@ -107,10 +110,11 @@ pub struct Desired {
     endpoints:std.json.Value,
     slices:Vec<std.json.Value>,
 }
-pub fn desired(service:std.json.Value,pods:Vec<std.json.Value>)->Desired {
+pub fn desired(service:std.json.Value,pods:Vec<std.json.Value>)->Desired {desired_scoped(service,pods,false)}
+fn desired_scoped(service:std.json.Value,pods:Vec<std.json.Value>,remote:bool)->Desired {
     let subsets:Vec<std.json.Value>=[]
     let slices:Vec<std.json.Value>=[]
-    for group in groups(service,pods) {
+    for group in groups(service,pods,remote) {
         let ports:Vec<std.json.Value>=if group.port.is_null(){[]}else{[group.port.clone()]}
         subsets.push(set(set(obj(),"addresses",arr(group.addresses)),"ports",arr(ports)))
         let offset=0u64
@@ -162,6 +166,91 @@ pub fn reconcile(services:Vec<std.json.Value>,pods:Vec<std.json.Value>) needs {s
     }
     reconcile_kind("endpoints",endpoints)?
     reconcile_kind("endpointslices",slices)?
+}
+
+fn wall_seconds()->Option<u64> needs {std.sys.Clock}{
+    let raw=std.sys.Clock.wall().ns
+    if raw<=0i64{return .None}
+    .Some((raw/1000000000i64).to_u64())
+}
+fn current_projection(expires:u64)->bool needs {std.sys.Clock}{
+    if expires==0u64{return true}
+    let .Some(now)=wall_seconds() else{return false}
+    now<expires
+}
+fn same_object(old:std.json.Value,wanted:std.json.Value)->bool {
+    // Store adds only stable UID and resourceVersion to this exact desired
+    // representation; unchanged objects do not advance logical revision.
+    let m=set(set(meta(wanted),"name",t(name(wanted))),"namespace",t(ns(wanted)))
+    m=set(set(m,"uid",f(meta(old),"uid")),"resourceVersion",f(meta(old),"resourceVersion"))
+    set(wanted,"metadata",m)==old
+}
+struct Change {kind:str,namespace_:str,name:str,old:Option<std.json.Value>,value:Option<std.json.Value>}
+fn wanted_kind(snapshot:bloodk8s.store.Snapshot,kind:str,wanted:Vec<std.json.Value>)->Option<Change>{
+    // Stale owner/deleted service records are removed before upserts.
+    for row in snapshot.records{
+        if row.kind!=kind || !manager(row.value){continue}
+        let keep=false
+        for v in wanted{if name(v)==row.name && ns(v)==row.namespace_ && owner_uid(v)==owner_uid(row.value){keep=true}}
+        if !keep{return .Some(Change{kind:kind.clone(),namespace_:row.namespace_.clone(),name:row.name.clone(),old:.Some(row.value.clone()),value:.None})}
+    }
+    for v in wanted{
+        let old:Option<std.json.Value>=.None
+        for row in snapshot.records{
+            if row.kind==kind && row.namespace_==ns(v) && row.name==name(v){old=.Some(row.value.clone())}
+        }
+        if old is .Some(prior){
+            if same_object(prior,v){continue}
+        }
+        return .Some(Change{kind:kind.clone(),namespace_:ns(v),name:name(v),old,value:.Some(v.clone())})
+    }
+    .None
+}
+fn change(snapshot:bloodk8s.store.Snapshot,pods:Vec<std.json.Value>)->Option<Change>{
+    let endpoints:Vec<std.json.Value>=[]
+    let slices:Vec<std.json.Value>=[]
+    for row in snapshot.records{
+        if row.kind!="services"{continue}
+        let service=row.value
+        if uid(service)=="" || name(service)=="" || ns(service)==""{continue}
+        let spec=f(service,"spec")
+        if s(spec,"type")!="ClusterIP" || s(spec,"clusterIP")=="" || !f(spec,"selector").is_object() || f(spec,"selector").len()==0{continue}
+        let desired=desired_scoped(service,pods,true)
+        endpoints.push(desired.endpoints)
+        for v in desired.slices{slices.push(v.clone())}
+    }
+    // EndpointSlices are the modern discovery API. Process their stale
+    // removals and updates, then the compatibility Endpoints records.
+    if wanted_kind(snapshot,"endpointslices",slices) is .Some(c){return .Some(c)}
+    wanted_kind(snapshot,"endpoints",endpoints)
+}
+fn apply_change(c:Change,rv:u64)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
+    if c.old is .Some(old){
+        if !manager(old){return false}
+        let prior_rv=s(meta(old),"resourceVersion")
+        if c.value is .Some(wanted){
+            if owner_uid(old)!=owner_uid(wanted){return false}
+            return bloodk8s.store.put_if_version_at_revision(c.kind,c.namespace_,c.name,uid(old),prior_rv,rv,wanted)?.is_some()
+        }
+        return bloodk8s.store.remove_if_version_at_revision(c.kind,c.namespace_,c.name,uid(old),prior_rv,rv)?
+    }
+    let .Some(wanted)=c.value else{return false}
+    bloodk8s.store.put_if_absent_at_revision(c.kind,c.namespace_,c.name,rv,wanted)?.is_some()
+}
+// Only the active API-only controller calls this. No host Service, CRI,
+// CNI or DNS mutation. Every bounded iteration reads a new authoritative
+// snapshot and verifies the current wall lease immediately before exact
+// global/object CAS. Do not expose stale remote Pod.status as an endpoint.
+pub fn reconcile_remote()->bool needs {std.sys.Fs,std.sys.Process,std.sys.Random,std.sys.Clock} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
+    for _ in 0u64..4u64{
+        let .Some(now)=wall_seconds() else{return false}
+        let snapshot=bloodk8s.store.read()?
+        let projection=bloodk8s.mesh_service_protocol.endpoint_projection(snapshot,now)
+        let .Some(next)=change(snapshot,projection.pods) else{return true}
+        if !current_projection(projection.expires){return false}
+        if !apply_change(next,snapshot.revision)?{return false}
+    }
+    true
 }
 
 test "same ready named target groups as dataplane, excludes unready and other namespaces" {
@@ -223,4 +312,38 @@ test "portless headless Service publishes observed addresses and explicit matchi
     assert f(d.slices[0],"ports").len()==0
     let subset=items(f(d.endpoints,"subsets"))[0]
     assert s(items(f(subset,"addresses"))[0],"hostname")=="peer-0"
+}
+
+test "remote endpoint projection excludes local scope and global CAS cleans stale records" {
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed} {
+        let svc=std.json.Value.parse(r#"{"apiVersion":"v1","kind":"Service","metadata":{"name":"remote","namespace":"default"},"spec":{"type":"ClusterIP","clusterIP":"10.96.0.3","selector":{"app":"remote"},"ports":[{"name":"http","port":80,"targetPort":8080}]}}"#)?
+        let service=bloodk8s.store.put("services","default","remote",svc)?
+        // Unit input represents the already verified planner output. The
+        // production controller only obtains it from endpoint_projection.
+        let remote=std.json.Value.parse(r#"{"apiVersion":"v1","kind":"Pod","metadata":{"name":"backend","namespace":"default","uid":"bloodk8s-9","labels":{"app":"remote"}},"spec":{"nodeName":"worker","containers":[]},"status":{"podIP":"10.244.7.2","phase":"Running","conditions":[{"type":"Ready","status":"True"}]}}"#)?
+        assert !desired(service,[remote.clone()]).endpoints.encode().contains("10.244.7.2")
+        assert desired_scoped(service,[remote.clone()],true).endpoints.encode().contains("10.244.7.2")
+        let snapshot=bloodk8s.store.read()?
+        let .Some(before)=change(snapshot,[remote.clone()]) else{assert false;return}
+        let _=bloodk8s.store.put("configmaps","default","unrelated",std.json.Value.parse(r#"{"kind":"ConfigMap","metadata":{"name":"unrelated"}}"#)?)?
+        assert !apply_change(before,snapshot.revision)?
+        for _ in 0u64..4u64{
+            let snap=bloodk8s.store.read()?
+            if change(snap,[remote.clone()]) is .Some(c){assert apply_change(c,snap.revision)?}
+        }
+        assert (bloodk8s.store.get("endpoints","default","remote")? ?? .Null).encode().contains("10.244.7.2")
+        let slices=bloodk8s.store.list("endpointslices","default")?
+        assert slices.len()==1u64 && slices[0].encode().contains("10.244.7.2")
+        let unchanged=bloodk8s.store.read()?
+        assert change(unchanged,[remote.clone()]).is_none()
+        // Stale/expired verified projection is empty: exact CAS removes
+        // prior slice and reconciles empty EndpointSlice + Endpoints.
+        for _ in 0u64..4u64{
+            let snap=bloodk8s.store.read()?
+            if change(snap,[]) is .Some(c){assert apply_change(c,snap.revision)?}
+        }
+        assert !(bloodk8s.store.get("endpoints","default","remote")? ?? .Null).encode().contains("10.244.7.2")
+        let empty=bloodk8s.store.list("endpointslices","default")?
+        assert empty.len()==1u64 && f(empty[0],"endpoints").len()==0u64
+    }
 }

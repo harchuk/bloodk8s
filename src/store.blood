@@ -727,6 +727,16 @@ fn put_checked(kind:str,ns:str,name:str,value:std.json.Value,expected:Option<Exp
     .Some(v)
 }
 pub fn remove(kind: str, ns: str, name: str) -> bool needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    remove_checked(kind,ns,name,.None)?
+}
+// Garbage collection of controller-derived records must retain the same
+// exact resource UID/RV and global snapshot used to derive the removal.
+pub fn remove_if_version_at_revision(kind:str,ns:str,name:str,expected_uid:str,expected_rv:str,global_rv:u64)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let revision=std.num.parse_u64(expected_rv) ?? 0u64
+    if expected_uid=="" || revision==0u64 || expected_rv!="$revision"{return false}
+    remove_checked(kind,ns,name,.Some(ExpectedRecord{uid:expected_uid.clone(),rv:expected_rv.clone(),global_rv:.Some(global_rv)}))?
+}
+fn remove_checked(kind:str,ns:str,name:str,expected:Option<ExpectedRecord>)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     if kind==bloodk8s.mesh.RECORD_KIND{fail std.sys.IoError{kind:.Invalid,path:"Mesh ledger cannot be removed"}}
     if kind==bloodk8s.mesh_protocol.RECORD_KIND{fail std.sys.IoError{kind:.Invalid,path:"Mesh ACK sequence floor cannot be removed"}}
     if kind==bloodk8s.node.CAPABILITY_KIND{fail std.sys.IoError{kind:.Invalid,path:"Worker capability sequence floor cannot be removed"}}
@@ -735,9 +745,14 @@ pub fn remove(kind: str, ns: str, name: str) -> bool needs {std.sys.Fs,std.sys.P
     let mod=observed.mod
     let records=observed.records
     let s=observed.snapshot
+    if expected is .Some(e){if e.global_rv is .Some(rv){if rv!=s.revision{return false}}}
     let idx = 0u64
     for r in s.records {
         if r.kind == kind && r.namespace_ == ns && r.name == name {
+            if expected is .Some(e){
+                let meta=bloodk8s.json.field(r.value,"metadata")
+                if bloodk8s.json.string(meta,"uid")!=e.uid || bloodk8s.json.string(meta,"resourceVersion")!=e.rv{return false}
+            }
             if kind=="pods" && bloodk8s.node_scope.health_marked(r.value){fail std.sys.IoError{kind:.Invalid,path:"Worker health probe retained until verified cleanup"}}
             if s.revision == std.u64.MAX { fail std.sys.IoError { kind:.Other {code:75}, path:SNAPSHOT } }
             let previous = r.clone()
@@ -935,5 +950,23 @@ test "conditional creation refuses existing resource with no revision advance" {
         assert remove("pods","default","probe")?
         assert put_if_absent("pods","default","probe",v)?.is_some()
         assert revision()?==3u64
+    }
+}
+
+test "conditional delete requires exact object and global revision" {
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed} {
+        let v=std.json.Value.parse(r#"{"kind":"Endpoints","metadata":{"name":"x","namespace":"default"},"subsets":[]}"#)?
+        let created=put("endpoints","default","x",v)?
+        let uid=bloodk8s.json.string(bloodk8s.json.field(created,"metadata"),"uid")
+        let rv=bloodk8s.json.string(bloodk8s.json.field(created,"metadata"),"resourceVersion")
+        assert revision()?==1u64
+        assert !remove_if_version_at_revision("endpoints","default","x","other",rv,1u64)?
+        assert !remove_if_version_at_revision("endpoints","default","x",uid,"2",1u64)?
+        assert !remove_if_version_at_revision("endpoints","default","x",uid,rv,2u64)?
+        assert revision()?==1u64 && get("endpoints","default","x")?==.Some(created)
+        assert remove_if_version_at_revision("endpoints","default","x",uid,rv,1u64)?
+        assert revision()?==2u64 && get("endpoints","default","x")?.is_none()
+        assert !remove_if_version_at_revision("endpoints","default","x",uid,rv,2u64)?
+        assert revision()?==2u64
     }
 }

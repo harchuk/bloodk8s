@@ -217,6 +217,32 @@ def main():
             private(kc,json.dumps(dict(apiVersion="v1",kind="Config",clusters=[{"name":"vm","cluster":{"server":f"https://{API_IP}:{lb_port}","tls-server-name":COMMON,"certificate-authority":str(out/"client-ca.pem")}}],users=[{"name":"admin","user":{"token":primary.token}}],contexts=[{"name":"vm","context":{"cluster":"vm","user":"admin"}}],**{"current-context":"vm"})).encode())
             def kubectl(*args,timeout=60):return run("kubectl","--kubeconfig",kc,"--request-timeout=20s",*args,timeout=timeout)
             def kubejson(*args):return json.loads(kubectl(*args,"-o","json"))
+            def actual_endpoint_rows():
+                # Compare both Kubernetes-facing discovery resources with
+                # exact actually Running Pod UIDs/IPs/node names.
+                obj=kubejson("get","endpoints","vm-web")
+                classic=[]
+                for subset in obj.get("subsets",[]):
+                    if not any(port.get("port")==8080 and port.get("protocol","TCP")=="TCP" for port in subset.get("ports",[])):return None
+                    for address in subset.get("addresses",[]):
+                        ref=address.get("targetRef",{})
+                        if ref.get("kind")!="Pod" or ref.get("namespace")!="default":return None
+                        classic.append((ref.get("uid"),address.get("ip"),address.get("nodeName")))
+                sliced=[]
+                for item in kubejson("get","endpointslices","-l","kubernetes.io/service-name=vm-web")["items"]:
+                    if item.get("addressType")!="IPv4":return None
+                    if item.get("endpoints") and not any(port.get("port")==8080 and port.get("protocol","TCP")=="TCP" for port in item.get("ports",[])):return None
+                    for endpoint in item.get("endpoints",[]):
+                        ref=endpoint.get("targetRef",{})
+                        if ref.get("kind")!="Pod" or ref.get("namespace")!="default" or endpoint.get("conditions",{}).get("ready") is not True:return None
+                        ips=endpoint.get("addresses",[])
+                        if len(ips)!=1:return None
+                        sliced.append((ref.get("uid"),ips[0],endpoint.get("nodeName")))
+                return classic,sliced
+            def endpoints_exact(pods):
+                expected={(p["metadata"]["uid"],p["status"]["podIP"],p["spec"]["nodeName"]) for p in pods}
+                rows=actual_endpoint_rows()
+                return rows is not None and all(len(group)==len(expected) and set(group)==expected for group in rows)
             wait("active-only actual HA LB",lambda:kubejson("get","nodes")["items"]==[],seconds=90)
             for g in guests:
                 body=dict(fingerprint=fingerprint(pairs[g.name]),transportIPv4=g.ip,transportPort=51820,transportPublicKey=g.public)
@@ -240,6 +266,7 @@ def main():
                 return good if len(rows)==len(good)==2 and {p["spec"]["nodeName"] for p in good}=={g.name for g in guests} else None
             pods=wait("two actual workloads scheduled on different VMs",ready_pods,seconds=300)
             by_node={p["spec"]["nodeName"]:p for p in pods}
+            wait("actual Ready remote Kubernetes Endpoints and EndpointSlices",lambda:endpoints_exact(pods),seconds=90)
             vip=kubejson("get","service","vm-web")["spec"]["clusterIP"]
             require(vip.startswith("10.96."),"no real ClusterIP")
             for g,peer in ((guests[0],guests[1]),(guests[1],guests[0])):
@@ -253,6 +280,8 @@ def main():
             wait("actual worker capabilities after control-plane failover",ready_nodes,seconds=180)
             recovered=wait("actual workload recovery after control-plane failover",ready_pods,seconds=180)
             require({p["metadata"]["uid"] for p in recovered}=={p["metadata"]["uid"] for p in pods},"acknowledged Pod UID lost/rebound")
+            wait("actual endpoint projection after control-plane failover",lambda:endpoints_exact(recovered),seconds=90)
+            by_node={p["spec"]["nodeName"]:p for p in recovered}
             for g in guests:
                 pod=next(p for p in recovered if p["spec"]["nodeName"]==g.name);cid=g.container_for(pod)
                 wait("post-failover actual Service traffic "+g.name,lambda:b"bloodk8s-vm-http" in g.pod_request(cid,"http://vm-web.default.svc.cluster.local/"),seconds=90)
@@ -269,7 +298,31 @@ def main():
             require(len(matching)==1 and matching[0]["spec"]["nodeName"]==failed.name,"old workload reassigned without explicit fencing")
             live_rows=live.cri_json("ps -a -o json").get("containers",[])
             require(not any(c.get("labels",{}).get("io.kubernetes.pod.uid")==old["metadata"]["uid"] for c in live_rows),"duplicate stale workload on surviving VM")
-            print(json.dumps({"status":"passed","actual_separate_linux_boots":2,"actual_ha_etcd_members":3,"actual_active_passive_api_replicas":2,"real_worker_VM_placement":True,"actual_cross_VM_pod_and_service_dns":True,"leader_failover_preserved_Pod_UIDs":True,"failed_worker_no_unsafe_reassignment":True,"physical_hosts_verified":False},sort_keys=True),flush=True)
+            def absent_failed():
+                rows=actual_endpoint_rows()
+                return rows is not None and all(all(uid!=old["metadata"]["uid"] and ip!=old["status"]["podIP"] for uid,ip,_ in group) for group in rows)
+            wait("failed VM stale Endpoints/EndpointSlices removed",absent_failed,seconds=90)
+            # Actual verified VM poweroff above is explicit operator fencing,
+            # not merely heartbeat timeout. Revoke the retired worker's durable
+            # certificate identity; controller waits out old ACK and advances
+            # mesh generation without recycling the CIDR or rebinding its Pod.
+            code,raw=standby.req("DELETE","/internal/v1/node-enrollments/"+failed.name)
+            require(code==200,"operator-fenced worker enrollment revocation rejected")
+            def surviving_ready():
+                node=kubejson("get","node",live.name)
+                return node if node["spec"].get("unschedulable") is not True and any(c["type"]=="Ready" and c["status"]=="True" for c in node["status"]["conditions"]) else None
+            wait("surviving VM Ready after explicit peer retirement",surviving_ready,seconds=180)
+            def surviving_pod():
+                rows=kubejson("get","pods","-l","app=vm-web")["items"]
+                result=[p for p in rows if p["spec"]["nodeName"]==live.name and p["status"].get("phase")=="Running" and any(c["type"]=="Ready" and c["status"]=="True" for c in p["status"].get("conditions",[]))]
+                return result[0] if len(result)==1 else None
+            restored=wait("real surviving workload after peer retirement",surviving_pod,seconds=180)
+            cid=live.container_for(restored)
+            wait("actual surviving Service and DNS after peer retirement",lambda:b"bloodk8s-vm-http" in live.pod_request(cid,"http://vm-web.default.svc.cluster.local/"),seconds=90)
+            wait("exact surviving Endpoints and EndpointSlices after retirement",lambda:endpoints_exact([restored]),seconds=90)
+            after=kubejson("get","pods","-l","app=vm-web")["items"]
+            require(any(p["metadata"]["uid"]==old["metadata"]["uid"] and p["spec"]["nodeName"]==failed.name for p in after),"retired runtime ownership was unsafely reassigned")
+            print(json.dumps({"status":"passed","actual_separate_linux_boots":2,"actual_ha_etcd_members":3,"actual_active_passive_api_replicas":2,"real_worker_VM_placement":True,"actual_cross_VM_pod_and_service_dns":True,"leader_failover_preserved_Pod_UIDs":True,"failed_worker_no_unsafe_reassignment":True,"actual_remote_Endpoint_and_EndpointSlice":True,"explicit_operator_fenced_peer_retirement_restored_survivor_service_dns":True,"physical_hosts_verified":False},sort_keys=True),flush=True)
         finally:
             for g in guests:
                 try:

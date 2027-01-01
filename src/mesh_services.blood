@@ -10,6 +10,7 @@ pub struct NodeAck {
     receipt_digest:str,
     observed:u64,
     lease_until:u64,
+    proof_since:u64=0u64,
 }
 pub struct SandboxProof {
     node_uid:str,
@@ -35,7 +36,7 @@ fn fresh(a:NodeAck,row:bloodk8s.mesh.Attachment,generation:u64,now:u64)->bool {
     !row.retired && a.uid==row.uid && a.epoch==row.epoch && a.enrollment_uid==row.enrollment_uid &&
     a.enrollment_generation==row.enrollment_generation && a.mesh_generation==generation &&
     bloodk8s.etcd_store.valid_epoch(a.receipt_digest) && a.observed<=now && now<a.lease_until &&
-    a.lease_until-a.observed<=30u64
+    a.lease_until-a.observed<=30u64 && (a.proof_since==0u64 || a.proof_since<=a.observed)
 }
 fn valid_ip(ip:str,slot:u64)->bool {
     let parts=ip.split(".")
@@ -79,7 +80,8 @@ pub fn prepare(ledger:bloodk8s.mesh.Ledger,local:bloodk8s.mesh.Attachment,revisi
     for proof in proofs {
         let .Some(row)=owner(ledger,proof.node_uid) else{continue}
         let .Some(a)=matching_ack(acks,row,ledger.generation,now) else{continue}
-        if proof.epoch!=row.epoch || proof.mesh_generation!=ledger.generation || proof.observed<a.observed{continue}
+        let since=if a.proof_since==0u64{a.observed}else{a.proof_since}
+        if proof.epoch!=row.epoch || proof.mesh_generation!=ledger.generation || proof.observed<since{continue}
         if proof.observed>now{return .None}
         if now-proof.observed>=15u64{continue}
         if proof.sequence==0u64 || !valid_ip(proof.ip,row.slot) ||
@@ -185,6 +187,9 @@ pub fn proof_from_pod(pod:std.json.Value)->Option<SandboxProof> {
 // Adapter from the *validated* mesh_protocol.current_ack record only; the
 // caller must use a single snapshot and not pass unverified incoming JSON.
 pub fn ack_from_verified(value:std.json.Value)->Option<NodeAck> {
+    ack_from_verified_floor(value,f(value,"observedUnixSeconds").as_u64() ?? 0u64)
+}
+pub fn ack_from_verified_floor(value:std.json.Value,floor:u64)->Option<NodeAck> {
     let uid=s(value,"nodeUID");let epoch=s(value,"epoch");let enrolled=s(value,"enrollmentUid")
     let .Some(eg)=f(value,"enrollmentGeneration").as_u64() else{return .None}
     let .Some(mg)=f(value,"meshGeneration").as_u64() else{return .None}
@@ -192,8 +197,8 @@ pub fn ack_from_verified(value:std.json.Value)->Option<NodeAck> {
     let .Some(observed)=f(value,"observedUnixSeconds").as_u64() else{return .None}
     let .Some(until)=f(value,"leaseUntilUnixSeconds").as_u64() else{return .None}
     if uid=="" || enrolled=="" || eg==0u64 || mg==0u64 || !bloodk8s.etcd_store.valid_epoch(epoch) ||
-        !bloodk8s.etcd_store.valid_epoch(digest) || observed==0u64 || until<=observed || until-observed>30u64{return .None}
-    .Some(NodeAck{uid,epoch,enrollment_uid:enrolled,enrollment_generation:eg,mesh_generation:mg,receipt_digest:digest,observed,lease_until:until})
+        !bloodk8s.etcd_store.valid_epoch(digest) || observed==0u64 || floor==0u64 || floor>observed || until<=observed || until-observed>30u64{return .None}
+    .Some(NodeAck{uid,epoch,enrollment_uid:enrolled,enrollment_generation:eg,mesh_generation:mg,receipt_digest:digest,observed,lease_until:until,proof_since:floor})
 }
 
 test "mesh service endpoints require exact active runtime proof and fenced lease" {
@@ -215,6 +220,14 @@ test "mesh service endpoints require exact active runtime proof and fenced lease
     assert prepared.transport.encode().contains("10.244.2.2") && !prepared.transport.encode().contains("10.244.1.9")
     let .Some(no_remote)=prepare(ledger,a,5u64,102u64,[svc.clone()],pods,[],[ack_a.clone()],[proof.clone()]) else{assert false;return}
     assert no_remote.verified_pods.len()==0u64
+    // Same-generation continuous ACK renewal retains still-fresh actual
+    // proof, but a new authorization floor after lease gap excludes it.
+    let renewed=ack_b.clone();renewed.observed=105u64;renewed.lease_until=135u64;renewed.proof_since=100u64
+    let .Some(continuous)=prepare(ledger,a,5u64,106u64,[svc.clone()],pods,[],[ack_a.clone(),renewed.clone()],[proof.clone()]) else{assert false;return}
+    assert continuous.verified_pods.len()==1u64
+    let gap=renewed.clone();gap.proof_since=105u64
+    let .Some(fenced)=prepare(ledger,a,5u64,106u64,[svc.clone()],pods,[],[ack_a.clone(),gap],[proof.clone()]) else{assert false;return}
+    assert fenced.verified_pods.len()==0u64 && f(fenced.transport,"podBindings").len()==0u64
     let reserved=proof.clone();reserved.ready=false
     let .Some(before_start)=prepare(ledger,a,5u64,102u64,[svc.clone()],pods,[],[ack_a.clone(),ack_b.clone()],[reserved]) else{assert false;return}
     assert before_start.verified_pods.len()==0u64 && f(before_start.transport,"podBindings").len()==1u64

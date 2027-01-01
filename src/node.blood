@@ -645,6 +645,7 @@ fn capability_matches_identity(spec:std.json.Value,node:std.json.Value,id:Remote
 fn health_observed(snapshot:bloodk8s.store.Snapshot,node:std.json.Value,id:RemoteIdentity,ack:std.json.Value,now:u64)->bool{
     let uid=s(f(node,"metadata"),"uid")
     let name=bloodk8s.node_scope.health_name(uid)
+    let .Some(floor)=bloodk8s.mesh_protocol.continuity_floor(snapshot,id.name,now) else{return false}
     for r in snapshot.records{
         if r.kind!="pods" || r.namespace_!="kube-system" || r.name!=name{continue}
         let p=r.value
@@ -653,7 +654,7 @@ fn health_observed(snapshot:bloodk8s.store.Snapshot,node:std.json.Value,id:Remot
         return proof.ready && proof.node_uid==uid && proof.epoch==id.epoch &&
           f(ack,"meshGeneration").as_u64()==.Some(proof.mesh_generation) &&
           proof.observed>0u64 && proof.observed<=now && now-proof.observed<15u64 &&
-          proof.observed>=(f(ack,"observedUnixSeconds").as_u64() ?? std.u64.MAX)
+          proof.observed>=floor
     }
     false
 }

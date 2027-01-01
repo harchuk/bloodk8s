@@ -5,6 +5,12 @@ spec=importlib.util.spec_from_file_location("worker_service",ROOT/"scripts/worke
 worker=importlib.util.module_from_spec(spec);spec.loader.exec_module(worker)
 
 class WorkerServicesTest(unittest.TestCase):
+    def test_semantic_renewal_ignores_only_lease_fields(self):
+        plan={"stateRevision":1,"expiresAt":120,"clusterID":"a","local":{"epoch":"one"},"podBindings":[{"ip":"10.244.7.2"}],"services":[],"headlessServices":[]}
+        digest=worker.service.semantic_digest(plan)
+        self.assertEqual(worker.service.semantic_digest(dict(plan,stateRevision=2,expiresAt=125)),digest)
+        for changed in (dict(plan,clusterID="b"),dict(plan,local={"epoch":"two"}),dict(plan,podBindings=[]),dict(plan,services=[{"name":"web"}]),dict(plan,headlessServices=[{"name":"head"}])):
+            self.assertNotEqual(worker.service.semantic_digest(changed),digest)
     def test_kernel_cutoff_does_not_extend_lease(self):
         self.assertEqual(worker.service.cutoff(1798800000),"2027-01-01T10:39:59")
         for invalid in (0,True,2**31):

@@ -190,12 +190,27 @@ class Supervisor:
         # actual mesh generation and short expiry are revalidated by adapter.
         self.owner_check();legacy_conflict()
         receipt=read_json(self.mesh_state/"receipt.json",262144)
-        now=int(time.time());local,_,_,expires=service.validate(data,receipt,now)
+        now=int(time.time());local,services_,headless,expires=service.validate(data,receipt,now)
         require(data["stateRevision"]>self.last_revision,"Service revision not freshly issued")
         self.gateway=address(local);self.cidr=local["podCIDR"]
+        # Retain Pod DNS only when this live owned watchdog can prove the
+        # exact already-authoritative unchanged zone and existing time fence.
+        # Any discrepancy uses the normal closed publication path.
+        semantic=service.semantic_digest(data)
+        keep_dns=False
+        if self.current and self.current.get("semantic")==semantic and self.proc is not None and self.proc.poll() is None and time.monotonic()<self.deadline and time.time()<self.current["expires"]:
+            try:
+                old=read_json(self.state/"receipt.json")
+                serial=zone_serial(self.state)
+                require(old.get("applied") is True and old.get("semanticDigest")==semantic and self.current["digest"]==old.get("digest"),"previous semantic receipt differs")
+                require(self.dns_record.exists() and signal_owned(read_json(self.dns_record,4096),self.dns_argv(),0),"owned DNS process unavailable")
+                require(mesh.secure_file(self.state/"db.cluster.local")==service.svc.render_zone(services_,serial,headless,self.gateway) and soa(self.gateway)==serial,"unchanged authoritative zone unavailable")
+                check_rules("filter",DNS_CHAIN,[["-i","lo","-s",self.gateway+"/32","-j","ACCEPT"],["-i","blood0","-s",self.cidr,"-m","time","--datestop",service.cutoff(self.current["expires"]),"-j","ACCEPT"],["-j","DROP"]])
+                keep_dns=True
+            except (OSError,ValueError,RuntimeError,subprocess.SubprocessError,KeyError,TypeError,struct.error):pass
         self.deadline=time.monotonic()+max(0,expires-time.time())
-        dns_guard(self.gateway,self.cidr)
-        service.apply(data,self.mesh_state,self.state)
+        if not keep_dns:dns_guard(self.gateway,self.cidr)
+        service.apply(data,self.mesh_state,self.state,(lambda:dns_guard(self.gateway,self.cidr)) if keep_dns else None)
         applied=read_json(self.state/"receipt.json")
         require(applied.get("applied") is True and applied.get("digest")==mesh.digest(data) and applied.get("stateRevision")==data["stateRevision"] and applied.get("meshGeneration")==data["meshGeneration"],"actual Service receipt mismatch")
         # Reuse the actual owned same-gateway DNS process on routine
@@ -231,7 +246,7 @@ class Supervisor:
         current=read_json(self.mesh_state/"receipt.json",262144)
         require(current.get("applied") is True and current.get("digest")==data["meshReceiptDigest"] and current.get("generation")==data["meshGeneration"],"mesh receipt changed during DNS provisioning")
         dns_guard(self.gateway,self.cidr,expires)
-        self.last_revision=data["stateRevision"];self.current={"digest":mesh.digest(data),"meshDigest":data["meshReceiptDigest"],"generation":data["meshGeneration"],"expires":expires}
+        self.last_revision=data["stateRevision"];self.current={"digest":mesh.digest(data),"semantic":semantic,"meshDigest":data["meshReceiptDigest"],"generation":data["meshGeneration"],"expires":expires}
         mesh.durable(self.result,{"applied":True,"dnsReady":True,"stateRevision":self.last_revision,"meshGeneration":data["meshGeneration"],"meshReceiptDigest":data["meshReceiptDigest"],"servicePlanDigest":self.current["digest"],"local":data["local"],"clusterID":data["clusterID"],"expiresAt":expires,"dnsGateway":self.gateway,"zoneSerial":serial,"podBindings":data["podBindings"],"bootID":Path("/proc/sys/kernel/random/boot_id").read_text().strip(),"monotonicDeadlineNs":int(self.deadline*1e9)})
     def tick(self):
         self.owner_check()

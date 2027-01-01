@@ -45,6 +45,9 @@ fn scoped_ready(pod:std.json.Value,mesh:bool)->bool {
 }
 
 pub fn pod_ready(pod:std.json.Value)->bool {scoped_ready(pod,false)}
+// Only call with Pods from the native verified remote projection; never
+// apply this to unverified stored remote Pod status directly.
+pub fn projected_mesh_ready(pod:std.json.Value)->bool {scoped_ready(pod,true)}
 
 fn protocol(v:std.json.Value)->str {
     let p=s(v,"protocol")

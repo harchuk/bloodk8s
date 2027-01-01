@@ -32,25 +32,27 @@ fn wall_seconds()->Option<u64> needs {std.sys.Clock}{
     if wall<=0i64{return .None}
     .Some((wall/1000000000i64).to_u64())
 }
-pub fn plan(snapshot:bloodk8s.store.Snapshot,id:bloodk8s.node_agent.Identity,epoch:str,now:u64)->Option<bloodk8s.mesh_services.Prepared>{
+struct ClusterContext {
+    ledger:bloodk8s.mesh.Ledger,
+    acks:Vec<bloodk8s.mesh_services.NodeAck>,
+    services:Vec<std.json.Value>,
+    pods:Vec<std.json.Value>,
+    policies:Vec<std.json.Value>,
+    proofs:Vec<bloodk8s.mesh_services.SandboxProof>,
+}
+// Same immutable store snapshot and wall observation feed both node-specific
+// Service plans and cluster-wide API endpoint projection.
+fn cluster_context(snapshot:bloodk8s.store.Snapshot,now:u64)->Option<ClusterContext>{
     let .Some(record)=lookup(snapshot,bloodk8s.mesh.RECORD_KIND,bloodk8s.mesh.RECORD_NAME) else{return .None}
     let .Some(ledger)=bloodk8s.mesh.decode(f(record,"spec")) else{return .None}
-    let .Some(enrollment)=lookup(snapshot,"nodeenrollments",id.name) else{return .None}
-    if s(f(enrollment,"spec"),"fingerprint")!=id.fingerprint{return .None}
-    let local:Option<bloodk8s.mesh.Attachment>=.None
     let acks:Vec<bloodk8s.mesh_services.NodeAck>=[]
     for row in ledger.rows{
         if row.retired{continue}
         if !bloodk8s.mesh_state.attachment_authorized(snapshot,row){return .None}
-        if row.name==id.name && row.epoch==epoch &&
-            row.enrollment_uid==id.enrollment_uid && row.enrollment_generation==id.generation {
-            local=.Some(row.clone())
-        }
-        let .Some(value)=bloodk8s.mesh_protocol.current_ack(snapshot,row.name,now) else{continue}
-        let .Some(ack)=bloodk8s.mesh_services.ack_from_verified(value) else{return .None}
+        let .Some((value,floor))=bloodk8s.mesh_protocol.current_ack_with_floor(snapshot,row.name,now) else{continue}
+        let .Some(ack)=bloodk8s.mesh_services.ack_from_verified_floor(value,floor) else{return .None}
         acks.push(ack)
     }
-    let .Some(attachment)=local else{return .None}
     let services:Vec<std.json.Value>=[];let pods:Vec<std.json.Value>=[];let policies:Vec<std.json.Value>=[]
     let proofs:Vec<bloodk8s.mesh_services.SandboxProof>=[]
     for row in snapshot.records{
@@ -64,12 +66,44 @@ pub fn plan(snapshot:bloodk8s.store.Snapshot,id:bloodk8s.node_agent.Identity,epo
             proofs.push(proof)
         }
     }
-    let .Some(prepared)=bloodk8s.mesh_services.prepare(ledger,attachment,snapshot.revision,now,services,pods,policies,acks,proofs) else{return .None}
-    // Deliberately require a fresh actual reserved sandbox on this exact
-    // authenticated node before releasing a Service/DNS lease. A Pending
-    // reservation is sufficient; no fabricated Running/Ready is needed.
-    if !local_reservation(prepared.transport,attachment.uid,attachment.epoch){return .None}
-    .Some(prepared)
+    .Some(ClusterContext{ledger,acks,services,pods,policies,proofs})
+}
+fn prepare_context(c:ClusterContext,attachment:bloodk8s.mesh.Attachment,rv:u64,now:u64)->Option<bloodk8s.mesh_services.Prepared>{
+    bloodk8s.mesh_services.prepare(c.ledger,attachment,rv,now,c.services,c.pods,c.policies,c.acks,c.proofs)
+}
+pub fn plan(snapshot:bloodk8s.store.Snapshot,id:bloodk8s.node_agent.Identity,epoch:str,now:u64)->Option<bloodk8s.mesh_services.Prepared>{
+    let .Some(enrollment)=lookup(snapshot,"nodeenrollments",id.name) else{return .None}
+    if s(f(enrollment,"spec"),"fingerprint")!=id.fingerprint{return .None}
+    let .Some(context)=cluster_context(snapshot,now) else{return .None}
+    for attachment in context.ledger.rows {
+        if attachment.retired || attachment.name!=id.name || attachment.epoch!=epoch ||
+          attachment.enrollment_uid!=id.enrollment_uid || attachment.enrollment_generation!=id.generation{continue}
+        let .Some(prepared)=prepare_context(context,attachment,snapshot.revision,now) else{return .None}
+        // No Service/DNS lease absent fresh actual local reservation.
+        if !local_reservation(prepared.transport,attachment.uid,attachment.epoch){return .None}
+        return .Some(prepared)
+    }
+    .None
+}
+pub struct EndpointProjection{pods:Vec<std.json.Value>,expires:u64}
+// Server-side only; no worker-supplied status or identity. Select one
+// actual current ACK as the projection context; all verified Ready Pods
+// across the ledger are then derived by the same native Service planner.
+// Missing, expired or malformed proof yields empty endpoint projection.
+pub fn endpoint_projection(snapshot:bloodk8s.store.Snapshot,now:u64)->EndpointProjection{
+    let empty=EndpointProjection{pods:[],expires:0u64}
+    let .Some(context)=cluster_context(snapshot,now) else{return empty}
+    for row in context.ledger.rows {
+        if row.retired{continue}
+        let found=false
+        for ack in context.acks{if ack.uid==row.uid && ack.epoch==row.epoch{found=true}}
+        if !found{continue}
+        let .Some(prepared)=prepare_context(context,row,snapshot.revision,now) else{return empty}
+        let expiry=f(prepared.transport,"expiresAt").as_u64() ?? 0u64
+        if expiry<=now{return empty}
+        return EndpointProjection{pods:prepared.verified_pods,expires:expiry}
+    }
+    empty
 }
 fn local_reservation(transport:std.json.Value,uid:str,epoch:str)->bool {
     for binding in bloodk8s.json.items(f(transport,"podBindings")){
@@ -196,4 +230,12 @@ test "worker capability exact canonical service proof ignores only bounded volat
     assert !proof_matches_plan(set(current,"meshReceiptDigest",t("different")),34u64,110u64,proof)
     assert !proof_matches_plan(current,34u64,110u64,set(proof,"servicePlanDigest",t("different")))
     assert !proof_matches_plan(current,34u64,110u64,set(proof,"extra",t("unexpected")))
+}
+
+test "API endpoint projection cannot trust stored remote Running status without mesh authorization" {
+    let snapshot=bloodk8s.store.Snapshot{revision:1u64}
+    let pod=std.json.Value.parse(r#"{"kind":"Pod","metadata":{"name":"fake","namespace":"default","uid":"bloodk8s-1"},"spec":{"nodeName":"node-a"},"status":{"podIP":"10.244.1.2","phase":"Running","conditions":[{"type":"Ready","status":"True"}]}}"#)?
+    snapshot.records.push(bloodk8s.store.Record{kind:"pods",namespace_:"default",name:"fake",value:pod})
+    let projected=endpoint_projection(snapshot,100u64)
+    assert projected.pods.len()==0u64 && projected.expires==0u64
 }

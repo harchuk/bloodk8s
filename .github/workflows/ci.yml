@@ -367,6 +367,13 @@ jobs:
           set -o pipefail
           mkdir -p build/ha-evidence
           python3 tests/ha-api-failover-live.py --layout "${{ matrix.layout }}" --mode "${{ matrix.fault }}" | tee "build/ha-evidence/${{ matrix.layout }}-${{ matrix.fault }}.jsonl"
+      - name: Actual API-only endpoint projection and conditional cleanup without worker
+        if: matrix.layout == 'records-v1' && matrix.fault == 'sigkill'
+        env:
+          BLOODK8S_HA_TEST_DISPOSABLE: "1"
+        run: |
+          set -o pipefail
+          python3 tests/ha-endpoints-empty-live.py | tee build/ha-evidence/endpoints-empty.jsonl
       - uses: actions/upload-artifact@v4
         if: always()
         with:

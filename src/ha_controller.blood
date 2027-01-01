@@ -10,6 +10,7 @@ pub struct Work {
     remote:bool=false,
     cron:bool=false,
     workload:bool=false,
+    endpoints:bool=false,
 }
 pub fn work(snapshot:bloodk8s.store.Snapshot)->Work {
     let flags=Work{}
@@ -19,10 +20,11 @@ pub fn work(snapshot:bloodk8s.store.Snapshot)->Work {
             // runtime observations, remote nodes or scheduled Job accounts.
             "namespaces"|"configmaps"|"secrets"|"roles"|"rolebindings"|"storageclasses"=>(),
             "pods"=>{flags.expire=true;flags.workload=true},
+            "services"|"endpoints"|"endpointslices"=>{flags.endpoints=true},
             "nodes"|"nodeagents"|"nodeenrollments"|"meshledgers"|"meshacks"|"nodecapabilities"=>{flags.remote=true},
             "jobs"|"cronjobs"|"cronaccounts"=>{flags.cron=true;flags.workload=true},
             "deployments"|"replicasets"|"daemonsets"|"statefulsets"|"jobaccounts"|"persistentvolumeclaims"|"persistentvolumes"=>{flags.workload=true},
-            _=>return Work{expire:true,remote:true,cron:true,workload:true},
+            _=>return Work{expire:true,remote:true,cron:true,workload:true,endpoints:true},
         }
     }
     flags
@@ -37,6 +39,7 @@ pub fn reconcile()->bool needs {std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys
     if flags.remote && !bloodk8s.node.reconcile_remote()?{return false}
     if flags.cron {bloodk8s.cronjob.reconcile(std.sys.Clock.wall())?}
     if flags.workload {bloodk8s.controller.reconcile()?}
+    if flags.endpoints && !bloodk8s.endpoints.reconcile_remote()?{return false}
     true
 }
 
@@ -53,6 +56,7 @@ test "HA work flags avoid only provably empty independent controller families" {
     assert work(fixture(["jobs"]))==Work{cron:true,workload:true}
     assert work(fixture(["cronjobs","cronaccounts"]))==Work{cron:true,workload:true}
     assert work(fixture(["jobaccounts","replicasets","persistentvolumeclaims"]))==Work{workload:true}
-    assert work(fixture(["future-resource"]))==Work{expire:true,remote:true,cron:true,workload:true}
+    assert work(fixture(["future-resource"]))==Work{expire:true,remote:true,cron:true,workload:true,endpoints:true}
+    assert work(fixture(["services","endpoints","endpointslices"]))==Work{endpoints:true}
     assert work(fixture(["pods","nodeagents","cronjobs"]))==Work{expire:true,remote:true,cron:true,workload:true}
 }

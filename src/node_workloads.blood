@@ -576,7 +576,8 @@ fn observation_current(snapshot:bloodk8s.store.Snapshot,p:std.json.Value,now:u64
     let proof=sandbox_proof(p);let observed=f(proof,"observedUnixSeconds").as_u64() ?? 0u64
     if observed==0u64 || observed>now || now-observed>=RUNTIME_MAX_AGE{return false}
     let name=s(f(p,"spec"),"nodeName")
-    let .Some(ack)=bloodk8s.mesh_protocol.current_ack(snapshot,name,now) else{return false}
+    let .Some((ack,floor))=bloodk8s.mesh_protocol.current_ack_with_floor(snapshot,name,now) else{return false}
+    if observed<floor{return false}
     s(proof,"podUID")==s(f(p,"metadata"),"uid") && s(proof,"nodeUID")==bloodk8s.node_scope.binding_uid(p) &&
         s(proof,"epoch")==bloodk8s.node_scope.binding_epoch(p) && s(ack,"nodeUID")==s(proof,"nodeUID") &&
         s(ack,"epoch")==s(proof,"epoch") && f(ack,"meshGeneration")==f(proof,"meshGeneration")

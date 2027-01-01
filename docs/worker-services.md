@@ -61,3 +61,13 @@ stale spool refusal, fresh recovery and explicit owned quarantine. These
 are actual dataplane/socket tests, not a full multi-node CRI/API cluster.
 
 The native refresh process invokes `withdraw` on unavailable/expired plans. It atomically removes desired spool input under the same exclusive lock as `apply`, then requires a fresh nonce ACK from the live owned watcher after actual Service and DNS fencing. The watcher remains alive. A failed or missing ACK is a supervisor failure, not successful withdrawal. Routine plans keep the same owned CoreDNS PID only after exact new authoritative SOA verification.
+
+API-only HA endpoint projection uses the same verified Pod identity and
+current mesh authorization as Service plans. A fresh sandbox observation
+can survive a continuous same-identity/generation/digest ACK renewal, but
+missing/truncated durable predecessor history, a lease gap or revocation
+resets the authorization floor. The protected health sandbox is a binding
+only and never becomes a Service backend. Positive multi-VM acceptance
+remains separately gated.
+
+Exact semantic lease renewal ignores only `stateRevision` and `expiresAt` when comparing the previous applied transport. It retains the live DNS process and unchanged SOA serial only if the watchdog verifies the actual owned process, authoritative zone, and existing kernel DNS time fence. The adapter re-applies exact scoped NAT/time fences without deliberately interrupting unchanged DNS or translated traffic. Any semantic change, pending conntrack purge, missing proof or actual mismatch uses the full closed publication path.

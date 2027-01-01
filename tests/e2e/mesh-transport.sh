@@ -154,13 +154,26 @@ DNS
   wait_worker 5
   vip | grep -Fxq 'node-b real HTTP'
   dns web.default.svc.cluster.local A | grep -Fxq 10.96.0.2
-  # Routine applied plan renewals retain the exact owned CoreDNS PID and
-  # prove an actual changed SOA serial before allowing Pod DNS again.
+  # Exact semantic lease renewal retains owned CoreDNS and SOA serial,
+  # with real VIP/DNS continuously reachable while kernel expiry extends.
   dns_pid_token=$(jq -c . "$tmp/service-a/dns-process.json")
+  old_serial=$(jq -er .zoneSerial "$tmp/service-a/worker-services.json")
+  old_deadline=$(jq -er .expiresAt "$spool")
+  sleep 1
   fresh_plan 6
+  (
+    for _ in {1..12};do
+      vip | grep -Fxq 'node-b real HTTP'
+      dns web.default.svc.cluster.local A | grep -Fxq 10.96.0.2
+      sleep .1
+    done
+  ) & renewal_probe=$!;pids+=("$renewal_probe")
   fixture apply < "$tmp/worker-a/next" | jq -e '.applied and .dnsReady and .stateRevision==6'
   wait_worker 6
+  wait "$renewal_probe"
   [[ $(jq -c . "$tmp/service-a/dns-process.json") == "$dns_pid_token" ]]
+  [[ $(jq -er .zoneSerial "$tmp/service-a/worker-services.json") == "$old_serial" ]]
+  [[ $(jq -er .expiresAt "$spool") -gt "$old_deadline" ]]
   dns web.default.svc.cluster.local A | grep -Fxq 10.96.0.2
   # Explicit withdrawal closes actual firewall/DNS and leaves live watcher.
   fixture withdraw
