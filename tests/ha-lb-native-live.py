@@ -15,7 +15,10 @@ import os
 from pathlib import Path
 import runpy
 import secrets
+import select
 import socket
+import threading
+from urllib.parse import urlsplit,urlencode
 import ssl
 import subprocess
 import sys
@@ -52,7 +55,7 @@ def exact_leader_probe(instance):
     try:
         conn.request('GET','/leaderz',headers={'Authorization':'Bearer '+instance.leader_token})
         res=conn.getresponse();raw=res.read(1024)
-        require(res.status==200 and raw==b'ok' and res.getheader('Content-Length')=='2' and 'no-store' in (res.getheader('Cache-Control') or ''),'native leader health response is not precise HAProxy contract')
+        require(res.status==200 and raw==b'ok' and res.getheader('Content-Length')=='2' and 'no-store' in (res.getheader('Cache-Control') or '') and res.getheader('X-Blood-HA-Connection-Mode')=='single-request-v1','native leader health response is not precise HAProxy contract')
     finally:conn.close()
 
 
@@ -112,11 +115,157 @@ def wait_detail(client,path,predicate,label,*,node=False,deadline=60):
     raise AssertionError(label+' not observed before deadline')
 
 
-def exercise(work,cluster,layout,haproxy,mode,rotate_standby_tls=False):
-    ports=free_ports(6);gate=Gate(cluster.endpoints[0]);primary=standby=proxy=None;proxylog=None
+class HealthStallGate(Gate):
+    """Transparent fixture-only TLS health relay, no fabricated reply."""
+    def __init__(self,endpoint):
+        self.stalled=threading.Event();self.entered=threading.Event()
+        super().__init__(endpoint)
+    def stall(self):
+        # Start the fault before a NEW real health connection, not half
+        # way through an older check whose deadline is already near.
+        until=time.monotonic()+5
+        while time.monotonic()<until:
+            with self.lock:
+                if not self.connections and not self.workers:
+                    self.entered.clear();self.stalled.set();return
+            time.sleep(.01)
+        raise AssertionError('health relay never reached idle check boundary')
+    def resume(self):self.stalled.clear()
+    def forward(self,source):
+        target=None
+        try:
+            source.settimeout(2);target=socket.create_connection(self.backend,timeout=2);target.settimeout(2)
+            with self.lock:
+                if self.blocked or self.stopped:return
+                self.connections.add((source,target))
+            while not self.stopped and not self.blocked:
+                if self.stalled.is_set():
+                    self.entered.set();time.sleep(.01);continue
+                ready,_,_=select.select((source,target),(),(),.1)
+                for sock in ready:
+                    if self.stalled.is_set():break
+                    data=sock.recv(65536)
+                    if not data:return
+                    (target if sock is source else source).sendall(data)
+        except OSError:pass
+        finally:
+            with self.lock:
+                self.connections.discard((source,target));self.workers.discard(threading.current_thread())
+            source.close()
+            if target is not None:target.close()
+
+
+def tls_socket(client):
+    socket_=socket.create_connection(('127.0.0.1',client.port),timeout=5)
+    try:return client.context.wrap_socket(socket_,server_hostname=COMMON)
+    except BaseException:socket_.close();raise
+
+
+def peer_fp(sock):return hashlib.sha256(sock.getpeercert(binary_form=True)).hexdigest()
+
+
+def open_watch(client,expected_fp,name):
+    code,raw=client.req('GET','/api/v1/namespaces')
+    require(code==200,'actual watch initial resourceVersion unavailable')
+    rv=json.loads(raw)['metadata']['resourceVersion']
+    path='/api/v1/namespaces?'+urlencode({'watch':'true','resourceVersion':rv,'fieldSelector':'metadata.name='+name,'timeoutSeconds':'60'})
+    raw_sock=tls_socket(client);raw_sock.settimeout(20)
+    require(peer_fp(raw_sock)==expected_fp,'watch connected to wrong actual TLS leaf')
+    conn=http.client.HTTPConnection(COMMON,client.port,timeout=20);conn.sock=raw_sock
+    conn.request('GET',path,headers={'Authorization':'Bearer '+client.admin})
+    response=conn.getresponse()
+    require(response.status==200,'actual watch was not admitted')
+    require(response.getheader('Connection','').lower()=='close','HA watch is not one-request')
+    return raw_sock,response,conn
+
+
+def read_watch_event(response,wanted):
+    for _ in range(16):
+        line=response.readline(65537)
+        require(line and len(line)<=65536,'actual watch ended before expected event')
+        event=json.loads(line)
+        if event.get('type')=='BOOKMARK':continue
+        require(event.get('type')==wanted,'unexpected actual watch event')
+        return event
+    raise AssertionError('expected actual watch event not observed')
+
+
+def assert_no_second_request(sock,client):
     try:
-        primary=Instance(work/'primary',cluster,ports[:2],initialize=True,layout=layout,endpoint=gate.endpoint,account='ha-primary')
-        standby=Instance(work/'standby',cluster,ports[2:4],initialize=False,layout=layout,endpoint=cluster.endpoints[0],account='ha-standby',keyring=(primary.state/'storage.keys').read_bytes(),auth_source=primary.state)
+        sock.sendall(('GET /api/v1/namespaces HTTP/1.1\r\nHost: '+COMMON+'\r\nAuthorization: Bearer '+client.admin+'\r\n\r\n').encode())
+        again=http.client.HTTPResponse(sock);again.begin()
+    except (http.client.RemoteDisconnected,ConnectionResetError,BrokenPipeError,ssl.SSLEOFError):return
+    raise AssertionError('old TLS connection accepted a second HTTP request')
+
+
+def qualify_health_stall(client,primary,cluster,first_owner,healthgate,proxylog,p_fp,f_fp):
+    """Actual check timeout while an admitted stream and request remain live."""
+    watch_sock,watch_response,watch_conn=open_watch(client,p_fp,'ha-lb-transient-watch')
+    request_sock=None
+    before=proxylog.stat().st_size
+    try:
+        healthgate.stall();require(healthgate.entered.wait(timeout=6),'actual health check did not reach transparent stall relay')
+        request_sock=tls_socket(client);require(peer_fp(request_sock)==p_fp,'in-flight request connected to wrong actual leaf')
+        # Actual transparent TLS stall is a Layer6 connect/check timeout
+        # (measured 2.001s), unlike the QEMU Layer7 five-second timeout.
+        # Admit headers BEFORE this observed DOWN with ample time for the
+        # proxy's unchanged five-second response write bound.
+        time.sleep(.7)
+        fresh=tls_socket(client)
+        try:require(peer_fp(fresh)==p_fp,'health already failed before ordinary HTTP request admission')
+        finally:fresh.close()
+        payload=json.dumps({'apiVersion':'v1','kind':'Namespace','metadata':{'name':'ha-lb-transient-admitted'}}).encode()
+        header=('POST /api/v1/namespaces HTTP/1.1\r\nHost: '+COMMON+'\r\nAuthorization: Bearer '+client.admin+'\r\nContent-Type: application/json\r\nContent-Length: '+str(len(payload))+'\r\nConnection: keep-alive\r\n\r\n').encode()
+        middle=len(payload)//2;request_sock.sendall(header+payload[:middle])
+        # Prove the bytes were sent on the selected TLS socket while NEW
+        # connections still demonstrably routed to the active leaf.
+        fresh=tls_socket(client)
+        try:require(peer_fp(fresh)==p_fp,'selected request bytes were not admitted before health transition')
+        finally:fresh.close()
+        deadline=time.monotonic()+4
+        while time.monotonic()<deadline:
+            fresh=tls_socket(client)
+            try:is_fallback=peer_fp(fresh)==f_fp
+            finally:fresh.close()
+            if is_fallback:break
+            time.sleep(.05)
+        else:raise AssertionError('new TLS connection did not use fail-closed fallback')
+        detail=client.detail('GET','/api/v1/namespaces',timeout=2)
+        require(fallback_response(detail,f_fp),'fresh connection not authentic HTTPS503 during stalled health')
+        require(owner(cluster)==first_owner,'transient health check changed actual owner')
+        request_sock.sendall(payload[middle:])
+        result=http.client.HTTPResponse(request_sock);result.begin();body=result.read(65537)
+        require(result.status==201 and len(body)<=65536,'admitted mutation did not complete on still-active owner')
+        require(result.getheader('Connection','').lower()=='close','HA admitted mutation is not one-request')
+        metadata=json.loads(body)['metadata']
+        ack={'name':metadata['name'],'uid':metadata['uid'],'rv':metadata['resourceVersion']}
+        require(ack['name']=='ha-lb-transient-admitted' and ack['uid'] and int(ack['rv'])>0,'invalid real admitted mutation acknowledgement')
+        assert_no_second_request(request_sock,client)
+        code,watch_ack=create(primary,'ha-lb-transient-watch')
+        require(code==201 and owner(cluster)==first_owner,'actual active writer failed during health-only outage')
+        event=read_watch_event(watch_response,'ADDED')['object']['metadata']
+        require((event['name'],event['uid'],event['resourceVersion'])==(watch_ack['name'],watch_ack['uid'],watch_ack['rv']),'admitted real watch lost actual UID/RV')
+        with proxylog.open('rb') as log:
+            log.seek(before);actual=log.read().decode(errors='replace').lower()
+        require(any('primary' in row and 'timeout' in row for row in actual.splitlines()),'actual HAProxy health timeout not recorded')
+    finally:
+        healthgate.resume();watch_response.close();watch_conn.close();watch_sock.close()
+        if request_sock is not None:request_sock.close()
+    wait_detail(client,'/api/v1/namespaces/'+ack['name'],lambda r:r[0]==200 and r[2]==p_fp,'same actual owner after healed health')
+    require(get(client,ack['name'])==(200,ack) and get(client,watch_ack['name'])==(200,watch_ack) and owner(cluster)==first_owner,'actual admitted acknowledgements changed')
+    return [ack,watch_ack]
+
+
+def exercise(work,cluster,layout,haproxy,mode,rotate_standby_tls=False,preserve_existing_sessions=False):
+    ports=free_ports(6);gate=Gate(cluster.endpoints[0]);primary=standby=proxy=None;proxylog=None;healthgate=None;old_watch=None;watch_thread=None
+    try:
+        policy={'health_bootstrap':True,'remote_scheduling':True} if preserve_existing_sessions else None
+        primary=Instance(work/'primary',cluster,ports[:2],initialize=True,layout=layout,endpoint=gate.endpoint,account='ha-primary',runtime_policy=policy)
+        standby=Instance(work/'standby',cluster,ports[2:4],initialize=False,layout=layout,endpoint=cluster.endpoints[0],account='ha-standby',keyring=(primary.state/'storage.keys').read_bytes(),auth_source=primary.state,runtime_policy=policy)
+        def mode_marker():
+            if preserve_existing_sessions:
+                return runpy.run_path(str(ROOT/'tests/ha-runtime-policy-live.py'))['immutable_policy'](cluster,layout)
+            return durable_mode(cluster)
         require(hmac.compare_digest(primary.token,standby.token) and hmac.compare_digest(primary.leader_token,standby.leader_token),'shared API identity not preserved')
         ca=work/'nodeca';make_ca(ca);worker=cert(ca,work,'worker-a','worker-a')
         ca_file=ca.with_suffix('.crt')
@@ -134,6 +283,14 @@ def exercise(work,cluster,layout,haproxy,mode,rotate_standby_tls=False):
         # Fixture-only diagnostics: health state transitions without any
         # request/header capture or credential logging.
         cfg_path=out/'haproxy-diagnostic.cfg';cfg_text=(out/'haproxy.cfg').read_text().replace('global\n','global\n    log stdout format raw local0\n',1).replace('defaults\n','defaults\n    log global\n',1).replace('    option httpchk\n','    option httpchk\n    option log-health-checks\n',1)
+        if preserve_existing_sessions:
+            require(mode=='transport-partition' and not rotate_standby_tls,'separate inflight qualification mode')
+            # Only health TLS travels through this independent transparent
+            # relay. Client traffic retains the actual primary backend.
+            healthgate=HealthStallGate(f'https://127.0.0.1:{primary.tls_port}')
+            needle=f'server primary 127.0.0.1:{primary.tls_port} check check-ssl'
+            require(cfg_text.count(needle)==1,'health check override point changed')
+            cfg_text=cfg_text.replace(needle,needle.replace(' check check-ssl',f' check port {urlsplit(healthgate.endpoint).port} check-ssl'))
         cfg_path.write_text(cfg_text)
         check=subprocess.run([str(haproxy),'-c','-q','-f',str(cfg_path)],capture_output=True,timeout=15)
         require(check.returncode==0,'HAProxy generated config failed actual binary verification')
@@ -145,7 +302,7 @@ def exercise(work,cluster,layout,haproxy,mode,rotate_standby_tls=False):
         require(proxy.poll() is None,'HAProxy not running')
         # Real active then real standby on encrypted/authenticated remote state.
         primary.start();await_leader(primary,200);first_owner=owner(cluster);require(first_owner is not None,'no actual primary writer lease')
-        marker=durable_mode(cluster);standby.start();await_leader(standby,503)
+        marker=mode_marker();standby.start();await_leader(standby,503)
         require(owner(cluster)==first_owner,'actual standby preempted primary')
         exact_leader_probe(primary)
         for instance in (primary,standby):
@@ -243,6 +400,19 @@ def exercise(work,cluster,layout,haproxy,mode,rotate_standby_tls=False):
             wait_detail(client,'/api/v1/namespaces/'+anchor['name'],lambda r:r[0]==200 and r[2]==p_fp,'primary after LB rotation')
             require(owner(cluster)==first_owner,'TLS pin switch changed native ownership')
             s_fp=new_s_fp;tls_rotation_verified=True
+        inflight_verified=False
+        stale_watch_errors=[]
+        if preserve_existing_sessions:
+            pre.extend(qualify_health_stall(client,primary,cluster,first_owner,healthgate,proxylog,p_fp,f_fp))
+            inflight_verified=True
+            old_watch=open_watch(client,p_fp,'ha-lb-after')
+            def expect_old_watch_error():
+                try:
+                    event=read_watch_event(old_watch[1],'ERROR')['object']
+                    require(event.get('code')==503 and event.get('reason')=='ServiceUnavailable','old owner watch not explicitly fenced')
+                    stale_watch_errors.append(True)
+                except (OSError,http.client.HTTPException,ValueError,AssertionError):stale_watch_errors.append(False)
+            watch_thread=threading.Thread(target=expect_old_watch_error,daemon=True);watch_thread.start()
         # During actual owner lease loss, observe authentic HTTPS 503 (not a
         # mocked response or merely native process liveness). No write replay.
         fault=time.monotonic()
@@ -267,8 +437,14 @@ def exercise(work,cluster,layout,haproxy,mode,rotate_standby_tls=False):
             else:raise AssertionError('unexpected LB failover response')
             time.sleep(.15)
         require(first_new_ms is not None and gap>0,'LB did not observe fallback503 and promoted standby within deadline')
-        new_owner=owner(cluster);require(new_owner is not None and new_owner!=first_owner and durable_mode(cluster)==marker,'native owner epoch did not change or HA mode marker changed')
+        new_owner=owner(cluster);require(new_owner is not None and new_owner!=first_owner and mode_marker()==marker,'native owner epoch did not change or HA mode marker changed')
         exact_leader_probe(standby)
+        if preserve_existing_sessions:
+            watch_thread.join(timeout=20)
+            require(not watch_thread.is_alive() and stale_watch_errors==[True],'real former owner watch did not explicitly terminate fenced')
+            require(native_fenced(primary.req('GET',resource),during_transition=True),'actual former owner read not fenced')
+            require(native_fenced(primary.req('POST','/api/v1/namespaces',{'apiVersion':'v1','kind':'Namespace','metadata':{'name':'ha-lb-old-owner-denied'}}),during_transition=True),'actual former owner write not fenced')
+            require(get(client,'ha-lb-old-owner-denied')[0]==404,'former owner committed stale write')
         if rotate_standby_tls:
             # A stock client using only retired trust cannot verify the actual
             # new standby leaf. Failure is TLS verification, never insecure retry.
@@ -299,8 +475,11 @@ def exercise(work,cluster,layout,haproxy,mode,rotate_standby_tls=False):
         nodes=json.loads(client.kc('get','nodes','-o','json'))['items']
         require(all(n.get('metadata',{}).get('name')!='bloodk8s' and not any(c.get('type')=='Ready' and c.get('status')=='True' for c in n.get('status',{}).get('conditions',[])) for n in nodes),'API-only HA LB synthesized local runtime or Ready Node')
         require(proxy.poll() is None,'HAProxy exited during native transition')
-        return {'status':'passed','layout':layout,'fault':mode,'leader_lease_ttl_s':H['LEASE_TTL'],'fallback_503_count':gap,'first_fallback_ms':round(first_fallback_ms,3),'first_new_leader_read_ms':round(first_new_ms,3),'first_acknowledged_replacement_write_ms':round(write_ms,3),'transport_errors_during_transition':transport_errors,'native_fenced_responses':native_denials,'acknowledged_uid_rv_verified':len(pre)+len(post)+1,'acknowledged_writes_lost':lost,'duplicate_watch_events':duplicates,'real_owner_changed':True,'unchanged_kubeconfig_verified':True,'distinct_tls_leaf_verified':True,'native_mtls_node_session_verified':True,'stale_replica_restarted_fenced':True,'raw_kubectl_ms':round(raw_kc_ms,3),'discovery_kubectl_ms':round(discovery_kc_ms,3),'pre_fault_fallback_503_samples':pre_fault_fallback,'pre_fault_transport_errors':pre_fault_transports,'runtime_ha_verified':False,'rotated_standby_tls_verified':tls_rotation_verified}
+        return {'status':'passed','layout':layout,'fault':mode,'leader_lease_ttl_s':H['LEASE_TTL'],'fallback_503_count':gap,'first_fallback_ms':round(first_fallback_ms,3),'first_new_leader_read_ms':round(first_new_ms,3),'first_acknowledged_replacement_write_ms':round(write_ms,3),'transport_errors_during_transition':transport_errors,'native_fenced_responses':native_denials,'acknowledged_uid_rv_verified':len(pre)+len(post)+1,'acknowledged_writes_lost':lost,'duplicate_watch_events':duplicates,'real_owner_changed':True,'unchanged_kubeconfig_verified':True,'distinct_tls_leaf_verified':True,'native_mtls_node_session_verified':True,'stale_replica_restarted_fenced':True,'raw_kubectl_ms':round(raw_kc_ms,3),'discovery_kubectl_ms':round(discovery_kc_ms,3),'pre_fault_fallback_503_samples':pre_fault_fallback,'pre_fault_transport_errors':pre_fault_transports,'runtime_ha_verified':False, 'rotated_standby_tls_verified':tls_rotation_verified,'actual_transient_probe_timeout_inflight_verified':inflight_verified,'actual_old_owner_watch_fenced':stale_watch_errors==[True]}
     finally:
+        if old_watch is not None:
+            old_watch[1].close();old_watch[2].close();old_watch[0].close()
+        if healthgate is not None:healthgate.close()
         # Exact owned processes only. Keep logs private and never report raw
         # bearer/cert/session content. Ephemeral paths/ports are not published.
         if proxy is not None and proxy.poll() is None:
@@ -322,6 +501,7 @@ def main():
     parser.add_argument('--layout',choices=('records-v1','snapshot-v2'),default='records-v1')
     parser.add_argument('--mode',choices=('sigkill','transport-partition'),default='sigkill')
     parser.add_argument('--rotate-standby-tls',action='store_true')
+    parser.add_argument('--preserve-existing-sessions',action='store_true')
     args=parser.parse_args();require(os.environ.get('BLOODK8S_HA_TEST_DISPOSABLE')=='1','explicit disposable fixture required')
     runtime=Path('/run/bloodk8s/containerd.sock');require(not runtime.exists() and not runtime.is_symlink(),'refuse existing runtime')
     haproxy=Path(os.environ.get('HAPROXY_BIN',str(ROOT/'.deps/haproxy-3.2.31/haproxy')))
@@ -332,7 +512,7 @@ def main():
         try:
             for i in range(3):cluster.start(i)
             cluster.healthy([0,1,2]);rbac['gateway_client_certificate'](cluster);cluster.accounts=rbac['provision'](cluster,{'native-writer':PREFIX,'ha-primary':PREFIX,'ha-standby':PREFIX})
-            print(json.dumps(exercise(work,cluster,args.layout,haproxy,args.mode,args.rotate_standby_tls),sort_keys=True),flush=True)
+            print(json.dumps(exercise(work,cluster,args.layout,haproxy,args.mode,args.rotate_standby_tls,args.preserve_existing_sessions),sort_keys=True),flush=True)
         except Exception as exc:
             print(json.dumps({'status':'failed','layout':args.layout,'fault':args.mode,'failure_type':type(exc).__name__},sort_keys=True),flush=True);raise
         finally:cluster.cleanup()

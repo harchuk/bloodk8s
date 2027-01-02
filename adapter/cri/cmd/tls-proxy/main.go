@@ -106,13 +106,19 @@ func proxyHandlerWithLimits(target *url.URL, limits transportLimits) http.Handle
 func proxyHandlerWithNodeGateway(target *url.URL, limits transportLimits, nodes *nodeGateway) http.Handler {
 	meters := &proxyMetrics{}
 	p := &httputil.ReverseProxy{
-		ModifyResponse: meters.appendExposition,
+		ModifyResponse: func(response *http.Response) error {
+			// The HA connection-mode marker is generated only by the TLS
+			// listener that actually disables client connection reuse.
+			response.Header.Del(haConnectionModeHeader)
+			return meters.appendExposition(response)
+		},
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			// Do not trust or add forwarded identity headers. Native Blood
 			// authenticates the original bearer credential. The validated
 			// query is retained exactly; no auth interpretation here.
 			pr.SetURL(target)
 			pr.Out.URL.RawQuery = pr.In.URL.RawQuery
+			pr.Out.Header.Del(haConnectionModeHeader)
 		},
 		FlushInterval: -1, // Watches deliver each event without buffering.
 		ErrorLog:      log.New(io.Discard, "", 0),
@@ -355,6 +361,38 @@ func server(handler http.Handler) *http.Server {
 	}
 }
 
+const haConnectionModeHeader = "X-Blood-HA-Connection-Mode"
+const haConnectionModeValue = "single-request-v1"
+
+// Non-disruptive TCP LB draining is safe only when the HA ingress accepts
+// exactly one HTTP/1 request per TLS connection. The original admitted
+// response/watch can finish; no pipelined/reused request can enter a marked
+// down backend on that socket. Native storage/owner fencing is unchanged.
+func serverMode(handler http.Handler, oneRequest bool) *http.Server {
+	if !oneRequest {
+		return server(handler)
+	}
+	srv := server(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.EscapedPath() == "/leaderz" && r.URL.RawQuery == "" {
+			w.Header().Set(haConnectionModeHeader, haConnectionModeValue)
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	srv.SetKeepAlivesEnabled(false)
+	return srv
+}
+
+// The HA mode is explicit and requires distinct canonical loopback ports.
+// The ordinary standalone and alternate-port argument forms are unchanged.
+func endpointsMode(args []string) (string, string, bool, error) {
+	oneRequest := len(args) == 5 && args[4] == "--ha-one-request"
+	if oneRequest {
+		args = args[:4]
+	}
+	listen, upstream, err := endpoints(args)
+	return listen, upstream, oneRequest, err
+}
+
 // Only explicit canonical unprivileged loopback ports may override the
 // defaults. No arbitrary proxy target or public listener is introduced.
 func endpoints(args []string) (string, string, error) {
@@ -362,7 +400,7 @@ func endpoints(args []string) (string, string, error) {
 		return listenAddr, backendURL, nil
 	}
 	if len(args) != 4 {
-		return "", "", errors.New("usage: blood-tls CERT KEY [TLS_PORT NATIVE_PORT]")
+		return "", "", errors.New("usage: blood-tls CERT KEY [TLS_PORT NATIVE_PORT [--ha-one-request]]")
 	}
 	tlsPort, err1 := strconv.Atoi(args[2])
 	nativePort, err2 := strconv.Atoi(args[3])
@@ -374,7 +412,7 @@ func endpoints(args []string) (string, string, error) {
 }
 
 func main() {
-	listen, backend, err := endpoints(os.Args[1:])
+	listen, backend, oneRequest, err := endpointsMode(os.Args[1:])
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -390,7 +428,7 @@ func main() {
 	if err != nil {
 		log.Fatal("Node TLS provisioning invalid")
 	}
-	srv := server(proxyHandlerWithNodeGateway(target, defaultLimits, nodes))
+	srv := serverMode(proxyHandlerWithNodeGateway(target, defaultLimits, nodes), oneRequest)
 	srv.Addr = listen
 	nodes.configureTLS(srv.TLSConfig)
 	if err := srv.ServeTLS(limitListener(listener, defaultLimits.connections), os.Args[1], os.Args[2]); err != nil {

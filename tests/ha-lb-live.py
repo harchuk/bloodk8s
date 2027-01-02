@@ -31,7 +31,7 @@ def free_port():
 
 class Candidate:
     def __init__(self,tag,pair,ca,leader,admin,port=0):
-        self.tag=tag;self.health=(503,b'not leader');self.data_hits=0;self.probe_hits=0;self.bad_probe=0;self.node_hits=0
+        self.tag=tag;self.health=(503,b'not leader');self.connection_marker=True;self.data_hits=0;self.probe_hits=0;self.bad_probe=0;self.node_hits=0
         state=self
         class Handler(BaseHTTPRequestHandler):
             protocol_version='HTTP/1.1'
@@ -52,7 +52,12 @@ class Candidate:
                 if self.headers.get('Authorization')!='Bearer '+admin:return self.reply(403,b'forbidden')
                 return self.reply(200,state.tag.encode())
             def reply(self,code,body):
-                self.send_response(code);self.send_header('Content-Length',str(len(body)));self.send_header('Cache-Control','no-store');self.end_headers()
+                self.send_response(code);self.send_header('Content-Length',str(len(body)));self.send_header('Cache-Control','no-store')
+                if self.path=='/leaderz' and state.connection_marker:self.send_header('X-Blood-HA-Connection-Mode','single-request-v1')
+                # Independent role fixture models the required connection
+                # contract; actual native TLS tests prove the real behavior.
+                if state.connection_marker:self.send_header('Connection','close');self.close_connection=True
+                self.end_headers()
                 try:self.wfile.write(body)
                 except (BrokenPipeError,ConnectionResetError,ssl.SSLError):pass
         self.server=ThreadingHTTPServer(('127.0.0.1',port),Handler)
@@ -155,20 +160,26 @@ def main():
             a.health=(200,b'no');time.sleep(6.5);assert fallback_response(once())
             a.health=(201,b'ok');time.sleep(6.5);assert fallback_response(once())
             assert a.data_hits==b.data_hits==0
-            a.health=(200,b'ok');wait(lambda v:v[:2]==(200,b'a'),'active A')
+            # Old keepalive-capable candidate cannot become eligible simply
+            # by returning the old exact 200/ok body.
+            a.connection_marker=False;a.health=(200,b'ok')
+            old_checks=a.probe_hits;time.sleep(6.5);assert a.probe_hits>old_checks and fallback_response(once())
+            assert a.data_hits==b.data_hits==0
+            a.connection_marker=True;wait(lambda v:v[:2]==(200,b'a'),'active A')
             assert b.data_hits==0
             # Node mTLS identity and admin bearer traverse untouched TLS.
             assert once('/internal/v1/nodes/worker-a/session',None,node_ctx)[:2]==(200,b'a') and a.node_hits==1
             assert once('/api/v1/nodes',leader)[:2]==(403,b'forbidden')
             old=connection(lb_port,ctx);assert send(old,'/api/v1/nodes',admin)[:2]==(200,b'a')
+            assert old.sock is None,"qualified fixture must close after one HTTP request"
             # Two positive check results: fail closed for NEW connections.
             b.health=(200,b'ok');wait(fallback_response,'ambiguous two leaders')
             assert b.data_hits==0
             a.health=(503,b'not leader');wait(lambda v:v[:2]==(200,b'b'),'active B')
-            # Old A TCP tunnel cannot survive marked-down health.
-            try:send(old,'/api/v1/nodes',admin)
-            except (OSError,http.client.HTTPException):pass
-            else:raise AssertionError('old active TCP session was not shut down')
+            # The original request connection was already closed by the
+            # one-request contract; never use http.client auto-redial as
+            # evidence that the OLD socket was closed by HAProxy.
+            assert old.sock is None
             old.close();old=None
             # Wrong certificate with same shared/health SAN, but not pinned.
             bp=b.port;b.close();b=Candidate('b',imposter,ca.with_suffix('.crt'),leader,admin,bp);b.health=(200,b'ok')
@@ -189,6 +200,6 @@ def main():
             if old:old.close()
             proc.terminate();proc.wait(timeout=20);a.close();b.close()
             raw=log.read_bytes();assert leader.encode() not in raw and admin.encode() not in raw
-    print('PASS: standard HAProxy real TLS passthrough, unique authenticated leader, 503 zero/two leader observations, exact probe body/status, distinct pin, client mTLS, old-session shutdown; independent role fixtures, not native HA failover')
+    print('PASS: standard HAProxy real TLS passthrough, unique authenticated leader, 503 zero/two leader observations, exact probe body/status, distinct pin, client mTLS, one-request capability marker and old-leaf refusal; independent role fixtures, not native HA failover')
 
 if __name__=='__main__':main()

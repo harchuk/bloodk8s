@@ -2,7 +2,7 @@
 
 The control-plane HA role gate and fenced etcd writer remain authoritative. This optional standard HAProxy 3.2 LTS transport gives clients one stable **private** TLS endpoint without copying candidate private keys, terminating normal API TLS, forwarding node identity headers, or sharing an administrator token with the load balancer. It does not replace native owner fencing. A TLS connection goes to a candidate only when exactly one candidate is currently marked healthy by authenticated leader probes; otherwise a distinct, local TLS responder returns Kubernetes-style HTTP 503 with `Cache-Control: no-store` and `Retry-After: 1`.
 
-The health observation is asynchronous. A 3-second cadence and 5-second response deadline deliberately bound probe load. The native leader check uses a linearizable compare-only authority proof, not a cached success or full state decode. The HA controller also skips unnecessary work on a validated snapshot. The previous full-store/serial-work implementation demonstrably timed out under API load; the combined acceptance below measures the improved API-only path, not general loaded runtime availability. At the instant of an ownership loss or concurrent health change, an already selected connection or a newly connecting client can experience a reset or reach the former active candidate before the next health result. **The native standby/fenced API must independently refuse all resource access and mutation.** HAProxy closes existing connections to a candidate when its health transitions to down (`on-marked-down shutdown-sessions`); clients, including watches, reconnect and resume/relist according to Kubernetes semantics. When two positive observations overlap, new connections use the 503 fallback rather than arbitrarily choose one. A TCP routing race after the health decision can also yield a connection error instead of a synthesized 503. There is no promise of instantaneous failover, zero resets, or a production availability SLA.
+The health observation is asynchronous. A 3-second cadence and 5-second response deadline deliberately bound probe load. The native leader check uses a linearizable compare-only authority proof, not a cached success or full state decode. The HA controller also skips unnecessary work on a validated snapshot. The previous full-store/serial-work implementation demonstrably timed out under API load; the combined acceptance below measures the improved API-only path, not general loaded runtime availability. At the instant of an ownership loss or concurrent health change, an already selected connection or a newly connecting client can experience a reset or reach the former active candidate before the next health result. **The native standby/fenced API must independently refuse all resource access and mutation.** HAProxy requires the exact proxy-owned `X-Blood-HA-Connection-Mode: single-request-v1` health marker in addition to the authenticated 200/`ok` leader proof. HA TLS listeners allow exactly one HTTP/1 request per connection. A transient down observation stops selection for new TCP sessions without unconditionally terminating an already selected in-flight request or watch; actual native ownership, state/version and lease checks still apply. A still-current owner may finish its admitted request; a former owner must deny resource access or terminate the watch. No second HTTP request can reuse the old selected TLS connection. A TCP connection selected just before health goes down may deliver its first HTTP request afterward; actual native authority checks still fence that request. Clients reconnect/resume/relist as required. When two positive observations overlap, new connections use the 503 fallback rather than arbitrarily choose one. A TCP routing race after the health decision can also yield a connection error instead of a synthesized 503. There is no promise of instantaneous failover, zero resets, or a production availability SLA.
 
 ## Certificate and credential requirements
 
@@ -245,3 +245,74 @@ The native integrated `e722568` artifact (identical verified native/TLS hashes) 
 | Lost acknowledged writes / duplicate logical watch events | 0 / 0 |
 
 The unchanged stock kubeconfig, independent candidate leaf verification, native mTLS node session/sequence recovery and actual restarted former-writer fencing all passed. `snapshot-v2` combined acceptance is included in CI but this local measurement covers `records-v1` only. These timings include the 10-second writer lease and LB observation cadence; they do not establish a production RTO/SLA. There were 10 real transient connection errors in the transition, so failover is not connection-transparent. No runtime HA was tested or claimed.
+
+## Upgrade the TLS connection contract before the LB
+
+The single-request marker is a compatibility gate, not an alternative
+leader proof. Upgrade each HA TLS adapter through the HA supervisor
+(`--ha-one-request`, HTTP/1 only, keepalive disabled) while retaining
+the previous LB configuration. Confirm that each currently eligible
+active listener emits the exact marker on its authenticated leader
+probe; then regenerate and validate the new LB configuration and reload
+it during the normal controlled LB procedure. Old listeners without the
+marker are deliberately ineligible, even if they return the old
+200/`ok` body. Do not remove the marker check or alter the unique-active
+rule to bridge a mixed-version rollout. A standalone TLS listener retains
+its existing separate connection behavior.
+
+This change addresses transport interruption on a transient health-check
+failure. It does not make the native serial API or authenticated etcd
+gateway faster and does not lengthen any owner, worker or kernel lease.
+
+## Actual bound-policy in-flight preservation
+
+[Raw measured results](benchmarks/ha-lb-single-request-20270102.json).
+The exact candidate TLS proxy (SHA-256 `8825d79c34b74b342b516bf2f915110bcfe002280e92e16605be3d4a556817ef`)
+was paired with the unchanged bound native API `041a22eacf0548e2526bb0706aa48a2676fdc1fd1b07ba6fa0574d30974ff9f2`.
+Go TLS transport tests and the actual HAProxy independent-role TLS
+fixture passed, including refusal of an old candidate without the
+single-request marker.
+
+Both real encrypted bound-policy layouts qualified against actual
+HAProxy and three etcd members. An independent transparent **health-only**
+TLS relay stalled the actual probe, while the native owner and the
+ordinary data transport remained intact. The observed fixture timeout
+is Layer6 (about 2 s), not the QEMU Layer7 5 s API response timeout.
+An authenticated ordinary request sent partial headers/body bytes on
+the selected TLS connection while new connections still proved the
+active leaf; after the real health transition, fresh TLS used actual
+fallback HTTPS503. Completing the admitted request returned an actual
+201 with exact UID/RV, the same TLS socket refused a second request,
+and an existing actual watch received its matching new event.
+The active owner remained unchanged and fresh TLS returned to its leaf
+after the health relay healed.
+
+A subsequent real etcd transport partition changed the actual owner;
+the former-owner watch explicitly terminated with native ERROR503,
+old direct read/write were denied, stale creation was absent, and all
+acknowledged object UID/RV and watch events replayed without loss
+or duplicate.
+
+| Actual measure | records-v1 | snapshot-v2 |
+|---|---:|---:|
+| Exact acknowledged UID/RV verified | 9 | 9 |
+| Acknowledged lost / duplicate events | 0 / 0 | 0 / 0 |
+| Real fallback HTTPS503 samples | 50 | 57 |
+| Transport errors during owner transition | 0 | 0 |
+| First fallback, ms | 1157.210 | 1143.718 |
+| First new leader read, ms | 9427.423 | 10315.621 |
+| First replacement acknowledged write, ms | 11765.351 | 12636.064 |
+
+The test uses an actual 10 s writer lease for bounded qualification, not
+a production timing promise. No native worker/VM runtime traffic or
+serial API throughput improvement was qualified. The purpose is to avoid
+an unconditional LB TCP kill on a false-negative probe while retaining
+actual ownership fencing and single-request routing boundaries.
+
+For compatibility, the existing legacy records-v1 native SIGKILL case
+also passed (7 exact acknowledged UID/RV, zero lost/duplicate events,
+62 real fallback503 and 20 transport errors on actual process death).
+The independent real HAProxy TLS rotation fixture passed. The full
+published CI matrix continues to run each layout's legacy SIGKILL and
+standby TLS rotation, and now includes the additional bound in-flight
+transport-partition test for each layout.

@@ -220,7 +220,7 @@ def generate(config, out, previous=None):
             fingerprints.add(fp); public_keys.add(pk); written.append(pem.rstrip()+b'\n')
             leaves[c["name"]]={"derSHA256":fp,"publicSHA256":pk,"sans":sorted(sans)}
             raw_leaves[c["name"]]=written[-1]
-            server_lines.append(f"    server {c['name']} {c['address']} check check-ssl check-sni {c['healthName']} verify required ca-file {p} verifyhost {c['healthName']} ssl-min-ver TLSv1.3 init-state fully-down inter 3s fall 1 rise 1 on-marked-down shutdown-sessions")
+            server_lines.append(f"    server {c['name']} {c['address']} check check-ssl check-sni {c['healthName']} verify required ca-file {p} verifyhost {c['healthName']} ssl-min-ver TLSv1.3 init-state fully-down inter 3s fall 1 rise 1")
         fallback_cert = out/'fallback.crt'; fallback_key = out/'fallback.key'
         pem = file_bytes(config['fallbackCert'], 65536); key = file_bytes(config['fallbackKey'], 65536, private=True)
         write(fallback_cert,pem); write(fallback_key,key)
@@ -284,6 +284,7 @@ backend leader_pool
     http-check send meth GET uri /leaderz ver HTTP/1.1 hdr Host {config['serverName']} hdr Authorization "Bearer {token}"
     http-check expect status 200
     http-check expect hdr name content-length value -m str 2
+    http-check expect hdr name x-blood-ha-connection-mode value -m str single-request-v1
     http-check expect rstring ^ok$
 {chr(10).join(server_lines)}
 

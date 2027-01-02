@@ -441,6 +441,12 @@ jobs:
         run: |
           set -o pipefail
           python3 tests/ha-lb-native-live.py --layout "${{ matrix.layout }}" --mode sigkill --rotate-standby-tls | tee "build/ha-lb-evidence/${{ matrix.layout }}-tls-rotation.jsonl"
+      - name: Actual bound HA inflight preservation and former-owner fencing
+        env:
+          BLOODK8S_HA_TEST_DISPOSABLE: "1"
+        run: |
+          set -o pipefail
+          python3 tests/ha-lb-native-live.py --layout "${{ matrix.layout }}" --mode transport-partition --preserve-existing-sessions | tee "build/ha-lb-evidence/${{ matrix.layout }}-bound-inflight.jsonl"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -42,7 +42,7 @@ trap 'exit 130' INT
 cd "$state"
 if [[ $# == 5 && "$3" == --ha ]]; then
     "$1" --ha-api "$4" & api_pid=$!
-    "$2" "$state/api.crt" "$state/api.key" "$5" "$4" & tls_pid=$!
+    "$2" "$state/api.crt" "$state/api.key" "$5" "$4" --ha-one-request & tls_pid=$!
 elif [[ $# == 2 ]]; then
     "$1" & api_pid=$!
     "$2" "$state/api.crt" "$state/api.key" & tls_pid=$!

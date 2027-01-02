@@ -1,0 +1,3726 @@
+{
+  "actual_profiles": [
+    {
+      "exit_code": 1,
+      "failed_phase": "steady",
+      "failure": "plan failed with unexpected status 401",
+      "fixture_sha256": "a93534f9b6a46324a18e16c79f36f7f93207ecabc563bd41fe452a90805a78e4",
+      "layout": "records-v1",
+      "run": "records-baseline-profile",
+      "runtime_policy_bound": true,
+      "samples": [
+        {
+          "elapsed_ms": 2538.191,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 4,
+            "lease_renewals": 2,
+            "mutation_txns": 1,
+            "other": 0,
+            "owner_compares": 4
+          },
+          "gateway_order": [
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns"
+          ],
+          "phase": "bootstrap",
+          "route": "heartbeat",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 5011.254,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 7,
+            "lease_renewals": 3,
+            "mutation_txns": 2,
+            "other": 0,
+            "owner_compares": 6
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares"
+          ],
+          "phase": "bootstrap",
+          "route": "heartbeat",
+          "status": 0,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 5007.823,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 8,
+            "lease_renewals": 3,
+            "mutation_txns": 1,
+            "other": 0,
+            "owner_compares": 4
+          },
+          "gateway_order": [
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals"
+          ],
+          "phase": "bootstrap",
+          "route": "mesh-plan",
+          "status": 0,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 5014.55,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 6,
+            "lease_renewals": 3,
+            "mutation_txns": 2,
+            "other": 0,
+            "owner_compares": 7
+          },
+          "gateway_order": [
+            "mutation_txns",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "owner_pre_renew"
+          ],
+          "phase": "bootstrap",
+          "route": "mesh-plan",
+          "status": 0,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 5014.504,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 9,
+            "lease_renewals": 3,
+            "mutation_txns": 0,
+            "other": 0,
+            "owner_compares": 6
+          },
+          "gateway_order": [
+            "owner_compares",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals"
+          ],
+          "phase": "bootstrap",
+          "route": "heartbeat",
+          "status": 0,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 3021.887,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 6,
+            "lease_renewals": 1,
+            "mutation_txns": 1,
+            "other": 0,
+            "owner_compares": 2
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns"
+          ],
+          "phase": "bootstrap",
+          "route": "heartbeat",
+          "status": 200,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 3337.773,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 3,
+            "lease_renewals": 3,
+            "mutation_txns": 0,
+            "other": 0,
+            "owner_compares": 5
+          },
+          "gateway_order": [
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares"
+          ],
+          "phase": "bootstrap",
+          "route": "mesh-plan",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 3800.943,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 5,
+            "lease_renewals": 2,
+            "mutation_txns": 0,
+            "other": 0,
+            "owner_compares": 4
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares"
+          ],
+          "phase": "bootstrap",
+          "route": "mesh-plan",
+          "status": 200,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 2426.523,
+          "exact_expected_shape": true,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 4,
+            "lease_renewals": 1,
+            "mutation_txns": 1,
+            "other": 0,
+            "owner_compares": 2
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns"
+          ],
+          "phase": "steady",
+          "route": "heartbeat",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 3363.763,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 4,
+            "lease_renewals": 2,
+            "mutation_txns": 1,
+            "other": 0,
+            "owner_compares": 4
+          },
+          "gateway_order": [
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns"
+          ],
+          "phase": "steady",
+          "route": "heartbeat",
+          "status": 200,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 3072.677,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 5,
+            "lease_renewals": 2,
+            "mutation_txns": 0,
+            "other": 0,
+            "owner_compares": 4
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares"
+          ],
+          "phase": "steady",
+          "route": "mesh-plan",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 4978.638,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 4,
+            "lease_renewals": 4,
+            "mutation_txns": 1,
+            "other": 0,
+            "owner_compares": 8
+          },
+          "gateway_order": [
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns"
+          ],
+          "phase": "steady",
+          "route": "mesh-ack",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 3536.742,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 3,
+            "lease_renewals": 3,
+            "mutation_txns": 0,
+            "other": 0,
+            "owner_compares": 6
+          },
+          "gateway_order": [
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares"
+          ],
+          "phase": "steady",
+          "route": "mesh-plan",
+          "status": 200,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 5008.824,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 7,
+            "lease_renewals": 3,
+            "mutation_txns": 2,
+            "other": 0,
+            "owner_compares": 5
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals"
+          ],
+          "phase": "steady",
+          "route": "mesh-ack",
+          "status": 0,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 5012.975,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 3,
+            "lease_renewals": 2,
+            "mutation_txns": 0,
+            "other": 0,
+            "owner_compares": 3
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals"
+          ],
+          "phase": "steady",
+          "route": "heartbeat",
+          "status": 0,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 5011.607,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 4,
+            "lease_renewals": 2,
+            "mutation_txns": 1,
+            "other": 0,
+            "owner_compares": 4
+          },
+          "gateway_order": [
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares"
+          ],
+          "phase": "steady",
+          "route": "heartbeat",
+          "status": 0,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 5010.249,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 11,
+            "lease_renewals": 1,
+            "mutation_txns": 1,
+            "other": 0,
+            "owner_compares": 2
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads"
+          ],
+          "phase": "steady",
+          "route": "mesh-plan",
+          "status": 0,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 5009.243,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 14,
+            "lease_renewals": 0,
+            "mutation_txns": 0,
+            "other": 0,
+            "owner_compares": 0
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads"
+          ],
+          "phase": "steady",
+          "route": "mesh-plan",
+          "status": 0,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 4315.355,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 6,
+            "lease_renewals": 1,
+            "mutation_txns": 0,
+            "other": 0,
+            "owner_compares": 2
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "full_reads"
+          ],
+          "phase": "steady",
+          "route": "mesh-plan",
+          "status": 403,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 3697.267,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 3,
+            "lease_renewals": 2,
+            "mutation_txns": 0,
+            "other": 0,
+            "owner_compares": 4
+          },
+          "gateway_order": [
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "full_reads"
+          ],
+          "phase": "steady",
+          "route": "mesh-plan",
+          "status": 403,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 5011.429,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 10,
+            "lease_renewals": 0,
+            "mutation_txns": 0,
+            "other": 0,
+            "owner_compares": 0
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads"
+          ],
+          "phase": "steady",
+          "route": "mesh-plan",
+          "status": 0,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 2878.142,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 6,
+            "lease_renewals": 0,
+            "mutation_txns": 0,
+            "other": 0,
+            "owner_compares": 0
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads"
+          ],
+          "phase": "steady",
+          "route": "mesh-plan",
+          "status": 401,
+          "worker": "b"
+        }
+      ],
+      "setup": [
+        {
+          "elapsed_ms": 2704.942,
+          "phase": "enrollment",
+          "route": "admin-enroll",
+          "status": 201,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 1985.338,
+          "phase": "enrollment",
+          "route": "register",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 1742.196,
+          "phase": "enrollment",
+          "route": "admin-enroll",
+          "status": 201,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 2266.237,
+          "phase": "enrollment",
+          "route": "register",
+          "status": 200,
+          "worker": "b"
+        }
+      ],
+      "skipped_unresolved_heartbeats": [
+        {
+          "phase": "bootstrap",
+          "reason": "prior-heartbeat-outcome-unresolved",
+          "route": "heartbeat",
+          "session_status": 0,
+          "worker": "b"
+        },
+        {
+          "phase": "steady",
+          "reason": "prior-heartbeat-outcome-unresolved",
+          "route": "heartbeat",
+          "session_status": 0,
+          "worker": "a"
+        },
+        {
+          "phase": "steady",
+          "reason": "prior-heartbeat-outcome-unresolved",
+          "route": "heartbeat",
+          "session_status": 0,
+          "worker": "b"
+        },
+        {
+          "phase": "steady",
+          "reason": "prior-heartbeat-outcome-unresolved",
+          "route": "heartbeat",
+          "session_status": 0,
+          "worker": "a"
+        },
+        {
+          "phase": "steady",
+          "reason": "prior-heartbeat-outcome-unresolved",
+          "route": "heartbeat",
+          "session_status": 0,
+          "worker": "b"
+        },
+        {
+          "phase": "steady",
+          "reason": "prior-heartbeat-outcome-unresolved",
+          "route": "heartbeat",
+          "session_status": 0,
+          "worker": "a"
+        },
+        {
+          "phase": "steady",
+          "reason": "prior-heartbeat-outcome-unresolved",
+          "route": "heartbeat",
+          "session_status": 0,
+          "worker": "b"
+        }
+      ],
+      "startup": {
+        "process_exit_code": null,
+        "shared_policy_marker_present": true
+      },
+      "status": "failed",
+      "variant": "baseline",
+      "worker_http_timeout_seconds": 5
+    },
+    {
+      "exit_code": 1,
+      "failed_phase": "steady",
+      "failure": "plan failed with unexpected status 401",
+      "fixture_sha256": "a93534f9b6a46324a18e16c79f36f7f93207ecabc563bd41fe452a90805a78e4",
+      "layout": "records-v1",
+      "run": "records-candidate-profile",
+      "runtime_policy_bound": true,
+      "samples": [
+        {
+          "elapsed_ms": 3857.987,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 3,
+            "lease_renewals": 2,
+            "mutation_txns": 1,
+            "other": 0,
+            "owner_compares": 4
+          },
+          "gateway_order": [
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns"
+          ],
+          "phase": "bootstrap",
+          "route": "heartbeat",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 5007.8,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 5,
+            "lease_renewals": 2,
+            "mutation_txns": 1,
+            "other": 0,
+            "owner_compares": 4
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares"
+          ],
+          "phase": "bootstrap",
+          "route": "heartbeat",
+          "status": 0,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 5011.161,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 4,
+            "lease_renewals": 2,
+            "mutation_txns": 1,
+            "other": 0,
+            "owner_compares": 4
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads"
+          ],
+          "phase": "bootstrap",
+          "route": "mesh-plan",
+          "status": 0,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 5011.642,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 5,
+            "lease_renewals": 2,
+            "mutation_txns": 1,
+            "other": 0,
+            "owner_compares": 5
+          },
+          "gateway_order": [
+            "full_reads",
+            "owner_compares",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns"
+          ],
+          "phase": "bootstrap",
+          "route": "mesh-plan",
+          "status": 0,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 5012.064,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 5,
+            "lease_renewals": 2,
+            "mutation_txns": 2,
+            "other": 0,
+            "owner_compares": 5
+          },
+          "gateway_order": [
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "full_reads",
+            "full_reads",
+            "owner_compares"
+          ],
+          "phase": "bootstrap",
+          "route": "heartbeat",
+          "status": 0,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 2737.63,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 5,
+            "lease_renewals": 1,
+            "mutation_txns": 1,
+            "other": 0,
+            "owner_compares": 2
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns"
+          ],
+          "phase": "bootstrap",
+          "route": "heartbeat",
+          "status": 200,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 2449.593,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 2,
+            "lease_renewals": 2,
+            "mutation_txns": 0,
+            "other": 0,
+            "owner_compares": 4
+          },
+          "gateway_order": [
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "owner_compares",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares"
+          ],
+          "phase": "bootstrap",
+          "route": "mesh-plan",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 2932.821,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 4,
+            "lease_renewals": 1,
+            "mutation_txns": 0,
+            "other": 0,
+            "owner_compares": 3
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_compares",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares"
+          ],
+          "phase": "bootstrap",
+          "route": "mesh-plan",
+          "status": 200,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 3213.926,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 3,
+            "lease_renewals": 2,
+            "mutation_txns": 1,
+            "other": 0,
+            "owner_compares": 4
+          },
+          "gateway_order": [
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns"
+          ],
+          "phase": "steady",
+          "route": "heartbeat",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 2819.548,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 5,
+            "lease_renewals": 1,
+            "mutation_txns": 1,
+            "other": 0,
+            "owner_compares": 2
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns"
+          ],
+          "phase": "steady",
+          "route": "heartbeat",
+          "status": 200,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 3053.358,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 2,
+            "lease_renewals": 2,
+            "mutation_txns": 0,
+            "other": 0,
+            "owner_compares": 5
+          },
+          "gateway_order": [
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "owner_compares",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares"
+          ],
+          "phase": "steady",
+          "route": "mesh-plan",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 4829.184,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 5,
+            "lease_renewals": 3,
+            "mutation_txns": 1,
+            "other": 0,
+            "owner_compares": 6
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns"
+          ],
+          "phase": "steady",
+          "route": "mesh-ack",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 3056.641,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 2,
+            "lease_renewals": 2,
+            "mutation_txns": 0,
+            "other": 0,
+            "owner_compares": 5
+          },
+          "gateway_order": [
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "owner_compares",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares"
+          ],
+          "phase": "steady",
+          "route": "mesh-plan",
+          "status": 200,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 5010.507,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 7,
+            "lease_renewals": 3,
+            "mutation_txns": 2,
+            "other": 0,
+            "owner_compares": 5
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals"
+          ],
+          "phase": "steady",
+          "route": "mesh-ack",
+          "status": 0,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 5008.061,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 4,
+            "lease_renewals": 3,
+            "mutation_txns": 1,
+            "other": 0,
+            "owner_compares": 6
+          },
+          "gateway_order": [
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "full_reads"
+          ],
+          "phase": "steady",
+          "route": "heartbeat",
+          "status": 0,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 5010.388,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 4,
+            "lease_renewals": 3,
+            "mutation_txns": 3,
+            "other": 0,
+            "owner_compares": 5
+          },
+          "gateway_order": [
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns"
+          ],
+          "phase": "steady",
+          "route": "heartbeat",
+          "status": 0,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 5015.945,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 14,
+            "lease_renewals": 1,
+            "mutation_txns": 0,
+            "other": 0,
+            "owner_compares": 2
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "full_reads",
+            "full_reads"
+          ],
+          "phase": "steady",
+          "route": "mesh-plan",
+          "status": 0,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 5009.923,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 4,
+            "lease_renewals": 3,
+            "mutation_txns": 1,
+            "other": 0,
+            "owner_compares": 7
+          },
+          "gateway_order": [
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_compares",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares"
+          ],
+          "phase": "steady",
+          "route": "mesh-plan",
+          "status": 0,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 5009.974,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 10,
+            "lease_renewals": 0,
+            "mutation_txns": 0,
+            "other": 0,
+            "owner_compares": 0
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads"
+          ],
+          "phase": "steady",
+          "route": "mesh-plan",
+          "status": 0,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 1234.007,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 3,
+            "lease_renewals": 0,
+            "mutation_txns": 0,
+            "other": 0,
+            "owner_compares": 0
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads"
+          ],
+          "phase": "steady",
+          "route": "mesh-plan",
+          "status": 401,
+          "worker": "b"
+        }
+      ],
+      "setup": [
+        {
+          "elapsed_ms": 3693.684,
+          "phase": "enrollment",
+          "route": "admin-enroll",
+          "status": 201,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 3570.527,
+          "phase": "enrollment",
+          "route": "register",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 3357.726,
+          "phase": "enrollment",
+          "route": "admin-enroll",
+          "status": 201,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 3876.009,
+          "phase": "enrollment",
+          "route": "register",
+          "status": 200,
+          "worker": "b"
+        }
+      ],
+      "skipped_unresolved_heartbeats": [
+        {
+          "phase": "bootstrap",
+          "reason": "prior-heartbeat-outcome-unresolved",
+          "route": "heartbeat",
+          "session_status": 0,
+          "worker": "b"
+        },
+        {
+          "phase": "bootstrap",
+          "reason": "prior-heartbeat-outcome-unresolved",
+          "route": "heartbeat",
+          "session_status": 0,
+          "worker": "a"
+        },
+        {
+          "phase": "steady",
+          "reason": "prior-heartbeat-outcome-unresolved",
+          "route": "heartbeat",
+          "session_status": 0,
+          "worker": "a"
+        },
+        {
+          "phase": "steady",
+          "reason": "prior-heartbeat-outcome-unresolved",
+          "route": "heartbeat",
+          "session_status": 0,
+          "worker": "b"
+        },
+        {
+          "phase": "steady",
+          "reason": "prior-heartbeat-outcome-unresolved",
+          "route": "heartbeat",
+          "session_status": 0,
+          "worker": "a"
+        },
+        {
+          "phase": "steady",
+          "reason": "prior-heartbeat-outcome-unresolved",
+          "route": "heartbeat",
+          "session_status": 0,
+          "worker": "b"
+        }
+      ],
+      "startup": {
+        "process_exit_code": null,
+        "shared_policy_marker_present": true
+      },
+      "status": "failed",
+      "variant": "candidate",
+      "worker_http_timeout_seconds": 5
+    },
+    {
+      "exit_code": 1,
+      "failed_phase": "steady",
+      "failure": "both worker protocol ACKs must actually succeed",
+      "fixture_sha256": "a93534f9b6a46324a18e16c79f36f7f93207ecabc563bd41fe452a90805a78e4",
+      "layout": "snapshot-v2",
+      "run": "snapshot-baseline-profile",
+      "runtime_policy_bound": true,
+      "samples": [
+        {
+          "elapsed_ms": 3009.669,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 4,
+            "lease_renewals": 2,
+            "mutation_txns": 1,
+            "other": 0,
+            "owner_compares": 4
+          },
+          "gateway_order": [
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns"
+          ],
+          "phase": "bootstrap",
+          "route": "heartbeat",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 5009.919,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 7,
+            "lease_renewals": 3,
+            "mutation_txns": 2,
+            "other": 0,
+            "owner_compares": 6
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares"
+          ],
+          "phase": "bootstrap",
+          "route": "heartbeat",
+          "status": 0,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 4074.137,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 6,
+            "lease_renewals": 3,
+            "mutation_txns": 0,
+            "other": 0,
+            "owner_compares": 6
+          },
+          "gateway_order": [
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares"
+          ],
+          "phase": "bootstrap",
+          "route": "mesh-plan",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 2319.254,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 3,
+            "lease_renewals": 2,
+            "mutation_txns": 0,
+            "other": 0,
+            "owner_compares": 4
+          },
+          "gateway_order": [
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "full_reads"
+          ],
+          "phase": "bootstrap",
+          "route": "mesh-plan",
+          "status": 403,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 5006.334,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 7,
+            "lease_renewals": 3,
+            "mutation_txns": 3,
+            "other": 0,
+            "owner_compares": 6
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns"
+          ],
+          "phase": "bootstrap",
+          "route": "heartbeat",
+          "status": 0,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 2843.495,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 6,
+            "lease_renewals": 1,
+            "mutation_txns": 1,
+            "other": 0,
+            "owner_compares": 2
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns"
+          ],
+          "phase": "bootstrap",
+          "route": "heartbeat",
+          "status": 200,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 3113.623,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 3,
+            "lease_renewals": 3,
+            "mutation_txns": 0,
+            "other": 0,
+            "owner_compares": 5
+          },
+          "gateway_order": [
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares"
+          ],
+          "phase": "bootstrap",
+          "route": "mesh-plan",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 4037.505,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 5,
+            "lease_renewals": 2,
+            "mutation_txns": 0,
+            "other": 0,
+            "owner_compares": 4
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares"
+          ],
+          "phase": "bootstrap",
+          "route": "mesh-plan",
+          "status": 200,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 2378.13,
+          "exact_expected_shape": true,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 4,
+            "lease_renewals": 1,
+            "mutation_txns": 1,
+            "other": 0,
+            "owner_compares": 2
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns"
+          ],
+          "phase": "steady",
+          "route": "heartbeat",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 2960.511,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 4,
+            "lease_renewals": 2,
+            "mutation_txns": 1,
+            "other": 0,
+            "owner_compares": 4
+          },
+          "gateway_order": [
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns"
+          ],
+          "phase": "steady",
+          "route": "heartbeat",
+          "status": 200,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 3343.11,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 5,
+            "lease_renewals": 2,
+            "mutation_txns": 0,
+            "other": 0,
+            "owner_compares": 4
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares"
+          ],
+          "phase": "steady",
+          "route": "mesh-plan",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 4475.369,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 4,
+            "lease_renewals": 4,
+            "mutation_txns": 1,
+            "other": 0,
+            "owner_compares": 8
+          },
+          "gateway_order": [
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns"
+          ],
+          "phase": "steady",
+          "route": "mesh-ack",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 3051.074,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 3,
+            "lease_renewals": 3,
+            "mutation_txns": 0,
+            "other": 0,
+            "owner_compares": 6
+          },
+          "gateway_order": [
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares"
+          ],
+          "phase": "steady",
+          "route": "mesh-plan",
+          "status": 200,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 5011.498,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 7,
+            "lease_renewals": 3,
+            "mutation_txns": 2,
+            "other": 0,
+            "owner_compares": 5
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals"
+          ],
+          "phase": "steady",
+          "route": "mesh-ack",
+          "status": 0,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 5008.967,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 7,
+            "lease_renewals": 3,
+            "mutation_txns": 1,
+            "other": 0,
+            "owner_compares": 7
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew"
+          ],
+          "phase": "steady",
+          "route": "heartbeat",
+          "status": 0,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 5006.776,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 13,
+            "lease_renewals": 2,
+            "mutation_txns": 2,
+            "other": 0,
+            "owner_compares": 3
+          },
+          "gateway_order": [
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads"
+          ],
+          "phase": "steady",
+          "route": "heartbeat",
+          "status": 0,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 5007.803,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 15,
+            "lease_renewals": 1,
+            "mutation_txns": 1,
+            "other": 0,
+            "owner_compares": 2
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads"
+          ],
+          "phase": "steady",
+          "route": "mesh-plan",
+          "status": 0,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 5011.261,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 16,
+            "lease_renewals": 1,
+            "mutation_txns": 0,
+            "other": 0,
+            "owner_compares": 2
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads"
+          ],
+          "phase": "steady",
+          "route": "mesh-plan",
+          "status": 0,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 5014.871,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 14,
+            "lease_renewals": 1,
+            "mutation_txns": 1,
+            "other": 0,
+            "owner_compares": 2
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads"
+          ],
+          "phase": "steady",
+          "route": "heartbeat",
+          "status": 0,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 5009.603,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 14,
+            "lease_renewals": 1,
+            "mutation_txns": 1,
+            "other": 0,
+            "owner_compares": 2
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads"
+          ],
+          "phase": "steady",
+          "route": "heartbeat",
+          "status": 0,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 5006.659,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 17,
+            "lease_renewals": 1,
+            "mutation_txns": 0,
+            "other": 0,
+            "owner_compares": 1
+          },
+          "gateway_order": [
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads"
+          ],
+          "phase": "steady",
+          "route": "mesh-plan",
+          "status": 0,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 5004.726,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 12,
+            "lease_renewals": 3,
+            "mutation_txns": 0,
+            "other": 0,
+            "owner_compares": 5
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "owner_pre_renew",
+            "lease_renewals"
+          ],
+          "phase": "steady",
+          "route": "mesh-plan",
+          "status": 0,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 5010.473,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 14,
+            "lease_renewals": 1,
+            "mutation_txns": 1,
+            "other": 0,
+            "owner_compares": 3
+          },
+          "gateway_order": [
+            "owner_compares",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads"
+          ],
+          "phase": "steady",
+          "route": "mesh-plan",
+          "status": 0,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 5009.002,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 16,
+            "lease_renewals": 1,
+            "mutation_txns": 0,
+            "other": 0,
+            "owner_compares": 2
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads"
+          ],
+          "phase": "steady",
+          "route": "mesh-plan",
+          "status": 0,
+          "worker": "b"
+        }
+      ],
+      "setup": [
+        {
+          "elapsed_ms": 3078.274,
+          "phase": "enrollment",
+          "route": "admin-enroll",
+          "status": 201,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 3650.984,
+          "phase": "enrollment",
+          "route": "register",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 3747.576,
+          "phase": "enrollment",
+          "route": "admin-enroll",
+          "status": 201,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 2938.383,
+          "phase": "enrollment",
+          "route": "register",
+          "status": 200,
+          "worker": "b"
+        }
+      ],
+      "skipped_unresolved_heartbeats": [
+        {
+          "phase": "bootstrap",
+          "reason": "prior-heartbeat-outcome-unresolved",
+          "route": "heartbeat",
+          "session_status": 0,
+          "worker": "b"
+        },
+        {
+          "phase": "steady",
+          "reason": "prior-heartbeat-outcome-unresolved",
+          "route": "heartbeat",
+          "session_status": 0,
+          "worker": "a"
+        },
+        {
+          "phase": "steady",
+          "reason": "prior-heartbeat-outcome-unresolved",
+          "route": "heartbeat",
+          "session_status": 0,
+          "worker": "b"
+        },
+        {
+          "phase": "steady",
+          "reason": "prior-heartbeat-outcome-unresolved",
+          "route": "heartbeat",
+          "session_status": 0,
+          "worker": "a"
+        },
+        {
+          "phase": "steady",
+          "reason": "prior-heartbeat-outcome-unresolved",
+          "route": "heartbeat",
+          "session_status": 0,
+          "worker": "b"
+        },
+        {
+          "phase": "steady",
+          "reason": "prior-heartbeat-outcome-unresolved",
+          "route": "heartbeat",
+          "session_status": 0,
+          "worker": "a"
+        },
+        {
+          "phase": "steady",
+          "reason": "prior-heartbeat-outcome-unresolved",
+          "route": "heartbeat",
+          "session_status": 0,
+          "worker": "b"
+        }
+      ],
+      "startup": {
+        "process_exit_code": null,
+        "shared_policy_marker_present": true
+      },
+      "status": "failed",
+      "variant": "baseline",
+      "worker_http_timeout_seconds": 5
+    },
+    {
+      "exit_code": 1,
+      "failed_phase": "steady",
+      "failure": "both worker protocol ACKs must actually succeed",
+      "fixture_sha256": "a93534f9b6a46324a18e16c79f36f7f93207ecabc563bd41fe452a90805a78e4",
+      "layout": "snapshot-v2",
+      "run": "snapshot-candidate-profile",
+      "runtime_policy_bound": true,
+      "samples": [
+        {
+          "elapsed_ms": 2588.175,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 3,
+            "lease_renewals": 2,
+            "mutation_txns": 1,
+            "other": 0,
+            "owner_compares": 4
+          },
+          "gateway_order": [
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns"
+          ],
+          "phase": "bootstrap",
+          "route": "heartbeat",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 5012.522,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 7,
+            "lease_renewals": 3,
+            "mutation_txns": 3,
+            "other": 0,
+            "owner_compares": 6
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns"
+          ],
+          "phase": "bootstrap",
+          "route": "heartbeat",
+          "status": 0,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 5007.503,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 7,
+            "lease_renewals": 3,
+            "mutation_txns": 3,
+            "other": 0,
+            "owner_compares": 6
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns"
+          ],
+          "phase": "bootstrap",
+          "route": "mesh-plan",
+          "status": 0,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 4085.773,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 4,
+            "lease_renewals": 3,
+            "mutation_txns": 0,
+            "other": 0,
+            "owner_compares": 8
+          },
+          "gateway_order": [
+            "full_reads",
+            "owner_compares",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "owner_compares",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares"
+          ],
+          "phase": "bootstrap",
+          "route": "mesh-plan",
+          "status": 200,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 2255.268,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 5,
+            "lease_renewals": 1,
+            "mutation_txns": 1,
+            "other": 0,
+            "owner_compares": 2
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns"
+          ],
+          "phase": "bootstrap",
+          "route": "heartbeat",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 2396.01,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 3,
+            "lease_renewals": 2,
+            "mutation_txns": 1,
+            "other": 0,
+            "owner_compares": 4
+          },
+          "gateway_order": [
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns"
+          ],
+          "phase": "bootstrap",
+          "route": "heartbeat",
+          "status": 200,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 1931.276,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 3,
+            "lease_renewals": 1,
+            "mutation_txns": 0,
+            "other": 0,
+            "owner_compares": 3
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "owner_compares",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares"
+          ],
+          "phase": "bootstrap",
+          "route": "mesh-plan",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 2287.639,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 2,
+            "lease_renewals": 2,
+            "mutation_txns": 0,
+            "other": 0,
+            "owner_compares": 5
+          },
+          "gateway_order": [
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "owner_compares",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares"
+          ],
+          "phase": "bootstrap",
+          "route": "mesh-plan",
+          "status": 200,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 2454.604,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 5,
+            "lease_renewals": 1,
+            "mutation_txns": 1,
+            "other": 0,
+            "owner_compares": 2
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns"
+          ],
+          "phase": "steady",
+          "route": "heartbeat",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 2342.48,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 3,
+            "lease_renewals": 2,
+            "mutation_txns": 1,
+            "other": 0,
+            "owner_compares": 4
+          },
+          "gateway_order": [
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns"
+          ],
+          "phase": "steady",
+          "route": "heartbeat",
+          "status": 200,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 1983.319,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 4,
+            "lease_renewals": 1,
+            "mutation_txns": 0,
+            "other": 0,
+            "owner_compares": 3
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_compares",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares"
+          ],
+          "phase": "steady",
+          "route": "mesh-plan",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 4088.351,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 3,
+            "lease_renewals": 4,
+            "mutation_txns": 1,
+            "other": 0,
+            "owner_compares": 8
+          },
+          "gateway_order": [
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns"
+          ],
+          "phase": "steady",
+          "route": "mesh-ack",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 2129.608,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 2,
+            "lease_renewals": 2,
+            "mutation_txns": 0,
+            "other": 0,
+            "owner_compares": 5
+          },
+          "gateway_order": [
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "owner_compares",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares"
+          ],
+          "phase": "steady",
+          "route": "mesh-plan",
+          "status": 200,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 5008.667,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 8,
+            "lease_renewals": 3,
+            "mutation_txns": 2,
+            "other": 0,
+            "owner_compares": 7
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "owner_pre_renew"
+          ],
+          "phase": "steady",
+          "route": "mesh-ack",
+          "status": 0,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 4148.529,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 4,
+            "lease_renewals": 3,
+            "mutation_txns": 2,
+            "other": 0,
+            "owner_compares": 7
+          },
+          "gateway_order": [
+            "owner_compares",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns"
+          ],
+          "phase": "steady",
+          "route": "heartbeat",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 5006.901,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 11,
+            "lease_renewals": 2,
+            "mutation_txns": 2,
+            "other": 0,
+            "owner_compares": 4
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads"
+          ],
+          "phase": "steady",
+          "route": "heartbeat",
+          "status": 0,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 3675.193,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 5,
+            "lease_renewals": 3,
+            "mutation_txns": 1,
+            "other": 0,
+            "owner_compares": 7
+          },
+          "gateway_order": [
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_compares",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares"
+          ],
+          "phase": "steady",
+          "route": "mesh-plan",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 5008.522,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 11,
+            "lease_renewals": 2,
+            "mutation_txns": 2,
+            "other": 0,
+            "owner_compares": 4
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads"
+          ],
+          "phase": "steady",
+          "route": "mesh-ack",
+          "status": 0,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 5012.191,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 17,
+            "lease_renewals": 0,
+            "mutation_txns": 0,
+            "other": 0,
+            "owner_compares": 1
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew"
+          ],
+          "phase": "steady",
+          "route": "mesh-plan",
+          "status": 0,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 5008.15,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 4,
+            "lease_renewals": 4,
+            "mutation_txns": 1,
+            "other": 0,
+            "owner_compares": 10
+          },
+          "gateway_order": [
+            "owner_compares",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "owner_compares",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares"
+          ],
+          "phase": "steady",
+          "route": "heartbeat",
+          "status": 0,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 5011.867,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 10,
+            "lease_renewals": 1,
+            "mutation_txns": 0,
+            "other": 0,
+            "owner_compares": 3
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "owner_compares"
+          ],
+          "phase": "steady",
+          "route": "mesh-plan",
+          "status": 0,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 5009.615,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 14,
+            "lease_renewals": 1,
+            "mutation_txns": 1,
+            "other": 0,
+            "owner_compares": 2
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads"
+          ],
+          "phase": "steady",
+          "route": "mesh-plan",
+          "status": 0,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 5012.256,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 16,
+            "lease_renewals": 1,
+            "mutation_txns": 0,
+            "other": 0,
+            "owner_compares": 2
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_compares",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals"
+          ],
+          "phase": "steady",
+          "route": "heartbeat",
+          "status": 0,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 3302.4,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 9,
+            "lease_renewals": 1,
+            "mutation_txns": 0,
+            "other": 0,
+            "owner_compares": 3
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "owner_compares",
+            "full_reads"
+          ],
+          "phase": "steady",
+          "route": "mesh-plan",
+          "status": 403,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 5006.165,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 19,
+            "lease_renewals": 0,
+            "mutation_txns": 0,
+            "other": 0,
+            "owner_compares": 0
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads"
+          ],
+          "phase": "steady",
+          "route": "mesh-plan",
+          "status": 0,
+          "worker": "b"
+        }
+      ],
+      "setup": [
+        {
+          "elapsed_ms": 2037.123,
+          "phase": "enrollment",
+          "route": "admin-enroll",
+          "status": 201,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 2626.233,
+          "phase": "enrollment",
+          "route": "register",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 2618.098,
+          "phase": "enrollment",
+          "route": "admin-enroll",
+          "status": 201,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 2164.709,
+          "phase": "enrollment",
+          "route": "register",
+          "status": 200,
+          "worker": "b"
+        }
+      ],
+      "skipped_unresolved_heartbeats": [
+        {
+          "phase": "steady",
+          "reason": "prior-heartbeat-outcome-unresolved",
+          "route": "heartbeat",
+          "session_status": 0,
+          "worker": "b"
+        },
+        {
+          "phase": "steady",
+          "reason": "prior-heartbeat-outcome-unresolved",
+          "route": "heartbeat",
+          "session_status": 0,
+          "worker": "b"
+        },
+        {
+          "phase": "steady",
+          "reason": "prior-heartbeat-outcome-unresolved",
+          "route": "heartbeat",
+          "session_status": 0,
+          "worker": "b"
+        }
+      ],
+      "startup": {
+        "process_exit_code": null,
+        "shared_policy_marker_present": true
+      },
+      "status": "failed",
+      "variant": "candidate",
+      "worker_http_timeout_seconds": 5
+    },
+    {
+      "exit_code": 1,
+      "failed_phase": "negative",
+      "failure": "actual worker register failed with 0",
+      "fixture_sha256": "a6fd9508b1581acc698851aee65a07ea088d238ba99dcd41f6b632704c133c95",
+      "layout": "records-v1",
+      "lost_ack_evidence": {},
+      "measured_worker_count": 1,
+      "run": "isolated-candidate-profile",
+      "runtime_policy_bound": true,
+      "samples": [
+        {
+          "elapsed_ms": 2344.166,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 5,
+            "lease_renewals": 1,
+            "mutation_txns": 1,
+            "other": 0,
+            "owner_compares": 2
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns"
+          ],
+          "phase": "bootstrap",
+          "route": "heartbeat",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 1509.514,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 2,
+            "lease_renewals": 1,
+            "mutation_txns": 0,
+            "other": 0,
+            "owner_compares": 3
+          },
+          "gateway_order": [
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "owner_compares",
+            "full_reads"
+          ],
+          "phase": "bootstrap",
+          "route": "mesh-plan",
+          "status": 403,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 5004.928,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 7,
+            "lease_renewals": 3,
+            "mutation_txns": 3,
+            "other": 0,
+            "owner_compares": 6
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns"
+          ],
+          "phase": "bootstrap",
+          "route": "heartbeat",
+          "status": 0,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 2260.751,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 3,
+            "lease_renewals": 1,
+            "mutation_txns": 0,
+            "other": 0,
+            "owner_compares": 3
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "owner_compares",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares"
+          ],
+          "phase": "bootstrap",
+          "route": "mesh-plan",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 2451.118,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 3,
+            "lease_renewals": 2,
+            "mutation_txns": 1,
+            "other": 0,
+            "owner_compares": 4
+          },
+          "gateway_order": [
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns"
+          ],
+          "phase": "steady",
+          "route": "heartbeat",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 2013.476,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 4,
+            "lease_renewals": 1,
+            "mutation_txns": 0,
+            "other": 0,
+            "owner_compares": 3
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_compares",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares"
+          ],
+          "phase": "steady",
+          "route": "mesh-plan",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 3711.689,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 3,
+            "lease_renewals": 4,
+            "mutation_txns": 1,
+            "other": 0,
+            "owner_compares": 8
+          },
+          "gateway_order": [
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns"
+          ],
+          "phase": "steady",
+          "route": "mesh-ack",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 2417.643,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 3,
+            "lease_renewals": 2,
+            "mutation_txns": 1,
+            "other": 0,
+            "owner_compares": 4
+          },
+          "gateway_order": [
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns"
+          ],
+          "phase": "steady",
+          "route": "heartbeat",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 4803.202,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 8,
+            "lease_renewals": 3,
+            "mutation_txns": 2,
+            "other": 0,
+            "owner_compares": 7
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "full_reads",
+            "full_reads",
+            "owner_compares",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares"
+          ],
+          "phase": "steady",
+          "route": "mesh-plan",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 4364.978,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 3,
+            "lease_renewals": 4,
+            "mutation_txns": 1,
+            "other": 0,
+            "owner_compares": 8
+          },
+          "gateway_order": [
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns"
+          ],
+          "phase": "steady",
+          "route": "mesh-ack",
+          "status": 200,
+          "worker": "a"
+        }
+      ],
+      "setup": [
+        {
+          "elapsed_ms": 1595.82,
+          "phase": "enrollment",
+          "route": "admin-enroll",
+          "status": 201,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 2477.811,
+          "phase": "enrollment",
+          "route": "register",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 1999.641,
+          "phase": "negative",
+          "route": "admin-enroll",
+          "status": 201,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 5011.213,
+          "phase": "negative",
+          "route": "register",
+          "status": 0,
+          "worker": "b"
+        }
+      ],
+      "skipped_unresolved_heartbeats": [],
+      "startup": {
+        "process_exit_code": null,
+        "shared_policy_marker_present": true
+      },
+      "status": "failed",
+      "variant": "candidate",
+      "worker_http_timeout_seconds": 5
+    },
+    {
+      "exit_code": 1,
+      "failed_phase": "startup",
+      "failure": "HA instance exited before liveness",
+      "fixture_sha256": "a93534f9b6a46324a18e16c79f36f7f93207ecabc563bd41fe452a90805a78e4",
+      "layout": "records-v1",
+      "run": "records-baseline-profile-first-startup",
+      "runtime_policy_bound": true,
+      "samples": [],
+      "setup": [],
+      "skipped_unresolved_heartbeats": [],
+      "status": "failed",
+      "variant": "baseline",
+      "worker_http_timeout_seconds": 5
+    },
+    {
+      "exit_code": 1,
+      "failed_phase": "startup",
+      "failure": "HA instance exited before liveness",
+      "fixture_sha256": "a93534f9b6a46324a18e16c79f36f7f93207ecabc563bd41fe452a90805a78e4",
+      "layout": "records-v1",
+      "run": "records-candidate-profile-first-startup",
+      "runtime_policy_bound": true,
+      "samples": [],
+      "setup": [],
+      "skipped_unresolved_heartbeats": [],
+      "status": "failed",
+      "variant": "candidate",
+      "worker_http_timeout_seconds": 5
+    }
+  ],
+  "base_commit": "5f400cde1a74ba105c1fe6e7386fc8608fe5b6bb",
+  "candidate_build": "passed",
+  "candidate_native_check": "passed",
+  "candidate_native_tests": {
+    "passed": 234,
+    "total": 234
+  },
+  "candidate_patch_sha256": "8df58246811c32d6083d9f445f94300197646c33ec29ada76b9c6bc668a6a20c",
+  "compiler": "Blood 0.0.29",
+  "disposition": "held-unapplied",
+  "etcd": "3.6.18",
+  "instrumentation_overhead_limitation": "Trace wrapper launches the exact gateway in an additional Python subprocess per invocation, identical in both variants. Relative operation counts are useful but absolute latency can include trace overhead. Require actual uninstrumented stable two-worker sequence and remote negative gates at unchanged five-second timeout before traced shape comparison.",
+  "local_candidate_regressions": {
+    "mesh_protocol": {
+      "exit_code": 0,
+      "result": "PASS: real mTLS materializes cordoned Nodes, allocates durable CIDRs without seeded ledger, exact mesh ACK sequence/restart, revocation/retirement, stale heartbeat recovery, no tombstone reuse or UID transfer; no Node Ready fabricated"
+    },
+    "node_identity_concurrency": {
+      "capability_without_real_node_denied": true,
+      "duplicate_enrollment_fingerprint_denied": true,
+      "durable_uid_epoch_sequence_verified": true,
+      "exact_enrollment_transitions": 4,
+      "exact_session_journal_events": 9,
+      "exit_code": 0,
+      "old_heartbeat_committed_before_revoke": false,
+      "old_heartbeat_committed_before_rotation": true,
+      "parallel_per_batch": 8,
+      "parallel_same_sequence_batches": 4,
+      "runtime_ready_claimed": false,
+      "stale_generation_writes_after_fence": 0,
+      "status": "passed"
+    },
+    "worker_credential": {
+      "exit_code": 0,
+      "result": "PASS: actual native worker expiry on existing TLS, reconnect refused, live certificate rotation fences prior connection, explicit worker session replacement, valid proof cannot bypass unsafe bridge files, no synthesized Node"
+    }
+  },
+  "matched_two_worker_qualified": false,
+  "method": "Actual disposable encrypted 3-member etcd, authenticated scoped storage accounts, a single real active HA writer and offline shared-policy provisioning peer. One/two real mTLS certificates and native requests. Runtime observations are synthetic protocol fixtures; no real worker process/container/CNI/Ready proof. Gateway intervals may contain background callbacks, are not request-tagged, and failed/extra samples are retained. HTTP0 is transport absence/timeout, not HTTP successful response. Shared policy setup first attempt failed; corrected runs all reached enrollment. Worker request timeout 5s, not raised.",
+  "native_artifacts_sha256": {
+    "baseline": "041a22eacf0548e2526bb0706aa48a2676fdc1fd1b07ba6fa0574d30974ff9f2",
+    "candidate": "aae2e502e81695660eacf020621a412afb599e17c5c799467e9f56adb6daa023",
+    "cri_common": "d952099899d742116aebaba9fc8bd1b12d3a5000779be86a1b8363b679c61d72",
+    "tls_common": "d4936cb1191c8aa7b76637953725944be947a990e95ec1814e016a2ee95a36e0",
+    "worker_common": "4c7746904c4191ccd57515868f1b21f11aed23a7af227cc6162d341841462dc8"
+  },
+  "next_ack_early_renew_candidate": {
+    "disposition": "source-only hold; not compiled nor benchmarked",
+    "final_get_freshness": "Source-only stricter check after successful final real proof rejects actual wall expiry/backward before response; exact fixed freshness error enables controlled proof-specific regression. Not built or active.",
+    "fixture_incremental_patch_sha256": "fd21b17b4a27c99662dc886c04851e42209d47d97e78b7c1f18a1fc0b4657b64",
+    "incremental_patch_sha256": "9edebe4df81b130a4bda1c3acdd5ccfd374eaa7ca1f38adb4ff337f57ab56ba2",
+    "prerequisites": "No change to final mesh GET actual renewal, fresh exact CAS pre/renew/post/fencing, postcommit TTL, deny response under unknown outcome; verify actual lost response, expired/revoked identities, stale sequence/epoch/receipt and foreign owner before activation.",
+    "static_bound_cycle_total_calls": 20
+  },
+  "one_worker_exact_order_qualified": false,
+  "profile_unit_tests": {
+    "passed": 2,
+    "total": 2
+  },
+  "recorded_utc": "2027-01-02",
+  "remote_negative_fencing_qualified": false,
+  "runtime_or_ha_availability_claim": false,
+  "schema": "bloodk8s-ha-private-read-profile-v1",
+  "static_bound_expected_gateway_calls": {
+    "baseline": {
+      "cycle_sum": 31,
+      "heartbeat": {
+        "full_reads": 4,
+        "lease_renewals": 1,
+        "mutation_txns": 1,
+        "owner_compares": 2,
+        "sum": 8
+      },
+      "mesh_ack": {
+        "full_reads": 4,
+        "lease_renewals": 3,
+        "mutation_txns": 1,
+        "owner_compares": 6,
+        "sum": 14
+      },
+      "mesh_plan": {
+        "full_reads": 3,
+        "lease_renewals": 2,
+        "mutation_txns": 0,
+        "owner_compares": 4,
+        "sum": 9
+      }
+    },
+    "candidate": {
+      "cycle_sum": 26,
+      "heartbeat": {
+        "full_reads": 3,
+        "lease_renewals": 1,
+        "mutation_txns": 1,
+        "owner_compares": 2,
+        "sum": 7
+      },
+      "mesh_ack": {
+        "full_reads": 3,
+        "lease_renewals": 3,
+        "mutation_txns": 1,
+        "owner_compares": 6,
+        "sum": 13
+      },
+      "mesh_plan": {
+        "full_reads": 2,
+        "lease_renewals": 1,
+        "mutation_txns": 0,
+        "owner_compares": 3,
+        "sum": 6
+      }
+    }
+  }
+}
