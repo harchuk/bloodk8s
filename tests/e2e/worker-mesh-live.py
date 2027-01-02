@@ -2,6 +2,7 @@
 """Actual native worker mTLS mesh ACK and lease withdrawal on a fresh VM."""
 import base64
 import copy
+import fcntl
 import hashlib
 import http.client
 import json
