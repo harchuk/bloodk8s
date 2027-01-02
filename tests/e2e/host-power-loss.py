@@ -5,6 +5,7 @@ No host network bridge, containerd, guest shutdown, snapshots, restored memory,
 or manual CNI/IPAM cleanup. Use only a fresh GitHub-hosted disposable runner.
 """
 import concurrent.futures
+from collections import Counter, defaultdict
 import hashlib
 import json
 import os
@@ -63,6 +64,79 @@ def download(url, expected, path):
     run("curl", "--proto", "=https", "--fail", "--silent", "--show-error", "--location",
         "--retry", "3", "--max-time", "240", url, "-o", path, timeout=300)
     require(sha(path) == expected, "pinned dependency digest mismatch")
+
+
+def sandbox_exit_sequence(raw):
+    """Return fixed counts only, based on exact bounded journal records.
+
+    containerd v2.4.2 logs TaskExit in the PodSandbox controller and a
+    second SandboxExit in CRI. Associate both by the private exact ID in
+    memory, do not double-count or publish IDs, and do not infer spontaneous
+    exits when the bounded excerpt lacks the corresponding Run success.
+    """
+    observed = defaultdict(lambda: {"run": [], "exit": [], "stop": [], "remove": [], "codes": []})
+    rejected = 0
+    for line in raw.splitlines()[:4000]:
+        try:
+            row = json.loads(line)
+            msg = row["MESSAGE"]
+            ts = int(row["__MONOTONIC_TIMESTAMP"])
+            if not isinstance(msg,str) or ts<0:
+                raise ValueError("invalid record")
+        except (ValueError,TypeError,KeyError):
+            rejected += 1
+            continue
+        # logrus textformatter quotes inner protobuf/CRI IDs. Only normalize
+        # escaped double-quotes, never evaluate arbitrary text.
+        msg = msg.replace('\\"','"')
+        match = re.search(r'returns sandbox id\s+"?([a-f0-9]{64})"?(?:\W|$)',msg)
+        if "RunPodSandbox" in msg and match:
+            observed[match.group(1)]["run"].append(ts)
+        for op,key in (("StopPodSandbox","stop"),("RemovePodSandbox","remove")):
+            m=re.search(op+r'\s+(?:for\s+)?[" ]*([a-f0-9]{64})(?:[" ]|$)',msg)
+            if m and "returns successfully" not in msg:
+                observed[m.group(1)][key].append(ts)
+        if "received sandbox exit event" in msg or "received sandbox container exit event" in msg:
+            m=re.search(r'(?:\bsandbox_id|\bcontainer_id|\bid)\s*:\s*"([a-f0-9]{64})"',msg)
+            if m:
+                item=observed[m.group(1)]
+                item["exit"].append(ts)
+                c=re.search(r'\bexit_status\s*:\s*([0-9]{1,10})(?:\W|$)',msg)
+                # Protobuf3 zero-valued scalar may be omitted. Preserve this
+                # as a distinct diagnostic class, not an observed numeric 0.
+                code=int(c.group(1)) if c else None
+                item["codes"].append(code if code is not None and code<=4294967295 else None)
+    sequence = Counter()
+    codes = Counter()
+    for item in observed.values():
+        if not item["exit"]:
+            continue
+        values=set(item["codes"])
+        if len(values)==1:
+            value=next(iter(values))
+            codes[str(value) if value is not None else "fieldOmittedOrUnparsed"]+=1
+        else:
+            codes["conflictingOrIncompleteEvents"]+=1
+        exit_at=min(item["exit"])
+        if not item["run"]:
+            sequence["exitWithoutObservedRunReturn"]+=1
+            continue
+        run_at=min(item["run"])
+        stops=item["stop"]+item["remove"]
+        if any(t<=exit_at for t in stops):
+            sequence["stopOrRemoveObservedBeforeOrAtFirstExit"]+=1
+        elif exit_at<run_at:
+            sequence["exitBeforeObservedRunReturnNoPriorStopObserved"]+=1
+        elif exit_at==run_at:
+            sequence["exitAtObservedRunReturnNoPriorStopObserved"]+=1
+        else:
+            sequence["exitAfterObservedRunReturnNoPriorStopObserved"]+=1
+        if any(t>exit_at for t in stops):
+            sequence["stopOrRemoveObservedAfterFirstExit"]+=1
+    return {"rejectedJournalRecords":rejected,"uniqueSandboxExitCodes":dict(codes),
+            "monotonicEventOrderCounts":dict(sequence),
+            "pairedSandboxExitEventTypes":sum(len(x["exit"])>=2 for x in observed.values()),
+            "runReturnWithoutObservedExit":sum(bool(x["run"]) and not x["exit"] for x in observed.values())}
 
 
 def free_port():
@@ -397,6 +471,20 @@ sync
                     } for op in operations}
                 except (OSError, subprocess.SubprocessError) as exc:
                     summary[name + "DiagnosticUnavailable"] = type(exc).__name__
+            try:
+                journal_json = self.ssh("sudo journalctl --no-pager -b -n 2000 -o json "
+                    "--output-fields=MESSAGE,__MONOTONIC_TIMESTAMP -u bloodk8s-containerd.service",timeout=30).decode(errors="replace")
+                summary["sandboxExitSequence"] = sandbox_exit_sequence(journal_json)
+            except (OSError, subprocess.SubprocessError) as exc:
+                summary["sandboxExitSequenceUnavailable"] = type(exc).__name__
+            try:
+                kernel = self.ssh("sudo journalctl --no-pager -b -k -n 1000 -o cat",timeout=30).decode(errors="replace").lower()
+                flags=("out of memory","oom-kill","oom_reaper","killed process","segfault at",
+                       "trap invalid opcode","general protection fault","i/o error","ext4-fs error",
+                       "buffer i/o error","memory cgroup out of memory")
+                summary["kernelFixedFailureCounts"]={flag:kernel.count(flag) for flag in flags}
+            except (OSError, subprocess.SubprocessError) as exc:
+                summary["kernelDiagnosticUnavailable"] = type(exc).__name__
             (artifacts / "guest-unit-diagnostics.json").write_text(json.dumps(summary,sort_keys=True,indent=2))
             try:
                 # The guest helper exposes only fixed categories and bounded

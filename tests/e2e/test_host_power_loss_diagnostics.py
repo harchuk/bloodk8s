@@ -70,13 +70,48 @@ class DiagnosticTests(unittest.TestCase):
         def unavailable():
             raise OSError(PRIVATE)
         output = io.StringIO()
-        with patch.dict(NS, {"receipt_rows": unavailable}), contextlib.redirect_stdout(output):
+        with patch.dict(NS, {"receipt_rows": unavailable, "run": lambda *a,**kw:unavailable(),
+                             "diagnostic_api_json":lambda *a:unavailable()}), contextlib.redirect_stdout(output):
             result = NS["diagnostic_runtime"](F())
         self.assertEqual(result["sandboxStates"], {"SANDBOX_NOTREADY": 1})
         self.assertEqual(result["runtimeInventory"], {"probeUnavailable": "OSError"})
         self.assertEqual(result["guardVerification"], {})
         self.assertNotIn(PRIVATE, json.dumps(result)+output.getvalue())
 
+
+    def test_actual_exit_event_order_parser_never_emits_private_ids(self):
+        outer=runpy.run_path(str(Path(__file__).with_name("host-power-loss.py")))
+        a,b,c,d,e,f=("a"*64,"b"*64,"c"*64,"d"*64,"e"*64,"f"*64)
+        def row(ts,msg):
+            return json.dumps({"__MONOTONIC_TIMESTAMP":str(ts),"MESSAGE":msg})
+        def success(ts,sid):
+            return row(ts,f'level=info msg="RunPodSandbox for synthetic returns sandbox id \"{sid}\""')
+        def exit_(ts,sid,code,kind="sandbox"):
+            # Two real containerd source messages are paired by same ID.
+            field="sandbox_id" if kind=="sandbox container" else "container_id"
+            suffix="" if code is None else f" exit_status:{code}"
+            return row(ts,f'level=info msg="received {kind} exit event {field}:\"{sid}\"{suffix} exited_at:{{seconds:123}}"')
+        def stop(ts,sid,op="StopPodSandbox"):
+            return row(ts,f'level=info msg="{op} for \"{sid}\""')
+        logs=[success(10,a), exit_(20,a,137), exit_(21,a,137,"sandbox container"), stop(30,a),
+              success(100,b), stop(110,b), exit_(120,b,0), exit_(121,b,0,"sandbox container"),
+              exit_(205,c,None), success(210,c), stop(220,c,"RemovePodSandbox"),
+              exit_(300,d,1), success(400,e), exit_(410,e,2), exit_(411,e,3,"sandbox container"),
+              success(500,f), "malformed " + PRIVATE]
+        result=outer["sandbox_exit_sequence"]("\n".join(logs))
+        self.assertEqual(result["uniqueSandboxExitCodes"],
+                         {"137":1,"0":1,"fieldOmittedOrUnparsed":1,"1":1,"conflictingOrIncompleteEvents":1})
+        self.assertEqual(result["monotonicEventOrderCounts"],
+                         {"exitAfterObservedRunReturnNoPriorStopObserved":2,
+                          "stopOrRemoveObservedAfterFirstExit":2,
+                          "stopOrRemoveObservedBeforeOrAtFirstExit":1,
+                          "exitBeforeObservedRunReturnNoPriorStopObserved":1,
+                          "exitWithoutObservedRunReturn":1})
+        self.assertEqual(result["pairedSandboxExitEventTypes"],3)
+        self.assertEqual(result["runReturnWithoutObservedExit"],1)
+        self.assertEqual(result["rejectedJournalRecords"],1)
+        self.assertNotIn(PRIVATE,json.dumps(result))
+        for sid in (a,b,c,d,e,f):self.assertNotIn(sid,json.dumps(result))
 
     def test_outer_journal_independent_of_guest_and_other_probe_failures(self):
         outer = runpy.run_path(str(Path(__file__).with_name("host-power-loss.py")))

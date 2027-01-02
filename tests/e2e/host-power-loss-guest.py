@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Guest-only phase helper for actual persistent-disk KVM power-loss acceptance."""
 import contextlib
+from datetime import datetime
 from collections import Counter
 import http.client
 import ipaddress
@@ -272,6 +273,33 @@ def diagnostic_runtime(f):
     guard_outcomes = Counter()
     guard_reasons = Counter()
     sandbox_details = Counter()
+    try:
+        pod_data=diagnostic_api_json(f,"/api/v1/namespaces/default/pods")["items"]
+        desired_ids={p["metadata"]["uid"] for p in pod_data
+                     if p.get("metadata",{}).get("labels",{}).get("fault-fixture")=="containerd-sigkill"}
+        for sandbox in sandboxes:
+            uid=sandbox.get("metadata",{}).get("uid")
+            label=sandbox.get("labels",{}).get("io.kubernetes.pod.uid")
+            category=("actualSandboxMatchesDesiredUID" if uid==label and uid in desired_ids else
+                      "actualSandboxNotDesiredUID" if uid==label and uid else "actualSandboxUIDLabelMismatch")
+            sandbox_details[category]+=1
+    except Exception as exc:
+        cls=type(exc).__name__
+        sandbox_details["desiredUidCheck:"+ (cls if cls in DIAGNOSTIC_CLASSES else "other")]+=1
+    try:
+        group=run("systemctl","show","bloodk8s-containerd.service","-p","ControlGroup","--value",timeout=5).strip()
+        if group==b"/system.slice/bloodk8s-containerd.service":
+            events=Path("/sys/fs/cgroup/system.slice/bloodk8s-containerd.service/memory.events")
+            fields={}
+            if events.is_file():
+                for line in events.read_text().splitlines():
+                    key,_,raw=line.partition(" ")
+                    if key in ("oom","oom_kill","oom_group_kill","max") and raw.isdigit():
+                        fields[key]=int(raw)
+            result["dedicatedContainerdCgroupMemoryEvents"]=fields
+        else:result["dedicatedContainerdCgroupMemoryEvents"]={"fixedControlGroupUnavailable":True}
+    except (OSError,subprocess.SubprocessError):
+        result["dedicatedContainerdCgroupMemoryEvents"]={"probeUnavailable":True}
     boot_seconds = next((int(line.split()[1]) for line in Path("/proc/stat").read_text().splitlines() if line.startswith("btime ")),0)
     for s in sandboxes[:3]:
         sid = s.get("id", "")
@@ -304,9 +332,27 @@ def diagnostic_runtime(f):
                 except OSError:
                     sandbox_details["actualSandboxProcessAbsent"]+=1
             else:sandbox_details["sandboxPIDUnavailable"]+=1
-            created = int(status.get("createdAt",s.get("createdAt","0")))
-            if boot_seconds and created:
-                sandbox_details["sandboxCreatedBeforeBoot" if created//1000000000<boot_seconds else "sandboxCreatedThisBoot"]+=1
+            created = status.get("createdAt",s.get("createdAt","0"))
+            # crictl versions may render either nanoseconds or RFC3339.
+            try:
+                seconds=int(created)//1000000000
+            except (TypeError,ValueError):
+                try:seconds=int(datetime.fromisoformat(str(created).replace("Z","+00:00")).timestamp())
+                except (TypeError,ValueError,OverflowError):seconds=0
+            if boot_seconds and seconds:
+                sandbox_details["sandboxCreatedBeforeBoot" if seconds<boot_seconds else "sandboxCreatedThisBoot"]+=1
+            else:sandbox_details["sandboxCreationClockUnavailable"]+=1
+            spec=info.get("runtimeSpec")
+            if isinstance(spec,dict):
+                args=spec.get("process",{}).get("args")
+                sandbox_details["ociExactPauseCommand" if args==["/pause"] else "ociOtherCommand" if args else "ociCommandUnavailable"]+=1
+                cgroup=spec.get("linux",{}).get("cgroupsPath")
+                sandbox_details["ociCgroupIncludesExactSandboxID" if isinstance(cgroup,str) and sid in cgroup else "ociSandboxCgroupUnavailableOrOther"]+=1
+            else:sandbox_details["ociSpecUnavailable"]+=1
+            runtime_type=info.get("runtimeType")
+            sandbox_details["ociRuncV2" if runtime_type=="io.containerd.runc.v2" else "ociRuntimeOtherOrUnavailable"]+=1
+            image=info.get("image")
+            sandbox_details["ociPinnedPauseImageRef" if image=="registry.k8s.io/pause:3.10" else "ociImageDigest" if isinstance(image,str) and re.fullmatch(r"sha256:[a-f0-9]{64}",image) else "ociImageOtherOrUnavailable"]+=1
             if not ip:
                 sandbox_details["sandboxIPUnavailable"]+=1
                 continue
