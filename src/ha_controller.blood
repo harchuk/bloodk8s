@@ -62,7 +62,7 @@ test "HA work flags avoid only provably empty independent controller families" {
 }
 
 fn work_for(value:std.json.Value)->Work {
-    work(bloodk8s.store.Snapshot{records:[bloodk8s.store.Record{kind:"pods",namespace_:"default",name:"fixture",value:value}]})
+    work(bloodk8s.store.Snapshot{records:[bloodk8s.store.Record{kind:"pods",namespace_:"default",name:"fixture",value:value.clone()}]})
 }
 test "HA expiry work flag skips known pre-observation Pods but retains fresh expiry and unknowns" {
     let pending=std.json.Value.parse(r#"{"metadata":{"name":"fixture"},"spec":{"nodeName":"worker-a"},"status":{"phase":"Pending"}}"#)?
