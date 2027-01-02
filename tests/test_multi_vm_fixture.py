@@ -1,9 +1,12 @@
 """Pure fixture regression tests: no synthetic VM, Pod or runtime claim."""
 import contextlib
+import copy
+import json
 import io
 from pathlib import Path
 import runpy
 import subprocess
+import tempfile
 import unittest
 from unittest import mock
 
@@ -44,6 +47,52 @@ class MultiVMFixtureTest(unittest.TestCase):
         guest.ssh.return_value=b"status: done\n"
         self.assertTrue(guest.boot_probe("cloud-init status",b"status: done"))
         guest.ssh.assert_called_with("cloud-init status",timeout=20)
+    def test_fresh_reauthorization_requires_new_owner_sequence_and_local_kernel_proof(self):
+        validate=FIXTURE["observed_worker_current"];semantic=FIXTURE["semantic_service"];epoch="a"*64;digest="b"*64;node_uid="bloodk8s-4";enrollment_uid="bloodk8s-2"
+        node={"metadata":{"name":"worker-a","uid":node_uid,"annotations":{"bloodk8s.io/worker-session-epoch":epoch,"bloodk8s.io/worker-enrollment-uid":enrollment_uid,"bloodk8s.io/worker-enrollment-generation":"1"}}}
+        identity={"epoch":epoch,"enrollmentUid":enrollment_uid,"enrollmentGeneration":1,"nodeUID":node_uid}
+        plan={"stateRevision":106,"expiresAt":123,"services":[],"podBindings":[]}
+        server={"session":dict(identity,sequence=12,lastHeartbeatUnixSeconds=104),"mesh":dict(identity,receiptDigest=digest,plan={"generation":2},ackSequence=13),"capability":{"active":True,"sequence":14,"leaseUntilUnixSeconds":112},"service":plan}
+        local={"kernelActive":True,"session":{"node":"worker-a","uid":enrollment_uid,"epoch":epoch,"generation":1,"seq":12},"ack":dict(identity,receiptDigest=digest,meshGeneration=2,sequence=13,observedUnixSeconds=104,leaseUntilUnixSeconds=124),"service":{"applied":True,"dnsReady":True,"stateRevision":105,"expiresAt":122,"meshReceiptDigest":digest,"meshGeneration":2,"local":{"nodeUID":node_uid,"epoch":epoch}},"serviceSemanticDigest":semantic(plan)}
+        floor={"sequences":{"heartbeat":11,"mesh":12,"capability":13},"wall":103,"revision":104}
+        self.assertTrue(validate(node,server,local,105,floor))
+        for mutation in (lambda a,b:a["session"].update(sequence=11),lambda a,b:a["capability"].update(sequence=13),lambda a,b:a["capability"].update(active=False),lambda a,b:b.update(kernelActive=False),lambda a,b:b["ack"].update(observedUnixSeconds=103),lambda a,b:b["service"].update(stateRevision=104),lambda a,b:b["ack"].update(epoch="c"*64),lambda a,b:b.update(serviceSemanticDigest="c"*64)):
+            a,b=copy.deepcopy(server),copy.deepcopy(local);mutation(a,b)
+            self.assertFalse(validate(node,a,b,105,floor))
+        compile(FIXTURE["LOCAL_LEASE_PROBE"],"guest-read-only-probe","exec")
+    def test_sampled_availability_does_not_claim_uninterrupted_network(self):
+        summarize=FIXTURE["sampled_availability"]
+        result=summarize([(0.,1.,True),(1.5,2.5,False),(3.,4.,False),(5.,6.,True)],2.,7.)
+        self.assertEqual(result["crossFaultProbes"],1)
+        self.assertEqual(result["postFaultProbes"],2)
+        self.assertEqual(result["postFaultFailedProbes"],1)
+        self.assertEqual(result["firstSuccessfulOriginalClientProbeMs"],4000)
+        self.assertEqual(result["reauthorizedTrafficVerifiedMs"],5000)
+        self.assertFalse(result["uninterruptedConnectivityClaimed"])
+    def test_guest_observation_only_allows_get_operations(self):
+        guest=Guest.__new__(Guest);guest.ssh=mock.Mock(return_value=json.dumps({"status":200,"body":{"epoch":"a"*64}}).encode())
+        self.assertEqual(guest.node_read("session"),{"epoch":"a"*64})
+        self.assertEqual(guest.ssh.call_args.kwargs["input"],b"")
+        with self.assertRaises(AssertionError):guest.node_read("mesh-ack","a"*64)
+    def test_readiness_summary_omits_freeform_and_private_material(self):
+        secret="never-publish-private-body"
+        node={"metadata":{"name":"worker-a","annotations":{"private":secret}},"spec":{"podCIDR":"10.244.1.0/24","unschedulable":True},"status":{"allocatable":{"pods":"0"},"conditions":[{"type":"Ready","status":"False","reason":"WorkerCapabilityUnverified","message":secret}]}}
+        pod={"metadata":{"name":"probe","annotations":{"bloodk8s.io/node-sandbox-proof":secret}},"spec":{"nodeName":"worker-a","containers":[{"env":[secret]}]},"status":{"phase":"Pending","conditions":[{"type":"Ready","status":"False","reason":"SandboxPending","message":secret}]}}
+        summary=FIXTURE["readiness_summary"]([node],[pod])
+        self.assertEqual(summary["nodes"][0]["conditions"][0]["reason"],"WorkerCapabilityUnverified")
+        self.assertEqual(summary["nodes"][0]["allocatablePods"],"0")
+        self.assertTrue(summary["healthPods"][0]["proofPresent"])
+        self.assertNotIn(secret,str(summary))
+    def test_missing_guest_diagnostic_ssh_is_recorded(self):
+        guest=Guest.__new__(Guest);guest.name="worker-a";guest.process=mock.Mock();guest.process.poll.return_value=None
+        guest.ssh=mock.Mock(side_effect=subprocess.TimeoutExpired(["ssh","secret-path"],30))
+        with tempfile.TemporaryDirectory() as d:
+            target=Path(d);guest.collect_worker_diagnostics(target)
+            data=(target/"worker-a-worker.log").read_text()
+            self.assertIn("TimeoutExpired",data)
+            self.assertIn("serial console",data)
+            self.assertNotIn("secret-path",data)
+            self.assertEqual(guest.ssh.call_args.kwargs,{"timeout":30})
     def test_actual_guest_http_transport_is_bounded_execsync(self):
         guest=Guest.__new__(Guest);guest.ssh=mock.Mock(return_value=b"response")
         self.assertEqual(guest.pod_request("a"*64,"http://10.244.7.2:8080/"),b"response")
