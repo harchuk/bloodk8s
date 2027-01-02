@@ -287,10 +287,10 @@ pub fn prepare_report(p:std.json.Value,body:std.json.Value)->Prepared{
 }
 // A GET is a point-in-time read, not a new lease or mutation reservation.
 // Refuse a clock regression or heartbeat expiry while deriving the response.
-fn finish_read(snapshot:bloodk8s.store.Snapshot,id:bloodk8s.node_agent.Identity,epoch:str,observed:u64,result:http.Response)->http.Response needs {std.sys.Clock}{
+fn finish_read(snapshot:bloodk8s.store.Snapshot,id:bloodk8s.node_agent.Identity,epoch:str,observed:u64,move result:http.Response)->http.Response needs {std.sys.Clock}{
     let .Some(after)=now_seconds() else{return failure(503u16,"ServiceUnavailable","Node workload clock unavailable")}
     if !snapshot_read_fresh(snapshot,id,epoch,observed,after){return forbidden()}
-    result
+    move result
 }
 fn snapshot_read_fresh(snapshot:bloodk8s.store.Snapshot,id:bloodk8s.node_agent.Identity,epoch:str,observed:u64,after:u64)->bool{
     after>=observed && snapshot_identity(snapshot,id,epoch,after)
@@ -313,7 +313,7 @@ pub fn handle(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Process
     if route_.action=="list"{
         if req.body_bytes().len()>0u64{return failure(400u16,"BadRequest","GET body unsupported")}
         let result=list(snapshot,node,route_.epoch)
-        return finish_read(snapshot,identity,route_.epoch,now,result)
+        return finish_read(snapshot,identity,route_.epoch,now,move result)
     }
     let .Some(p)=pod_in(snapshot,route_.ns,route_.pod) else{return not_found()}
     if !bloodk8s.node_scope.exact(p,node,route_.epoch){return not_found()}
