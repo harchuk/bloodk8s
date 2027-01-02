@@ -290,7 +290,26 @@ def main():
                     plan_code,last_plan=request("GET",service_url,who="worker")
                     local_path=runtime/"mesh-services/worker-services.json"
                     local=json.loads(local_path.read_text()) if local_path.exists() else {}
-                    diagnostic={"podHTTP":status_code,"phase":last.get("status",{}).get("phase"),"conditions":last.get("status",{}).get("conditions",[]),"hasSandboxProof":"bloodk8s.io/node-sandbox-proof" in last.get("metadata",{}).get("annotations",{}),"reportSequence":last.get("metadata",{}).get("annotations",{}).get("bloodk8s.io/node-report-sequence"),"serviceHTTP":plan_code,"serviceBindings":len(last_plan.get("podBindings",[])) if isinstance(last_plan,dict) else 0,"localServiceApplied":local.get("applied"),"localDNSReady":local.get("dnsReady"),"localStateRevision":local.get("stateRevision"),"localBindings":len(local.get("podBindings",[])),"actualSandboxes":len(cri_json("pods","-o","json").get("items",[])),"actualContainers":len(cri_json("ps","-a","-o","json").get("containers",[]))}
+                    diagnostic={"podHTTP":status_code,"phase":last.get("status",{}).get("phase"),"conditions":last.get("status",{}).get("conditions",[]),"serviceHTTP":plan_code,"serviceBindings":len(last_plan.get("podBindings",[])) if isinstance(last_plan,dict) else 0,"localServiceApplied":local.get("applied"),"localDNSReady":local.get("dnsReady"),"localStateRevision":local.get("stateRevision"),"localBindings":len(local.get("podBindings",[])),"actualSandboxes":len(cri_json("pods","-o","json").get("items",[])),"actualContainers":len(cri_json("ps","-a","-o","json").get("containers",[]))}
+                    # Public Pod responses deliberately hide internal proofs.
+                    # Query the actual node-authenticated scoped assignment
+                    # before reporting any observation/availability conclusion.
+                    pm=last.get("metadata",{})
+                    scoped=f"/internal/v1/nodes/worker-live/session/{epoch}/workloads"
+                    list_code,listed=request("GET",scoped,who="worker")
+                    assignment_code,assignment_row=request("GET",f"{scoped}/{pm.get('namespace','default')}/{pm['name']}",who="worker")
+                    diagnostic["assignmentListHTTP"]=list_code
+                    diagnostic["assignmentListCount"]=len(listed.get("items",[])) if isinstance(listed,dict) else None
+                    diagnostic["scopedAssignmentHTTP"]=assignment_code
+                    if assignment_code==200 and isinstance(assignment_row,dict):
+                        am=assignment_row.get("metadata",{})
+                        ab=assignment_row.get("binding",{})
+                        diagnostic["scopedAssignment"]={"identityMatch":all(am.get(k)==pm.get(k) for k in ("uid","namespace","name","resourceVersion")),"bindingMatch":ab=={"nodeName":"worker-live","nodeUID":node_uid,"epoch":epoch},"runtimeSpecAvailable":assignment_row.get("runtimeSpecAvailable"),"desiredAssigned":assignment_row.get("desiredState")=="Assigned","reportSequence":assignment_row.get("reportSequence")}
+                        if assignment_row.get("runtimeSpecAvailable") is True:
+                            runtime_code,runtime_row=request("GET",f"{scoped}/{am['namespace']}/{am['name']}/runtime-spec/{am['uid']}/{am['resourceVersion']}",who="worker")
+                            diagnostic["runtimeSpecHTTP"]=runtime_code
+                            if runtime_code==200 and isinstance(runtime_row,dict):
+                                diagnostic["runtimeSpecIdentityMatch"]=runtime_row.get("metadata")==am and runtime_row.get("binding")==ab
                     error_path=runtime/"mesh-services/worker-services-error.json"
                     if error_path.exists():
                         error=json.loads(error_path.read_text())

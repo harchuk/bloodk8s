@@ -45,15 +45,27 @@ def run(*args,timeout=60,env=None,cwd=None,input=None):
 def private(path,data):
     path.write_bytes(data);path.chmod(0o600)
 def json_run(*args,**kw):return json.loads(run(*args,**kw))
-def wait(label,fn,seconds=120):
-    until=time.monotonic()+seconds
+def wait(label,fn,seconds=120,interval=.5,progress=None):
+    started=time.monotonic();until=started+seconds;next_progress=started+30
+    attempts=0;last="predicate-false"
     while time.monotonic()<until:
+        attempts+=1
         try:
             result=fn()
-            if result:return result
-        except (OSError,http.client.HTTPException,subprocess.CalledProcessError,ValueError):pass
-        time.sleep(.5)
-    raise AssertionError("timeout: "+label)
+            if result:
+                print(f"Actual QEMU gate verified: {label} attempts={attempts} elapsedSeconds={int(time.monotonic()-started)}",flush=True)
+                return result
+            last="predicate-false"
+        except (OSError,http.client.HTTPException,subprocess.CalledProcessError,subprocess.TimeoutExpired,ValueError) as exc:
+            # Individual SSH/CLI timeouts are transient during slow TCG boot.
+            # Record only exception class, not command args/credential paths.
+            last=type(exc).__name__
+        now=time.monotonic()
+        if progress is not None and now>=next_progress:
+            progress(attempts,int(now-started),last);next_progress=now+30
+        if now<until:time.sleep(min(interval,until-now))
+    if progress is not None:progress(attempts,int(time.monotonic()-started),last)
+    raise AssertionError(f"timeout: {label} attempts={attempts} elapsedSeconds={int(time.monotonic()-started)} last={last}")
 def download(url,sha,path):
     run("curl","--fail","--silent","--show-error","--location","--retry","3","--max-time","240",url,"-o",path,timeout=300)
     digest=hashlib.file_digest(path.open("rb"),"sha256").hexdigest()
@@ -109,15 +121,39 @@ class Guest:
               "-netdev",f"tap,id=mesh,ifname={self.tap},script=no,downscript=no","-device",f"virtio-net-pci,netdev=mesh,mac={self.meshmac}",
               "-netdev","user,id=egress","-device",f"virtio-net-pci,netdev=egress,mac={self.uplinkmac}"]
         with (self.work/"qemu.log").open("ab") as out:self.process=subprocess.Popen(args,stdout=out,stderr=out)
+        print(f"Actual QEMU started: {self.name} accelerator={accel} underlay={self.ip}",flush=True)
     def ssh(self,command,timeout=60,input=None):
-        return run("ssh","-i",self.key,"-o","BatchMode=yes","-o","ConnectTimeout=4","-o","StrictHostKeyChecking=accept-new","-o",f"UserKnownHostsFile={self.known}","-o","LogLevel=ERROR",f"ubuntu@{self.ip}",command,timeout=timeout,input=input)
+        return run("ssh","-i",self.key,"-o","BatchMode=yes","-o","ConnectTimeout=8","-o","ConnectionAttempts=1","-o","StrictHostKeyChecking=accept-new","-o",f"UserKnownHostsFile={self.known}","-o","LogLevel=ERROR",f"ubuntu@{self.ip}",command,timeout=timeout,input=input)
     def upload(self,path,remote):
         run("scp","-i",self.key,"-o","BatchMode=yes","-o","ConnectTimeout=8","-o","StrictHostKeyChecking=yes","-o",f"UserKnownHostsFile={self.known}",path,f"ubuntu@{self.ip}:{remote}",timeout=150)
+    def boot_progress(self,attempts,elapsed,last):
+        # Serial evidence is already retained separately. Only fixed
+        # milestone booleans enter console diagnostics, never SSH keys.
+        try:
+            with (self.work/"serial.log").open("rb") as source:
+                source.seek(max(0,source.seek(0,os.SEEK_END)-262144));serial=source.read(262144)
+        except OSError:serial=b""
+        facts={"guest":self.name,"attempts":attempts,"elapsedSeconds":elapsed,"last":last,
+               "qemuRunning":self.process is not None and self.process.poll() is None,
+               "kernelBooted":b"Linux version" in serial,"underlayConfigured":self.ip.encode() in serial,
+               "sshSocketListening":b"OpenBSD Secure Shell server socket" in serial,
+               "cloudInitFinished":b"finished at" in serial and b"DataSourceNoCloud" in serial}
+        print("Actual QEMU boot progress: "+json.dumps(facts,sort_keys=True),flush=True)
+    def boot_probe(self,command,expected):
+        # A dead QEMU process is a real permanent failure, not a transient
+        # SSH retry. Never treat a spawned process as a booted VM.
+        require(self.process is not None and self.process.poll() is None,"QEMU guest exited before readiness: "+self.name)
+        return self.ssh(command,timeout=20).strip()==expected
     def prepare(self):
-        wait("guest SSH "+self.name,lambda:self.ssh("true",timeout=8)==b"",seconds=300)
-        self.ssh("cloud-init status --wait",timeout=180)
+        # Two TCG guests can spend several minutes in cloud-init and SSH
+        # key generation. A single bounded handshake timeout must not end
+        # the entire readiness window while both real kernels keep booting.
+        wait("guest SSH "+self.name,lambda:self.boot_probe("true",b""),seconds=600,interval=2,progress=self.boot_progress)
+        wait("guest cloud-init status "+self.name,lambda:self.boot_probe("cloud-init status",b"status: done"),seconds=300,interval=2,progress=self.boot_progress)
+        self.ssh("cloud-init status --wait",timeout=60) # still require actual successful final status
         self.boot_id=self.ssh("cat /proc/sys/kernel/random/boot_id").decode().strip()
         require(self.ssh("cat /proc/1/comm").strip()==b"systemd","guest is not booted Linux system")
+        print("Actual QEMU Linux systemd guest boot verified: "+self.name,flush=True)
         self.upload(self.artifact,"/tmp/blood-vm-artifact.tar.gz")
         self.upload(self.containerd,"/tmp/containerd.tar.gz")
         self.upload(self.runc,"/tmp/runc.amd64")
@@ -138,7 +174,7 @@ class Guest:
         # fake session, mesh ACK, Ready or Pod status is injected.
         self.ssh("sudo systemd-run --unit=bloodk8s-native-worker-ci --property=Restart=on-failure --property=RestartSec=2 --property=StartLimitIntervalSec=0 --property=TimeoutStopSec=60 --setenv=BLOODK8S_WORKER_WIREGUARD_KEY=/etc/bloodk8s/wg.key /bin/bash /opt/bloodk8s/current/scripts/run-worker.sh /etc/bloodk8s/worker.json --mesh --execute-assigned")
     def cri_json(self,args):
-        return json.loads(self.ssh("sudo crictl --runtime-endpoint unix:///run/bloodk8s/containerd.sock "+args))
+        return json.loads(self.ssh("sudo crictl --runtime-endpoint unix:///run/bloodk8s/containerd.sock "+args,timeout=12))
     def container_for(self,pod):
         rows=self.cri_json("ps -o json").get("containers",[])
         found=[c for c in rows if c.get("labels",{}).get("io.kubernetes.pod.uid")==pod["metadata"]["uid"] and c["metadata"]["name"]=="vm-web"]
@@ -148,7 +184,9 @@ class Guest:
     def pod_request(self,cid,url):
         require(len(cid)==64 and all(c in "0123456789abcdef" for c in cid),"invalid CRI ID")
         require(url.startswith("http://") and all(c.isalnum() or c in ":./-" for c in url),"unsafe URL")
-        return self.ssh(f"sudo crictl --runtime-endpoint unix:///run/bloodk8s/containerd.sock exec {cid} wget -q -O - {url}")
+        # Same actual bounded noninteractive CRI ExecSync verified by the
+        # ordinary worker gate. The streaming Exec endpoint is independent.
+        return self.ssh(f"sudo crictl --runtime-endpoint unix:///run/bloodk8s/containerd.sock exec --sync --timeout 5 {cid} wget -T 4 -q -O - {url}",timeout=12)
     def stop(self):
         stop(self.process);self.process=None
 

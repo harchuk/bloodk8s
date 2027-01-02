@@ -266,8 +266,11 @@ pub fn main() fails {std.sys.IoError,std.Malformed,std.json.Bad}{
             while true{
                 if load()? is .Some(session){
                     if session.node!=name || session.nonce!=""{fail bad("runtime session is not established")}
-                    if runtime_mode=="network"{if !bloodk8s.worker_runtime.service_tick(config,session){fail bad("actual Service/DNS withdrawal not confirmed")}}else{bloodk8s.worker_runtime.runtime_tick(config,session,runtime_mode=="observe",offset,count)}
-                    offset=std.u64.saturating_add(if offset<std.u64.MAX-bloodk8s.worker_runtime.OBSERVE_BATCH{offset}else{0u64},if runtime_mode=="observe"{bloodk8s.worker_runtime.OBSERVE_BATCH}else{1u64})
+                    if runtime_mode=="network"{if !bloodk8s.worker_runtime.service_tick(config,session){fail bad("actual Service/DNS withdrawal not confirmed")}}else{
+                        let observe=runtime_mode=="observe"
+                        let valid_pass=bloodk8s.worker_runtime.runtime_tick(config,session,observe,offset,count)
+                        offset=bloodk8s.worker_runtime.advance_cursor(offset,observe,valid_pass)
+                    }
                 }
                 std.sys.Clock.sleep(std.time.seconds(2))
             }

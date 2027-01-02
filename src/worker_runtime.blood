@@ -469,16 +469,18 @@ fn recover_stopped_actual(config:str,session:bloodk8s.worker.Session,prior:Gate,
     guarded_call(session,prior,"remove-sandbox",reqid("podSandboxId",id)).is_some()
 }
 pub fn reserve_actual(config:str,session:bloodk8s.worker.Session,prior:Gate,work:std.json.Value)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
-    let .Some(g)=current_gate(session,prior) else{return .None}
-    if !gate_binding(g,work) || current_work(config,session,work).is_none(){return .None}
-    let .Some(id)=owned_sandbox(work) else{return .None}
+    let .Some(g)=current_gate(session,prior) else{trace("reserve current mesh unavailable");return .None}
+    if !gate_binding(g,work){trace("reserve exact node binding refused");return .None}
+    if current_work(config,session,work).is_none(){trace("reserve current exact workload unavailable");return .None}
+    let .Some(id)=owned_sandbox(work) else{trace("reserve exact owned sandbox inventory unavailable");return .None}
     if id==""{
-        let .Some(cfg)=sandbox_config(work,gate_cidr(g)) else{return .None}
+        trace("reserve new sandbox")
+        let .Some(cfg)=sandbox_config(work,gate_cidr(g)) else{trace("reserve sandbox config refused");return .None}
         let dir:Option<()>=try std.sys.Fs.make_dir_all(s(cfg,"logDirectory"))
-        if dir.is_none(){return .None}
-        let .Some(out)=guarded_call(session,g,"run-sandbox",set(obj(),"config",cfg)) else{return .None}
+        if dir.is_none(){trace("reserve log directory unavailable");return .None}
+        let .Some(out)=guarded_call(session,g,"run-sandbox",set(obj(),"config",cfg)) else{trace("reserve guarded RunPodSandbox unavailable");return .None}
         id=s(out,"podSandboxId")
-        if !bloodk8s.etcd_store.valid_epoch(id){return .None}
+        if !bloodk8s.etcd_store.valid_epoch(id){trace("reserve invalid returned sandbox identity");return .None}
     }
     if current_gate(session,g).is_none(){return .None}
     let observed=sandbox_status(g,work,id)
@@ -703,9 +705,16 @@ pub fn batch_indices(length:u64,offset:u64,limit:u64)->Vec<u64>{
     for i in 0u64..std.num.min<u64>(limit,length){result.push((offset%length+i)%length)}
     result
 }
-pub fn runtime_tick(config:str,session:bloodk8s.worker.Session,observe:bool,offset:u64,capacity:u64) needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
-    let .Some(g)=active_gate(session) else{return}
-    let .Some(list)=read_assignments(config,session) else{return}
+// A global unavailable gate/LIST must not advance the cursor. If a
+// periodic lease renewal collides with every other tick, advancing on
+// failures would repeatedly select the same row from a two-workload list.
+pub fn advance_cursor(offset:u64,observe:bool,valid_pass:bool)->u64{
+    if !valid_pass{return offset}
+    std.u64.saturating_add(if offset<std.u64.MAX-OBSERVE_BATCH{offset}else{0u64},if observe{OBSERVE_BATCH}else{1u64})
+}
+pub fn runtime_tick(config:str,session:bloodk8s.worker.Session,observe:bool,offset:u64,capacity:u64)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
+    let .Some(g)=active_gate(session) else{if !observe{trace("reconcile active mesh gate unavailable")};return false}
+    let .Some(list)=read_assignments(config,session) else{if !observe{trace("reconcile complete assignment list unavailable")};return false}
     let rows=runtime_rows(list)
     if observe{
         // Bounded rotating batch. A stale row or failed fetch only delays its
@@ -717,7 +726,7 @@ pub fn runtime_tick(config:str,session:bloodk8s.worker.Session,observe:bool,offs
                 if id!=""{if sandbox_status(g,work,id) is .Some(sb){let _=actual_report(config,session,g,work,sb)}}
             }
         }
-        return
+        return true
     }
     // Defense-in-depth: a controller bug cannot reserve beyond this
     // worker's operator-declared capacity. Observations and exact GC
@@ -733,14 +742,16 @@ pub fn runtime_tick(config:str,session:bloodk8s.worker.Session,observe:bool,offs
         let _=cleanup_terminal(config,session,g,pending[index%pending.len()])
     }else if count<=capacity && rows.len()>0u64{
         let index=if pending.len()>0u64{offset/2u64}else{offset}
-        if fetch_runtime(config,session,rows[index%rows.len()]) is .Some(work){
+        let selected=index%rows.len()
+        trace("reconcile assignment rows=${rows.len()} count=$count capacity=$capacity selected=$selected")
+        if fetch_runtime(config,session,rows[selected]) is .Some(work){
             if gate_binding(g,work){
                 if reserve_actual(config,session,g,work) is .Some(sb){
                     for c in items(f(f(work,"spec"),"containers")){let _=container_step_actual(config,session,g,work,sb,c)}
                 }
-            }
-        }
-    }
+            }else{trace("reconcile selected workload mesh binding refused")}
+        }else{trace("reconcile selected runtime spec unavailable or invalid")}
+    }else{trace("reconcile no selectable workload rows=${rows.len()} count=$count capacity=$capacity")}
     // Lost ACK/restart: remember completed descriptors as immutable retained
     // snapshots. Low-rate retry, no runtime mutation or blocking scheduling.
     if offset%8u64==0u64{
@@ -756,6 +767,34 @@ pub fn runtime_tick(config:str,session:bloodk8s.worker.Session,observe:bool,offs
             if ids.len()>0u64{let _=gc_actual(config,session,g,ids[0])}
         }
     }
+    // A valid gate and complete LIST were read. Advance even if selected
+    // payload or runtime operation failed; a single broken Pod must not
+    // indefinitely block other rows, terminal cleanup or receipt scans.
+    true
+}
+test "periodic invalid global gate never consumes workload rotation"{
+    let cursor=0u64
+    let chosen:Vec<u64>=[]
+    for i in 0u64..8u64{
+        let available=i%2u64==0u64
+        if available{chosen.push(cursor%2u64)}
+        cursor=advance_cursor(cursor,false,available)
+    }
+    assert chosen==[0u64,1u64,0u64,1u64]
+    assert cursor==4u64
+    assert advance_cursor(9u64,false,false)==9u64
+    assert advance_cursor(9u64,false,true)==10u64
+    let observations:Vec<u64>=[]
+    cursor=0u64
+    for i in 0u64..4u64{
+        let available=i%2u64==0u64
+        if available{for index in batch_indices(5u64,cursor,OBSERVE_BATCH){observations.push(index)}}
+        cursor=advance_cursor(cursor,true,available)
+    }
+    assert observations==[0u64,1u64,2u64,3u64,4u64,0u64,1u64,2u64]
+    assert cursor==8u64
+    assert advance_cursor(std.u64.MAX,true,false)==std.u64.MAX
+    assert advance_cursor(std.u64.MAX,true,true)==OBSERVE_BATCH
 }
 fn withdraw_service()->bool needs {std.sys.Process}{
     let .Some(proof)=bloodk8s.worker.mesh_helper("BLOODK8S_WORKER_SERVICE_HELPER","withdraw","",obj(),12000000000u64) else{return false}
