@@ -15,3 +15,16 @@ The runner starts and stops the control-plane executable itself, creates tempora
 The test verifies discovery and Node/Namespace status, scheduler admission for oversized CPU/RAM requests, actual kernel-enforced container CPU/memory limits, two actual nginx containers and real sandbox IPs, logs, watch events, recreation after Pod deletion, container crash and restart, scaling, bounded rolling image update, absent-image failure/backoff, Pod-to-Pod traffic, ClusterIP, DNS, durable object identities across process restart, scale-down endpoint removal, DNS deletion, and cleanup through the ordinary kubectl API. The crash check verifies the container process's cgroup ownership before signaling it. A real BusyBox container probes networking; this does not depend on an unimplemented Kubernetes exec subresource.
 
 Diagnostics default to `tests/e2e/artifacts`. The generated kubeconfig is removed and excluded from CI artifacts.
+
+The separate candidate workflow `Guarded containerd daemon SIGKILL candidate`
+(`guarded-daemon-sigkill` job) pins containerd 2.4.2 and
+runc 1.3.4 by SHA-256 and exercises abrupt death of only the private daemon
+(via a verified Unix peer and Linux pidfd). It requires genuine guarded
+sandboxes, live kernel container tasks, CNI receipts and IP allocations.
+It deletes a desired Pod while its old task is still alive without CRI,
+restarts the same dedicated runtime, and checks orphan cleanup, unchanged
+survivor UIDs/restart accounting, replacement, real Service traffic and
+durable state after control-plane restart. This is distinct from the
+existing SIGSTOP/SIGCONT test and does not cover host power loss.
+The job must pass on a disposable rootful runner before it is release evidence;
+the presence of the fixture alone is not a verified result.
