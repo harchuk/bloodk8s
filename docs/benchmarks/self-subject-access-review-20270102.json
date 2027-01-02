@@ -58,7 +58,7 @@
   "official_kubernetes_protobuf_descriptor_sha256": "aaf71188311e9e9f8ca55c7d849fb86ca3efed1ef983ecc919f76108f5fe6a38",
   "actual_checks": [
     "Standard kubectl auth can-i with real administrator, static namespace reader and named RBAC bearer identities over verified TLS.",
-    "Exact get/list/watch and create/update/patch/delete permission separation; supported cluster-scoped action evaluated at actual cluster scope even when client sends its configured namespace.",
+    "Exact get/list/watch and create/delete/patch review permission separation; separate API CRUD/update regression passed. Supported cluster-scoped action evaluated at actual cluster scope even when client sends its configured namespace.",
     "RoleBinding to Role/ClusterRole namespaces vs ClusterRoleBinding all-namespace/cluster grants; independent deployment scale and pods/log subresource permissions; permission revocation and credential removal affect the next review.",
     "Unknown/wildcard actions denied, selector/non-resource/other-user/status forgery refused; duplicate JSON and impersonation headers, including Connection nomination, refused; direct native impersonation denied.",
     "Review response no-store, metadata-only audit, actual private cluster snapshot byte-identical around review batch; no persisted review object or journal mutation.",

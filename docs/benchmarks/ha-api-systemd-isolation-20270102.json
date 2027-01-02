@@ -1,0 +1,55 @@
+{
+  "actualEligibleStandbyRestartOwnerUnchanged": true,
+  "actualEtcdEncryptedBoundPolicy": true,
+  "actualEtcdMembers": 3,
+  "actualHostDockerMarkerVerifiedWithoutContact": true,
+  "actualIsolationJob": 165030286985,
+  "actualNonRootNativeAndTlsChildProof": true,
+  "actualPromotionToPackagedService": true,
+  "actualRestartFormerActiveRemainsFenced": true,
+  "actualRun": 53289289002,
+  "actualStockKubectlAndUidRvContinuity": true,
+  "allCapabilitySetsEmpty": true,
+  "dateUtc": "2027-01-02",
+  "fixtureOwnedListeningUnixSocketConnectDeniedInActualServiceMountNamespace": true,
+  "formerActiveStaleWriteDenied": true,
+  "freshPeerRecoveredBothAcknowledgedNamespacesAndSamePolicy": true,
+  "independentDirectNativePeers": 2,
+  "limits": "Actual API-only HA on one machine with one packaged service and direct peers; no workload/CRI/containerd/worker privilege separation, physical multi-host runtime HA, performance SLA, or production-wide release conformance claim.",
+  "noNewPrivileges": true,
+  "outsideStateWriteDeniedInActualServiceMountNamespace": true,
+  "packageJob": 165029792865,
+  "packageProvenanceVerified": true,
+  "packagedSystemdReplicas": 1,
+  "priorFailedQualification": [
+    {
+      "commit": "8b612459075c61b3486c1c4577abbba60cdd967b",
+      "job": 165025580392,
+      "reason": "preflight explicit refusal; specific reason initially suppressed",
+      "run": 53287781856
+    },
+    {
+      "commit": "15a78f246c4ba3ad16fe33a23efb9379dc219168",
+      "job": 165026556636,
+      "reason": "installed release directory immutability refusal",
+      "run": 53288120839
+    },
+    {
+      "commit": "7e5a17e042ca25e7adb55d0e31fa9f54dce7e4a6",
+      "job": 165027564122,
+      "reason": "fixed category opt mode: hosted /opt group/world writable; no permission changes",
+      "run": 53288434043
+    },
+    {
+      "commit": "90f9b05cc3508434fa6504dc6cced79b3b47d98c",
+      "job": 165028727236,
+      "reason": "new immutable root passes; fixed path Docker socket stat visibility; no generic allow",
+      "run": 53288787408
+    }
+  ],
+  "qualifiedCommit": "a3a41e9508ca81cb0ee0964a5c6db6e042f77167",
+  "runner": "GitHub-hosted Ubuntu 24.04 Linux amd64 with actual systemd",
+  "runtimeHaVerified": false,
+  "status": "passed",
+  "workerIsolationVerified": false
+}

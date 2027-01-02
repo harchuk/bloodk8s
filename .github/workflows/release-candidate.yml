@@ -31,6 +31,10 @@ jobs:
           cache-dependency-path: adapter/cri/go.sum
       - name: Check tracked benchmark evidence and exact archive link policy
         run: python3 -m unittest discover -s tests -p test_release_evidence.py
+      - name: Verify the optional isolated HA API-only service profile
+        run: |
+          bash tests/systemd-units.sh
+          python3 -m unittest discover -s tests -p test_ha_service_preflight.py
       - name: Rebuild candidate from the exact committed source twice
         run: |
           python3 scripts/package-release.py --output-dir build/candidate-a
@@ -83,6 +87,40 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  ha-api-isolation:
+    # Actual install is confined to trusted canonical main and a new
+    # GitHub-hosted disposable runner. No untrusted PR or self-hosted action.
+    if: >-
+      github.repository == 'harchuk/bloodk8s' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: bloodk8s-linux-amd64-candidate-${{ github.sha }}
+          path: ${{ runner.temp }}/bloodk8s-ha-unit-candidate
+      - name: Prepare pinned actual etcd and stock kubectl
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y curl ca-certificates openssl util-linux
+          BLOODK8S_ETCD_TEST_DIR="$RUNNER_TEMP/bloodk8s-ha-unit-etcd" bash scripts/install-etcd-test.sh
+          curl --proto '=https' -fLsS --retry 2 --max-time 120 https://dl.k8s.io/release/v1.30.0/bin/linux/amd64/kubectl -o "$RUNNER_TEMP/bloodk8s-ha-unit-kubectl"
+          (cd "$RUNNER_TEMP" && printf '7c3807c0f5c1b30110a2ff1e55da1d112a6d0096201f1beb81b269f582b5d1c5  bloodk8s-ha-unit-kubectl\n' | sha256sum --check --strict)
+          chmod 0755 "$RUNNER_TEMP/bloodk8s-ha-unit-kubectl"
+      - name: Actual non-root HA API-only systemd isolation and failover
+        run: |
+          sudo env BLOODK8S_HA_SYSTEMD_DISPOSABLE=1 \
+            BLOODK8S_ETCD_TEST_DIR="$RUNNER_TEMP/bloodk8s-ha-unit-etcd" \
+            KUBECTL="$RUNNER_TEMP/bloodk8s-ha-unit-kubectl" \
+            GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" GITHUB_SHA="$GITHUB_SHA" \
+            python3 tests/ha-systemd-api-live.py "$RUNNER_TEMP"/bloodk8s-ha-unit-candidate/*.tar.gz
+
   supply-chain:
     needs: package
     runs-on: ubuntu-24.04
@@ -114,14 +152,14 @@ jobs:
 
   attest-candidate:
     # Signing authority only on the canonical public main branch, after
-    # the candidate passed reproducibility, Go scanning and real install E2E.
+    # the candidate passed reproducibility, Go scanning and both real install E2E gates.
     # No PR/fork code, self-hosted runner, publication or long-lived key.
     if: >-
       github.repository == 'harchuk/bloodk8s' &&
       github.event.repository.private == false &&
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-    needs: [package, supply-chain, systemd-acceptance]
+    needs: [package, supply-chain, systemd-acceptance, ha-api-isolation]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

@@ -233,3 +233,8 @@ binary `a29dfab047f23d71d87750ab740a2509c0fef6d693ddacdedee6f021b45b1e2f` and TL
 ## ConfigMap admission matched HA trial
 
 - [Exact 3916b1d paired 100-object qualification and actual gateway phase profile](benchmarks/configmap-admission-3916b1d.md).
+
+The held [bound HA exact-commit proof-fusion trial](benchmarks/ha-exact-commit-proof-fusion-20270102.md)
+verified actual safety cases and a lower per-commit gateway call count,
+but both startup layouts remained unqualified and snapshot latency
+regressed. It is not enabled on main.

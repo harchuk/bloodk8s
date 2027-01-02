@@ -1,0 +1,52 @@
+[Unit]
+Description=Bloodk8s dedicated non-root HA API-only control plane
+Documentation=https://github.com/harchuk/bloodk8s
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=6
+
+[Service]
+Type=exec
+User=bloodk8s-ha
+Group=bloodk8s-ha
+SupplementaryGroups=
+UMask=0077
+LimitCORE=0
+WorkingDirectory=/var/lib/bloodk8s-ha-release/current
+# Operator provisions one dedicated account/private state per replica. Do not
+# use StateDirectory automatic ownership migration or share runtime state.
+EnvironmentFile=/etc/bloodk8s/ha-api.env
+ExecStartPre=/usr/bin/python3 -I -B /var/lib/bloodk8s-ha-release/current/scripts/ha-service-preflight.py
+ExecStart=/usr/bin/env BLOODK8S_STATE_DIR=/var/lib/bloodk8s-ha PATH=/usr/bin:/bin /bin/bash /var/lib/bloodk8s-ha-release/current/scripts/run-ha-api.sh 8080 6443
+# Public pinned TLS liveness only: a valid standby must start successfully.
+ExecStartPost=/usr/bin/env BLOODK8S_STATE_DIR=/var/lib/bloodk8s-ha PATH=/usr/bin:/bin /bin/bash /var/lib/bloodk8s-ha-release/current/scripts/systemd-health.sh wait-live
+SuccessExitStatus=143
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=300
+TimeoutStopSec=30
+KillMode=mixed
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+ReadWritePaths=/var/lib/bloodk8s-ha
+# Missing paths are allowed; if present they are inaccessible in this service's
+# mount namespace. No CRI socket or CNI/standalone state is shared with HA.
+InaccessiblePaths=-/run/bloodk8s -/var/lib/bloodk8s -/run/containerd -/var/lib/containerd -/run/crio -/run/docker.sock -/etc/cni/net.d -/opt/cni/bin
+# NETLINK is retained for libc address resolution; no network capabilities.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

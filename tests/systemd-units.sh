@@ -4,7 +4,7 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 command -v systemd-analyze >/dev/null || { echo "systemd-analyze is required for unit validation" >&2; exit 1; }
-for script in scripts/setup-runtime.sh scripts/systemd-health.sh scripts/run.sh scripts/run-worker.sh scripts/setup-worker-runtime.sh scripts/serve-api.sh; do
+for script in scripts/setup-runtime.sh scripts/systemd-health.sh scripts/run.sh scripts/run-ha-api.sh scripts/run-worker.sh scripts/setup-worker-runtime.sh scripts/serve-api.sh; do
     bash -n "$script"
 done
 systemd-analyze verify --man=no packaging/systemd/*.service packaging/systemd/bloodk8s.target
@@ -63,5 +63,21 @@ assert worker_runtime["Service"]["ExecStart"] == "/bin/bash /opt/bloodk8s/curren
 assert worker_runtime["Service"]["ExecStartPost"] == "/bin/bash /opt/bloodk8s/current/scripts/setup-worker-runtime.sh ready"
 assert worker_runtime["Service"]["Delegate"] == "yes"
 assert "ExecStop" not in worker_runtime["Service"]
-print("PASS: static systemd lifecycle contract and readiness helpers")
+ha = read("bloodk8s-ha-api.service")
+svc = ha["Service"]
+assert "bloodk8s-ha-api.service" not in target["Unit"]["Wants"].split()
+assert "PartOf" not in ha["Unit"] and "Requires" not in ha["Unit"] and "Conflicts" not in ha["Unit"]
+assert svc["User"] == svc["Group"] == "bloodk8s-ha"
+assert svc["SupplementaryGroups"] == "" and svc["CapabilityBoundingSet"] == "" and svc["AmbientCapabilities"] == ""
+assert svc["NoNewPrivileges"] == "yes" and svc["ProtectSystem"] == "strict" and svc["ProtectHome"] == "yes"
+assert svc["PrivateDevices"] == svc["PrivateTmp"] == "yes"
+assert svc["ReadWritePaths"] == "/var/lib/bloodk8s-ha" and "StateDirectory" not in svc
+assert svc["InaccessiblePaths"].split() == ["-/run/bloodk8s","-/var/lib/bloodk8s","-/run/containerd","-/var/lib/containerd","-/run/crio","-/run/docker.sock","-/etc/cni/net.d","-/opt/cni/bin"]
+assert svc["ExecStartPre"] == "/usr/bin/python3 -I -B /var/lib/bloodk8s-ha-release/current/scripts/ha-service-preflight.py"
+prefix = "/usr/bin/env BLOODK8S_STATE_DIR=/var/lib/bloodk8s-ha PATH=/usr/bin:/bin /bin/bash /var/lib/bloodk8s-ha-release/current/scripts/"
+assert svc["ExecStart"] == prefix+"run-ha-api.sh 8080 6443"
+assert svc["ExecStartPost"] == prefix+"systemd-health.sh wait-live"
+assert svc["EnvironmentFile"] == "/etc/bloodk8s/ha-api.env" and "ExecStop" not in svc
+assert Path("scripts/ha-service-preflight.py").is_file()
+print("PASS: static systemd lifecycle contract and readiness helpers; optional isolated HA API unit")
 PY
