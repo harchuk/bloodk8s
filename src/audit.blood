@@ -19,7 +19,7 @@ fn target_kind(group:str,kind:str)->bool {
     if group=="storage"{return kind=="storageclasses"}
     if group=="batch"{return kind=="jobs" || kind=="cronjobs"}
     if group=="apps" {return kind=="deployments" || kind=="replicasets" || kind=="daemonsets" || kind=="statefulsets"}
-    if group=="rbac" {return kind=="roles" || kind=="rolebindings"}
+    if group=="rbac" {return bloodk8s.rbac.management_kind(kind)}
     if group=="discovery" {return kind=="endpointslices"}
     if group=="networking" {return kind=="networkpolicies"}
     false
@@ -72,7 +72,7 @@ pub fn target(path:str,details:bool)->Target {
     // mutation names are bounded DNS segments only; create targets a collection.
     if !details || !bloodk8s.admission.resource_name("namespaces",ns){ns=""}
     if !details || !bloodk8s.admission.resource_name(kind,name){name=""}
-    let resource=if group=="core" && kind=="pods" && parts.len()==base+5u64 && (parts.get(base+4u64) ?? "")=="log"{"pods/log"}else{kind.clone()}
+    let resource=if group=="core" && kind=="pods" && parts.len()==base+5u64 && (parts.get(base+4u64) ?? "")=="log"{"pods/log"}else if group=="apps" && (kind=="deployments" || kind=="replicasets" || kind=="statefulsets") && parts.len()==base+5u64 && (parts.get(base+4u64) ?? "")=="scale"{"$kind/scale"}else{kind.clone()}
     Target{group:group.clone(),resource,ns:ns.clone(),name:name.clone()}
 }
 pub fn mutation(method:http.Method)->bool {

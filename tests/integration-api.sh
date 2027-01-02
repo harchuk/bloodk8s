@@ -161,6 +161,7 @@ wait_pods 2
 bash "$root/tests/transport-live.sh" "$work"
 bash "$root/tests/scoped-auth-live.sh" "$work"
 bash "$root/tests/rbac-live.sh" "$work"
+bash "$root/tests/cluster-rbac-live.sh" "$work" before-restart
 bash "$root/tests/metrics-auth-live.sh" "$work"
 bash "$root/tests/credential-live.sh" "$work"
 kc get pods
@@ -265,6 +266,7 @@ assert token("old-reader-kubeconfig")==token("new-reader-kubeconfig")
 assert (p/"old-api.crt").read_bytes()!=(p/"api.crt").read_bytes()
 PYVERIFY
 start
+bash "$root/tests/cluster-rbac-live.sh" "$work" after-restart
 bash "$root/tests/configmap-api.sh" "$work" after-restart
 bash "$root/tests/ssa-live.sh" "$work" after-restart
 bash "$root/tests/deployment-ssa-live.sh" "$work" after-restart

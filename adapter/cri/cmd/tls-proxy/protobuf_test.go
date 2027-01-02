@@ -81,6 +81,8 @@ func TestKubernetesProtobufOfficialRoundTrip(t *testing.T) {
 		{"NetworkPolicy", "networking.k8s.io", "/apis/networking.k8s.io/v1/namespaces/test/networkpolicies", &networkingv1.NetworkPolicy{ObjectMeta: meta, Spec: networkingv1.NetworkPolicySpec{PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{"app": "wire-probe"}}, PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress}}}},
 		{"Role", "rbac.authorization.k8s.io", "/apis/rbac.authorization.k8s.io/v1/namespaces/test/roles", &rbacv1.Role{ObjectMeta: meta, Rules: []rbacv1.PolicyRule{{Verbs: []string{"get"}, Resources: []string{"pods"}, APIGroups: []string{""}}}}},
 		{"RoleBinding", "rbac.authorization.k8s.io", "/apis/rbac.authorization.k8s.io/v1/namespaces/test/rolebindings", &rbacv1.RoleBinding{ObjectMeta: meta, RoleRef: rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "Role", Name: "probe"}, Subjects: []rbacv1.Subject{{Kind: "User", Name: "test"}}}},
+		{"ClusterRole", "rbac.authorization.k8s.io", "/apis/rbac.authorization.k8s.io/v1/clusterroles", &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "probe"}, Rules: []rbacv1.PolicyRule{{Verbs: []string{"get"}, Resources: []string{"nodes"}, APIGroups: []string{""}}}}},
+		{"ClusterRoleBinding", "rbac.authorization.k8s.io", "/apis/rbac.authorization.k8s.io/v1/clusterrolebindings", &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "probe"}, RoleRef: rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: "probe"}, Subjects: []rbacv1.Subject{{Kind: "User", Name: "test"}}}},
 	}
 	for _, tt := range cases {
 		t.Run(tt.kind, func(t *testing.T) {
@@ -256,5 +258,22 @@ func TestKubernetesProtobufNetworkPolicyEgressRoundTrip(t *testing.T) {
 	want, _ := json.Marshal(obj)
 	if !bytes.Equal(got, want) {
 		t.Fatalf("official egress JSON changed: %s", got)
+	}
+}
+
+// Exact scope even before native admission: a typed request may not switch
+// namespaced Role and ClusterRole collection paths.
+func TestKubernetesProtobufClusterRBACScope(t *testing.T) {
+	for _, path := range []string{
+		"/apis/rbac.authorization.k8s.io/v1/namespaces/test/clusterroles",
+		"/apis/rbac.authorization.k8s.io/v1/namespaces/test/clusterrolebindings",
+		"/apis/rbac.authorization.k8s.io/v1/roles",
+		"/apis/rbac.authorization.k8s.io/v1/rolebindings",
+		"/apis/apps/v1/clusterroles",
+		"/apis/rbac.authorization.k8s.io/v1/clusterroles/probe",
+	} {
+		if _, ok := matchProtoRoute(httptest.NewRequest(http.MethodPost, path, nil)); ok {
+			t.Fatalf("accepted invalid RBAC scope: %s", path)
+		}
 	}
 }

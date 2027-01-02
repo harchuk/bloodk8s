@@ -184,6 +184,36 @@ assert items[-1]['type']=='ERROR' and items[-1]['object']['code']==403
 assert not any(i.get('object',{}).get('data',{}).get('overlap')==base64.b64encode(b'synthetic-after-revoke').decode() for i in items)
 PY
 reject client secret-reader get secret private-probe
+# A ClusterRole referenced by a namespaced RoleBinding cannot expand
+# Secret visibility. Only an explicit ClusterRoleBinding grants global
+# reads/watches, still through encrypted storage and no-store/audit gates.
+kc create clusterrole bounded-secret-reader --verb=get,list,watch --resource=secrets
+kc create rolebinding bounded-secret-reader --clusterrole=bounded-secret-reader --user=secret-reader
+client secret-reader get secret private-probe -o name
+reject client secret-reader get secrets --all-namespaces
+reject client secret-reader get secret other-private -n secret-isolation
+kc create clusterrolebinding bounded-secret-reader --clusterrole=bounded-secret-reader --user=secret-reader
+client secret-reader get secrets --all-namespaces -o json | python3 -c 'import json,sys; rows=json.load(sys.stdin)["items"]; assert {("default","private-probe"),("secret-isolation","other-private")} <= {(v["metadata"]["namespace"],v["metadata"]["name"]) for v in rows}'
+reject client static-probe get secrets --all-namespaces
+curl --cacert "$state/api.crt" --header "@$work/secret-reader-header" -D "$work/cluster-watch-headers" -NfsS --max-time 15 \
+    "$base/api/v1/secrets?watch=true&resourceVersion=0&timeoutSeconds=12" >"$work/cluster-secret-watch" & watch_pid=$!
+for _ in $(seq 1 60);do grep -q '"type":"ADDED"' "$work/cluster-secret-watch" && break;sleep .1;done
+grep -q '"type":"ADDED"' "$work/cluster-secret-watch"
+grep -Eqi '^Cache-Control: no-store' "$work/cluster-watch-headers"
+kc delete clusterrolebinding bounded-secret-reader
+kc patch secret other-private -n secret-isolation --type merge -p '{"stringData":{"probe":"synthetic-cluster-after-revoke"}}'
+wait "$watch_pid";watch_pid=""
+python3 - "$work/cluster-secret-watch" <<'PYVERIFY'
+import base64,json,sys
+items=[json.loads(line) for line in open(sys.argv[1]) if line.strip()]
+assert items[-1]['type']=='ERROR' and items[-1]['object']['code']==403
+assert not any(i.get('object',{}).get('data',{}).get('probe')==base64.b64encode(b'synthetic-cluster-after-revoke').decode() for i in items)
+PYVERIFY
+reject client secret-reader get secrets --all-namespaces
+client secret-reader get secret private-probe -o name
+kc delete rolebinding bounded-secret-reader
+kc delete clusterrole bounded-secret-reader
+reject client secret-reader get secret private-probe
 # Immutable data updates denied but metadata-only permitted.
 kc patch secret private-probe --type merge -p '{"immutable":true}'
 kc label secret private-probe safe-label=true

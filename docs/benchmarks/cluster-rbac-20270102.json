@@ -1,0 +1,71 @@
+{
+  "date": "2027-01-02",
+  "baseCommit": "b9ded119c7c9053d008f74f22f79dba16b30b05f",
+  "scope": "Bounded native ClusterRole/ClusterRoleBinding, exact User-only grant evaluation, real standalone TLS kubectl API, no live runtime or tenant/full K8s conformance claim.",
+  "sourcePatchSHA256": "7e55a69a2364f2eec844fd75485c93a983e27350e4e31e32915acd23bb910fe1",
+  "toolchain": {
+    "blood": "0.0.29",
+    "go": "1.26.12",
+    "kubectl": "v1.30.0",
+    "upstreamRBAC": "https://kubernetes.io/docs/reference/access-authn-authz/rbac/",
+    "upstreamScaleProjection": "https://github.com/kubernetes/kubernetes/blob/v1.30.0/pkg/registry/apps/deployment/storage/storage.go#L339-L362"
+  },
+  "binariesSHA256": {
+    "blood-cri": "d952099899d742116aebaba9fc8bd1b12d3a5000779be86a1b8363b679c61d72",
+    "bloodk8s": "58bd252b95afaaef99e8629b4085773182f35a531130edeb6bbe0c4589baa755",
+    "bloodk8s-worker": "bc04140119309b5db0160a3d2c02c323f4fed0b19aa1ac14c66e5aa59b9e2b65",
+    "blood-tls": "ff3391d7a108ea8fef5b3de4c3e0e9bdd25a88160c5f9487da22d6512bc9b0cb"
+  },
+  "nativeTests": {
+    "executed": 242,
+    "passed": 242,
+    "failed": 0,
+    "skipped": 0,
+    "refused": 0
+  },
+  "checks": {
+    "nativeTypecheck": "pass",
+    "serverAndWorkerBuild": "pass",
+    "goAllPackagesTestVetBuild": "pass",
+    "independentSecurityStaticReview": "pass",
+    "openAPIGates": {
+      "passed": 7,
+      "failed": 0
+    },
+    "generatedOpenAPI": {
+      "check": "pass",
+      "v2SHA256": "dddc6f737dd2046ed2d3d10efcf200c5f01a0a3650ec4e35793ce7cbb3398173",
+      "v3SHA256": "d91d8b67bb5ea91d80dad88f21235422203b8ba3bd0db1d5a6bf5b9bd4632e60"
+    }
+  },
+  "liveFixture": {
+    "exitCode": 0,
+    "scriptsSHA256": {
+      "tests/cluster-rbac-focused.sh": "9ffda92a9a29c5b5b31b69fe6c2348aad3682fd9bfcb8165fbbe5d0210724b22",
+      "tests/cluster-rbac-live.sh": "f7cfc14fb10c1ee91c95be4ff927e201d3add630361a6c0dc40f445e847b32d8",
+      "tests/rbac-live.sh": "5d897dc1b39872b30af39671830de4e200435be22ef9c653c30281203d8d9c3a",
+      "tests/secret-api-live.sh": "b5e0a22d1dd69677fd72c758094662ba696ef013112cec14b84789cf5b8038be"
+    },
+    "observedLogSHA256": {
+      "focused": "f2619d3df9bb04fb7b7b5de146e98b61de8409e64240a6fbfb14e5bbd4790a99",
+      "encryptedSecret": "4694f5fd2154cc5ae015dd8ab1b171a3bb66b6b6ed471c32ad37628e21d73280"
+    },
+    "actualChecks": [
+      "Existing Role/RoleBinding exact verb/resource namespace isolation, immutable roleRef and escalation rejection.",
+      "Standard cluster-scoped discovery, OpenAPI explain, ClusterRole/ClusterRoleBinding create/read/patch/delete/watch, exact raw NodeList and standard kubectl list.",
+      "Namespaced RoleBinding to ClusterRole grants only local named/list/watch scope; cannot grant node/namespace/cluster-role resources or all-namespace collections.",
+      "Explicit ClusterRoleBinding grants read-only nodes/namespaces/clusterroles and both namespace ConfigMaps plus all-namespace list/watch; no ungranted writes, metrics, groups, wildcard/delegation or RBAC mutation.",
+      "Same-snapshot all-namespace watch closes 403 on ClusterRoleBinding deletion; namespaced watch closes on ClusterRole rule removal, neither emits later synthetic value.",
+      "Scale-only principal cannot read parent Deployment, reads exact five identity metadata fields and replica/selector status, updates desired count 0 to 1 to 0; hidden matching/wrong annotation and null labels mutations denied; parent annotation remains unchanged.",
+      "Native server stop, TLS rotation and restart persist exact ClusterRole and ClusterRoleBinding objects (UID/RV/rules/subjects), grant/revocation semantics; all fixtures clean.",
+      "Encrypted Secret API: plaintext denied, typed protobuf create/get/delete, canonical Opaque, explicit namespace-only shared role and explicit cluster binding global list/watch, static reader denied; cluster binding revocation closes watch403 without subsequent synthetic secret; no-store, audit redaction, immutable and bounded consumption semantics, encrypted CMS backup/restore/restart passed."
+    ],
+    "initialFixtureFailure": "After old namespaced grant matrix and new cluster create/grant passed, stock kubectl -o json used generic List rather than resource-specific NodeList; fixture corrected to accept actual client wrapper and separately assert raw native NodeList. No implementation or binary change; complete rerun exit0."
+  },
+  "limits": [
+    "Only exact local named User subjects, one explicit group per rule, bounded resource/verb sets; no wildcards, groups, ServiceAccounts, aggregation, resourceNames, non-resource URLs, impersonation, delegated grant management or SubjectAccessReview.",
+    "Cluster resource grant read-only; mutable namespaced supported objects and explicit pods/log, apps scale verbs. All RBAC writes administrator-only.",
+    "API-only actual tests direct real CRI adapter to a unique missing runtime socket; no actual Pod Running/Ready or traffic, no HA runtime claim.",
+    "New bounded scope tests are included in full native TLS integration and encrypted Secret suite; no new claim yet for maintained kubectl version matrix or full conformance."
+  ]
+}

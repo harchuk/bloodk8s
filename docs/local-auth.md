@@ -86,7 +86,7 @@ untrusted principals to namespaces containing secrets in workload specs.
 The namespace is identified by name; remove the applicable grants before
 deleting or recreating a namespace with a different trust domain.
 
-## Namespaced Kubernetes RBAC subset
+## Bounded Kubernetes RBAC
 
 Operators can provision a local authenticated User with **no implicit
 resource permissions** and manage its grants via standard kubectl:
@@ -102,33 +102,62 @@ KUBECONFIG="$PWD/casey-kubeconfig" kubectl get pods -n default
 ```
 
 Native Blood exposes the actual `rbac.authorization.k8s.io/v1` API for
-Roles and RoleBindings with discovery, GET/list/watch, create, update
-(resourceVersion required), JSON merge patch and delete. Normal persistent
-store, resource versions and watch journal are used. RoleBinding
-`roleRef` is immutable. Grants are evaluated for each request from the
-current stored namespace, matching RoleBinding User and same-namespace Role
-and the exact API group, resource and verb. Multiple bindings are additive;
-missing Role, missing namespace, malformed or nonmatching policy provides
-no access. Kubernetes discovery remains available to authenticated users.
+Role, RoleBinding, ClusterRole and ClusterRoleBinding with discovery,
+GET/list/watch, create, update (resourceVersion required), JSON merge patch
+and delete. Normal persistent storage, resource versions and the watch
+journal are used. Both binding kinds have immutable `roleRef`.
 
-Supported role rules, each with one explicit API group:
+A RoleBinding can refer to a Role in its own namespace or a ClusterRole.
+The latter still grants **only namespaced resource permissions in that
+binding's namespace**. Cluster-scoped resources and all-namespace
+collections require an explicit ClusterRoleBinding to a ClusterRole.
+For example, an administrator can reuse one role in many namespaces
+without granting cross-namespace access:
 
-| API group | Resources | Verbs |
+```sh
+kubectl create clusterrole shared-pod-reader --verb=get,list,watch --resource=pods
+kubectl create rolebinding casey-read-shared --clusterrole=shared-pod-reader --user=casey -n default
+# Only if this identity must see Pods across ALL namespaces:
+kubectl create clusterrolebinding casey-read-all --clusterrole=shared-pod-reader --user=casey
+```
+
+Permissions from matching bindings are additive. The current stored policy,
+exact API group/resource/verb, subject, namespace and role-reference kind
+must match. A missing role, malformed policy, missing requested namespace
+or unmatched subject does not grant access. Authenticated discovery remains
+available. Supported rules use one explicit API group:
+
+| API group | Namespaced resources | Verbs |
 | --- | --- | --- |
-| `""` (core) | pods, services | get, list, watch, create, update, patch, delete |
-| `apps` | deployments, replicasets | get, list, watch, create, update, patch, delete |
+| `""` (core) | pods, services, configmaps, secrets, persistentvolumeclaims | get, list, watch, create, update, patch, delete |
+| `apps` | deployments, replicasets, daemonsets, statefulsets | same CRUD/list/watch |
+| `batch` | jobs, cronjobs | same CRUD/list/watch |
+| `networking.k8s.io` | networkpolicies | same CRUD/list/watch (guarded API only) |
+| `""` and `discovery.k8s.io` | endpoints and endpointslices, respectively | get, list, watch |
 | `rbac.authorization.k8s.io` | roles, rolebindings | get, list, watch only |
+| `""` | pods/log | get only |
+| `apps` | deployments/scale, replicasets/scale, statefulsets/scale | get, update, patch |
 
-Only the bootstrap administrator may create, update, patch or delete RBAC
-objects. Invalid grants (wildcards, resourceNames, non-resource URLs,
-ClusterRole references, Group or ServiceAccount subjects, unsupported
-resources/verbs) are rejected rather than interpreted loosely. ClusterRole,
-ClusterRoleBinding, ServiceAccount tokens, SelfSubjectAccessReview /
-`kubectl auth can-i`, subresource authorization and delegated grant
-management are not implemented. Cluster-wide lists and cross-namespace
-requests without an applicable binding are forbidden. Old static
-namespace-reader principals keep exactly their earlier restrictions;
-a matching RBAC subject does not expand their access.
+ClusterRole may additionally contain read-only (get/list/watch) rules for
+core nodes, namespaces and persistentvolumes; storage.k8s.io storageclasses;
+and rbac.authorization.k8s.io clusterroles and clusterrolebindings. These
+cluster-scoped permissions take effect only through a ClusterRoleBinding.
+A parent resource grant never implicitly allows its subresource. Scale
+responses expose only identity metadata, replica counts and selector; parent
+labels, annotations and last-applied manifest are not disclosed or accepted
+through Scale updates.
+
+Only the bootstrap administrator can mutate any RBAC object or cluster-scoped
+resource. User subjects correspond to operator-provisioned, exact local
+RBAC usernames (not arbitrary Kubernetes identities). Wildcards,
+resourceNames, non-resource URLs, aggregationRule, Group and ServiceAccount
+subjects, delegated bind/escalate/impersonate, unsupported API groups, resources
+and verbs are rejected. ServiceAccount tokens, SelfSubjectAccessReview /
+`kubectl auth can-i`, exec and full upstream RBAC are not implemented.
+The old static namespace-reader principal remains exactly as restrictive as
+before; a matching RBAC subject does not expand that principal's access.
+The existing encrypted Secret and guarded NetworkPolicy gates remain
+authoritative even for cluster grants.
 
 The RBAC-only credential is persisted as a `NAME - TOKEN` row in the same
 private `auth.readers` file, backed up with the other credentials. Its
@@ -137,16 +166,22 @@ username is the Kubernetes User subject. Remove the credential with
 as well before reusing that name for a different person. Delete RoleBindings
 and Roles before deleting a namespace; namespace deletion is refused while
 these objects remain. Role or binding deletion/change affects new requests
-immediately. Existing streams are rechecked for credential revocation or
-expiry, but a Role/RoleBinding-only change may still allow an already
-authorized watch to continue for up to 600 seconds; revoke/rotate the user
-credential or stop the control plane to force disconnection. Do not
-promise multi-tenant isolation: workload creation rights remain powerful.
+immediately. RBAC watch streams recheck the current credential and actual
+policy against the same durable snapshot before the initial and each later
+data batch; permission revocation closes the stream with a Kubernetes error.
+Previously delivered or buffered events cannot be retracted. Remove
+ClusterRoleBindings explicitly before reassigning a user name; cluster
+grants are not tied to the lifecycle of any namespace. Do not promise
+multi-tenant isolation: workload creation rights remain powerful.
 
-The integration suite provisions a real new user, grants exact read/write
-operations via standard kubectl Role/RoleBinding commands, checks
-independent namespace and verb boundaries, rejects escalation attempts,
-and verifies policy change and revocation on subsequent requests.
+The real TLS integration suites cover namespaced grants and their revocation,
+and include cluster-role discovery, bounded grant intersection, subresource
+separation, admin-only mutations, immutable roleRef, stream revocation and
+native restart. The exact real native TLS kubectl, encrypted Secret and restart runs passed;
+see [validation evidence](benchmarks/cluster-rbac-20270102.json). Reproduce
+the focused actual API run with pinned kubectl via
+`bash tests/cluster-rbac-focused.sh`; encrypted Secret grants/watch are
+covered by `bash tests/secret-api-live.sh` in a separate disposable cluster.
 
 ## Dedicated metrics credential
 

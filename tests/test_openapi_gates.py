@@ -107,6 +107,28 @@ class OpenAPIGates(unittest.TestCase):
         self.assertEqual(set(np["io.bloodk8s.NetworkPolicyPeer"]["properties"]),{"podSelector","namespaceSelector"})
         self.assertNotIn("status",np["io.bloodk8s.NetworkPolicy"]["properties"])
 
+    def test_cluster_rbac_exact_scope(self):
+        group="apis/rbac.authorization.k8s.io/v1"
+        prefix="/"+group
+        for secret in (False,True):
+            for network in (False,True):
+                v2=g.v2_document(secret,network)
+                v3=g.v3_document(group,secret,network)
+                for paths,defs in ((v2["paths"],v2["definitions"]),(v3["paths"],v3["components"]["schemas"])):
+                    for name,kind in (("clusterroles","ClusterRole"),("clusterrolebindings","ClusterRoleBinding")):
+                        self.assertEqual(set(paths[prefix+"/"+name]),{"get","post"})
+                        self.assertEqual(set(paths[prefix+"/"+name+"/{name}"]),{"get","put","patch","delete"})
+                        self.assertNotIn(prefix+"/namespaces/{ns}/"+name,paths)
+                        self.assertIn("io.bloodk8s."+kind+"List",defs)
+                    self.assertNotIn("aggregationRule",defs["io.bloodk8s.ClusterRole"]["properties"])
+                    self.assertNotIn("nonResourceURLs",defs["io.bloodk8s.PolicyRule"]["properties"])
+                    self.assertEqual(defs["io.bloodk8s.ClusterRoleRef"]["properties"]["kind"]["enum"],["ClusterRole"])
+    def test_scale_metadata_is_identity_only(self):
+        v2=g.v2_document(False,False)
+        apps=g.v3_document("apis/apps/v1",False,False)
+        for defs in (v2["definitions"],apps["components"]["schemas"]):
+            self.assertEqual(set(defs["io.bloodk8s.ScaleMetadata"]["properties"]),{"name","namespace","uid","resourceVersion","creationTimestamp"})
+
     def test_service_apply_topology(self):
         v2=g.v2_document(False,False)
         v3=g.v3_document("api/v1",False,False)

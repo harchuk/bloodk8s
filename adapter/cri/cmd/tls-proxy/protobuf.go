@@ -62,6 +62,8 @@ var protoRoutes = []protoRoute{
 	{"networking.k8s.io", "NetworkPolicy", "networkpolicies", "k8s.io.api.networking.v1.NetworkPolicy", &networkingv1.NetworkPolicy{}},
 	{"rbac.authorization.k8s.io", "Role", "roles", "k8s.io.api.rbac.v1.Role", &rbacv1.Role{}},
 	{"rbac.authorization.k8s.io", "RoleBinding", "rolebindings", "k8s.io.api.rbac.v1.RoleBinding", &rbacv1.RoleBinding{}},
+	{"rbac.authorization.k8s.io", "ClusterRole", "clusterroles", "k8s.io.api.rbac.v1.ClusterRole", &rbacv1.ClusterRole{}},
+	{"rbac.authorization.k8s.io", "ClusterRoleBinding", "clusterrolebindings", "k8s.io.api.rbac.v1.ClusterRoleBinding", &rbacv1.ClusterRoleBinding{}},
 }
 
 func (r protoRoute) gvk() schema.GroupVersionKind {
@@ -116,13 +118,16 @@ func matchProtoRoute(req *http.Request) (protoRoute, bool) {
 		resource = p[2]
 	case len(p) == 5 && p[0] == "api" && p[1] == "v1" && p[2] == "namespaces" && p[3] != "":
 		resource = p[4]
+	case len(p) == 4 && p[0] == "apis" && p[1] == "rbac.authorization.k8s.io" && p[2] == "v1" && (p[3] == "clusterroles" || p[3] == "clusterrolebindings"):
+		g, resource = p[1], p[3]
 	case len(p) == 6 && p[0] == "apis" && p[1] != "" && p[2] == "v1" && p[3] == "namespaces" && p[4] != "":
 		g, resource = p[1], p[5]
 	default:
 		return protoRoute{}, false
 	}
 	for _, r := range protoRoutes {
-		if r.group == g && r.resource == resource && (r.kind != "Namespace" || len(p) == 3) {
+		clusterRole := r.kind == "ClusterRole" || r.kind == "ClusterRoleBinding"
+		if r.group == g && r.resource == resource && (r.kind != "Namespace" || len(p) == 3) && (!clusterRole || len(p) == 4) {
 			return r, true
 		}
 	}

@@ -81,7 +81,7 @@ fn parse_scope(path:str)->Option<Scope> {
         if ns=="" {return .None}
     } else if parts.len()!=base+1 {return .None}
     if path.starts_with("/apis/rbac.authorization.k8s.io/v1/"){
-        if kind!="roles" && kind!="rolebindings"{return .None}
+        if !bloodk8s.rbac.management_kind(kind) || (ns!="" && (kind=="clusterroles" || kind=="clusterrolebindings")){return .None}
     }else if path.starts_with("/apis/discovery.k8s.io/v1/"){
         if kind!="endpointslices"{return .None}
     }else if path.starts_with("/apis/networking.k8s.io/v1/"){
@@ -267,6 +267,7 @@ fn dispatch(meta:http.RequestMeta,mut req:http.Request,states:std.sync.Mutex<Vec
     }
     let .Some(s)=read_store() else{return failure(503u16,"ServiceUnavailable","Cluster state unavailable")}
     if rv!=0u64 && expired(s,rv) {return failure(410u16,"Expired","Requested resourceVersion no longer retained")}
+    if access.mode=="rbac" && !bloodk8s.rbac.watch_allowed(s,access.actor,sc.kind,sc.ns){return failure(403u16,"Forbidden","Watch permission revoked")}
     let w=initial_state(meta.request_id,sc,q,s,rv,timeout,std.sys.Clock.now())
     w.credential=.Some(access.clone())
     let added=std.sync.Mutex.with<Vec<WatchState>,bool>(states,|mut rows:Vec<WatchState>|{
@@ -338,11 +339,12 @@ pub layer Watch: http.Exchange needs {http.App,std.sys.Fs,std.sys.Clock,std.sys.
                     if !bloodk8s.auth.still_valid(credential){
                         return Batch{text:line("ERROR",status(401u16,"Unauthorized","Watch credential revoked or expired")),step:.Done}
                     }
-                    if w.scope.kind=="secrets" {
-                        if !bloodk8s.store.secrets_enabled(){return Batch{text:line("ERROR",status(503u16,"ServiceUnavailable","Encrypted Secret storage unavailable")),step:.Done}}
-                        if credential.mode!="admin" && (credential.mode!="rbac" || !bloodk8s.rbac.secret_watch_allowed(s,credential.actor,w.scope.ns)) {
-                            return Batch{text:line("ERROR",status(403u16,"Forbidden","Secret watch permission revoked")),step:.Done}
-                        }
+                    if w.scope.kind=="secrets" && !bloodk8s.store.secrets_enabled(){return Batch{text:line("ERROR",status(503u16,"ServiceUnavailable","Encrypted Secret storage unavailable")),step:.Done}}
+                    if credential.mode=="rbac" && !bloodk8s.rbac.watch_allowed(s,credential.actor,w.scope.kind,w.scope.ns){
+                        return Batch{text:line("ERROR",status(403u16,"Forbidden","Watch permission revoked")),step:.Done}
+                    }
+                    if w.scope.kind=="secrets" && credential.mode!="admin" && credential.mode!="rbac"{
+                        return Batch{text:line("ERROR",status(403u16,"Forbidden","Secret watch permission revoked")),step:.Done}
                     }
                     let b=advance(mut w,s,now)
                     rows.replace(i,w) catch {std.NotFound {}=>return Batch{step:.Abort}}

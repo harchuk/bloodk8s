@@ -14,7 +14,7 @@ fn absent_or_empty_array(v:std.json.Value)->bool {v.is_null() || (v.is_array() &
 fn absent_or_empty_text(v:std.json.Value)->bool {v.is_null() || v.as_str()==.Some("")}
 fn absent_or_false(v:std.json.Value)->bool {v.is_null() || v.as_bool()==.Some(false)}
 fn safe_owner_kind(kind:str)->bool {
-    kind=="Namespace" || kind=="ConfigMap" || kind=="Secret" || kind=="Role" || kind=="RoleBinding" ||
+    kind=="Namespace" || kind=="ConfigMap" || kind=="Secret" || kind=="Role" || kind=="RoleBinding" || kind=="ClusterRole" || kind=="ClusterRoleBinding" ||
     kind=="Deployment" || kind=="ReplicaSet" || kind=="Pod" || kind=="Service" || kind=="NetworkPolicy" || kind=="StorageClass"
 }
 fn safe_meta(meta:std.json.Value,allow_template_fingerprint:bool)->bool {
@@ -112,7 +112,9 @@ pub fn safe_record(r:bloodk8s.store.Record)->bool {
             let status=f(r.value,"status")
             only_keys(status,["phase"]) && (f(status,"phase").is_null() || s(status,"phase")=="Active")
         },
-        "configmaps"|"secrets"|"roles"|"rolebindings"|"networkpolicies"|"storageclasses"=>empty_status(f(r.value,"status")),
+        "roles"|"rolebindings"|"clusterroles"|"clusterrolebindings"=>bloodk8s.admission.object(r.kind,r.value) && empty_status(f(r.value,"status")) &&
+            (if r.kind=="roles" || r.kind=="rolebindings"{r.namespace_!="" && s(f(r.value,"metadata"),"namespace")==r.namespace_}else{r.namespace_=="" && s(f(r.value,"metadata"),"namespace")==""}),
+        "configmaps"|"secrets"|"networkpolicies"|"storageclasses"=>empty_status(f(r.value,"status")),
         "services"=>safe_service(r.value),
         "pods"=>unassigned_spec(f(r.value,"spec")) && pending_pod_status(f(r.value,"status")),
         "deployments"|"replicasets"=>{
@@ -161,4 +163,17 @@ test "HA DR rejects internal identities and runtime history rather than dropping
     let next=fixture("pods",r#"{"apiVersion":"v1","kind":"Pod","spec":{"containers":[{"name":"app","image":"busybox:1.36"}]}}"#)?
     assert safe_snapshot(bloodk8s.store.Snapshot{records:[safe.clone()]})
     assert !safe_snapshot(bloodk8s.store.Snapshot{records:[safe],events:[bloodk8s.store.Event{revision:1u64,action:"MODIFIED",record:next,previous:.Some(old)}]})
+}
+
+test "HA DR validates exact bounded cluster RBAC scope and denies malformed grant" {
+    let role=bloodk8s.store.Record{kind:"clusterroles",namespace_:"",name:"probe",value:std.json.Value.parse(r#"{"apiVersion":"rbac.authorization.k8s.io/v1","kind":"ClusterRole","metadata":{"name":"probe"},"rules":[{"apiGroups":[""],"resources":["nodes"],"verbs":["get"]}]}"#)?}
+    let binding=bloodk8s.store.Record{kind:"clusterrolebindings",namespace_:"",name:"probe",value:std.json.Value.parse(r#"{"apiVersion":"rbac.authorization.k8s.io/v1","kind":"ClusterRoleBinding","metadata":{"name":"probe"},"subjects":[],"roleRef":{"apiGroup":"rbac.authorization.k8s.io","kind":"ClusterRole","name":"probe"}}"#)?}
+    assert safe_record(role)
+    assert safe_record(binding)
+    let malformed=binding.clone()
+    malformed.value=bloodk8s.json.set(malformed.value,"metadata",std.json.Value.parse(r#"{"name":"probe","namespace":7}"#)?)
+    assert !safe_record(malformed)
+    let wrong=role.clone()
+    wrong.namespace_="default"
+    assert !safe_record(wrong)
 }

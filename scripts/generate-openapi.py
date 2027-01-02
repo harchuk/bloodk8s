@@ -140,11 +140,12 @@ resource("apps","DaemonSet",daemon_spec,daemon_status,"Single local-node daemon 
 resource("apps","StatefulSet",stateful_spec,stateful_status,"Stable ordinal, headless DNS identity, optional per-ordinal retained local claims.")
 resource("batch","Job",job_spec,job_status,"Non-indexed Job reconciled to finite owned Pods.")
 resource("batch","CronJob",cron_spec,cron_status,"UTC schedule creates UID-owned Jobs with durable schedule accounting.")
-resource("autoscaling","Scale",scale_spec,scale_status,"Replica count subresource.")
+resource("autoscaling","Scale",scale_spec,scale_status,"Independently authorized replica count and selector projection.")
+D["io.bloodk8s.Scale"]["properties"]["metadata"]=define("ScaleMetadata",record({k: D["io.bloodk8s.ObjectMeta"]["properties"][k] for k in ("name","namespace","uid","resourceVersion","creationTimestamp")},description="Scale identity only; no parent labels, annotations or managed fields."))
 rbac_group="rbac.authorization.k8s.io"
-rule=define("PolicyRule",record({"apiGroups":array(S),"resources":array(S),"verbs":array(S)},["apiGroups","resources","verbs"],"Explicit group, supported namespaced resources and verbs; wildcards and resourceNames are not supported."))
-subject=define("Subject",record({"apiGroup":S,"kind":S,"name":S},["apiGroup","kind","name"],"Local User principal only."))
-role_ref=define("RoleRef",record({"apiGroup":S,"kind":S,"name":S},["apiGroup","kind","name"],"Immutable same-namespace Role reference."))
+rule=define("PolicyRule",record({"apiGroups":array(S),"resources":array(S),"verbs":array(S)},["apiGroups","resources","verbs"],"Explicit group, supported resource and verb. Role is namespaced; ClusterRole may also grant read-only cluster resources. No wildcards, resourceNames or nonResourceURLs."))
+subject=define("Subject",record({"apiGroup":primitive("string",enum=[rbac_group]),"kind":primitive("string",enum=["User"]),"name":S},["apiGroup","kind","name"],"Local User principal only."))
+role_ref=define("RoleRef",record({"apiGroup":primitive("string",enum=[rbac_group]),"kind":primitive("string",enum=["Role","ClusterRole"]),"name":S},["apiGroup","kind","name"],"Immutable Role (same namespace) or ClusterRole reference. ClusterRoleBinding requires ClusterRole."))
 def rbac_resource(kind, props):
     schema=record({"apiVersion":S,"kind":S,"metadata":meta,**props},["apiVersion","kind","metadata",*props])
     schema[GVK]=[dict(group=rbac_group,version="v1",kind=kind)]
@@ -152,6 +153,8 @@ def rbac_resource(kind, props):
     define(kind+"List",record({"apiVersion":S,"kind":S,"metadata":record({"resourceVersion":S,"continue":S,"remainingItemCount":I}),"items":array(base)},["items"]))
 rbac_resource("Role",{"rules":array(rule)})
 rbac_resource("RoleBinding",{"subjects":array(subject),"roleRef":role_ref})
+rbac_resource("ClusterRole",{"rules":array(rule)})
+rbac_resource("ClusterRoleBinding",{"subjects":array(subject),"roleRef":define("ClusterRoleRef",record({"apiGroup":primitive("string",enum=[rbac_group]),"kind":primitive("string",enum=["ClusterRole"]),"name":S},["apiGroup","kind","name"],"Immutable cluster-scoped ClusterRole reference."))})
 # Runtime-managed Service endpoint views have root-level fields, not spec/status.
 discovery_group="discovery.k8s.io"
 target_ref=define("EndpointObjectReference",record({"apiVersion":S,"kind":S,"name":S,"namespace":S,"uid":S}))
@@ -188,7 +191,7 @@ for group, kind, plural, namespaced, writable in [
     ("","PersistentVolumeClaim","persistentvolumeclaims",True,True),("","PersistentVolume","persistentvolumes",False,False),("storage.k8s.io","StorageClass","storageclasses",False,False),
     ("","Namespace","namespaces",False,True),("","Node","nodes",False,False),
     ("batch","Job","jobs",True,True),("batch","CronJob","cronjobs",True,True),("apps","Deployment","deployments",True,True),("apps","ReplicaSet","replicasets",True,True),("apps","DaemonSet","daemonsets",True,True),("apps","StatefulSet","statefulsets",True,True),
-    (rbac_group,"Role","roles",True,True),(rbac_group,"RoleBinding","rolebindings",True,True),
+    (rbac_group,"Role","roles",True,True),(rbac_group,"RoleBinding","rolebindings",True,True),(rbac_group,"ClusterRole","clusterroles",False,True),(rbac_group,"ClusterRoleBinding","clusterrolebindings",False,True),
     ("","Endpoints","endpoints",True,False),(discovery_group,"EndpointSlice","endpointslices",True,False),
 ]:
     prefix=f"/apis/{group}/v1" if group else "/api/v1"

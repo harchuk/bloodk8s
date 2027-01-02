@@ -18,7 +18,7 @@ pub fn work(snapshot:bloodk8s.store.Snapshot)->Work {
         match record.kind {
             // These resource types alone have no controller-owned workloads,
             // runtime observations, remote nodes or scheduled Job accounts.
-            "namespaces"|"configmaps"|"secrets"|"roles"|"rolebindings"|"storageclasses"=>(),
+            "namespaces"|"configmaps"|"secrets"|"roles"|"rolebindings"|"clusterroles"|"clusterrolebindings"|"storageclasses"=>(),
             "pods"=>{flags.expire=true;flags.workload=true},
             "services"|"endpoints"|"endpointslices"=>{flags.endpoints=true},
             "nodes"|"nodeagents"|"nodeenrollments"|"meshledgers"|"meshacks"|"nodecapabilities"=>{flags.remote=true},
@@ -49,7 +49,7 @@ fn fixture(kinds:Vec<str>)->bloodk8s.store.Snapshot {
     move snapshot
 }
 test "HA work flags avoid only provably empty independent controller families" {
-    assert work(fixture(["namespaces","configmaps","secrets","roles","rolebindings","storageclasses"]))==Work{}
+    assert work(fixture(["namespaces","configmaps","secrets","roles","rolebindings","clusterroles","clusterrolebindings","storageclasses"]))==Work{}
     let nodes=work(fixture(["namespaces","nodeagents","nodes","meshledgers","meshacks","nodecapabilities"]))
     assert nodes==Work{remote:true}
     assert work(fixture(["pods"]))==Work{expire:true,workload:true}

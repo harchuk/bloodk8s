@@ -27,9 +27,9 @@ fn path_seg(parts:Vec<str>,i:u64)->str {if i<parts.len() {parts[i].clone()} else
 fn namespaced(kind:str)->bool {kind=="persistentvolumeclaims" || kind=="networkpolicies" || kind=="statefulsets" || kind=="daemonsets" || kind=="cronjobs" || kind=="jobs" || kind=="configmaps" || kind=="secrets" || kind=="pods" || kind=="services" || kind=="deployments" || kind=="replicasets" || kind=="roles" || kind=="rolebindings" || kind=="endpoints" || kind=="endpointslices"}
 fn read_only(kind:str)->bool {kind=="persistentvolumes" || kind=="storageclasses" || kind=="nodes" || kind=="endpoints" || kind=="endpointslices"}
 pub fn singular(kind:str)->str {
-    match kind { "persistentvolumeclaims"=>"PersistentVolumeClaim", "persistentvolumes"=>"PersistentVolume", "storageclasses"=>"StorageClass", "networkpolicies"=>"NetworkPolicy", "statefulsets"=>"StatefulSet", "daemonsets"=>"DaemonSet", "cronjobs"=>"CronJob", "jobs"=>"Job", "pods"=>"Pod", "services"=>"Service", "configmaps"=>"ConfigMap", "secrets"=>"Secret", "deployments"=>"Deployment", "replicasets"=>"ReplicaSet", "namespaces"=>"Namespace", "nodes"=>"Node", "roles"=>"Role", "rolebindings"=>"RoleBinding", "endpoints"=>"Endpoints", "endpointslices"=>"EndpointSlice", _=>"" }
+    match kind { "persistentvolumeclaims"=>"PersistentVolumeClaim", "persistentvolumes"=>"PersistentVolume", "storageclasses"=>"StorageClass", "networkpolicies"=>"NetworkPolicy", "statefulsets"=>"StatefulSet", "daemonsets"=>"DaemonSet", "cronjobs"=>"CronJob", "jobs"=>"Job", "pods"=>"Pod", "services"=>"Service", "configmaps"=>"ConfigMap", "secrets"=>"Secret", "deployments"=>"Deployment", "replicasets"=>"ReplicaSet", "namespaces"=>"Namespace", "nodes"=>"Node", "roles"=>"Role", "rolebindings"=>"RoleBinding", "clusterroles"=>"ClusterRole", "clusterrolebindings"=>"ClusterRoleBinding", "endpoints"=>"Endpoints", "endpointslices"=>"EndpointSlice", _=>"" }
 }
-pub fn version(kind:str)->str {if kind=="networkpolicies"{bloodk8s.networkpolicy.VERSION} else if kind=="deployments" || kind=="replicasets" || kind=="daemonsets" || kind=="statefulsets" {"apps/v1"} else if kind=="roles" || kind=="rolebindings" {bloodk8s.rbac.VERSION} else if kind=="endpointslices" {bloodk8s.endpoints.VERSION} else if kind=="storageclasses"{bloodk8s.localvolume.VERSION} else if kind=="jobs" || kind=="cronjobs"{bloodk8s.job.VERSION} else {"v1"}}
+pub fn version(kind:str)->str {if kind=="networkpolicies"{bloodk8s.networkpolicy.VERSION} else if kind=="deployments" || kind=="replicasets" || kind=="daemonsets" || kind=="statefulsets" {"apps/v1"} else if bloodk8s.rbac.management_kind(kind) {bloodk8s.rbac.VERSION} else if kind=="endpointslices" {bloodk8s.endpoints.VERSION} else if kind=="storageclasses"{bloodk8s.localvolume.VERSION} else if kind=="jobs" || kind=="cronjobs"{bloodk8s.job.VERSION} else {"v1"}}
 fn resource(kind:str,short:str)->std.json.Value {
     let verbs=if read_only(kind) {arr([t("get"),t("list"),t("watch")])} else {arr([t("get"),t("list"),t("watch"),t("create"),t("update"),t("patch"),t("delete")])}
     let out=set(set(set(set(set(obj(),"name",t(kind)),"singularName",t(if kind=="endpoints"{kind}else if kind=="networkpolicies"{"networkpolicy"}else if kind=="storageclasses"{"storageclass"}else{kind.strip_suffix("s") ?? kind})),"kind",t(singular(kind))),"shortNames",if short==""{arr([])}else{arr([t(short)])}),"verbs",verbs)
@@ -41,7 +41,7 @@ fn subresource(kind:str,name:str)->std.json.Value {
     set(set(out,"kind",t("Pod")),"verbs",arr([t("get")]))
 }
 fn discover(group:str,secrets_enabled:bool)->http.Response {
-    let resources:Vec<std.json.Value>=if group=="apps/v1" {[resource("deployments","deploy"),resource("replicasets","rs"),resource("daemonsets","ds"),resource("statefulsets","sts"),subresource("deployments","scale"),subresource("replicasets","scale"),subresource("statefulsets","scale")]} else if group==bloodk8s.rbac.VERSION {[resource("roles","role"),resource("rolebindings","rolebinding")]} else if group==bloodk8s.endpoints.VERSION {[resource("endpointslices","")]} else if group==bloodk8s.localvolume.VERSION {[resource("storageclasses","sc")]} else if group==bloodk8s.job.VERSION {[resource("jobs",""),resource("cronjobs","cj")]} else if group==bloodk8s.networkpolicy.VERSION {[resource("networkpolicies","netpol")]} else {[resource("nodes","no"),resource("namespaces","ns"),resource("pods","po"),resource("services","svc"),resource("configmaps","cm"),resource("persistentvolumeclaims","pvc"),resource("persistentvolumes","pv"),resource("endpoints","ep"),subresource("pods","log")]}
+    let resources:Vec<std.json.Value>=if group=="apps/v1" {[resource("deployments","deploy"),resource("replicasets","rs"),resource("daemonsets","ds"),resource("statefulsets","sts"),subresource("deployments","scale"),subresource("replicasets","scale"),subresource("statefulsets","scale")]} else if group==bloodk8s.rbac.VERSION {[resource("roles","role"),resource("rolebindings","rolebinding"),resource("clusterroles",""),resource("clusterrolebindings","")]} else if group==bloodk8s.endpoints.VERSION {[resource("endpointslices","")]} else if group==bloodk8s.localvolume.VERSION {[resource("storageclasses","sc")]} else if group==bloodk8s.job.VERSION {[resource("jobs",""),resource("cronjobs","cj")]} else if group==bloodk8s.networkpolicy.VERSION {[resource("networkpolicies","netpol")]} else {[resource("nodes","no"),resource("namespaces","ns"),resource("pods","po"),resource("services","svc"),resource("configmaps","cm"),resource("persistentvolumeclaims","pvc"),resource("persistentvolumes","pv"),resource("endpoints","ep"),subresource("pods","log")]}
     if group=="v1" && secrets_enabled {resources.push(resource("secrets",""))}
     json(200,set(set(parse(r#"{"kind":"APIResourceList","apiVersion":"v1"}"#),"groupVersion",t(group)),"resources",arr(resources)))
 }
@@ -319,6 +319,17 @@ fn defaults(kind:str,v:std.json.Value)->std.json.Value {
     }
     v.clone()
 }
+// Scale is an independently authorized projection, not parent metadata.
+// Match the official deployment Scale conversion: no labels, annotations,
+// last-applied object, owner references or field ownership are disclosed.
+fn scale_meta(v:std.json.Value)->std.json.Value{
+    let meta=obj()
+    let src=f(v,"metadata")
+    for key in ["name","namespace","uid","resourceVersion","creationTimestamp"]{
+        if !f(src,key).is_null(){meta=set(meta,key,f(src,key))}
+    }
+    meta
+}
 fn scale_view(v:std.json.Value)->std.json.Value {
     let selector=f(f(f(v,"spec"),"selector"),"matchLabels")
     let select=""
@@ -326,7 +337,7 @@ fn scale_view(v:std.json.Value)->std.json.Value {
         for i in 0..keys.len(){if i>0{select.push(",")}; select.push(keys.get(i));select.push("=");select.push(values.get(i).as_str() ?? "")}
     }
     let status=set(set(obj(),"replicas",num(f(f(v,"status"),"replicas").as_u64() ?? 0)),"selector",t(select))
-    set(set(set(parse(r#"{"apiVersion":"autoscaling/v1","kind":"Scale"}"#),"metadata",bloodk8s.json.unset(f(v,"metadata"),"managedFields")),"spec",set(obj(),"replicas",num(f(f(v,"spec"),"replicas").as_u64() ?? 1))),"status",status)
+    set(set(set(parse(r#"{"apiVersion":"autoscaling/v1","kind":"Scale"}"#),"metadata",scale_meta(v)),"spec",set(obj(),"replicas",num(f(f(v,"spec"),"replicas").as_u64() ?? 1))),"status",status)
 }
 fn parse_body(req:http.Request)->Option<std.json.Value> {
     let raw=std.bytes.to_str(req.body_bytes()) ?? ""
@@ -405,6 +416,7 @@ fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->h
     let .Some(body)=parse_body(req) else{return failure(400,"BadRequest","Malformed JSON")}
     if !body.is_object(){return invalid("Object required")}
     if bloodk8s.node_workloads.has_terminal_state(body){return invalid("Worker terminal proof is server-owned")}
+    if bloodk8s.rbac.management_kind(kind) && !bloodk8s.ssa.duplicate_free(body){return invalid("Ambiguous RBAC JSON")}
     if kind=="networkpolicies" && !bloodk8s.networkpolicy.unique(body){return invalid("Ambiguous NetworkPolicy JSON")}
     let opts=bloodk8s.ssa.options(q,applying)
     if managed && opts.message!=""{return failure(400,"BadRequest",opts.message)}
@@ -535,7 +547,7 @@ fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->h
     }
     if !creating && kind=="configmaps" && !bloodk8s.admission.configmap_update(previous,value){return invalid("Immutable ConfigMap data") }
     if !creating && kind=="secrets" && !bloodk8s.secret.immutable_update(previous,value){return invalid("Immutable Secret data")}
-    if !creating && kind=="rolebindings" && f(value,"roleRef")!=f(previous,"roleRef"){return invalid("RoleBinding roleRef immutable")}
+    if !creating && (kind=="rolebindings" || kind=="clusterrolebindings") && !bloodk8s.ssa.equal(f(value,"roleRef"),f(previous,"roleRef")){return invalid("Binding roleRef immutable")}
     if creating && kind=="namespaces"{value=set(value,"status",parse(r#"{"phase":"Active"}"#))}
     if creating && kind=="pods"{value=set(value,"status",parse(r#"{"phase":"Pending"}"#))}
     if query(q,"dryRun")!=""{return failure(400,"BadRequest","Dry run unsupported")}
@@ -581,14 +593,16 @@ fn scale(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->http.Respo
     if reps>1024{return invalid("Replica limit: 1024")}
     let meta=f(old,"metadata")
     let incoming=f(body,"metadata")
+    let projection=scale_meta(old)
     let rv=s(incoming,"resourceVersion")
     let supplied_rv:Option<std.json.Value>=try incoming.get("resourceVersion")
     if supplied_rv.is_some() && (rv=="" || bloodk8s.pagination.decimal(rv).is_none()){return invalid("Invalid resourceVersion precondition")}
     if rv!="" && rv!=s(meta,"resourceVersion"){return failure(409,"Conflict","Stale resourceVersion")}
     if req.method()==.Put && rv==""{return invalid("Update requires resourceVersion")}
-    // Scale may round-trip metadata returned by GET, but cannot mutate it.
+    // Compare only the public Scale identity, never hidden parent metadata.
+    // Admission refuses non-projected keys even if they equal a hidden value.
     if incoming is .Object {keys,values}{
-        for i in 0..keys.len(){let key=keys.get(i);if key!="resourceVersion" && !values.get(i).is_null() && values.get(i)!=f(meta,key){return invalid("Scale metadata is immutable")}}
+        for i in 0..keys.len(){let key=keys.get(i);if key!="resourceVersion" && !values.get(i).is_null() && values.get(i)!=f(projection,key){return invalid("Scale metadata is immutable")}}
     }
     if !f(body,"status").is_null() && f(body,"status")!=f(scale_view(old),"status"){return invalid("Scale status is server-owned")}
     if query(q,"dryRun")!=""{return failure(400,"BadRequest","Dry run unsupported")}
@@ -738,7 +752,7 @@ pub layer Api: http.App needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.
         b.add(.Post,"/internal/v1/nodes/{name}/session/{epoch}/log-requests/{requestId}",id)?;id+=1
         for method in [http.Method.Get,.Post,.Delete]{b.add(method,"/internal/v1/node-enrollments/{name}",id)?;id+=1}
         for path in ["/version","/api","/apis","/apis/apps","/apis/batch","/apis/batch/v1","/apis/storage.k8s.io","/apis/storage.k8s.io/v1","/api/v1","/apis/apps/v1","/apis/rbac.authorization.k8s.io","/apis/rbac.authorization.k8s.io/v1","/apis/discovery.k8s.io","/apis/discovery.k8s.io/v1","/apis/networking.k8s.io","/apis/networking.k8s.io/v1","/openapi/v2","/openapi/v3","/openapi/v3/api/v1","/openapi/v3/apis/apps/v1","/openapi/v3/apis/rbac.authorization.k8s.io/v1","/openapi/v3/apis/discovery.k8s.io/v1","/openapi/v3/apis/batch/v1","/openapi/v3/apis/networking.k8s.io/v1","/openapi/v3/apis/storage.k8s.io/v1","/healthz","/livez","/leaderz","/readyz","/metrics","/metrics/ha"]{b.add(.Get,path,id)?;id+=1}
-        for kind in ["nodes","namespaces","persistentvolumes","storageclasses"] {
+        for kind in ["nodes","namespaces","persistentvolumes","storageclasses","clusterroles","clusterrolebindings"] {
             let prefix=if version(kind)=="v1"{"/api/v1"}else{"/apis/${version(kind)}"}
             let coll="$prefix/$kind"
             let item=coll.clone();item.push("/{name}")
@@ -902,4 +916,14 @@ test "ConfigMap admission CAS rejects recreated and newly immutable targets with
         assert s(f(updated,"metadata"),"uid")==s(f(immutable,"metadata"),"uid")
         assert bloodk8s.store.revision()?==denied.revision+1u64
     }
+}
+
+test "independently authorized Scale cannot disclose or match hidden parent metadata"{
+    let workload=parse(r#"{"metadata":{"name":"probe","namespace":"default","uid":"probe-uid","resourceVersion":"5","creationTimestamp":"2027-01-01T00:00:00Z","labels":{"private":"secret"},"annotations":{"kubectl.kubernetes.io/last-applied-configuration":"secret"},"generation":1},"spec":{"replicas":2,"selector":{"matchLabels":{"app":"probe"}}},"status":{"replicas":1}}"#)
+    let scale=scale_view(workload)
+    assert bloodk8s.admission.only(f(scale,"metadata"),["name","namespace","uid","resourceVersion","creationTimestamp"])
+    assert f(f(scale,"metadata"),"annotations").is_null()
+    assert f(f(scale,"metadata"),"labels").is_null()
+    assert bloodk8s.admission.scale_body(scale)
+    assert !bloodk8s.admission.scale_body(parse(r#"{"metadata":{"annotations":{"kubectl.kubernetes.io/last-applied-configuration":"secret"}},"spec":{"replicas":1}}"#))
 }

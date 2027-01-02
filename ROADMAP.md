@@ -121,8 +121,8 @@ substitute for the actual acceptance run.
 - [x] Scoped `pods/log` get authorization independent of Pod get; actual
   TLS/mTLS, bounded ephemeral replies, replay/revocation and log payload
   absent from cluster state/audit/diagnostics ([CI 53277334153/api](https://github.com/harchuk/bloodk8s/actions/runs/53277334153/job/164992709297)).
-- [ ] Complete Kubernetes RBAC: cluster roles/bindings, subjects, wildcards,
-  exec and remaining subresources; deny by default.
+- [x] Bounded ClusterRole/ClusterRoleBinding and namespaced references with exact User grants, immutable roleRef, read-only cluster resources, exact subresources and same-snapshot live watch revocation; actual native TLS kubectl, Scale privacy, encrypted Secret and restart acceptance passed ([evidence](docs/benchmarks/cluster-rbac-20270102.json)).
+- [ ] Complete upstream RBAC: groups/ServiceAccounts, wildcards, resource names, non-resource URLs, aggregation, delegated permissions, authorization review, exec and other subresources; deny by default.
 - [x] Strict server-side admission for supported fields, immutable fields, resource quantities and ports; negative API tests pass even with client validation disabled.
 - [x] Native restrictive securityContext mapping: explicit nonroot UID/GID, noNewPrivs, read-only rootfs, drop ALL and RuntimeDefault seccomp; actual API/wire tests.
 - [x] Actual kernel UID/GID, noNewPrivs, all capabilities dropped, seccomp filter and read-only root filesystem.
