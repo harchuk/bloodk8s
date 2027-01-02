@@ -707,7 +707,7 @@ fn append(mut s: Snapshot, action: str, r: Record, previous: Option<Record>) {
 }
 struct ExpectedRecord {uid:str,rv:str,absent:bool=false,global_rv:Option<u64>=.None}
 pub fn put(kind: str, ns: str, name: str, value: std.json.Value) -> std.json.Value needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
-    let .Some(v)=put_checked(kind,ns,name,value,.None)? else{fail std.sys.IoError{kind:.Invalid,path:"store put result"}}
+    let .Some(v)=put_checked(kind,ns,name,value,.None,false)? else{fail std.sys.IoError{kind:.Invalid,path:"store put result"}}
     v
 }
 // Exact optimistic guard against the same observed state used by the native
@@ -715,24 +715,36 @@ pub fn put(kind: str, ns: str, name: str, value: std.json.Value) -> std.json.Val
 pub fn put_if_version(kind:str,ns:str,name:str,expected_uid:str,expected_rv:str,value:std.json.Value)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let revision=std.num.parse_u64(expected_rv) ?? 0u64
     if expected_uid=="" || revision==0u64 || expected_rv!="${revision}"{return .None}
-    put_checked(kind,ns,name,value,.Some(ExpectedRecord{uid:expected_uid.clone(),rv:expected_rv.clone()}))?
+    put_checked(kind,ns,name,value,.Some(ExpectedRecord{uid:expected_uid.clone(),rv:expected_rv.clone()}),false)?
 }
 // Initial creation is conditional on absence in the exact observed snapshot,
 // then committed under the same native logical/object/epoch CAS.
 pub fn put_if_absent(kind:str,ns:str,name:str,value:std.json.Value)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
-    put_checked(kind,ns,name,value,.Some(ExpectedRecord{uid:"",rv:"",absent:true}))?
+    put_checked(kind,ns,name,value,.Some(ExpectedRecord{uid:"",rv:"",absent:true}),false)?
 }
 // Mesh allocation authorization depends on enrollment/session/Node records
 // as well as the ledger. Refuse if any record changed after the observed proof.
 pub fn put_if_version_at_revision(kind:str,ns:str,name:str,expected_uid:str,expected_rv:str,global_rv:u64,value:std.json.Value)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let revision=std.num.parse_u64(expected_rv) ?? 0u64
     if expected_uid=="" || revision==0u64 || expected_rv!="$revision"{return .None}
-    put_checked(kind,ns,name,value,.Some(ExpectedRecord{uid:expected_uid.clone(),rv:expected_rv.clone(),global_rv:.Some(global_rv)}))?
+    put_checked(kind,ns,name,value,.Some(ExpectedRecord{uid:expected_uid.clone(),rv:expected_rv.clone(),global_rv:.Some(global_rv)}),false)?
 }
 pub fn put_if_absent_at_revision(kind:str,ns:str,name:str,global_rv:u64,value:std.json.Value)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
-    put_checked(kind,ns,name,value,.Some(ExpectedRecord{uid:"",rv:"",absent:true,global_rv:.Some(global_rv)}))?
+    put_checked(kind,ns,name,value,.Some(ExpectedRecord{uid:"",rv:"",absent:true,global_rv:.Some(global_rv)}),false)?
 }
-fn put_checked(kind:str,ns:str,name:str,value:std.json.Value,expected:Option<ExpectedRecord>)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+// Explicit local-only preview. Uses the *same* observed UID/RV guard,
+// record validation and prospective metadata/event construction as put.
+// The preview never calls commit/write, never reserves identity or revision.
+pub fn preview_at_revision(kind:str,ns:str,name:str,creating:bool,global_rv:u64,prior:std.json.Value,value:std.json.Value)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    if kind!="configmaps" && kind!="deployments" && kind!="services"{return .None}
+    let meta=bloodk8s.json.field(prior,"metadata")
+    let uid=bloodk8s.json.string(meta,"uid")
+    let rv=bloodk8s.json.string(meta,"resourceVersion")
+    if !creating && (uid=="" || bloodk8s.pagination.decimal(rv).is_none()){return .None}
+    let expected=ExpectedRecord{uid,rv,absent:creating,global_rv:.Some(global_rv)}
+    put_checked(kind,ns,name,value,.Some(expected),true)?
+}
+fn put_checked(kind:str,ns:str,name:str,value:std.json.Value,expected:Option<ExpectedRecord>,preview:bool)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     if !bloodk8s.mesh.record_valid(kind,ns,name,value){fail std.sys.IoError{kind:.Invalid,path:"Mesh ledger storage policy"}}
     if !bloodk8s.mesh_protocol.record_valid(kind,ns,name,value){fail std.sys.IoError{kind:.Invalid,path:"Mesh ACK storage policy"}}
     if !bloodk8s.node.capability_record_valid(kind,ns,name,value){fail std.sys.IoError{kind:.Invalid,path:"Worker capability storage policy"}}
@@ -744,6 +756,7 @@ fn put_checked(kind:str,ns:str,name:str,value:std.json.Value,expected:Option<Exp
     }
     let observed=observe()?
     let remote=observed.remote
+    if preview && remote.is_some(){fail std.sys.IoError{kind:.Invalid,path:"Local dry-run required"}}
     let mod=observed.mod
     let records=observed.records
     let s=observed.snapshot
@@ -852,6 +865,23 @@ fn put_checked(kind:str,ns:str,name:str,value:std.json.Value,expected:Option<Exp
     if action == "ADDED" { s.records.push(rec.clone()) }
     else { s.records.replace(idx,rec.clone()) catch { std.NotFound {} => fail std.sys.IoError {kind:.Invalid,path:SNAPSHOT} } }
     append(mut s,action,rec,existing)
+    if preview {
+        // Local write's logical policy and encrypted payload-size limit.
+        // A successful preview says nothing about a future disk/IO failure;
+        // it performs no durable write, encryption publication or marker change.
+        let marker=initialized_marker()?
+        if marker==MARKER_V3{
+            require_secret_mode(s,true)?
+            let _=local_context()?
+            let _=bloodk8s.encryption.load()?
+            if !bloodk8s.encryption.supports_payload_size(encode_snapshot(s).len()){fail std.sys.IoError{kind:.Invalid,path:"Encrypted snapshot capacity"}}
+        }else{
+            if has_local_encryption()?{fail std.sys.IoError{kind:.Invalid,path:"local encryption activation pending"}}
+            require_secret_mode(s,false)?
+        }
+        if !valid_snapshot(s){fail std.sys.IoError{kind:.Invalid,path:"Prospective local snapshot invariants"}}
+        return .Some(v)
+    }
     commit(s,remote,mod,records)?
     .Some(v)
 }
@@ -1099,5 +1129,40 @@ test "conditional delete requires exact object and global revision" {
         assert revision()?==2u64 && get("endpoints","default","x")?.is_none()
         assert !remove_if_version_at_revision("endpoints","default","x",uid,rv,2u64)?
         assert revision()?==2u64
+    }
+}
+
+test "local dry-run builds the exact put result without consuming UID RV or journal" {
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed}{
+        let ns=std.json.Value.parse(r#"{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"preview"}}"#)?
+        let _=put("namespaces","","preview",ns)?
+        let value=std.json.Value.parse(r#"{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"probe"},"data":{"a":"first"}}"#)?
+        let before=std.sys.Fs.read_text(SNAPSHOT)?
+        let marker=std.sys.Fs.read_text(INITIALIZED)?
+        let global_rv=revision()?
+        let .Some(projected)=preview_at_revision("configmaps","preview","probe",true,global_rv,.Null,value)? else{assert false;return}
+        assert std.sys.Fs.read_text(SNAPSHOT)? == before
+        assert std.sys.Fs.read_text(INITIALIZED)? == marker
+        assert get("configmaps","preview","probe")?.is_none()
+        assert revision()? == global_rv
+        assert preview_at_revision("pods","preview","probe",true,global_rv,.Null,value)?.is_none()
+        assert preview_at_revision("configmaps","preview","probe",true,global_rv-1u64,.Null,value)?.is_none()
+        // No intervening commit: prospective metadata and the real stored
+        // record agree, while a changed snapshot would refuse the preview.
+        let real=put("configmaps","preview","probe",value)?
+        assert real==projected
+        let next=bloodk8s.json.set(real,"data",std.json.Value.parse(r#"{"a":"second"}"#)?)
+        let updated_before=std.sys.Fs.read_text(SNAPSHOT)?
+        let update_rv=revision()?
+        let .Some(update)=preview_at_revision("configmaps","preview","probe",false,update_rv,real,next)? else{assert false;return}
+        assert std.sys.Fs.read_text(SNAPSHOT)? == updated_before
+        assert revision()? == update_rv
+        assert get("configmaps","preview","probe")? == .Some(real.clone())
+        let .Some(noop)=preview_at_revision("configmaps","preview","probe",false,update_rv,real,real)? else{assert false;return}
+        assert noop==real
+        assert std.sys.Fs.read_text(SNAPSHOT)? == updated_before
+        let actual=put("configmaps","preview","probe",next)?
+        assert actual==update
+        assert preview_at_revision("configmaps","preview","probe",false,update_rv,real,next)?.is_none()
     }
 }

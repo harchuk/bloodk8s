@@ -1,0 +1,109 @@
+{
+  "date_utc": "2027-01-02",
+  "qualified_commit": "621791dc727b8c45066023480cbf2b535136f066",
+  "candidate_base": "d9ef7c2382edce700ef11818e22ee23ec7c4ad2d",
+  "integration_base": "b0fad6f073aebeff3bec825afe6054f08f2fe3b2",
+  "candidate_branch": "candidate/dry-run-20270102",
+  "workflow_run": 53291361748,
+  "workflow_url": "https://github.com/harchuk/bloodk8s/actions/runs/53291361748",
+  "result": "5/5 jobs passed",
+  "jobs": [
+    {
+      "id": 165036312483,
+      "name": "build",
+      "result": "success",
+      "native_tests": {
+        "passed": 254,
+        "failed": 0,
+        "skipped": 0,
+        "refused": 0
+      },
+      "schema_tests": 9,
+      "native_entries": "both built",
+      "go_tests_and_vet": "pass",
+      "full_scripts_test": "pass"
+    },
+    {
+      "id": 165037156404,
+      "name": "local-clients (v1.30.0)",
+      "result": "success",
+      "client_commit": "7c48c2bd72b9bf5c44d21d7338cc7bea77d0ad2a",
+      "plaintext_local": "pass",
+      "encrypted_local": "pass"
+    },
+    {
+      "id": 165037156395,
+      "name": "local-clients (v1.38.0)",
+      "result": "success",
+      "client_commit": "bc998a1c03da86cbfa27d4904077a94ac827033f",
+      "plaintext_local": "pass",
+      "encrypted_local": "pass"
+    },
+    {
+      "id": 165037156384,
+      "name": "remote-refusal",
+      "result": "success",
+      "actual_etcd_snapshot_v2": "dry-run explicitly rejected; durable state unchanged; normal write succeeded",
+      "actual_etcd_records_v1": "dry-run explicitly rejected; durable state unchanged; normal write succeeded"
+    },
+    {
+      "id": 165037156340,
+      "name": "api-regression",
+      "result": "success",
+      "actual_full_tls_kubectl_api": "pass",
+      "existing_DeleteOptions_422_contract": "pass",
+      "encrypted_secret_consumer_preview_and_actual": "pass"
+    }
+  ],
+  "tested_binary_archive": {
+    "id": 18462609494,
+    "sha256": "55e9f16ca1b2607070478034d38b9d13b4cd7f8eeb187eaa8a8af60d413e2f20",
+    "size_bytes": 23361763,
+    "each_fixture_verified_sha256sums": true
+  },
+  "actual_checks": [
+    "Stock kubectl create/apply --dry-run=server and diff --server-side work for bounded ConfigMaps, Deployments and Services with actual local plaintext and encrypted native API.",
+    "Collection POST, item PUT, JSON merge/strategic and Apply PATCH traverse identical admitted fields and ownership; compare actual corresponding mutation result. Stale RV, immutable fields, conflict and force ownership, patch-only Apply-on-absence refusal checked.",
+    "Complete local cluster snapshot and initialization marker byte-identical around previews, including encrypted ciphertext; no persisted resource, UID allocation, revision or journal event. With unchanged snapshot the subsequent real create obtains the prospective UID/RV, not a reserved identity.",
+    "After actual controller cycles, preview-only Deployment/Service leaves no child Pod, ReplicaSet, Endpoints or EndpointSlice. A different real Service receives the first tentative ClusterIP and a later preview receives a different available address; no VIP reservation.",
+    "Duplicate, empty, encoded duplicate and invalid dryRun query, unsupported Pods, internal enrollment/revoke, Scale and DELETE query/body refused before mutation. Existing ordinary resource DeleteOptions invalid-constraint 422 maintained.",
+    "Authorized encrypted Secret-consuming Deployment preview returns provenance marker without Secret value or ciphertext change; writer lacking Secret get refused. Existing actual Secret consumer authorization and controller provenance regression passes.",
+    "Real remote etcd snapshot-v2 and records-v1 refuse unsupported preview and retain exact durable object/journal state; subsequent normal actual ConfigMap mutation succeeds."
+  ],
+  "scope_limits": [
+    "Local plaintext and encrypted snapshot storage only; no remote etcd dry-run or HA dry-run claim. OpenAPI advertises only the three supported write paths, with local-only description.",
+    "No deletion/Scale/Pod/Secret or generic resource dry-run, no unrestricted server-side apply or Kubernetes conformance claim.",
+    "A projected UID, RV, timestamp or VIP is tentative and not a durable identity/reservation. Current admission and availability do not guarantee future successful disk/IO commit.",
+    "Metadata-only audit of attempted write remains; byte-identical claim covers cluster resource snapshot/marker, not audit or client cache.",
+    "Actual API-only fixtures use a real CRI transport pointed at a missing disposable socket. Child/VIP checks are logical/API acceptance; no rootful CNI/HA runtime assertion."
+  ],
+  "prior_candidate_regression": [
+    {
+      "commit": "1904f920a4de2e802d75d696962c5a289c1e8a06",
+      "run": 53289897008,
+      "result": "test fixed-array length mismatch; production entries built, native test typecheck corrected"
+    },
+    {
+      "commit": "f6622bdfc964845cf2ad5944dd36d0d452927905",
+      "run": 53290261697,
+      "result": "local/remote/build gates passed; existing DeleteOptions expected 422 vs new early 400. Final candidate preserves 422 without deletion activation."
+    }
+  ],
+  "candidate_identical_files_sha256": {
+    "src/api.blood": "bc80f150e640e4c2328fa6aaf9cbee948d56715f16438b4ceefac7835bea8de1",
+    "src/store.blood": "1846a87f491b3942739440345944e79bbd308b3f061e012c823ebee534f521dc",
+    "src/services.blood": "4e00bb14fe6d94281e71a5ce2a97e2a68678530d35bc4dbcf1f63d57a43ce491",
+    "src/ssa.blood": "943da7ddadff6d309806713c39f58c27c976dd7bbe1a0c9909f4276ba994d793",
+    "src/openapi.blood": "b2b0ce0e6518ca3ab2138d345a93141cf0ad93eb3b641948b9d12d7b90093d55",
+    "src/openapi_v3.blood": "d1a2237731229450bc2c6ae608c587f5530e4bdf7a67e7a5dfaf49d13d3e8a27",
+    "scripts/generate-openapi.py": "116383fb72681aeb0ce2608e4f9f933b0cd298f929fa9873fabd1827d2c9e354",
+    "tests/test_openapi_gates.py": "93581f0532f390abdbdac1e06bfb405a04e803a86b334e5bde93bf528a8e44cc",
+    "tests/dry-run-live.py": "401ba5e537535ae217fd258db8e74a962d29c71e21c3c07cd02b30ce1e0e5dfc",
+    "tests/dry-run-focused.sh": "df48b19aa3ff28596663105d395c50c356df9b0ab454c087983b7347257283d2",
+    "tests/dry-run-remote-refusal.py": "b3e8e68f8f16b5bd4985751602c067312c3b200f338ce97ea078852a656b414d",
+    "tests/integration-api.sh": "e02f2208c207d3c77b2457ed446eaf54b14e4a6ba3cb951071c25e71221b4254",
+    "tests/ssa-live.sh": "eddf66eab2a1bca377e5227277fda5b9d89ec2cfbf0326e6d0e891a1c0d699c4",
+    "tests/secret-env-api-live.sh": "fedb30898bdd03d71b74df75404c5daf6e95556e2a469b15f28a1b62f6f8f921",
+    ".github/workflows/local-dry-run.yml": "4dcc9dabe8addb0509249bd5756133a15eae8fc36353ce29406f6eaf17e22cfc"
+  }
+}

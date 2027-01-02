@@ -206,6 +206,9 @@ for group, kind, plural, namespaced, writable in [
         operation(item,"patch",group,kind,ref(kind),{"type":"object","additionalProperties":True,"description":"RFC 7386 JSON merge patch; admission validates the merged resource."})
         operation(item,"delete",group,kind,status,delete_options)
     if kind in ("ConfigMap","Deployment","Service"):
+        for dry_path,dry_method in ((collection,"post"),(item,"put"),(item,"patch")):
+            paths[dry_path][dry_method]["parameters"].append(
+                {"name":"dryRun","in":"query","required":False,"type":"string","enum":["All"],"description":"Preview admission and field ownership without durable mutation; local snapshot storage only. Unsupported with remote etcd."})
         patch=paths[item]["patch"]
         patch["consumes"].append("application/apply-patch+yaml")
         patch["parameters"].extend([

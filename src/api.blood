@@ -394,6 +394,20 @@ fn configmap_admission_commit(ns:str,name:str,creating:bool,revision:u64,prior:s
     }
 }
 
+struct DryRun {requested:bool=false,valid:bool=true}
+fn dry_run_option(q:Vec<(str,str)>)->DryRun{
+    let found=false
+    for (key,value) in q{
+        if key=="dryRun"{if found || value!="All"{return DryRun{requested:true,valid:false}};found=true}
+    }
+    DryRun{requested:found}
+}
+fn dry_run_target(req:http.Request,path:str)->bool{
+    let method=req.method()
+    if req.route_id==http.NO_ROUTE || (method!=.Post && method!=.Put && method!=.Patch){return false}
+    let .Some(attr)=bloodk8s.rbac.attributes(path,method,false) else{return false}
+    attr.ns!="" && ((attr.group=="" && (attr.resource=="configmaps" || attr.resource=="services")) || (attr.group=="apps" && attr.resource=="deployments"))
+}
 fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->http.Response needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Random,bloodk8s.services.SyncClock} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     if read_only(kind){return failure(405,"MethodNotAllowed","Resource is controller managed")}
     if namespaced(kind) && ns==""{return failure(400,"BadRequest","Namespace required")}
@@ -401,12 +415,17 @@ fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->h
     let content=req.header("Content-Type") ?? ""
     let strategic=content=="application/strategic-merge-patch+json" || content.starts_with("application/strategic-merge-patch+json;")
     let applying=method==.Patch && bloodk8s.ssa.media(content)
-    let service_snapshot:Option<bloodk8s.store.Snapshot>=if kind=="services" && applying{.Some(bloodk8s.store.read()?)}else{.None}
-    let cm_view=if kind=="configmaps" {configmap_admission_view(bloodk8s.store.read()?,ns)} else {ConfigMapAdmissionView{}}
+    let dry=dry_run_option(q)
+    if !dry.valid{return failure(400,"BadRequest","dryRun must be a single All")}
+    let preview_snapshot:Option<bloodk8s.store.Snapshot>=if dry.requested{.Some(bloodk8s.store.read()?)}else{.None}
+    let service_snapshot:Option<bloodk8s.store.Snapshot>=if kind=="services" && applying{
+        if preview_snapshot is .Some(snap){.Some(snap.clone())}else{.Some(bloodk8s.store.read()?)}
+    }else{.None}
+    let cm_view=if kind=="configmaps" && !dry.requested {configmap_admission_view(bloodk8s.store.read()?,ns)} else {ConfigMapAdmissionView{}}
     // Keep Service Apply's own snapshot/authorization branch, and preserve
     // Namespace-not-found precedence over ConfigMap body/media validation.
     if ns!=""{
-        let namespace_exists=if kind=="configmaps"{cm_view.namespace_found}else if service_snapshot is .Some(snap){bloodk8s.service_ssa.object_in(snap,"namespaces","",ns).is_some()}else{bloodk8s.store.get("namespaces","",ns)?.is_some()}
+        let namespace_exists=if preview_snapshot is .Some(snap){bloodk8s.service_ssa.object_in(snap,"namespaces","",ns).is_some()}else if kind=="configmaps"{cm_view.namespace_found}else if service_snapshot is .Some(snap){bloodk8s.service_ssa.object_in(snap,"namespaces","",ns).is_some()}else{bloodk8s.store.get("namespaces","",ns)?.is_some()}
         if !namespace_exists{return missing("namespaces",ns)}
     }
     let managed=kind=="configmaps" || kind=="deployments" || kind=="services"
@@ -421,12 +440,11 @@ fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->h
     if kind=="networkpolicies" && !bloodk8s.networkpolicy.unique(body){return invalid("Ambiguous NetworkPolicy JSON")}
     let opts=bloodk8s.ssa.options(q,applying)
     if managed && opts.message!=""{return failure(400,"BadRequest",opts.message)}
-    if applying && query(q,"dryRun")!=""{return failure(400,"BadRequest","Dry run unsupported")}
     let body_name=s(f(body,"metadata"),"name")
     let actual=if method==.Post {body_name} else {name}
     if !bloodk8s.admission.resource_name(kind,actual) || (body_name!="" && body_name!=actual){return invalid("Invalid or mismatched name")}
     let cm_revision=cm_view.revision
-    let old=if kind=="configmaps"{configmap_admission_prior(cm_view,actual)}else if service_snapshot is .Some(snap){bloodk8s.service_ssa.object_in(snap,kind,ns,actual)}else{bloodk8s.store.get(kind,ns,actual)?}
+    let old=if preview_snapshot is .Some(snap){bloodk8s.service_ssa.object_in(snap,kind,ns,actual)}else if kind=="configmaps"{configmap_admission_prior(cm_view,actual)}else if service_snapshot is .Some(snap){bloodk8s.service_ssa.object_in(snap,kind,ns,actual)}else{bloodk8s.store.get(kind,ns,actual)?}
     let creating=method==.Post || (applying && old.is_none())
     let service_access:Option<bloodk8s.auth.Access>=.None
     if service_snapshot is .Some(snap){
@@ -536,7 +554,8 @@ fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->h
         if s(spec,"clusterIP")!="" && s(spec,"clusterIP")!=oldip && !headless_create{return invalid("ClusterIP is server allocated or immutable")}
         if !f(spec,"clusterIPs").is_null() && ((creating && !headless_create) || (!creating && f(spec,"clusterIPs")!=f(f(previous,"spec"),"clusterIPs"))){return invalid("ClusterIPs is server allocated or immutable")}
         if creating {
-            let .Some(allocated)=bloodk8s.services.allocate(spec)? else{return failure(503,"ServiceUnavailable","ClusterIP allocation failed")}
+            let allocation=if preview_snapshot is .Some(snap){bloodk8s.services.allocate_preview(spec,snap)}else{bloodk8s.services.allocate(spec)?}
+            let .Some(allocated)=allocation else{return failure(503,"ServiceUnavailable","ClusterIP allocation failed")}
             value=set(value,"spec",allocated)
         } else{
             value=set(value,"spec",set(set(spec,"clusterIP",t(oldip)),"clusterIPs",arr([t(oldip)])))
@@ -551,7 +570,6 @@ fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->h
     if !creating && (kind=="rolebindings" || kind=="clusterrolebindings") && !bloodk8s.ssa.equal(f(value,"roleRef"),f(previous,"roleRef")){return invalid("Binding roleRef immutable")}
     if creating && kind=="namespaces"{value=set(value,"status",parse(r#"{"phase":"Active"}"#))}
     if creating && kind=="pods"{value=set(value,"status",parse(r#"{"phase":"Pending"}"#))}
-    if query(q,"dryRun")!=""{return failure(400,"BadRequest","Dry run unsupported")}
     if bloodk8s.secret_consumer.needs_admission(kind,previous,value) {
         let access=bloodk8s.auth.authorize(req)
         let .Some(approved)=bloodk8s.secret_consumer.prepare(kind,ns,previous,value,access) else{return failure(403,"Forbidden","Secret consumer authorization or storage unavailable")}
@@ -561,6 +579,17 @@ fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->h
         let result=if kind=="deployments"{bloodk8s.deployment_ssa.update(if creating {.Null}else{previous.clone()},value,opts.manager)}else if kind=="services"{bloodk8s.service_ssa.update(if creating {.Null}else{previous.clone()},value,opts.manager)}else{bloodk8s.ssa.update(if creating {.Null}else{previous.clone()},value,opts.manager)}
         if result.code!=200u16{return failure(result.code,if result.code==503u16{"ServiceUnavailable"}else{"Invalid"},result.message)}
         value=result.value
+    }
+    if preview_snapshot is .Some(snap){
+        // Re-evaluate the real original credential and RBAC (including
+        // patch+create on absent Apply), never construct a preview-only grant.
+        let access=bloodk8s.auth.authorize(req)
+        if access.decision!=.Allow || (access.mode!="admin" && access.mode!="rbac") || !bloodk8s.auth.still_valid(access){return bloodk8s.auth.forbidden()}
+        if service_access is .Some(original){if !bloodk8s.auth.still_valid(original){return bloodk8s.auth.forbidden()}}
+        let candidate=if !creating && bloodk8s.ssa.equal(previous,value){previous.clone()}else{value.clone()}
+        let .Some(projected)=bloodk8s.store.preview_at_revision(kind,ns,actual,creating,snap.revision,previous,candidate)? else{return failure(409,"Conflict","Dry-run admission snapshot changed")}
+        if !bloodk8s.auth.still_valid(access){return bloodk8s.auth.forbidden()}
+        return json(if creating{201}else{200},projected).with_added_header("Cache-Control","no-store")
     }
     if service_snapshot is .Some(snap){
         let .Some(access)=service_access else{return bloodk8s.auth.forbidden()}
@@ -626,6 +655,22 @@ fn scale(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->http.Respo
 }
 fn dispatch(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio,bloodk8s.reconcile_metrics.Stats,bloodk8s.services.SyncClock,std.sys.Net,std.sys.Random,bloodk8s.node_log_queue.Queue} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let path=std.bytes.to_str(req.path()) ?? ""
+    // Reject any explicit dry-run mutation option before a private route,
+    // deletion, scale or unrelated resource can perform a side effect. Never
+    // silently treat an empty/duplicate/unsupported option as a real write.
+    if req.method()!=.Get{
+        let raw=std.bytes.to_str(req.query()) ?? ""
+        let .Ok(q)=try http.parse_query_pairs(raw) else{return failure(400,"BadRequest","Malformed query")}
+        let dry=dry_run_option(q)
+        // Preserve the existing Kubernetes DeleteOptions invalid-constraint
+        // 422 contract on registered ordinary resource DELETE routes.
+        let ordinary_delete=req.method()==.Delete && req.route_id!=http.NO_ROUTE && (path.starts_with("/api/v1/") || path.starts_with("/apis/"))
+        if !dry.valid{return if ordinary_delete{invalid("dryRun must be a single All")}else{failure(400,"BadRequest","dryRun must be a single All")}}
+        if dry.requested{
+            if !dry_run_target(req,path){return if ordinary_delete{invalid("Dry run unsupported")}else{failure(400,"BadRequest","Dry run unsupported on this route")}}
+            if bloodk8s.etcd_store.config()?.is_some(){return failure(400,"BadRequest","Dry run supported only with local storage")}
+        }
+    }
     if (bloodk8s.node_log.route(path,req.method()).is_some() ||
         bloodk8s.node_workloads.route(path,req.method()).is_some() ||
         bloodk8s.mesh_protocol.route(path,req.method()).is_some() ||
@@ -931,4 +976,17 @@ test "independently authorized Scale cannot disclose or match hidden parent meta
     assert f(f(scale,"metadata"),"labels").is_null()
     assert bloodk8s.admission.scale_body(scale)
     assert !bloodk8s.admission.scale_body(parse(r#"{"metadata":{"annotations":{"kubectl.kubernetes.io/last-applied-configuration":"secret"}},"spec":{"replicas":1}}"#))
+}
+
+test "dry-run query is exact and cannot reinterpret malformed preview as write" {
+    assert !dry_run_option([]).requested
+    let yes=dry_run_option([("fieldManager","gitops"),("dryRun","All")])
+    assert yes.requested && yes.valid
+    assert !dry_run_option([("dryRun","")]).valid
+    assert !dry_run_option([("dryRun","all")]).valid
+    assert !dry_run_option([("dryRun","No")]).valid
+    assert !dry_run_option([("dryRun","All"),("dryRun","All")]).valid
+    assert !dry_run_option([("dryRun",""),("dryRun","All")]).valid
+    assert bloodk8s.ssa.options([("fieldManager","gitops"),("dryRun","All")],true).message==""
+    assert bloodk8s.ssa.options([("fieldManager","gitops"),("dryRun",""),("dryRun","All")],true).message!=""
 }

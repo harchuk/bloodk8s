@@ -143,3 +143,16 @@ around reviews and metadata-only audit. The standard client also consumed
 the real v3 group discovery/schema. See [exact evidence](benchmarks/self-subject-access-review-20270102.json).
 This is API-only, not workload identity, general authorization review,
 rule listing, or runtime HA qualification.
+
+### Bounded local server dry-run
+
+[Candidate CI 53291361748](https://github.com/harchuk/bloodk8s/actions/runs/53291361748)
+at `621791d` passed all five jobs, including 254/254 native tests,
+actual stock kubectl v1.30/v1.38 create/apply/diff, local plaintext and
+encrypted snapshot bytes/marker unchanged across previews, same supported
+POST/PUT/merge/strategic/SSA conflict/force and real corresponding writes,
+no child resources or VIP reservations, full API/DeleteOptions and encrypted
+Secret consumer authorization. Actual remote snapshot-v2 and records-v1 etcd
+explicitly refused unsupported preview without changing resource state;
+normal writes succeeded. See [exact evidence](benchmarks/local-dry-run-20270102.json).
+No remote or HA dry-run or rootful CNI execution is claimed.

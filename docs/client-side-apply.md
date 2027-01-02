@@ -54,7 +54,7 @@ apply for workloads outside this subset.
 
 Manager names and ownership limits match the ConfigMap profile (32 managers,
 1024 claims, 32 KiB owned fields), with Kubernetes FieldsV1 keyed
-`k:{"name":"..."}` entries. No native YAML-wire parsing, dry-run,
+`k:{"name":"..."}` entries. No native YAML-wire parsing,
 ownership reset/migration, or unimplemented resource Apply is claimed.
 Stock kubectl applies complete valid manifests in JSON request form; raw
 partial Apply requests use the same strict media type and are validated
@@ -102,7 +102,7 @@ revision fence for this resource profile; contending writes may return a
 retryable conflict rather than compromising ownership or reserving a stale VIP.
 The normal Service controller and endpoint/traffic rules consume the resulting
 validated desired spec. No status, NodePort, LoadBalancer, ExternalName,
-selector-less Services, dry-run, or arbitrary schema-driven Apply support
+selector-less Services, or arbitrary schema-driven Apply support
 is implied. Manager and ownership limits match the ConfigMap profile.
 
 The exact primary runtime [CI job 164990856783](https://github.com/harchuk/bloodk8s/actions/runs/53276752677/job/164990856783)
@@ -126,3 +126,8 @@ Deployment and Service manifests. It verifies create, no-op and changed values
 with stable Service UID/VIP. This is **template rendering plus kubectl Apply**,
 not Helm release installation/history, Helm hooks, full Argo CD, Flux or general
 Kubernetes conformance.
+
+For the three supported managed resources, [local server dry-run](local-dry-run.md)
+projects the same field ownership and conflict behavior without persisting
+state. The actual `kubectl diff --server-side` path uses that preview. Remote
+etcd remains explicitly unsupported.

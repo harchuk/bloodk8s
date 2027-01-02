@@ -95,6 +95,7 @@ mv "$work/readiness-snapshot" "$work/cluster.json"
 
 bash "$root/tests/audit-live.sh" "$work"
 bash "$root/tests/self-review-live.sh" "$work"
+python3 "$root/tests/dry-run-live.py" "$work"
 # The systemd helper must distinguish TLS liveness from actual readiness.
 bash "$root/scripts/systemd-health.sh" wait-live
 bash "$root/scripts/systemd-health.sh" live
