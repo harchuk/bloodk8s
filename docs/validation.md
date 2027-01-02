@@ -157,3 +157,21 @@ Secret consumer authorization. Actual remote snapshot-v2 and records-v1 etcd
 explicitly refused unsupported preview without changing resource state;
 normal writes succeeded. See [exact evidence](benchmarks/local-dry-run-20270102.json).
 No remote or HA dry-run or rootful CNI execution is claimed.
+
+
+### Optional indexed ordinary HA controller profile
+
+[Reduced workload actual CI 53292670466](https://github.com/harchuk/bloodk8s/actions/runs/53292670466)
+at `602e480` completed all three jobs. Four matched isolated profiles used
+2 Deployments + 2 direct ReplicaSets with identical native binaries, one
+actual scoped encrypted three-member etcd cluster and one active TLS API
+each. Both records-v1 and snapshot-v2 modes converged through initial
+desired state, scale-up/down, Recreate, Pending-only rolling and cascade,
+with six successful controller passes and six HTTP 200 reads in each idle
+sample; leased owner unchanged. Mixed full-range idle transactions fell
+199->139 and 197->138 respectively; mean controller time and sampled GET
+p95 also fell. [Precise reduced evidence and limits](benchmarks/indexed-ordinary-small-20270102.md).
+The larger 8+8 workload remains unqualified: both baseline profiles failed
+initial HTTP 503 and records candidate failed rolling HTTP 503. Do not
+infer general throughput, runtime/worker readiness, or HA failover from this
+reduced API-only measurement. Profile remains [explicit default-off](indexed-ordinary-controller-candidate.md).

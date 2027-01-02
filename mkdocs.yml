@@ -94,6 +94,7 @@ nav:
     - Etcd records backend: etcd-records-store.md
     - Etcd leases: etcd-writer-lease.md
     - Active/passive control plane: control-plane-ha.md
+    - Optional indexed ordinary controller: indexed-ordinary-controller-candidate.md
     - HA runtime policy binding: ha-runtime-policy-design.md
     - Durable HA client policy: ha-policy-binding-acceptance.md
     - HA active-only TLS endpoint: ha-load-balancer.md

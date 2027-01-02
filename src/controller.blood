@@ -327,9 +327,7 @@ fn refresh_status() needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std
     }
 }
 
-pub fn reconcile() needs {std.sys.Fs,std.sys.Process,std.sys.Random,std.sys.Clock} fails {std.sys.IoError, std.Malformed, std.json.Bad} {
-    sync_deployments()?
-    sync_replicasets()?
+fn reconcile_after_pair() needs {std.sys.Fs,std.sys.Process,std.sys.Random,std.sys.Clock} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
     bloodk8s.job.reconcile()?
     bloodk8s.daemonset.reconcile()?
     bloodk8s.statefulset.reconcile()?
@@ -338,6 +336,229 @@ pub fn reconcile() needs {std.sys.Fs,std.sys.Process,std.sys.Random,std.sys.Cloc
     bloodk8s.daemonset.refresh_status()?
     bloodk8s.statefulset.refresh_status()?
     refresh_status()?
+}
+
+// Default-off HA-only candidate; no new execution lane, state format,
+// cached cross-request view or time-dependent readiness decision.
+// Only ordinary desired-state actions run here. All other phases retain
+// their original implementation before any candidate mutation.
+const ORDINARY_HINT_LIMIT:u64=1024u64
+struct OrdinaryView {
+    snapshot:bloodk8s.store.Snapshot,
+    keys:std.Map<str,u64>,
+    children:std.Map<str,Vec<u64>>,
+    supported:bool,
+}
+struct OrdinaryOwner {
+    namespace_:str,
+    name:str,
+    object_uid:str,
+    rv:str,
+}
+@derive(Copy,Eq)
+enum OrdinaryResult{Done,Fallback,Deferred}
+fn ordinary_key(kind:str,namespace_:str,id:str)->str{
+    "${std.enc.base64_str(kind,.UrlNoPad)}/${std.enc.base64_str(namespace_,.UrlNoPad)}/${std.enc.base64_str(id,.UrlNoPad)}"
+}
+fn ordinary_view(move snapshot:bloodk8s.store.Snapshot)->OrdinaryView{
+    let keys=std.Map.new<str,u64>()
+    let children=std.Map.new<str,Vec<u64>>()
+    let supported=true
+    for i in 0u64..snapshot.records.len(){
+        let r=snapshot.records[i]
+        if r.kind!="deployments" && r.kind!="replicasets" && r.kind!="pods"{continue}
+        let rv=bloodk8s.json.string(metadata(r.value),"resourceVersion")
+        let logical=std.num.parse_u64(rv) ?? 0u64
+        if r.namespace_=="" || ns(r.value)!=r.namespace_ || name(r.value)!=r.name ||
+           uid(r.value)=="" || rv!="${logical}" || logical==0u64 || logical>snapshot.revision{supported=false}
+        keys.insert(ordinary_key(r.kind,r.namespace_,r.name),i)
+        if r.kind=="deployments"{continue}
+        let parent_kind=if r.kind=="replicasets"{"Deployment"}else{"ReplicaSet"}
+        let ref_=controller_ref(r.value,parent_kind)
+        let owner=bloodk8s.json.string(ref_,"uid")
+        if owner==""{continue}
+        let key=ordinary_key(parent_kind,ns(r.value),owner)
+        if children.index_of_str_opt(key) is .Some(position){
+            children.with_value_mut(position,|mut slots:Vec<u64>|{slots.push(i);()})
+        }else{
+            let slots:Vec<u64>=[i]
+            children.insert(key,slots)
+        }
+    }
+    OrdinaryView{snapshot:move snapshot,keys:move keys,children:move children,supported:supported}
+}
+fn ordinary_get(view:OrdinaryView,kind:str,namespace_:str,object_name:str)->Option<bloodk8s.store.Record>{
+    let .Some(slot)=view.keys.get_cloned_str(ordinary_key(kind,namespace_,object_name)) else{return .None}
+    .Some(view.snapshot.records[slot].clone())
+}
+fn ordinary_children(view:OrdinaryView,parent:std.json.Value,parent_kind:str)->Vec<u64>{
+    if uid(parent)==""{return []}
+    view.children.get_cloned_str(ordinary_key(parent_kind,ns(parent),uid(parent))) ?? []
+}
+fn ordinary_owner_exists(view:OrdinaryView,v:std.json.Value,parent_kind:str,plural:str)->bool{
+    let reference=controller_ref(v,parent_kind)
+    if reference.is_null(){return true}
+    if ordinary_get(view,plural,ns(v),bloodk8s.json.string(reference,"name")) is .Some(parent){
+        return !deleted(parent.value) && owned(v,parent.value,parent_kind)
+    }
+    false
+}
+fn ordinary_hints(view:OrdinaryView,kind:str)->Option<Vec<OrdinaryOwner>>{
+    let rows:Vec<OrdinaryOwner>=[]
+    for r in view.snapshot.records{
+        if r.kind!=kind{continue}
+        if rows.len()>=ORDINARY_HINT_LIMIT{return .None}
+        rows.push(OrdinaryOwner{namespace_:r.namespace_.clone(),name:r.name.clone(),object_uid:uid(r.value),rv:bloodk8s.json.string(metadata(r.value),"resourceVersion")})
+    }
+    .Some(move rows)
+}
+fn ordinary_current(view:OrdinaryView,kind:str,hint:OrdinaryOwner)->Option<bloodk8s.store.Record>{
+    let .Some(r)=ordinary_get(view,kind,hint.namespace_,hint.name) else{return .None}
+    if uid(r.value)!=hint.object_uid || bloodk8s.json.string(metadata(r.value),"resourceVersion")!=hint.rv{return .None}
+    .Some(r)
+}
+fn ordinary_name(view:OrdinaryView,parent_name:str,prefix:str,plural:str,namespace_:str)->Option<str>{
+    for attempt in 0u64..64u64{
+        let suffix=std.u64.saturating_add(view.snapshot.revision,attempt)
+        let candidate=if parent_name.len()<=36u64{"$parent_name-$prefix-$suffix"}else{"$prefix-$suffix"}
+        if !view.keys.contains_str(ordinary_key(plural,namespace_,candidate)){return .Some(candidate)}
+    }
+    .None
+}
+fn ordinary_deployments_supported(view:OrdinaryView)->bool{
+    if !view.supported{return false}
+    for r in view.snapshot.records{
+        if r.kind=="replicasets" && !ordinary_owner_exists(view,r.value,"Deployment","deployments"){return false}
+    }
+    for r in view.snapshot.records{
+        if r.kind!="deployments" || deleted(r.value){continue}
+        // Do not evaluate, approximate or accelerate zero-unavailable
+        // rolling decisions or Recreate's old-set removal.
+        if rolling(r.value){return false}
+        let slots=ordinary_children(view,r.value,"Deployment")
+        if slots.len()>1u64{return false}
+        for slot in slots{
+            let rs=view.snapshot.records[slot].value
+            if !owned(rs,r.value,"Deployment") || !template_matches(rs,r.value) || deleted(rs){return false}
+        }
+    }
+    true
+}
+fn ordinary_replicasets_supported(view:OrdinaryView)->bool{
+    if !view.supported{return false}
+    for r in view.snapshot.records{
+        if r.kind=="pods"{
+            if bloodk8s.node_workloads.terminal_cleanup_pending(r.value) || !ordinary_owner_exists(view,r.value,"ReplicaSet","replicasets"){return false}
+        }
+    }
+    for r in view.snapshot.records{
+        if r.kind!="replicasets" || deleted(r.value){continue}
+        let slots=ordinary_children(view,r.value,"ReplicaSet")
+        if slots.len()>wanted(r.value){return false}
+        for slot in slots{
+            let pod=view.snapshot.records[slot].value
+            if !owned(pod,r.value,"ReplicaSet") || deleted(pod) || bloodk8s.scheduler.terminal(pod){return false}
+        }
+    }
+    true
+}
+fn ordinary_after_write(expected:u64)->Option<OrdinaryView> needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
+    // Do not carry the old view across an actual mutation. The fresh
+    // comparison above used the full prior revision, and an exactly
+    // acknowledged ordinary create/resize contributes one logical event.
+    // Unexpected revision/shape => defer, not replay legacy midphase.
+    let current=ordinary_view(bloodk8s.store.read()?)
+    if !current.supported || current.snapshot.revision!=expected{return .None}
+    .Some(move current)
+}
+fn ordinary_deployments()->OrdinaryResult needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
+    let view=ordinary_view(bloodk8s.store.read()?)
+    if !ordinary_deployments_supported(view){return .Fallback}
+    let .Some(hints)=ordinary_hints(view,"deployments") else{return .Fallback}
+    // Exact original materialization order and one desired action per
+    // ordinary parent. No callbacks/API writes interleave this pass.
+    for hint in hints{
+        let .Some(parent)=ordinary_current(view,"deployments",hint) else{return .Deferred}
+        let deploy=parent.value
+        if deleted(deploy){continue}
+        let slots=ordinary_children(view,deploy,"Deployment")
+        let revision=view.snapshot.revision
+        if slots.len()==0u64{
+            let .Some(rs_name)=ordinary_name(view,name(deploy),"rs","replicasets",ns(deploy)) else{fail std.sys.IoError{kind:.Other{code:std.os.EEXIST},path:ns(deploy)}}
+            if bloodk8s.store.put_if_absent_at_revision("replicasets",ns(deploy),rs_name,revision,make_replicaset(deploy,rs_name,wanted(deploy)))?.is_none(){return .Deferred}
+        }else{
+            if slots.len()!=1u64{return .Deferred}
+            let current=view.snapshot.records[slots[0]].value.clone()
+            if wanted(current)==wanted(deploy){continue}
+            let next=bloodk8s.json.set(current,"spec",bloodk8s.json.set(spec(current),"replicas",std.json.Value.from_u64(wanted(deploy))))
+            if bloodk8s.store.put_if_version_at_revision("replicasets",ns(current),name(current),uid(current),
+                bloodk8s.json.string(metadata(current),"resourceVersion"),revision,next)?.is_none(){return .Deferred}
+        }
+        let .Some(fresh)=ordinary_after_write(std.u64.saturating_add(revision,1u64))? else{return .Deferred}
+        if !ordinary_deployments_supported(fresh){return .Deferred}
+        view=move fresh
+    }
+    .Done
+}
+fn ordinary_replicasets()->OrdinaryResult needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
+    let view=ordinary_view(bloodk8s.store.read()?)
+    if !ordinary_replicasets_supported(view){return .Fallback}
+    let .Some(hints)=ordinary_hints(view,"replicasets") else{return .Fallback}
+    // In this subset all owned Pods would be kept regardless of Ready
+    // grouping, since no terminal/deleted/cleanup-pending/excess Pod can
+    // be present. No time-dependent readiness decision or removal.
+    for hint in hints{
+        for _ in 0u64..16u64{
+            let .Some(parent)=ordinary_current(view,"replicasets",hint) else{return .Deferred}
+            let rs=parent.value
+            if deleted(rs){break}
+            let target=wanted(rs)
+            let count=ordinary_children(view,rs,"ReplicaSet").len()
+            if count==target{break}
+            if count>target{return .Deferred}
+            let revision=view.snapshot.revision
+            let .Some(pod_name)=ordinary_name(view,name(rs),"pod","pods",ns(rs)) else{fail std.sys.IoError{kind:.Other{code:std.os.EEXIST},path:ns(rs)}}
+            if bloodk8s.store.put_if_absent_at_revision("pods",ns(rs),pod_name,revision,make_pod(rs,pod_name))?.is_none(){return .Deferred}
+            let .Some(fresh)=ordinary_after_write(std.u64.saturating_add(revision,1u64))? else{return .Deferred}
+            if !ordinary_replicasets_supported(fresh){return .Deferred}
+            view=move fresh
+        }
+    }
+    // Same original cap of 16 creations for each ReplicaSet per pass.
+    // A completed pass is not a declaration that every target converged.
+    .Done
+}
+fn ordinary_profile_value(code:Option<u64>,output:str)->bool{
+    code==.Some(0u64) && output=="1\n"
+}
+pub fn ordinary_profile_requested()->bool needs {std.sys.Process,std.sys.Stdio}{
+    let cmd=std.sys.command("printenv")
+    std.sys.arg(mut cmd,"BLOODK8S_INDEXED_ORDINARY_CONTROLLER")
+    let .Some(out):Option<std.sys.Output>=try std.sys.Process.run_status(cmd) else{return false}
+    let code:Option<u64>=match out.status{.Code{code}=>.Some(code.to_u64()),_=>.None}
+    let enabled=ordinary_profile_value(code,out.stdout)
+    if enabled{std.sys.Stdio.eprintln("Indexed ordinary controller candidate enabled (HA only)")}
+    enabled
+}
+
+pub fn reconcile() needs {std.sys.Fs,std.sys.Process,std.sys.Random,std.sys.Clock} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
+    sync_deployments()?
+    sync_replicasets()?
+    reconcile_after_pair()?
+}
+// Isolated default-off HA candidate only. The current outer controller
+// still executes the existing actual expiry/remote/Cron stages first.
+// Entire unsupported phase falls back BEFORE any writes. A partial
+// candidate conflict returns false, never enters legacy midphase.
+pub fn reconcile_ordinary_ha()->bool needs {std.sys.Fs,std.sys.Process,std.sys.Random,std.sys.Clock} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
+    match ordinary_deployments()?{
+        .Done=>(),.Fallback=>sync_deployments()?,.Deferred=>return false,
+    }
+    match ordinary_replicasets()?{
+        .Done=>(),.Fallback=>sync_replicasets()?,.Deferred=>return false,
+    }
+    reconcile_after_pair()?
+    true
 }
 
 test "deployment reconciles two pods, deleted pod replacement, scale and cascading removal" {
@@ -491,5 +712,150 @@ test "superseded failed surge is retired without sacrificing healthy prior revis
         }
         assert old==2
         assert fixed==1
+    }
+}
+
+test "ordinary HA controller profile is exact default-off"{
+    assert !ordinary_profile_value(.None,"1\n")
+    assert !ordinary_profile_value(.Some(1u64),"")
+    assert !ordinary_profile_value(.Some(0u64),"0\n")
+    assert !ordinary_profile_value(.Some(0u64),"true\n")
+    assert !ordinary_profile_value(.Some(0u64),"1")
+    assert ordinary_profile_value(.Some(0u64),"1\n")
+}
+fn ordinary_unit_recreate(v:std.json.Value)->std.json.Value{
+    bloodk8s.json.set(v,"spec",bloodk8s.json.set(spec(v),"strategy",
+        std.json.Value.parse(r#"{"type":"Recreate"}"#) ?? .Null))
+}
+fn ordinary_unit_pair(indexed:bool)->Vec<OrdinaryResult> needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
+    if !indexed{
+        sync_deployments()?;sync_replicasets()?
+        let result:Vec<OrdinaryResult>=[.Done,.Done]
+        return move result
+    }
+    let deployments=ordinary_deployments()?
+    if deployments==.Fallback{sync_deployments()?}
+    else{assert deployments==.Done}
+    let replicas=ordinary_replicasets()?
+    if replicas==.Fallback{sync_replicasets()?}
+    else{assert replicas==.Done}
+    let result:Vec<OrdinaryResult>=[deployments,replicas]
+    move result
+}
+fn ordinary_pair_is(result:Vec<OrdinaryResult>,deployments:OrdinaryResult,replicas:OrdinaryResult)->bool{
+    result.len()==2u64 && result[0]==deployments && result[1]==replicas
+}
+fn ordinary_unit_update(v:std.json.Value,replicas:u64,generation:u64)->std.json.Value{
+    let scaled=bloodk8s.json.set(v,"spec",bloodk8s.json.set(spec(v),"replicas",std.json.Value.from_u64(replicas)))
+    bloodk8s.json.set(scaled,"metadata",bloodk8s.json.set(metadata(scaled),"generation",std.json.Value.from_u64(generation)))
+}
+fn ordinary_unit_trace(indexed:bool)->Vec<str> needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
+    let trace:Vec<str>=[]
+    // Two owners in materialized order, intentionally not name-sorted.
+    let z=bloodk8s.store.put("deployments","default","z",ordinary_unit_recreate(unit_deploy()))?
+    let _=bloodk8s.store.put("deployments","default","a",ordinary_unit_recreate(unit_deploy()))?
+    let first=ordinary_unit_pair(indexed)?
+    assert ordinary_pair_is(first,.Done,.Done)
+    assert bloodk8s.store.list("replicasets","default")?.len()==2u64 && bloodk8s.store.list("pods","default")?.len()==4u64
+    trace.push(std.json.encode(bloodk8s.store.read()?))
+    // Steady no-op owners: no logical revision minted.
+    let revision=bloodk8s.store.revision()?
+    assert ordinary_pair_is(ordinary_unit_pair(indexed)?,.Done,.Done)
+    assert bloodk8s.store.revision()?==revision
+    trace.push(std.json.encode(bloodk8s.store.read()?))
+    let scaled=bloodk8s.store.put("deployments","default","z",ordinary_unit_update(z,3u64,2u64))?
+    assert ordinary_pair_is(ordinary_unit_pair(indexed)?,.Done,.Done)
+    assert bloodk8s.store.list("pods","default")?.len()==5u64
+    trace.push(std.json.encode(bloodk8s.store.read()?))
+    // Existing readiness-sensitive excess removal remains legacy even
+    // when the indexed ordinary desired target resize is safe.
+    let down=bloodk8s.store.put("deployments","default","z",ordinary_unit_update(scaled,1u64,3u64))?
+    let reduced=ordinary_unit_pair(indexed)?
+    if indexed{assert ordinary_pair_is(reduced,.Done,.Fallback)}
+    assert bloodk8s.store.list("pods","default")?.len()==3u64
+    trace.push(std.json.encode(bloodk8s.store.read()?))
+    // An obsolete Recreate set causes whole Deployment fallback; Pod GC
+    // causes whole ReplicaSet fallback. Both preserve original order.
+    let replacement=ordinary_unit_update(unit_change_image(down,"nginx:replacement"),1u64,4u64)
+    let _=bloodk8s.store.put("deployments","default","z",replacement)?
+    let recreated=ordinary_unit_pair(indexed)?
+    if indexed{assert ordinary_pair_is(recreated,.Fallback,.Fallback)}
+    assert bloodk8s.store.list("replicasets","default")?.len()==2u64 && bloodk8s.store.list("pods","default")?.len()==3u64
+    trace.push(std.json.encode(bloodk8s.store.read()?))
+    let _=bloodk8s.store.remove("deployments","default","z")?
+    let removed=ordinary_unit_pair(indexed)?
+    if indexed{assert ordinary_pair_is(removed,.Fallback,.Fallback)}
+    assert bloodk8s.store.list("replicasets","default")?.len()==1u64 && bloodk8s.store.list("pods","default")?.len()==2u64
+    trace.push(std.json.encode(bloodk8s.store.read()?))
+    move trace
+}
+test "ordinary HA candidate exact deterministic legacy object and journal equivalence over create idle scale fallback Recreate deletion"{
+    let legacy:Vec<str>=[]
+    let candidate:Vec<str>=[]
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed}{
+        legacy=ordinary_unit_trace(false)?
+    }
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed}{
+        candidate=ordinary_unit_trace(true)?
+    }
+    assert legacy.len()==6u64 && candidate.len()==legacy.len()
+    for i in 0u64..legacy.len(){
+        assert bloodk8s.ssa.equal(std.json.Value.parse(legacy[i])?,std.json.Value.parse(candidate[i])?)
+    }
+}
+test "ordinary Deployment whole phase fallback on rolling even if an earlier ordinary owner needs creation"{
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed}{
+        let _=bloodk8s.store.put("deployments","default","first",ordinary_unit_recreate(unit_deploy()))?
+        let _=bloodk8s.store.put("deployments","default","rolling",unit_deploy())?
+        let rv=bloodk8s.store.revision()?
+        assert ordinary_deployments()?==.Fallback
+        assert bloodk8s.store.revision()?==rv && bloodk8s.store.list("replicasets","default")?.len()==0u64
+        sync_deployments()?
+        assert bloodk8s.store.list("replicasets","default")?.len()==2u64
+    }
+}
+test "ordinary ReplicaSet whole phase fallback for terminal or excess even with earlier deficit"{
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed}{
+        let direct=std.json.Value.parse(r#"{"kind":"ReplicaSet","spec":{"replicas":1,"template":{"spec":{"containers":[{"name":"nginx","image":"nginx"}]}}}}"#)?
+        let _=bloodk8s.store.put("replicasets","default","first",direct)?
+        let later=bloodk8s.store.put("replicasets","default","later",direct)?
+        let terminal=bloodk8s.json.set(make_pod(later,"terminal"),"status",std.json.Value.parse(r#"{"phase":"Failed"}"#)?)
+        let _=bloodk8s.store.put("pods","default","terminal",terminal)?
+        let before=bloodk8s.store.revision()?
+        assert ordinary_replicasets()?==.Fallback
+        assert bloodk8s.store.revision()?==before && bloodk8s.store.list("pods","default")?.len()==1u64
+        sync_replicasets()?
+        assert bloodk8s.store.list("pods","default")?.len()==2u64
+        let _=bloodk8s.store.put("pods","default","excess",make_pod(later,"excess"))?
+        let excess=bloodk8s.store.revision()?
+        assert ordinary_replicasets()?==.Fallback && bloodk8s.store.revision()?==excess
+    }
+}
+test "ordinary ReplicaSet uses exact old batch limit and continues on next pass"{
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed}{
+        let direct=std.json.Value.parse(r#"{"kind":"ReplicaSet","spec":{"replicas":17,"template":{"spec":{"containers":[{"name":"nginx","image":"nginx"}]}}}}"#)?
+        let _=bloodk8s.store.put("replicasets","default","direct",direct)?
+        assert ordinary_replicasets()?==.Done && bloodk8s.store.list("pods","default")?.len()==16u64
+        let revision=bloodk8s.store.revision()?
+        assert ordinary_replicasets()?==.Done && bloodk8s.store.list("pods","default")?.len()==17u64
+        assert bloodk8s.store.revision()?==revision+1u64
+    }
+}
+test "ordinary desired creation and post-write revision checks do not restart partial phase"{
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed}{
+        let d=bloodk8s.store.put("deployments","default","web",ordinary_unit_recreate(unit_deploy()))?
+        let view=ordinary_view(bloodk8s.store.read()?)
+        let .Some(name_)=ordinary_name(view,"web","rs","replicasets","default") else{assert false;return}
+        let before=view.snapshot.revision
+        let _=bloodk8s.store.put("namespaces","","unrelated",std.json.Value.parse(r#"{"kind":"Namespace"}"#)?)?
+        assert bloodk8s.store.put_if_absent_at_revision("replicasets","default",name_,before,make_replicaset(d,name_,2u64))?.is_none()
+        assert bloodk8s.store.list("replicasets","default")?.len()==0u64
+        let fresh=ordinary_view(bloodk8s.store.read()?)
+        let .Some(current_name)=ordinary_name(fresh,"web","rs","replicasets","default") else{assert false;return}
+        let revision=fresh.snapshot.revision
+        let _=bloodk8s.store.put_if_absent_at_revision("replicasets","default",current_name,revision,make_replicaset(d,current_name,2u64))?
+        let _=bloodk8s.store.put("namespaces","","later",std.json.Value.parse(r#"{"kind":"Namespace"}"#)?)?
+        assert ordinary_after_write(revision+1u64)?.is_none()
+        assert bloodk8s.store.list("replicasets","default")?.len()==1u64
     }
 }

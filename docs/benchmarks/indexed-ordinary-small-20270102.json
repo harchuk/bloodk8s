@@ -1,0 +1,423 @@
+{
+  "scope": "Reduced normal-operation 2+2 matched controller profile only; original 8+8 remains unqualified",
+  "commit": "602e480ede5b37cd7cb096530987594c2d577ea2",
+  "run_id": 53292670466,
+  "build_job_id": 165040436765,
+  "all_four_reduced_profiles_passed": true,
+  "native_sha256": "8eccde795a17c80ec7a41f73973cb1463d8dbaf1c93c0f751f3f2650c1d5c7e1",
+  "comparison": {
+    "records-v1": {
+      "idle_full_range_txns": {
+        "off": 199,
+        "on": 139,
+        "percent_change": -30.15
+      },
+      "idle_gateway_calls": {
+        "off": 217,
+        "on": 157,
+        "percent_change": -27.65
+      },
+      "idle_controller_mean_seconds": {
+        "off": 5.607038,
+        "on": 3.628454,
+        "percent_change": -35.29
+      },
+      "idle_read_p95_ms": {
+        "off": 4569.714,
+        "on": 2625.712,
+        "percent_change": -42.54
+      },
+      "seed_total_wall_ms": {
+        "off": 31191.402,
+        "on": 24560.038,
+        "percent_change": -21.26
+      },
+      "scale_up_convergence_ms": {
+        "off": 11900.177,
+        "on": 9439.823,
+        "percent_change": -20.67
+      },
+      "scale_down_convergence_ms": {
+        "off": 11705.668,
+        "on": 11209.138,
+        "percent_change": -4.24
+      },
+      "recreate_convergence_ms": {
+        "off": 23098.523,
+        "on": 17955.516,
+        "percent_change": -22.27
+      },
+      "rolling_convergence_ms": {
+        "off": 13854.437,
+        "on": 11530.655,
+        "percent_change": -16.77
+      },
+      "owner_deletion_convergence_ms": {
+        "off": 9758.576,
+        "on": 9978.218,
+        "percent_change": 2.25
+      }
+    },
+    "snapshot-v2": {
+      "idle_full_range_txns": {
+        "off": 197,
+        "on": 138,
+        "percent_change": -29.95
+      },
+      "idle_gateway_calls": {
+        "off": 215,
+        "on": 156,
+        "percent_change": -27.44
+      },
+      "idle_controller_mean_seconds": {
+        "off": 6.354865,
+        "on": 4.25594,
+        "percent_change": -33.03
+      },
+      "idle_read_p95_ms": {
+        "off": 5361.621,
+        "on": 3190.299,
+        "percent_change": -40.5
+      },
+      "seed_total_wall_ms": {
+        "off": 33574.186,
+        "on": 28871.333,
+        "percent_change": -14.01
+      },
+      "scale_up_convergence_ms": {
+        "off": 13744.983,
+        "on": 10893.123,
+        "percent_change": -20.75
+      },
+      "scale_down_convergence_ms": {
+        "off": 12975.704,
+        "on": 12437.834,
+        "percent_change": -4.15
+      },
+      "recreate_convergence_ms": {
+        "off": 23608.205,
+        "on": 21349.011,
+        "percent_change": -9.57
+      },
+      "rolling_convergence_ms": {
+        "off": 15818.545,
+        "on": 13774.251,
+        "percent_change": -12.92
+      },
+      "owner_deletion_convergence_ms": {
+        "off": 11100.43,
+        "on": 11418.506,
+        "percent_change": 2.87
+      }
+    }
+  },
+  "profiles": [
+    {
+      "ci_job_id": 165041225749,
+      "reported_at": "2027-01-02T11:50:39.5052379Z",
+      "actual_initial_bound_owner": true,
+      "actual_offline_shared_policy_verified": true,
+      "actual_three_member_etcd": true,
+      "binary_sha256": "8eccde795a17c80ec7a41f73973cb1463d8dbaf1c93c0f751f3f2650c1d5c7e1",
+      "failover_executed": false,
+      "layout": "records-v1",
+      "profile_enabled": false,
+      "qualification_passed": true,
+      "requested_bound_runtime_policy": {
+        "health_bootstrap": false,
+        "remote_scheduling": false
+      },
+      "requested_direct_replicasets": 2,
+      "requested_initial_deployments": 2,
+      "runtime_available": false,
+      "seed_acknowledged": {
+        "deployments": 2,
+        "direct_replicasets": 2
+      },
+      "stages": {
+        "idle": {
+          "actual_full_range_txns": 199,
+          "controller_delta": {
+            "failure": 0,
+            "runs": 6,
+            "service_seconds": 33.642229,
+            "success": 6
+          },
+          "duration_ms": 34428.402,
+          "full_range_per_completed_success_mixed": 33.167,
+          "gateway_calls": 217,
+          "http_status_counts": {
+            "200": 6
+          },
+          "mean_controller_seconds": 5.607038,
+          "qualification_passed": true,
+          "read_max_ms": 4569.714,
+          "read_p50_ms": 4152.415,
+          "read_p95_ms": 4569.714,
+          "read_samples": 6
+        },
+        "initial": {
+          "convergence_ms": 7268.115,
+          "deployments": 2,
+          "direct_sets": 2,
+          "pods": 2,
+          "total_wall_ms": 31191.402
+        },
+        "owner_deletion": {
+          "convergence_ms": 9758.576,
+          "exact_cascade": true
+        },
+        "recreate": {
+          "convergence_ms": 23098.523
+        },
+        "rolling": {
+          "convergence_ms": 13854.437,
+          "old_set_preserved": true
+        },
+        "scale_down": {
+          "convergence_ms": 11705.668
+        },
+        "scale_up": {
+          "convergence_ms": 11900.177,
+          "total_wall_ms": 26037.704
+        }
+      },
+      "terminal_live_executed": false,
+      "trace_overhead": "same additional local trace-wrapper process in both modes",
+      "unchanged_leased_owner": true,
+      "workload": "small"
+    },
+    {
+      "ci_job_id": 165041225749,
+      "reported_at": "2027-01-02T11:53:33.6263969Z",
+      "actual_initial_bound_owner": true,
+      "actual_offline_shared_policy_verified": true,
+      "actual_three_member_etcd": true,
+      "binary_sha256": "8eccde795a17c80ec7a41f73973cb1463d8dbaf1c93c0f751f3f2650c1d5c7e1",
+      "failover_executed": false,
+      "layout": "records-v1",
+      "profile_enabled": true,
+      "qualification_passed": true,
+      "requested_bound_runtime_policy": {
+        "health_bootstrap": false,
+        "remote_scheduling": false
+      },
+      "requested_direct_replicasets": 2,
+      "requested_initial_deployments": 2,
+      "runtime_available": false,
+      "seed_acknowledged": {
+        "deployments": 2,
+        "direct_replicasets": 2
+      },
+      "stages": {
+        "idle": {
+          "actual_full_range_txns": 139,
+          "controller_delta": {
+            "failure": 0,
+            "runs": 6,
+            "service_seconds": 21.770724,
+            "success": 6
+          },
+          "duration_ms": 24463.67,
+          "full_range_per_completed_success_mixed": 23.167,
+          "gateway_calls": 157,
+          "http_status_counts": {
+            "200": 6
+          },
+          "mean_controller_seconds": 3.628454,
+          "qualification_passed": true,
+          "read_max_ms": 2625.712,
+          "read_p50_ms": 2336.263,
+          "read_p95_ms": 2625.712,
+          "read_samples": 6
+        },
+        "initial": {
+          "convergence_ms": 5171.605,
+          "deployments": 2,
+          "direct_sets": 2,
+          "pods": 2,
+          "total_wall_ms": 24560.038
+        },
+        "owner_deletion": {
+          "convergence_ms": 9978.218,
+          "exact_cascade": true
+        },
+        "recreate": {
+          "convergence_ms": 17955.516
+        },
+        "rolling": {
+          "convergence_ms": 11530.655,
+          "old_set_preserved": true
+        },
+        "scale_down": {
+          "convergence_ms": 11209.138
+        },
+        "scale_up": {
+          "convergence_ms": 9439.823,
+          "total_wall_ms": 21463.744
+        }
+      },
+      "terminal_live_executed": false,
+      "trace_overhead": "same additional local trace-wrapper process in both modes",
+      "unchanged_leased_owner": true,
+      "workload": "small"
+    },
+    {
+      "ci_job_id": 165041225760,
+      "reported_at": "2027-01-02T11:51:10.8566619Z",
+      "actual_initial_bound_owner": true,
+      "actual_offline_shared_policy_verified": true,
+      "actual_three_member_etcd": true,
+      "binary_sha256": "8eccde795a17c80ec7a41f73973cb1463d8dbaf1c93c0f751f3f2650c1d5c7e1",
+      "failover_executed": false,
+      "layout": "snapshot-v2",
+      "profile_enabled": false,
+      "qualification_passed": true,
+      "requested_bound_runtime_policy": {
+        "health_bootstrap": false,
+        "remote_scheduling": false
+      },
+      "requested_direct_replicasets": 2,
+      "requested_initial_deployments": 2,
+      "runtime_available": false,
+      "seed_acknowledged": {
+        "deployments": 2,
+        "direct_replicasets": 2
+      },
+      "stages": {
+        "idle": {
+          "actual_full_range_txns": 197,
+          "controller_delta": {
+            "failure": 0,
+            "runs": 6,
+            "service_seconds": 38.129189,
+            "success": 6
+          },
+          "duration_ms": 38668.651,
+          "full_range_per_completed_success_mixed": 32.833,
+          "gateway_calls": 215,
+          "http_status_counts": {
+            "200": 6
+          },
+          "mean_controller_seconds": 6.354865,
+          "qualification_passed": true,
+          "read_max_ms": 5361.621,
+          "read_p50_ms": 5340.956,
+          "read_p95_ms": 5361.621,
+          "read_samples": 6
+        },
+        "initial": {
+          "convergence_ms": 8119.975,
+          "deployments": 2,
+          "direct_sets": 2,
+          "pods": 2,
+          "total_wall_ms": 33574.186
+        },
+        "owner_deletion": {
+          "convergence_ms": 11100.43,
+          "exact_cascade": true
+        },
+        "recreate": {
+          "convergence_ms": 23608.205
+        },
+        "rolling": {
+          "convergence_ms": 15818.545,
+          "old_set_preserved": true
+        },
+        "scale_down": {
+          "convergence_ms": 12975.704
+        },
+        "scale_up": {
+          "convergence_ms": 13744.983,
+          "total_wall_ms": 30382.905
+        }
+      },
+      "terminal_live_executed": false,
+      "trace_overhead": "same additional local trace-wrapper process in both modes",
+      "unchanged_leased_owner": true,
+      "workload": "small"
+    },
+    {
+      "ci_job_id": 165041225760,
+      "reported_at": "2027-01-02T11:54:32.9755386Z",
+      "actual_initial_bound_owner": true,
+      "actual_offline_shared_policy_verified": true,
+      "actual_three_member_etcd": true,
+      "binary_sha256": "8eccde795a17c80ec7a41f73973cb1463d8dbaf1c93c0f751f3f2650c1d5c7e1",
+      "failover_executed": false,
+      "layout": "snapshot-v2",
+      "profile_enabled": true,
+      "qualification_passed": true,
+      "requested_bound_runtime_policy": {
+        "health_bootstrap": false,
+        "remote_scheduling": false
+      },
+      "requested_direct_replicasets": 2,
+      "requested_initial_deployments": 2,
+      "runtime_available": false,
+      "seed_acknowledged": {
+        "deployments": 2,
+        "direct_replicasets": 2
+      },
+      "stages": {
+        "idle": {
+          "actual_full_range_txns": 138,
+          "controller_delta": {
+            "failure": 0,
+            "runs": 6,
+            "service_seconds": 25.535638,
+            "success": 6
+          },
+          "duration_ms": 28102.274,
+          "full_range_per_completed_success_mixed": 23,
+          "gateway_calls": 156,
+          "http_status_counts": {
+            "200": 6
+          },
+          "mean_controller_seconds": 4.25594,
+          "qualification_passed": true,
+          "read_max_ms": 3190.299,
+          "read_p50_ms": 3179.722,
+          "read_p95_ms": 3190.299,
+          "read_samples": 6
+        },
+        "initial": {
+          "convergence_ms": 6089.746,
+          "deployments": 2,
+          "direct_sets": 2,
+          "pods": 2,
+          "total_wall_ms": 28871.333
+        },
+        "owner_deletion": {
+          "convergence_ms": 11418.506,
+          "exact_cascade": true
+        },
+        "recreate": {
+          "convergence_ms": 21349.011
+        },
+        "rolling": {
+          "convergence_ms": 13774.251,
+          "old_set_preserved": true
+        },
+        "scale_down": {
+          "convergence_ms": 12437.834
+        },
+        "scale_up": {
+          "convergence_ms": 10893.123,
+          "total_wall_ms": 24865.111
+        }
+      },
+      "terminal_live_executed": false,
+      "trace_overhead": "same additional local trace-wrapper process in both modes",
+      "unchanged_leased_owner": true,
+      "workload": "small"
+    }
+  ],
+  "qualification_limits": [
+    "One actual independent 3-member etcd cluster and active API per mode, runtime off/off; no CRI/worker Ready/failover claim.",
+    "Six idle GET samples and six completed successful controller passes per profile, no repeated statistical confidence interval; mixed range counts include API requests and same trace wrapper overhead.",
+    "Exact owned Pending workloads, scale-up retention, legacy scale-down/Recreate/rolling/deletion fallback and unchanged leased owner all passed.",
+    "8+8 high-load previous run remains unqualified; both baseline failed at initial HTTP503 and records candidate failed rolling503. Do not claim general improvement or production readiness.",
+    "Candidate remains default-off and held pending combined source and actual acceptance."
+  ]
+}
