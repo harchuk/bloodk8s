@@ -263,6 +263,8 @@ def main():
                     'ambiguous process privilege status','non-root dedicated service identity required',
                     'unexpected supplementary service groups','NoNewPrivileges required','empty capability sets required',
                     'installed release directory is not immutable to service','invalid installed release pointer',
+                    *('installed release directory is not immutable to service: '+scope+' '+fault
+                      for scope in ('root','opt','var','var-lib','release-tree','other-ancestor') for fault in ('type','owner','mode')),
                     'unexpected installed release','installed executable is not immutable to service',
                     'noncanonical dedicated state directory','expected private service-owned state directory',
                     'unsafe service credential or configuration file','service configuration size refused',

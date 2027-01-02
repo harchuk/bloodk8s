@@ -51,8 +51,12 @@ def root_owned_tree(path):
     # permitted release symlink is the root-owned current pointer.
     for item in (path,*path.parents):
         info=item.lstat()
-        require(stat.S_ISDIR(info.st_mode) and info.st_uid==0 and not info.st_mode&0o022,
-                'installed release directory is not immutable to service')
+        # Report a fixed public ancestor class and fault type, not the
+        # actual release revision/path or ownership values. Never relax it.
+        scope={Path('/'):'root',Path('/opt'):'opt',Path('/var'):'var',Path('/var/lib'):'var-lib'}.get(item)
+        if scope is None:scope='release-tree' if item.is_relative_to(RELEASE.parent) else 'other-ancestor'
+        fault=('type' if not stat.S_ISDIR(info.st_mode) else 'owner' if info.st_uid!=0 else 'mode' if info.st_mode&0o022 else '')
+        require(not fault,'installed release directory is not immutable to service: '+scope+' '+fault)
 
 
 def installed_release():
