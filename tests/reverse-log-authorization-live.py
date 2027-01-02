@@ -132,6 +132,31 @@ def main():
             v={k:row[k] for k in ('nodeUID','epoch','podUID','containerID','attempt')}
             return dict(v,result=result,logBase64=base64.b64encode(content).decode())|changes
         def reply_path(row,tag='a'):return log_requests(tag)+'/'+row['requestId']
+        def disclosure_category(code,raw):
+            # Only known fixed server error messages are classified. Never
+            # print response bodies, log bytes, nonces, session or credentials.
+            if code==200:return 'success'
+            if code==503:
+                try:v=json.loads(raw)
+                except (ValueError,UnicodeError):return 'unknown-503'
+                if not isinstance(v,dict) or v.get('reason')!='ServiceUnavailable' or v.get('code')!=503:return 'unknown-503'
+                message=v.get('message')
+                if message=='Audit journal unavailable; mutation not attempted':return 'audit-unavailable'
+                if message=='Container log unavailable':return 'container-unavailable'
+                if message=='Control-plane writer unavailable':return 'writer-unavailable'
+                return 'unknown-503'
+            if code==403:return 'forbidden'
+            if code==401:return 'unauthorized'
+            return 'other-error'
+        def safe_response(code,raw,h,row=None,started=None):
+            return {'status':code,'category':disclosure_category(code,raw),'bodyBytes':len(raw),
+                    'payloadPresent':payload in raw or base64.b64encode(payload) in raw,
+                    'noStore':h.get('cache-control')=='no-store','nosniff':h.get('x-content-type-options')=='nosniff',
+                    'textPlain':h.get('content-type','').startswith('text/plain'),
+                    'elapsedMs':round((time.monotonic()-started)*1000) if started is not None else None,
+                    'deadlineRemainingSeconds':row['expiresAt']-int(time.time()) if row is not None else None}
+        def successful_log(code,raw,h,expected):
+            return code==200 and raw==expected and h.get('cache-control')=='no-store' and h.get('x-content-type-options')=='nosniff' and h.get('content-type','').startswith('text/plain')
         p=start()
         try:
             for name,resource in (('log-reader','pods/log'),('pod-reader','pods')):
@@ -179,7 +204,7 @@ def main():
                 for changes in ({'podUID':'bloodk8s-99999'},{'containerID':'f'*64},{'attempt':1},{'nodeUID':'bloodk8s-99999'},{'epoch':'e'*64},{'logBase64':'!invalid!'},{'logBase64':base64.b64encode(b'overflow'*9000).decode()}):
                     want(422,'POST',reply_path(row),answer(row,**changes),identity='a')
                 want(200,'POST',reply_path(row),answer(row),identity='a')
-                code,raw,h=future.result(timeout=25);assert code==200 and raw==payload and h.get('cache-control')=='no-store' and h.get('x-content-type-options')=='nosniff' and h.get('content-type','').startswith('text/plain')
+                code,raw,h=future.result(timeout=25);assert successful_log(code,raw,h,payload),safe_response(code,raw,h,row)
                 want(409,'POST',reply_path(row),answer(row),identity='a')
                 # Simultaneous asynchronous log disclosure and normal native
                 # mutation exercise the *same* OS audit append lock. A lock
@@ -213,14 +238,44 @@ def main():
                     status,_=request('POST',reply_path(row),answer(row),identity='a')
                 assert status in (200,409)
                 code,raw,h=future.result(timeout=25)
-                assert code in (200,503) and (raw==payload if code==200 else payload not in raw)
+                assert code in (200,503) and (successful_log(code,raw,h,payload) if code==200 else payload not in raw and base64.b64encode(payload) not in raw),safe_response(code,raw,h,row)
                 for name in accepted:assert want(200,'GET',config_scope+'/'+name,admin_auth=True)['data']['key']=='after'
                 # A genuinely empty successful response differs from an
                 # unavailable worker response; neither is silently fabricated.
-                renew();future=pool.submit(request,'GET',public,token=reader,raw_response=True);row=next_request()
-                want(200,'POST',reply_path(row),answer(row,b''),identity='a');code,raw,h=future.result(timeout=25);assert code==200 and raw==b''
-                renew();future=pool.submit(request,'GET',public,token=reader,raw_response=True);row=next_request()
-                want(200,'POST',reply_path(row),answer(row,b'',result='unavailable'),identity='a');code,raw,h=future.result(timeout=25);assert code==503 and payload not in raw
+                # The reactor's node POST completion audit and the offloaded
+                # public prepared audit share one nonblocking exclusive lock.
+                # If that exact known refusal races with an accepted node
+                # result, use a fresh authenticated request/nonce (never
+                # reuse a consumed reply or reinterpret a refusal as success).
+                def qualify_empty_or_unavailable(result):
+                    prior_nonce=None
+                    for retry in range(3):
+                        renew();started=time.monotonic()
+                        deferred=pool.submit(request,'GET',public,token=reader,raw_response=True)
+                        selected=next_request()
+                        assert selected['requestId']!=prior_nonce,"fresh log request reused a prior nonce"
+                        assert selected['nodeUID']==a['nodeUID'] and selected['podUID']==uid and selected['epoch']==ids['a']['epoch'] and selected['containerID']==cid and selected['attempt']==0
+                        want(200,'POST',reply_path(selected),answer(selected,b'',result=result),identity='a')
+                        outcome,content,headers=deferred.result(timeout=25)
+                        summary=safe_response(outcome,content,headers,selected,started)
+                        assert not summary['payloadPresent'],summary
+                        category=summary['category']
+                        # Node result accepted once. A deferred denial must
+                        # not resurrect the consumed broker entry.
+                        want(409,'POST',reply_path(selected),answer(selected,b'',result=result),identity='a')
+                        if category=='audit-unavailable':
+                            prior_nonce=selected['requestId']
+                            print(f"Exact synthetic log {result} post-accept audit refusal; bounded fresh request retry={retry+1}",flush=True)
+                            continue
+                        if result=='ok':
+                            assert successful_log(outcome,content,headers,b''),summary
+                        else:
+                            assert category=='container-unavailable' and headers.get('cache-control')=='no-store',summary
+                        print(f"Exact synthetic log {result} distinction verified; audit retries={retry}",flush=True)
+                        return
+                    raise AssertionError(f"exact synthetic log {result} never qualified after three explicit audit-contention refusals")
+                qualify_empty_or_unavailable('ok')
+                qualify_empty_or_unavailable('unavailable')
                 # Revoke only the RoleBinding while request is pending. A
                 # worker cannot resurrect authority by delivering reply data.
                 renew();future=pool.submit(request,'GET',public,token=reader,raw_response=True);row=next_request()

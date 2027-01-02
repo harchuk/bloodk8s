@@ -17,7 +17,9 @@ socket. Stock kubectl uses normal content negotiation, with no
 request rewrite, hidden flags or substitute client. The test covers
 actual discovery, list, OpenAPI v3 explain, client-side manifest apply
 and reapply, replica reconciliation and scale, Service exposure,
-ConfigMap watch events, bounded ConfigMap-only server-side apply (create, no-op, conflict, force), Job and CronJob resource management, and
+ConfigMap watch events, bounded ConfigMap and Service server-side apply (create,
+no-op, conflict, force; atomic Service selector and immutable VIP), explicit
+unsupported Job Apply refusal without creation, Job and CronJob resource management, and
 delete/cascade. Pending workloads are expected because no runtime
 is present. This does not claim Helm, runtime E2E, upstream version-skew
 support or Kubernetes conformance.

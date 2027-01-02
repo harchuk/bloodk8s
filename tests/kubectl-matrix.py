@@ -205,6 +205,42 @@ class Client:
             self.apply(service)
             require(self.obj("get","service","manifest-svc","-n",ns)["spec"]["clusterIP"].startswith("10.96."),"missing allocated ClusterIP")
         self.check("manifest Service apply+ClusterIP",service_apply)
+        def service_ssa():
+            obj=self.manifest("Service","ssa-svc",{
+                "selector":{"app":"manifest-deploy","tier":"first"},
+                "ports":[{"name":"http","port":80,"targetPort":8080},
+                         {"name":"udp","port":80,"protocol":"UDP","targetPort":8081}]})
+            def server_apply(manager,force=False):
+                args=["apply","--server-side","--field-manager="+manager,"-f","-"]
+                if force:args.append("--force-conflicts")
+                return self.call(*args,input=json.dumps(obj))
+            def live():
+                return self.obj("get","service","ssa-svc","-n",ns,"--show-managed-fields")
+            try:
+                server_apply("matrix-one")
+                before=live()
+                vip=before["spec"]["clusterIP"]
+                require(vip.startswith("10.96.") and before["spec"]["clusterIPs"]==[vip],"Service Apply did not allocate exact ClusterIP")
+                server_apply("matrix-one")
+                require(live()==before,"identical Service Apply mutated resource")
+                obj["spec"]["selector"]={"app":"other"}
+                try:server_apply("matrix-two")
+                except RuntimeError as err:require("conflict" in str(err).lower(),str(err))
+                else:raise AssertionError("conflicting Service selector Apply succeeded")
+                require(live()==before,"conflicting Service Apply mutated resource or VIP")
+                server_apply("matrix-two",True)
+                after=live()
+                require(after["spec"]["selector"]=={"app":"other"} and after["spec"]["clusterIP"]==vip and after["spec"]["clusterIPs"]==[vip] and after["metadata"]["uid"]==before["metadata"]["uid"],"atomic Service selector force changed immutable identity or merged keys")
+                owners={entry["manager"]:entry["fieldsV1"] for entry in after["metadata"]["managedFields"] if entry["operation"]=="Apply"}
+                require(set(owners)=={"matrix-one","matrix-two"},"unexpected Service field managers")
+                require("f:selector" not in owners["matrix-one"]["f:spec"] and owners["matrix-two"]["f:spec"]["f:selector"]=={},"atomic selector ownership not transferred")
+                keys={'k:{"port":80,"protocol":"TCP"}','k:{"port":80,"protocol":"UDP"}'}
+                for fields in owners.values():
+                    require(set(fields["f:spec"]["f:ports"])==keys,"Service associative port/protocol FieldsV1 keys differ")
+                    require("clusterIP" not in json.dumps(fields),"allocated VIP incorrectly became Apply-owned")
+            finally:
+                self.call("delete","service","ssa-svc","-n",ns,"--ignore-not-found","--wait=false")
+        self.check("Service SSA create/no-op/conflict/force+immutable VIP",service_ssa)
         self.check("create job",lambda:self.call("create","job","cli-job","-n",ns,"--image=busybox:1.36","--","true"),"typed-cli")
         def job_apply():
             self.apply(job)
@@ -228,7 +264,11 @@ class Client:
             until(lambda:not self.obj("get","pods","-n",ns,"-l","app=manifest-deploy")["items"],15)
         self.check("delete ConfigMap+Deployment cascade", delete)
         # Unsupported features must not silently succeed, but don't exercise a live runtime.
-        self.check("Service server-side apply explicitly refused", lambda:self.must_reject_ssa(service), "unsupported")
+        def unsupported_job_ssa():
+            obj=self.manifest("Job","ssa-unsupported",{"template":{"spec":jobpod}},"batch/v1")
+            self.must_reject_ssa(obj)
+            require(not self.obj("get","jobs","-n",ns,"--field-selector=metadata.name=ssa-unsupported")["items"],"unsupported Job Apply created a resource")
+        self.check("Job server-side Apply explicitly refused without mutation",unsupported_job_ssa,"unsupported")
         failures = [c for c in self.report["checks"] if c["result"] == "fail"]
         self.report["compatibility"] = (
             "blocked" if any("known_gap" not in c for c in failures)

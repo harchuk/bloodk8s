@@ -95,8 +95,22 @@ complete retained records. Both live and retained text reject malformed
 UTF-8 rather than silently substitute characters. Previous/follow remain
 unsupported.
 
-The separate privileged `worker-terminal-retained-logs` CI job exercises
-standard kubectl against an actually completed container after CRI/CNI
-cleanup, and verifies expiry refusal, retained-file pruning and unchanged
-terminal status. Until that job passes, the actual running-container evidence
-above does not establish retained-runtime acceptance.
+The independent privileged `worker-terminal-retained-logs` job passed at
+[`11489b5`](https://github.com/harchuk/bloodk8s/commit/11489b50745f3337b5e3b19d09ee996a667d054b),
+[CI job 164988292292](https://github.com/harchuk/bloodk8s/actions/runs/53275959441/job/164988292292).
+After actual Never container exit, CRI/CNI/IPAM cleanup and two-phase
+retention confirmation, standard kubectl full/tail/timestamped tail/zero
+tail matched the exact actual CRI snapshot with zero retries in all four
+operations; previous was refused. The disposable fixture aged only the
+known acknowledged local completion mark under the real retention lock.
+Actual worker reads then refused without payload, the real helper pruned
+the exact retained snapshot/mark, and the terminal Pod UID, status and
+server log descriptor remained unchanged until its explicit deletion.
+This exercises local expiry, not a seven-day wait or an actual server
+deadline boundary. The earlier `3916b1d` run also passed the four actual
+retained read options before a missing Python fixture import prevented
+the expiry test. See [recorded evidence](benchmarks/remote-terminal-logs-20270102.json).
+
+The accepted scope is a single controlled terminal workload, not automatic
+finite-workload scheduling, previous/follow streaming, multi-worker
+availability or a latency SLA.

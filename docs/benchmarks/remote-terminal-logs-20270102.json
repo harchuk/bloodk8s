@@ -1,0 +1,184 @@
+{
+  "date": "2027-01-02",
+  "scope": "Actual dedicated Linux containerd worker, real Never process exit, CRI/CNI/IPAM cleanup and standard kubectl final retained log read after confirmed two-phase cleanup. The controlled assignment is fixture-seeded, not finite remote scheduler activation.",
+  "actualRuntimeQualification": {
+    "commit": "11489b50745f3337b5e3b19d09ee996a667d054b",
+    "runId": 53275959441,
+    "jobId": 164988292292,
+    "url": "https://github.com/harchuk/bloodk8s/actions/runs/53275959441/job/164988292292",
+    "state": "passed",
+    "verifiedBinaryBuild": {
+      "jobId": 164987318087,
+      "nativeUnitPassed": 223,
+      "nativeUnitFailed": 0,
+      "nativeUnitRefused": 0,
+      "artifactDigestsVerifiedByJob": true
+    },
+    "logOperations": [
+      {
+        "operation": "full",
+        "exactActualCRI": true,
+        "retries": 0,
+        "observedAt": "2027-01-02T09:13:17.1960022Z"
+      },
+      {
+        "operation": "tail=1",
+        "exactActualCRI": true,
+        "retries": 0,
+        "observedAt": "2027-01-02T09:13:23.6784676Z"
+      },
+      {
+        "operation": "tail=1,timestamps",
+        "exactActualCRI": true,
+        "retries": 0,
+        "observedAt": "2027-01-02T09:13:29.6695932Z"
+      },
+      {
+        "operation": "tail=0",
+        "exactActualCRI": true,
+        "retries": 0,
+        "observedAt": "2027-01-02T09:13:33.3548940Z"
+      }
+    ],
+    "actualExpiry": {
+      "observedAt": "2027-01-02T09:13:39.9345452Z",
+      "proof": "Every request after the disposable fixture aged its exact root-private, server-confirmed local retention mark returned nonzero with empty stdout and no marker in stderr. The real helper pruned that exact snapshot and completion mark under its lock; a subsequent actual kubectl read under current authenticated session also refused. Server terminal Pod UID, phase and immutable log descriptor/confirmation remained unchanged.",
+      "clock": "No host clock change, no seven-day wait, no server deadline manipulation; test changes only the known disposable worker's acknowledged mark while holding the real retention lock."
+    },
+    "checked": [
+      "Actual single Never process generated random marker inside container, observed Running and actual exit, exact final container attempt and terminal Succeeded status",
+      "Actual container/sandbox absent, guard receipt and IPAM absent, no previous/current live CRI fallback, digest-checked private raw CRI snapshot and two-phase retention acknowledgment",
+      "Standard kubectl non-streaming full, tail=1, timestamped tail=1, tail=0 exact CRI-derived bytes; previous rejected",
+      "Expired read refused before and after actual prune; no payload in cluster snapshot/audit/diagnostics; terminal Pod remains intact until actual public deletion",
+      "Actual public deletion after confirmed retention, worker mesh ACK renewal/control-plane-loss quarantine"
+    ],
+    "limits": [
+      "Only one controlled finite Never workload (successful exit) and one dedicated worker; no automatic finite scheduling, previous/follow/streaming, multi-worker availability or general conformance claim",
+      "Local file TTL exercised by aging the verified fixture-owned mark; no claim a seven-day physical elapsed runtime or real server-side TTL deadline boundary was tested in this job",
+      "Actual log delivery is bounded and may temporarily return unavailable; no latency SLA"
+    ]
+  },
+  "earlierPartialAttempt": {
+    "commit": "3916b1d80c6309ff6489d7c6932b92b1e2a245b7",
+    "runId": 53274831079,
+    "jobId": 164984474529,
+    "url": "https://github.com/harchuk/bloodk8s/actions/runs/53274831079/job/164984474529",
+    "state": "failed in expiry fixture before TTL test",
+    "logOperations": [
+      {
+        "operation": "full",
+        "exactActualCRI": true,
+        "retries": 0,
+        "observedAt": "2027-01-02T09:03:19.0032900Z"
+      },
+      {
+        "operation": "tail=1",
+        "exactActualCRI": true,
+        "retries": 0,
+        "observedAt": "2027-01-02T09:03:22.4562189Z"
+      },
+      {
+        "operation": "tail=1,timestamps",
+        "exactActualCRI": true,
+        "retries": 0,
+        "observedAt": "2027-01-02T09:03:28.4154718Z"
+      },
+      {
+        "operation": "tail=0",
+        "exactActualCRI": true,
+        "retries": 0,
+        "observedAt": "2027-01-02T09:03:33.8764961Z"
+      }
+    ],
+    "positiveEvidence": "Actual terminal CRI/CNI absence with exact retained full/tail/timestamps/empty all passed; previous rejected. Runtime was not asserted green for this job because fixture raised NameError: fcntl missing global import before aging the local mark.",
+    "correction": "11489b5 is a test-only global fcntl import."
+  },
+  "ordinaryRunningReruns": [
+    {
+      "commit": "3916b1d80c6309ff6489d7c6932b92b1e2a245b7",
+      "runId": 53274831079,
+      "jobId": 164984474212,
+      "url": "https://github.com/harchuk/bloodk8s/actions/runs/53274831079/job/164984474212",
+      "state": "passed",
+      "logOperations": [
+        {
+          "operation": "full",
+          "exactActualCRI": true,
+          "retries": 0,
+          "observedAt": "2027-01-02T09:03:56.4068538Z"
+        },
+        {
+          "operation": "tail=1",
+          "exactActualCRI": true,
+          "retries": 0,
+          "observedAt": "2027-01-02T09:04:02.1032841Z"
+        },
+        {
+          "operation": "tail=1,timestamps",
+          "exactActualCRI": true,
+          "retries": 1,
+          "observedAt": "2027-01-02T09:04:13.9346721Z"
+        },
+        {
+          "operation": "tail=0",
+          "exactActualCRI": true,
+          "retries": 0,
+          "observedAt": "2027-01-02T09:04:19.4120492Z"
+        }
+      ],
+      "note": "One retry reason was not separately logged (explicit transient unavailable or changed actual file)."
+    },
+    {
+      "commit": "11489b50745f3337b5e3b19d09ee996a667d054b",
+      "runId": 53275959441,
+      "jobId": 164988292285,
+      "url": "https://github.com/harchuk/bloodk8s/actions/runs/53275959441/job/164988292285",
+      "state": "passed",
+      "logOperations": [
+        {
+          "operation": "full",
+          "exactActualCRI": true,
+          "retries": 0,
+          "observedAt": "2027-01-02T09:11:34.5589577Z"
+        },
+        {
+          "operation": "tail=1",
+          "exactActualCRI": true,
+          "retries": 0,
+          "observedAt": "2027-01-02T09:11:37.9499461Z"
+        },
+        {
+          "operation": "tail=1,timestamps",
+          "exactActualCRI": true,
+          "retries": 0,
+          "observedAt": "2027-01-02T09:11:44.5274267Z"
+        },
+        {
+          "operation": "tail=0",
+          "exactActualCRI": true,
+          "retries": 0,
+          "observedAt": "2027-01-02T09:11:50.5109440Z"
+        }
+      ],
+      "note": "Actual standard kubectl exact current log options and runtime/Service lifecycle, no previous or leakage."
+    }
+  ],
+  "terminalFailureCase": {
+    "actualPass": {
+      "commit": "11489b50745f3337b5e3b19d09ee996a667d054b",
+      "runId": 53275959441,
+      "jobId": 164988292296,
+      "url": "https://github.com/harchuk/bloodk8s/actions/runs/53275959441/job/164988292296",
+      "state": "passed",
+      "scope": "Actual nonzero exit, terminal failure status and two-phase raw retention cleanup; not retained kubectl read qualification."
+    },
+    "earlierInfrastructureFailure": {
+      "commit": "3916b1d80c6309ff6489d7c6932b92b1e2a245b7",
+      "runId": 53274831079,
+      "jobId": 164984474515,
+      "url": "https://github.com/harchuk/bloodk8s/actions/runs/53274831079/job/164984474515",
+      "state": "runner dependency install exit100 before runtime",
+      "cause": "Microsoft Ubuntu apt mirror network unreachable; no product assertion executed."
+    }
+  }
+}
