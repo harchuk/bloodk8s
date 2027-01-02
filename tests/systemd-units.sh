@@ -73,8 +73,8 @@ assert svc["NoNewPrivileges"] == "yes" and svc["ProtectSystem"] == "strict" and 
 assert svc["PrivateDevices"] == svc["PrivateTmp"] == "yes"
 assert svc["ReadWritePaths"] == "/var/lib/bloodk8s-ha" and "StateDirectory" not in svc
 assert svc["InaccessiblePaths"].split() == ["-/run/bloodk8s","-/var/lib/bloodk8s","-/run/containerd","-/var/lib/containerd","-/run/crio","-/run/docker.sock","-/etc/cni/net.d","-/opt/cni/bin"]
-assert svc["ExecStartPre"] == "/usr/bin/python3 -I -B /opt/bloodk8s/current/scripts/ha-service-preflight.py"
-prefix = "/usr/bin/env BLOODK8S_STATE_DIR=/var/lib/bloodk8s-ha PATH=/usr/bin:/bin /bin/bash /opt/bloodk8s/current/scripts/"
+assert svc["ExecStartPre"] == "/usr/bin/python3 -I -B /var/lib/bloodk8s-ha-release/current/scripts/ha-service-preflight.py"
+prefix = "/usr/bin/env BLOODK8S_STATE_DIR=/var/lib/bloodk8s-ha PATH=/usr/bin:/bin /bin/bash /var/lib/bloodk8s-ha-release/current/scripts/"
 assert svc["ExecStart"] == prefix+"run-ha-api.sh 8080 6443"
 assert svc["ExecStartPost"] == prefix+"systemd-health.sh wait-live"
 assert svc["EnvironmentFile"] == "/etc/bloodk8s/ha-api.env" and "ExecStop" not in svc

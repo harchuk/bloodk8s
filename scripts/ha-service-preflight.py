@@ -10,7 +10,7 @@ import stat
 import sys
 
 STATE = Path('/var/lib/bloodk8s-ha')
-RELEASE = Path('/opt/bloodk8s/current')
+RELEASE = Path('/var/lib/bloodk8s-ha-release/current')
 RUNTIME_FILES = (
     '/run/bloodk8s/containerd.sock', '/run/containerd/containerd.sock',
     '/run/crio/crio.sock', '/run/docker.sock',
@@ -143,12 +143,12 @@ def config_paths(state,release,uid):
 
 
 def verify_runtime_paths_hidden():
-    for path in RUNTIME_FILES:
+    for i,path in enumerate(RUNTIME_FILES):
         try:
             os.stat(path,follow_symlinks=False)
         except (FileNotFoundError,PermissionError):
             continue
-        raise Refused('dedicated runtime path is visible to HA API service')
+        raise Refused('dedicated runtime path is visible to HA API service: '+str(i))
 
 
 def checked(stage, operation, *args):

@@ -23,7 +23,7 @@ H=runpy.run_path(str(ROOT/'tests/ha-api-failover-live.py'))
 Cluster,Instance,rbac=H['Cluster'],H['Instance'],H['rbac']
 PREFIX=H['PREFIX']; E=H['E']
 UNIT='bloodk8s-ha-api.service'; USER='bloodk8s-ha'
-STATE=Path('/var/lib/bloodk8s-ha'); INSTALL=Path('/opt/bloodk8s')
+STATE=Path('/var/lib/bloodk8s-ha'); INSTALL=Path('/var/lib/bloodk8s-ha-release')
 ENVFILE=Path('/etc/bloodk8s/ha-api.env'); UNITFILE=Path('/etc/systemd/system')/UNIT
 RUNTIME=Path('/run/bloodk8s'); SENTINEL=RUNTIME/'containerd.sock'
 CANARY=Path('/var/lib/bloodk8s-ha-isolation-canary')
@@ -272,6 +272,7 @@ def main():
                     'service credentials must stay inside dedicated state','explicit encrypted HA configuration required',
                     'service credential paths must be distinct','expected the immutable installed etcd gateway',
                     'dedicated runtime path is visible to HA API service','dedicated Linux HA API preflight only',
+                    *('dedicated runtime path is visible to HA API service: '+str(i) for i in range(7)),
                     'unexpected service identity','invalid local preflight',
                     *('invalid local preflight at '+stage for stage in ('process','release','state-parent','state-config','runtime-paths')),
                 )

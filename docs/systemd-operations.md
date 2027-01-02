@@ -150,7 +150,29 @@ native HA independently verifies its durable authority and policy.
 
 Use a **complete verified release archive** (including HA unit, preflight,
 HA provisioning helpers and installed etcd gateway), not the minimal
-standalone manual-copy example. On each dedicated fresh HA host explicitly
+standalone manual-copy example. Install only the dedicated HA release under
+`/var/lib/bloodk8s-ha-release/releases/<commit>` (root-owned and not group or
+world writable), with a root-owned `current` symlink to that revision. This
+fixed immutable package tree is separate from writable service state and the
+ordinary local runtime `/opt/bloodk8s` installation. Every ancestor must be a
+real root-owned non-group/world-writable directory; preflight refuses an
+unsafe ancestor instead of changing host permissions. Do not recursively
+chown the package tree to the service account. For example, after verifying
+the exact archive in a private staging directory:
+
+```sh
+# Existing verified, extracted archive root; use the exact source commit.
+commit=REVIEWED_COMMIT
+verified_extracted=/ABSOLUTE/PATH/TO/VERIFIED/EXTRACTED_RELEASE
+ha_release="/var/lib/bloodk8s-ha-release/releases/$commit"
+sudo test ! -e /var/lib/bloodk8s-ha-release
+sudo test ! -L /var/lib/bloodk8s-ha-release
+sudo install -d -o root -g root -m 0755 /var/lib/bloodk8s-ha-release/releases
+sudo cp -a --no-preserve=ownership "$verified_extracted" "$ha_release"
+sudo ln -s "$ha_release" /var/lib/bloodk8s-ha-release/current
+```
+
+On each dedicated fresh HA host explicitly
 create the system account and matching group with disabled login and no
 home, and create the new private state directory owned by that account.
 Refuse existing account/state paths before first creation. Example:
@@ -183,7 +205,7 @@ change durable policy. Install the exact packaged HA unit into systemd,
 verify it, reload, and start explicitly:
 
 ```sh
-sudo install -m 0644 /opt/bloodk8s/current/packaging/systemd/bloodk8s-ha-api.service /etc/systemd/system/
+sudo install -m 0644 /var/lib/bloodk8s-ha-release/current/packaging/systemd/bloodk8s-ha-api.service /etc/systemd/system/
 sudo systemd-analyze verify /etc/systemd/system/bloodk8s-ha-api.service
 sudo systemctl daemon-reload
 sudo systemctl start bloodk8s-ha-api.service

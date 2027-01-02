@@ -13,14 +13,14 @@ Group=bloodk8s-ha
 SupplementaryGroups=
 UMask=0077
 LimitCORE=0
-WorkingDirectory=/opt/bloodk8s/current
+WorkingDirectory=/var/lib/bloodk8s-ha-release/current
 # Operator provisions one dedicated account/private state per replica. Do not
 # use StateDirectory automatic ownership migration or share runtime state.
 EnvironmentFile=/etc/bloodk8s/ha-api.env
-ExecStartPre=/usr/bin/python3 -I -B /opt/bloodk8s/current/scripts/ha-service-preflight.py
-ExecStart=/usr/bin/env BLOODK8S_STATE_DIR=/var/lib/bloodk8s-ha PATH=/usr/bin:/bin /bin/bash /opt/bloodk8s/current/scripts/run-ha-api.sh 8080 6443
+ExecStartPre=/usr/bin/python3 -I -B /var/lib/bloodk8s-ha-release/current/scripts/ha-service-preflight.py
+ExecStart=/usr/bin/env BLOODK8S_STATE_DIR=/var/lib/bloodk8s-ha PATH=/usr/bin:/bin /bin/bash /var/lib/bloodk8s-ha-release/current/scripts/run-ha-api.sh 8080 6443
 # Public pinned TLS liveness only: a valid standby must start successfully.
-ExecStartPost=/usr/bin/env BLOODK8S_STATE_DIR=/var/lib/bloodk8s-ha PATH=/usr/bin:/bin /bin/bash /opt/bloodk8s/current/scripts/systemd-health.sh wait-live
+ExecStartPost=/usr/bin/env BLOODK8S_STATE_DIR=/var/lib/bloodk8s-ha PATH=/usr/bin:/bin /bin/bash /var/lib/bloodk8s-ha-release/current/scripts/systemd-health.sh wait-live
 SuccessExitStatus=143
 Restart=on-failure
 RestartSec=5
