@@ -211,9 +211,41 @@ fn unavailable()->http.Response {failure(503u16,"ServiceUnavailable","Mesh write
 fn identity_fields(ctx:Context)->std.json.Value {
     set(set(set(set(obj(),"nodeUID",t(ctx.local.uid)),"enrollmentUid",t(ctx.local.enrollment_uid)),"enrollmentGeneration",n(ctx.local.enrollment_generation)),"epoch",t(ctx.local.epoch))
 }
+// Mesh GET is a plan preview; only the separate ACK mutation grants a
+// lease. Derive a negative answer without renewing an owner, using one
+// signed request-local, fully validated linearizable snapshot. A positive
+// preview still requires exact fresh revision and actual owner renewal.
+fn plan_response_window(observed:u64,after:u64,until:u64)->bool{observed>0u64 && after>=observed && after<until}
+fn get_plan(req:http.Request,route_:Route)->http.Response needs {std.sys.Fs,std.sys.Process,std.sys.Clock} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
+    let .Some((id,snapshot))=bloodk8s.node_agent.authenticate_snapshot(req) else{return denied()}
+    if id.name!=route_.name{return denied()}
+    let .Some(now)=wall_seconds() else{return unavailable()}
+    let .Some(ctx)=authorized_context(snapshot,id,route_.epoch,now) else{return denied()}
+    let prior=lookup(snapshot,RECORD_KIND,id.name) ?? .Null
+    let result=set(set(set(set(identity_fields(ctx),"plan",ctx.plan),"receiptDigest",t(ctx.digest)),"ackSequence",n(prior_sequence(prior,ctx))),"maxLeaseSeconds",n(LEASE))
+    let payload=result.encode()
+    if payload.len()>MAX_RESPONSE{return unavailable()}
+    // Catch any subsequent relevant state change conservatively using the
+    // exact logical revision, and keep the real renewal + final owner proof.
+    // No stale local clock or expired peer heartbeat can offer a new plan.
+    if bloodk8s.store.read()?.revision!=snapshot.revision || !owner(){return unavailable()}
+    let .Some(after)=wall_seconds() else{return unavailable()}
+    if !plan_response_window(now,after,ctx.heartbeat_until){return failure(503u16,"ServiceUnavailable","Mesh plan freshness unavailable before response")}
+    http.Response.text(200u16,payload).with_content_type("application/json").with_added_header("Cache-Control","no-store")
+}
+test "Mesh plan preview must reject expired peer heartbeat or backwards wall after final proof"{
+    assert plan_response_window(100u64,100u64,130u64)
+    assert plan_response_window(100u64,129u64,130u64)
+    assert !plan_response_window(100u64,130u64,130u64)
+    assert !plan_response_window(100u64,99u64,130u64)
+    assert !plan_response_window(0u64,0u64,130u64)
+}
 pub fn handle(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let path=std.bytes.to_str(req.path()) ?? ""
     let .Some(route_)=route(path,req.method()) else{return denied()}
+    if route_.action=="get"{return get_plan(req,route_)?}
+    // All ACK authorization, authority renewals and durable CAS remain as
+    // before. This isolated change only considers GET plan previews.
     if !owner(){return unavailable()}
     let .Some(id)=bloodk8s.node_agent.authenticate(req) else{return denied()}
     if id.name!=route_.name{return denied()}
@@ -222,14 +254,6 @@ pub fn handle(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Process
     let .Some(ctx)=authorized_context(snapshot,id,route_.epoch,now) else{return denied()}
     let prior=(lookup(snapshot,RECORD_KIND,id.name)) ?? .Null
     let prev_seq=prior_sequence(prior,ctx)
-    if route_.action=="get" {
-        // GET is only data; no lease is extended. Check ownership again after
-        // deriving the plan; any stale writer must not offer a fresh plan.
-        if !owner(){return unavailable()}
-        let result=set(set(set(set(identity_fields(ctx),"plan",ctx.plan),"receiptDigest",t(ctx.digest)),"ackSequence",n(prev_seq)),"maxLeaseSeconds",n(LEASE))
-        if result.encode().len()>MAX_RESPONSE{return unavailable()}
-        return reply(200u16,result)
-    }
     if req.header("Content-Type")!=.Some("application/json"){return failure(415u16,"UnsupportedMediaType","JSON mesh ACK required")}
     let .Some(body):Option<std.json.Value>=try std.json.Value.parse(std.bytes.to_str(req.body_bytes()) ?? "") else{return failure(400u16,"BadRequest","Invalid mesh ACK")}
     if !exact(body,["nodeUID","enrollmentUid","enrollmentGeneration","epoch","clusterID","meshGeneration","receiptDigest","sequence","applied"]) || f(body,"applied").as_bool()!=.Some(true){return failure(422u16,"Invalid","Expected exact applied mesh receipt claim")}

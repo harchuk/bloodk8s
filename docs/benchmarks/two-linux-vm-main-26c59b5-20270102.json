@@ -1,0 +1,818 @@
+{
+  "accelerator": "kvm",
+  "actualControlPlaneFailoverExecuted": false,
+  "actualCrossVMServicesExecuted": false,
+  "actualDurableRuntimePolicy": {
+    "healthBootstrap": true,
+    "remoteScheduling": true
+  },
+  "actualQmpKvmEnabled": true,
+  "actualReadyGatePassed": false,
+  "actualWorkloadVMPlacementExecuted": false,
+  "artifactSha256": "4f3d672eafaec6f9c669c3d0b1042d7bcf62c4f1f79652c1eaa89c44fc04dad9",
+  "distinctLinuxBootIDsVerified": true,
+  "finalReadiness": {
+    "attempts": 34,
+    "elapsedSeconds": 300,
+    "healthPods": [
+      {
+        "ipPresent": false,
+        "phase": "Pending",
+        "proofPresent": false,
+        "worker": "worker-a"
+      },
+      {
+        "ipPresent": false,
+        "phase": "Pending",
+        "proofPresent": false,
+        "worker": "worker-b"
+      }
+    ],
+    "last": "predicate-false",
+    "nodes": [
+      {
+        "allocatablePods": "0",
+        "conditions": [
+          {
+            "reason": "RemoteMeshLeasePending",
+            "status": "False",
+            "type": "Ready"
+          },
+          {
+            "reason": "WorkerReportedRuntimeAndNetworkReady",
+            "status": "True",
+            "type": "Bloodk8sRemoteRuntime"
+          },
+          {
+            "reason": "MeshLeaseUnavailable",
+            "status": "False",
+            "type": "Bloodk8sMeshLease"
+          },
+          {
+            "reason": "RemotePrerequisitesUnavailable",
+            "status": "False",
+            "type": "Bloodk8sRemotePrerequisites"
+          },
+          {
+            "reason": "WorkerCapabilityUnavailable",
+            "status": "False",
+            "type": "Bloodk8sExecutionCapability"
+          }
+        ],
+        "unschedulable": true,
+        "worker": "worker-a"
+      },
+      {
+        "allocatablePods": "0",
+        "conditions": [
+          {
+            "reason": "RemoteMeshLeasePending",
+            "status": "False",
+            "type": "Ready"
+          },
+          {
+            "reason": "WorkerReportedRuntimeAndNetworkReady",
+            "status": "True",
+            "type": "Bloodk8sRemoteRuntime"
+          },
+          {
+            "reason": "MeshLeaseUnavailable",
+            "status": "False",
+            "type": "Bloodk8sMeshLease"
+          },
+          {
+            "reason": "RemotePrerequisitesUnavailable",
+            "status": "False",
+            "type": "Bloodk8sRemotePrerequisites"
+          },
+          {
+            "reason": "WorkerCapabilityUnavailable",
+            "status": "False",
+            "type": "Bloodk8sExecutionCapability"
+          }
+        ],
+        "unschedulable": true,
+        "worker": "worker-b"
+      }
+    ]
+  },
+  "initialActiveOnlyLBVerified": true,
+  "interpretation": "Exact merged Service-plan negative optimization remained separately qualified but two-VM control-plane request/lease availability did not qualify. Five mesh ACK200, four clock-confirmed watcher grants, one short-TTL refusal, twenty mesh-plan HTTP0, eight unavailable assignment lists, no real CRI RunPodSandbox or host-MAC mismatch. Both health Pods Pending, no IP or proof. Comparisons across independent runs are not matched performance attribution. No new lease or timeout.",
+  "lb": {
+    "DOWN": {
+      "count": 11,
+      "maxMs": 5004,
+      "meanMs": 5002.6,
+      "minMs": 5002
+    },
+    "UP": {
+      "count": 12,
+      "maxMs": 2519,
+      "meanMs": 964.6,
+      "minMs": 114
+    }
+  },
+  "pinnedRuntimeSetupVerified": true,
+  "readyWaitSeconds": 308,
+  "schema": "bloodk8s-two-linux-vm-main-26c59b5-v1",
+  "sourceCommit": "26c59b508c11b00a069bfc75040a0a1405f6e3b4",
+  "sourceKind": "exact public main, CNI + isolated Service-negative and retained receipt qualification; not later closure or admission-rate changes",
+  "sshBootGateElapsedSeconds": {
+    "worker-a": 16,
+    "worker-b": 16
+  },
+  "statusProbes": [
+    {
+      "category": "",
+      "count": 7,
+      "maxMs": 7993,
+      "meanMs": 1443.4,
+      "minMs": 161,
+      "path": "/api/v1/namespaces/kube-system/pods",
+      "status": 200
+    },
+    {
+      "category": "",
+      "count": 2,
+      "maxMs": 4,
+      "meanMs": 3,
+      "minMs": 2,
+      "path": "/api/v1/namespaces/kube-system/pods",
+      "status": 503
+    },
+    {
+      "category": "TimeoutError",
+      "count": 1,
+      "maxMs": 8011,
+      "meanMs": 8011,
+      "minMs": 8011,
+      "path": "/api/v1/nodes",
+      "status": 0
+    },
+    {
+      "category": "",
+      "count": 24,
+      "maxMs": 7971,
+      "meanMs": 5014.5,
+      "minMs": 161,
+      "path": "/api/v1/nodes",
+      "status": 200
+    },
+    {
+      "category": "",
+      "count": 9,
+      "maxMs": 3,
+      "meanMs": 2.3,
+      "minMs": 2,
+      "path": "/api/v1/nodes",
+      "status": 503
+    }
+  ],
+  "workers": {
+    "a": {
+      "grants": [
+        {
+          "phase": "active",
+          "remainingMs": 17208,
+          "stage": "watcher-started"
+        },
+        {
+          "phase": "active",
+          "remainingMs": 17107,
+          "stage": "watcher-identity-verified"
+        },
+        {
+          "phase": "active",
+          "remainingMs": 12559,
+          "stage": "watcher-started"
+        },
+        {
+          "phase": "active",
+          "remainingMs": 12357,
+          "stage": "watcher-identity-verified"
+        }
+      ],
+      "hostMacMismatchMatches": 0,
+      "runPodSandboxMatches": 0,
+      "runtimeDiagnosticCounts": {
+        "Service plan HTTP 0": 1,
+        "Service plan HTTP 503": 2,
+        "reconcile active mesh gate unavailable": 1,
+        "reconcile complete assignment list unavailable": 5
+      },
+      "stages": [
+        {
+          "count": 21,
+          "lane": "lease",
+          "maxMs": 19,
+          "meanMs": 13.0,
+          "minMs": 9,
+          "stage": "actual-runtime-observation",
+          "status": 1
+        },
+        {
+          "count": 6,
+          "lane": "lease",
+          "maxMs": 133,
+          "meanMs": 101.7,
+          "minMs": 80,
+          "stage": "clock-ack-start",
+          "status": 1
+        },
+        {
+          "count": 6,
+          "lane": "lease",
+          "maxMs": 129,
+          "meanMs": 103,
+          "minMs": 78,
+          "stage": "clock-begin",
+          "status": 1
+        },
+        {
+          "count": 2,
+          "lane": "lease",
+          "maxMs": 115,
+          "meanMs": 114.5,
+          "minMs": 114,
+          "stage": "clock-confirm",
+          "status": 1
+        },
+        {
+          "count": 7,
+          "lane": "lease",
+          "maxMs": 5151,
+          "meanMs": 3104.7,
+          "minMs": 117,
+          "stage": "heartbeat",
+          "status": 0
+        },
+        {
+          "count": 14,
+          "lane": "lease",
+          "maxMs": 2428,
+          "meanMs": 1816.6,
+          "minMs": 1049,
+          "stage": "heartbeat",
+          "status": 1
+        },
+        {
+          "count": 4,
+          "lane": "lease",
+          "maxMs": 5083,
+          "meanMs": 5073.2,
+          "minMs": 5066,
+          "stage": "heartbeat-http",
+          "status": 0
+        },
+        {
+          "count": 14,
+          "lane": "lease",
+          "maxMs": 2427,
+          "meanMs": 1816.5,
+          "minMs": 1049,
+          "stage": "heartbeat-http",
+          "status": 200
+        },
+        {
+          "count": 3,
+          "lane": "lease",
+          "maxMs": 64,
+          "meanMs": 60.7,
+          "minMs": 58,
+          "stage": "heartbeat-http",
+          "status": 503
+        },
+        {
+          "count": 1,
+          "lane": "lease",
+          "maxMs": 884,
+          "meanMs": 884,
+          "minMs": 884,
+          "stage": "heartbeat-recovery-http",
+          "status": 200
+        },
+        {
+          "count": 6,
+          "lane": "lease",
+          "maxMs": 67,
+          "meanMs": 62,
+          "minMs": 57,
+          "stage": "heartbeat-recovery-http",
+          "status": 503
+        },
+        {
+          "count": 6,
+          "lane": "lease",
+          "maxMs": 678,
+          "meanMs": 464.3,
+          "minMs": 323,
+          "stage": "host-apply",
+          "status": 1
+        },
+        {
+          "count": 19,
+          "lane": "lease",
+          "maxMs": 5201,
+          "meanMs": 2986.9,
+          "minMs": 1468,
+          "stage": "initialize-session",
+          "status": 1
+        },
+        {
+          "count": 1,
+          "lane": "lease",
+          "maxMs": 5075,
+          "meanMs": 5075,
+          "minMs": 5075,
+          "stage": "mesh-ack",
+          "status": 0
+        },
+        {
+          "count": 2,
+          "lane": "lease",
+          "maxMs": 4245,
+          "meanMs": 3445,
+          "minMs": 2645,
+          "stage": "mesh-ack",
+          "status": 200
+        },
+        {
+          "count": 3,
+          "lane": "lease",
+          "maxMs": 69,
+          "meanMs": 63.7,
+          "minMs": 60,
+          "stage": "mesh-ack",
+          "status": 503
+        },
+        {
+          "count": 8,
+          "lane": "lease",
+          "maxMs": 5082,
+          "meanMs": 5073.1,
+          "minMs": 5061,
+          "stage": "mesh-plan",
+          "status": 0
+        },
+        {
+          "count": 6,
+          "lane": "lease",
+          "maxMs": 5008,
+          "meanMs": 4023.7,
+          "minMs": 1948,
+          "stage": "mesh-plan",
+          "status": 200
+        }
+      ],
+      "supervisorReasons": {
+        "mesh-child-exited": 31,
+        "watcher-identity-verified": 2,
+        "watcher-started": 2
+      },
+      "timeline": [
+        {
+          "at": 108.974135,
+          "ms": 62,
+          "stage": "mesh-ack",
+          "status": 503
+        },
+        {
+          "at": 122.30624,
+          "ms": 2645,
+          "stage": "mesh-ack",
+          "status": 200
+        },
+        {
+          "at": 122.308757,
+          "seconds": 22,
+          "stage": "server-lease"
+        },
+        {
+          "at": 122.42095,
+          "ms": 115,
+          "stage": "clock-confirm",
+          "status": 1
+        },
+        {
+          "at": 122.442112,
+          "remainingMs": 17208,
+          "stage": "watcher-started"
+        },
+        {
+          "at": 122.543627,
+          "remainingMs": 17107,
+          "stage": "watcher-identity-verified"
+        },
+        {
+          "at": 122.836913,
+          "diagnostic": "Service plan HTTP 503"
+        },
+        {
+          "at": 122.85316,
+          "diagnostic": "reconcile complete assignment list unavailable"
+        },
+        {
+          "at": 125.055279,
+          "diagnostic": "reconcile complete assignment list unavailable"
+        },
+        {
+          "at": 125.202634,
+          "diagnostic": "Service plan HTTP 503"
+        },
+        {
+          "at": 127.219231,
+          "diagnostic": "reconcile complete assignment list unavailable"
+        },
+        {
+          "at": 195.719516,
+          "ms": 5075,
+          "stage": "mesh-ack",
+          "status": 0
+        },
+        {
+          "at": 238.14536,
+          "ms": 4245,
+          "stage": "mesh-ack",
+          "status": 200
+        },
+        {
+          "at": 238.145863,
+          "seconds": 19,
+          "stage": "server-lease"
+        },
+        {
+          "at": 238.258915,
+          "ms": 114,
+          "stage": "clock-confirm",
+          "status": 1
+        },
+        {
+          "at": 238.325813,
+          "remainingMs": 12559,
+          "stage": "watcher-started"
+        },
+        {
+          "at": 238.526743,
+          "remainingMs": 12357,
+          "stage": "watcher-identity-verified"
+        },
+        {
+          "at": 243.912617,
+          "diagnostic": "Service plan HTTP 0"
+        },
+        {
+          "at": 243.926705,
+          "diagnostic": "reconcile complete assignment list unavailable"
+        },
+        {
+          "at": 246.171986,
+          "diagnostic": "reconcile complete assignment list unavailable"
+        },
+        {
+          "at": 248.325784,
+          "diagnostic": "reconcile active mesh gate unavailable"
+        },
+        {
+          "at": 287.602956,
+          "ms": 60,
+          "stage": "mesh-ack",
+          "status": 503
+        },
+        {
+          "at": 330.284272,
+          "ms": 69,
+          "stage": "mesh-ack",
+          "status": 503
+        }
+      ],
+      "ttls": [
+        22,
+        19
+      ]
+    },
+    "b": {
+      "grants": [
+        {
+          "phase": "active",
+          "remainingMs": 18271,
+          "stage": "watcher-started"
+        },
+        {
+          "phase": "active",
+          "remainingMs": 18170,
+          "stage": "watcher-identity-verified"
+        },
+        {
+          "phase": "active",
+          "remainingMs": 14610,
+          "stage": "watcher-started"
+        },
+        {
+          "phase": "active",
+          "remainingMs": 14409,
+          "stage": "watcher-identity-verified"
+        }
+      ],
+      "hostMacMismatchMatches": 0,
+      "runPodSandboxMatches": 0,
+      "runtimeDiagnosticCounts": {
+        "Service plan HTTP 0": 2,
+        "Service plan HTTP 503": 3,
+        "reconcile complete assignment list unavailable": 3,
+        "reconcile no selectable workload rows=0 count=0 capacity=20": 1
+      },
+      "stages": [
+        {
+          "count": 19,
+          "lane": "lease",
+          "maxMs": 23,
+          "meanMs": 12.8,
+          "minMs": 9,
+          "stage": "actual-runtime-observation",
+          "status": 1
+        },
+        {
+          "count": 4,
+          "lane": "lease",
+          "maxMs": 118,
+          "meanMs": 100.5,
+          "minMs": 82,
+          "stage": "clock-ack-start",
+          "status": 1
+        },
+        {
+          "count": 4,
+          "lane": "lease",
+          "maxMs": 146,
+          "meanMs": 122.2,
+          "minMs": 91,
+          "stage": "clock-begin",
+          "status": 1
+        },
+        {
+          "count": 1,
+          "lane": "lease",
+          "maxMs": 84,
+          "meanMs": 84,
+          "minMs": 84,
+          "stage": "clock-confirm",
+          "status": 0
+        },
+        {
+          "count": 2,
+          "lane": "lease",
+          "maxMs": 183,
+          "meanMs": 151,
+          "minMs": 119,
+          "stage": "clock-confirm",
+          "status": 1
+        },
+        {
+          "count": 2,
+          "lane": "lease",
+          "maxMs": 10157,
+          "meanMs": 7654,
+          "minMs": 5151,
+          "stage": "heartbeat",
+          "status": 0
+        },
+        {
+          "count": 17,
+          "lane": "lease",
+          "maxMs": 4655,
+          "meanMs": 2481.8,
+          "minMs": 1174,
+          "stage": "heartbeat",
+          "status": 1
+        },
+        {
+          "count": 2,
+          "lane": "lease",
+          "maxMs": 5087,
+          "meanMs": 5084,
+          "minMs": 5081,
+          "stage": "heartbeat-http",
+          "status": 0
+        },
+        {
+          "count": 17,
+          "lane": "lease",
+          "maxMs": 4655,
+          "meanMs": 2481.7,
+          "minMs": 1174,
+          "stage": "heartbeat-http",
+          "status": 200
+        },
+        {
+          "count": 1,
+          "lane": "lease",
+          "maxMs": 5070,
+          "meanMs": 5070,
+          "minMs": 5070,
+          "stage": "heartbeat-recovery-http",
+          "status": 0
+        },
+        {
+          "count": 1,
+          "lane": "lease",
+          "maxMs": 70,
+          "meanMs": 70,
+          "minMs": 70,
+          "stage": "heartbeat-recovery-http",
+          "status": 503
+        },
+        {
+          "count": 4,
+          "lane": "lease",
+          "maxMs": 570,
+          "meanMs": 516.8,
+          "minMs": 456,
+          "stage": "host-apply",
+          "status": 1
+        },
+        {
+          "count": 17,
+          "lane": "lease",
+          "maxMs": 4073,
+          "meanMs": 2248.9,
+          "minMs": 433,
+          "stage": "initialize-session",
+          "status": 1
+        },
+        {
+          "count": 1,
+          "lane": "lease",
+          "maxMs": 5064,
+          "meanMs": 5064,
+          "minMs": 5064,
+          "stage": "mesh-ack",
+          "status": 0
+        },
+        {
+          "count": 3,
+          "lane": "lease",
+          "maxMs": 4784,
+          "meanMs": 4523.7,
+          "minMs": 4272,
+          "stage": "mesh-ack",
+          "status": 200
+        },
+        {
+          "count": 12,
+          "lane": "lease",
+          "maxMs": 5086,
+          "meanMs": 5076.6,
+          "minMs": 5066,
+          "stage": "mesh-plan",
+          "status": 0
+        },
+        {
+          "count": 4,
+          "lane": "lease",
+          "maxMs": 5018,
+          "meanMs": 2400.2,
+          "minMs": 1429,
+          "stage": "mesh-plan",
+          "status": 200
+        },
+        {
+          "count": 1,
+          "lane": "lease",
+          "maxMs": 59,
+          "meanMs": 59,
+          "minMs": 59,
+          "stage": "mesh-plan",
+          "status": 503
+        }
+      ],
+      "supervisorReasons": {
+        "mesh-child-exited": 30,
+        "watcher-identity-verified": 2,
+        "watcher-started": 2
+      },
+      "timeline": [
+        {
+          "at": 108.016361,
+          "ms": 4515,
+          "stage": "mesh-ack",
+          "status": 200
+        },
+        {
+          "at": 108.01782,
+          "seconds": 25,
+          "stage": "server-lease"
+        },
+        {
+          "at": 108.199273,
+          "ms": 183,
+          "stage": "clock-confirm",
+          "status": 1
+        },
+        {
+          "at": 108.218106,
+          "remainingMs": 18271,
+          "stage": "watcher-started"
+        },
+        {
+          "at": 108.318567,
+          "remainingMs": 18170,
+          "stage": "watcher-identity-verified"
+        },
+        {
+          "at": 108.636431,
+          "diagnostic": "Service plan HTTP 503"
+        },
+        {
+          "at": 108.676543,
+          "diagnostic": "reconcile complete assignment list unavailable"
+        },
+        {
+          "at": 112.340658,
+          "diagnostic": "reconcile no selectable workload rows=0 count=0 capacity=20"
+        },
+        {
+          "at": 112.825472,
+          "diagnostic": "Service plan HTTP 503"
+        },
+        {
+          "at": 119.728762,
+          "diagnostic": "reconcile complete assignment list unavailable"
+        },
+        {
+          "at": 120.554559,
+          "diagnostic": "Service plan HTTP 0"
+        },
+        {
+          "at": 179.898547,
+          "ms": 4784,
+          "stage": "mesh-ack",
+          "status": 200
+        },
+        {
+          "at": 179.899708,
+          "seconds": 9,
+          "stage": "server-lease"
+        },
+        {
+          "at": 179.982531,
+          "ms": 84,
+          "stage": "clock-confirm",
+          "status": 0
+        },
+        {
+          "at": 238.175541,
+          "ms": 4272,
+          "stage": "mesh-ack",
+          "status": 200
+        },
+        {
+          "at": 238.176709,
+          "seconds": 21,
+          "stage": "server-lease"
+        },
+        {
+          "at": 238.282532,
+          "remainingMs": 14610,
+          "stage": "watcher-started"
+        },
+        {
+          "at": 238.294704,
+          "ms": 119,
+          "stage": "clock-confirm",
+          "status": 1
+        },
+        {
+          "at": 238.482292,
+          "remainingMs": 14409,
+          "stage": "watcher-identity-verified"
+        },
+        {
+          "at": 243.87207,
+          "diagnostic": "reconcile complete assignment list unavailable"
+        },
+        {
+          "at": 243.907278,
+          "diagnostic": "Service plan HTTP 0"
+        },
+        {
+          "at": 246.739083,
+          "diagnostic": "Service plan HTTP 503"
+        },
+        {
+          "at": 319.383518,
+          "ms": 5064,
+          "stage": "mesh-ack",
+          "status": 0
+        }
+      ],
+      "ttls": [
+        25,
+        9,
+        21
+      ]
+    }
+  },
+  "workflowArtifact": 18462300072,
+  "workflowJob": 165022449280,
+  "workflowRun": 53286942833
+}

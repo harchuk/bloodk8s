@@ -122,7 +122,7 @@ continuity change is not qualified by this evidence. No lease deadlines
 were extended. Actual two-VM workload placement, cross-VM Service/DNS and
 subsequent owner failover were not reached. Runtime HA remains unqualified.
 
-## Latest isolated qualification: ACK/workload candidate still not Ready
+## Earlier isolated qualification: ACK/workload candidate still not Ready
 
 [Exact workflow run 53284470811](https://github.com/harchuk/bloodk8s/actions/runs/53284470811)
 at `e29b0714d08be2e2ec9eb07e53310711fbddbc0a` evaluated an isolated
@@ -161,3 +161,47 @@ six fallback HTTP503 and two 8 s timeouts. These failed measurements do not
 qualify the isolated candidate or any broad performance claim. The previous
 and current failures retain real deadline/epoch/owner/storage fences; no
 lease or timeout was widened. Runtime HA remains unqualified.
+
+## Latest exact main qualification: Service-negative change does not qualify HA
+
+[Exact workflow run 53286942833](https://github.com/harchuk/bloodk8s/actions/runs/53286942833)
+at public main `26c59b508c11b00a069bfc75040a0a1405f6e3b4` included the
+separately qualified CNI host-MAC guard, authenticated Service-plan negative
+path and retained mark retry (not later closure or rate guard changes).
+Exact native build, actual QMP KVM and both independent Linux guests
+(SSH 16 s each), pinned runtime and initial bound active-only LB passed.
+The first two-Ready gate failed after 308 s (34 attempts). Both final Nodes
+had observed runtime/network prerequisites but no current mesh lease or
+execution capability, Ready false, cordoned and zero allocatable Pods.
+Both actual protected health Pods remained Pending, no IP or sandbox proof.
+No scheduled workload placement, cross-VM Service/DNS or owner failover ran.
+
+[Sanitized actual stage evidence](benchmarks/two-linux-vm-main-26c59b5-20270102.json)
+contains five genuine mesh ACK HTTP200 replies (A2/B3), four confirmed local
+watcher grants, one 9 s short-server-TTL clock-confirm refusal. The earlier
+`fd1ae4e` and isolated `e29b071` had seven actual grants each. Successful
+main local grant remaining time was approximately 12.4–18.2 s. There were two
+ACK HTTP0 and three HTTP503, but **twenty mesh-plan HTTP0** (5061–5086 ms),
+compared with one in `fd1ae4e` and six in `e29b071`. Ten mesh-plan HTTP200
+and ten actual host-apply successes; no unchanged-digest host verification.
+No lease-expired supervisor reason was logged, and one local runtime mesh
+gate was unavailable. The prior-active/pending-successor local renewal
+behavior therefore remains unqualified.
+
+The worker logs contain eight unavailable complete assignment lists, five
+Service-plan HTTP503 and three HTTP0, no actual `RunPodSandbox` invocation
+or CNI host-MAC rejection. The separately qualified no-reservation Service
+negative path removes needless renewal for denied requests, but fewer
+actual grants also reduced the number of downstream opportunities in this
+run; its smaller observed count of denied Service-plan requests is not a
+matched performance comparison. The dominant observed failure moved back
+to mesh-plan request transport before CRI. There was no runtime placement
+or positive multi-VM networking opportunity in this run.
+
+The stable LB logged eleven health-down and twelve health-up transitions
+(5002–5004 ms health-down checks). Node list: 24 HTTP200 (mean 5014.5 ms,
+max 7971 ms), nine fallback503, one approximately 8 s timeout. These
+independent real attempts do not establish a speed improvement or qualify
+HA. No deadlines or leases were extended; current owner, epoch and workload
+authorization fences remain required. Further matched actual request-path
+and storage proof measurements are necessary before another behavior change.

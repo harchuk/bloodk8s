@@ -1,0 +1,158 @@
+{
+  "schema": "bloodk8s-mesh-plan-get-bound-ha-v1",
+  "sourceCommit": "8d24a195582030d483772ade4c1155ddc3afdaa5",
+  "sourceParent": "3db0e009fa5be76587ae6e5826a91da2672a2269",
+  "sourceKind": "isolated GET-only candidate (ACK/heartbeat byte-identical)",
+  "workflowRun": 53288417456,
+  "nativeBuildJob": 165027042058,
+  "nativeBuildConclusion": "success",
+  "artifacts": [
+    {
+      "id": 18462336981,
+      "name": "ha-mesh-plan-get-snapshot-v2-8d24a195582030d483772ade4c1155ddc3afdaa5",
+      "digest": "sha256:1b98f1cdda97e1f925e1e1578e581688c1191b62a3a43a5d107089316722237e",
+      "size": 626
+    },
+    {
+      "id": 18461918254,
+      "name": "bloodk8s-tested-binaries-8d24a195582030d483772ade4c1155ddc3afdaa5",
+      "digest": "sha256:d372f8a81bf22a808b760366ba017b4bafc8d1a8264b4027ee4eb39938ac6f62",
+      "size": 23237854
+    },
+    {
+      "id": 18461617779,
+      "name": "ha-mesh-plan-get-records-v1-8d24a195582030d483772ade4c1155ddc3afdaa5",
+      "digest": "sha256:8cbe74a827650e270054f2957728f6ac6026a2e5e7d42b795a12afeec6299a45",
+      "size": 624
+    }
+  ],
+  "actualBoundResults": [
+    {
+      "job": 165028005968,
+      "result": {
+        "actualBoundHA": true,
+        "actualMeshGetPositiveAndNegativeExactOrderedShapes": true,
+        "finalExpiryProof": {
+          "attempt": 1,
+          "httpStatus": 503,
+          "proof": {
+            "actualFinalCompareSucceeded": true,
+            "delayMs": 2591.711,
+            "finalNs": 75082745535,
+            "firstNs": 74106944785,
+            "proofBeforeExpiry": true,
+            "returnNs": 77678875866,
+            "returnedAfterExpiry": true
+          },
+          "qualified": true
+        },
+        "layout": "snapshot-v2",
+        "legacyShapeOnly": false,
+        "observedControllerMeshAssignment": true,
+        "revokedEnrollmentDenied": true,
+        "runtimeAttestation": false,
+        "samples": [
+          {
+            "durablePrefixAndOwnerUnchanged": true,
+            "elapsedMs": 351.634,
+            "exactOrderedShape": true,
+            "exactResponse": true,
+            "gatewayOrder": [
+              "full_reads",
+              "full_reads"
+            ],
+            "kind": "negative",
+            "status": 403
+          },
+          {
+            "durablePrefixAndOwnerUnchanged": true,
+            "elapsedMs": 1020.944,
+            "exactOrderedShape": true,
+            "exactResponse": true,
+            "gatewayOrder": [
+              "full_reads",
+              "full_reads",
+              "full_reads",
+              "owner_pre_renew",
+              "lease_renewals",
+              "owner_compares"
+            ],
+            "kind": "positive",
+            "status": 200
+          }
+        ],
+        "wrongCredentialNodeEpochDenied": true
+      }
+    },
+    {
+      "job": 165028006000,
+      "result": {
+        "actualBoundHA": true,
+        "actualMeshGetPositiveAndNegativeExactOrderedShapes": true,
+        "finalExpiryProof": {
+          "attempt": 1,
+          "httpStatus": 503,
+          "proof": {
+            "actualFinalCompareSucceeded": true,
+            "delayMs": 2606.005,
+            "finalNs": 108414682117,
+            "firstNs": 107454881069,
+            "proofBeforeExpiry": true,
+            "returnNs": 111025439776,
+            "returnedAfterExpiry": true
+          },
+          "qualified": true
+        },
+        "layout": "records-v1",
+        "legacyShapeOnly": false,
+        "observedControllerMeshAssignment": true,
+        "revokedEnrollmentDenied": true,
+        "runtimeAttestation": false,
+        "samples": [
+          {
+            "durablePrefixAndOwnerUnchanged": true,
+            "elapsedMs": 336.271,
+            "exactOrderedShape": true,
+            "exactResponse": true,
+            "gatewayOrder": [
+              "full_reads",
+              "full_reads"
+            ],
+            "kind": "negative",
+            "status": 403
+          },
+          {
+            "durablePrefixAndOwnerUnchanged": true,
+            "elapsedMs": 1005.674,
+            "exactOrderedShape": true,
+            "exactResponse": true,
+            "gatewayOrder": [
+              "full_reads",
+              "full_reads",
+              "full_reads",
+              "owner_pre_renew",
+              "lease_renewals",
+              "owner_compares"
+            ],
+            "kind": "positive",
+            "status": 200
+          }
+        ],
+        "wrongCredentialNodeEpochDenied": true
+      }
+    }
+  ],
+  "actualAssignedRuntime": {
+    "job": 165028005958,
+    "conclusion": "success",
+    "actualMeshReceiptAckRenewal": true,
+    "actualCRIReady": true,
+    "actualExactServiceBinding": true,
+    "actualInPodClusterIPHTTP": true,
+    "actualInPodDNSFqdnHTTP": true,
+    "actualCRICNIIPAMCleanup": true,
+    "actualQuarantine": true,
+    "scope": "controlled one assigned worker; no remote scheduler or multi-VM claim"
+  },
+  "interpretation": "Negative actual authenticated GET: exactly two full authoritative reads, explicit403, no renew/mutation, identical durable prefix and current owner. Positive actual GET: exactly three full reads and current preproof/renew/postproof, explicit200 preview not a lease or ACK; exact current identity and canonical plan digest, unchanged durable prefix. Actual final successful proof response delayed across real earliest one-peer heartbeat expiry, explicit503 and real heartbeat recovery on both layouts. Independent actual one-worker runtime regression passed. This is not paired latency evidence or multi-VM qualification."
+}
