@@ -190,6 +190,8 @@ jobs:
           python3 tests/reverse-log-authorization-live.py
           python3 tests/worker-heartbeat-live.py
           python3 tests/worker-credential-live.py
+          # Profile is enabled only inside its disposable fixture.
+          bash tests/principal-rate-live.sh
 
   etcd-native:
     needs: build

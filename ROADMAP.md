@@ -128,6 +128,7 @@ substitute for the actual acceptance run.
 - [x] Actual kernel UID/GID, noNewPrivs, all capabilities dropped, seccomp filter and read-only root filesystem.
 - [ ] Nonroot defaults, service-account tokens, image trust and expanded constrained workload policies.
 - [x] Bounded durable structured mutation and denial audit with redaction, mode validation and fail-closed mutation guard.
+- [x] Bounded opt-in authenticated principal request fairness, independent worker control and full metrics budgets, per-user watch admission, shared TLS/native/deferred dispatch and same-profile API HA failover. Exact candidate 5/5 actual CI passed ([evidence](docs/benchmarks/principal-rate-profile-20270102.json)); default remains off. Distributed quota, pre-auth network/flood defenses and mixed-version policy agreement remain separate.
 - [x] Native AES-256-GCM authenticated encryption codec, private key provisioning/rotation, tamper and wrong-key restart fixture.
 - [x] Downgrade-resistant encrypted local snapshot v3 with offline activation/migration, actual API/UID/RV/watch continuity, wrong key/tamper/downgrade refusal.
 - [x] Independent encrypted local CMS backup/restore with native AEAD verification, real restored API identity/revision/watch, wrong recipient/tamper refusal.
@@ -136,7 +137,7 @@ substitute for the actual acceptance run.
 - [x] Independent authenticated CMS remote escrow and recovery across distinct real etcd cluster IDs/keyrings; preserves current and retained Secret history; bounded atomic records restore.
 - [ ] Least-privilege node process and restricted CRI/storage sockets.
 - [x] Bounded TLS/native request size, active connections, body and watch limits; real 24-stream saturation and recovery.
-- [ ] Per-principal rate controls and broader untrusted-input/load/fuzz validation.
+- [ ] Broader untrusted-input/load/fuzz validation, resource quotas, pre-auth flood defense and durable HA profile agreement.
 
 **Gate:** negative E2E tests prove authentication/authorization isolation,
 including namespaced resources, logs and watches; certificate rotation and

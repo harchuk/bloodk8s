@@ -1,0 +1,299 @@
+{
+  "date": "2027-01-02",
+  "scope": "Actual opt-in process-local authenticated request fairness, same-version/same-profile standalone API, controlled dedicated worker and API-only HA; not a durable distributed quota or full production conformance.",
+  "candidateCommit": "dcd4820ca6ffa72013389bc812f0f205b6403cc0",
+  "candidateSourcePatchSHA256": "507fb9fe5e707f1107ed1e319c8801a69bd185fd43402724ebdb79e006dd1d85",
+  "integrationBaseCommit": "26c59b508c11b00a069bfc75040a0a1405f6e3b4",
+  "workflow": {
+    "id": 53286526938,
+    "url": "https://github.com/harchuk/bloodk8s/actions/runs/53286526938",
+    "allFiveJobsSuccess": true,
+    "artifact": {
+      "id": 18460094164,
+      "archiveDigest": "sha256:e985143afbf03e9e16f801fdfd3d14a00e10940fbdf5929aedbdba64d7e8a977",
+      "name": "principal-rate-binaries-dcd4820ca6ffa72013389bc812f0f205b6403cc0"
+    }
+  },
+  "build": {
+    "job": 165021138756,
+    "status": "success",
+    "nativeExecuted": 246,
+    "nativePassed": 246,
+    "nativeFailed": 0,
+    "nativeSkipped": 0,
+    "nativeRefused": 0,
+    "fullDefaultOffScriptsTest": "pass",
+    "bothNativeEntriesAndGoTestVetBuild": "pass",
+    "openAPIGates": 7,
+    "independentLocalPinnedBloodCheckAndTests": 246
+  },
+  "standalone": {
+    "job": 165022103069,
+    "status": "success",
+    "sharedHuman": {
+      "admitted": {
+        "deferredLog": 1,
+        "native": 59,
+        "tls": 4
+      },
+      "rateLimited": {
+        "deferredLog": 6,
+        "native": 197,
+        "tls": 4
+      },
+      "elapsedSeconds": 0.532,
+      "admittedTotal": 64,
+      "singleBucketBound": 75,
+      "independentChecks": 2
+    },
+    "rateDeniedMutation": {
+      "admitted": 16,
+      "rateDeniedNotPersisted": 240,
+      "readAdmissions": 1,
+      "bound": 75,
+      "elapsedSeconds": 0.539
+    },
+    "sameActorRotation": {
+      "accepted": 3,
+      "elapsedSeconds": 0.118,
+      "refillBound": 4,
+      "oldCredentialDenied": true
+    },
+    "fullMetrics": {
+      "admitted": {
+        "native": 7,
+        "tls": 1
+      },
+      "rateLimited": {
+        "native": 249,
+        "tls": 8
+      },
+      "elapsedSeconds": 0.625,
+      "admittedTotal": 8,
+      "singleBucketBound": 10,
+      "independentChecks": 2
+    },
+    "actualChecks": [
+      "429 exact shared actor across native loopback, TLS and deferred log despite forwarded-header variation, matching Kubernetes Status/reason/details and Retry-After, no-store.",
+      "Separate actor and authorized cheap probes/scrapes remain available; invalid/forbidden responses retain 401/403.",
+      "No state mutation for rate-denied ConfigMap creates; admitted creates observed and cleaned.",
+      "Same named credential rotation retains remaining credit, role revocation denies before limiting.",
+      "Independent full metrics budgets and ordinary scrape with unchanged resource.",
+      "Four active ordinary watches, fifth native429, other actor admitted, closure releases slot."
+    ],
+    "evidenceArtifact": {
+      "id": 18461491984,
+      "archiveDigest": "sha256:87321198ed3162806fca74a35c6759bef0ec3f0b6669c06a6b7a713405b2fd02"
+    }
+  },
+  "worker": {
+    "job": 165022103167,
+    "status": "success",
+    "actualChecks": [
+      "Exact opt-in marker observed by existing actual rootful dedicated worker test.",
+      "Actual mTLS Node/mesh allocation, plan application, receipt ACK renewal and control-plane-loss quarantine.",
+      "Real assigned CRI Running/Ready, CNI receipt, veth hairpin, log marker and Pod IP.",
+      "Actual localhost, PodIP, ClusterIP and Service FQDN HTTP and DNS A; Ready endpoint and Service binding.",
+      "API deletion, exact CRI/IPAM cleanup."
+    ],
+    "scope": "Controlled single dedicated assigned workload; scheduler still cordoned. No runtime HA or cross-VM claim."
+  },
+  "ha": [
+    {
+      "layout": "snapshot-v2",
+      "job": 165022103170,
+      "status": "success",
+      "artifact": {
+        "id": 18461800571,
+        "archiveDigest": "sha256:7aeaeeea0bb102e55cb18fb08b1ad7238c9a38cb2e03743aeab50aa06ba7de44"
+      },
+      "beforePromotion": {
+        "human": {
+          "admitted": {
+            "candidateTLS": 80,
+            "loadBalancer": 79,
+            "nativeLoopback": 90
+          },
+          "rateLimited": {
+            "candidateTLS": 1,
+            "loadBalancer": 2,
+            "nativeLoopback": 166
+          },
+          "admittedTotal": 249,
+          "singleBucketBound": 255,
+          "elapsedSeconds": 9.508,
+          "independentChecks": 3
+        },
+        "metrics": {
+          "admitted": {
+            "loadBalancer": 17,
+            "nativeLoopback": 15
+          },
+          "rateLimited": {
+            "loadBalancer": 1,
+            "nativeLoopback": 2
+          },
+          "admittedTotal": 32,
+          "singleBucketBound": 34,
+          "elapsedSeconds": 12.854,
+          "independentChecks": 3
+        }
+      },
+      "afterPromotion": {
+        "human": {
+          "admitted": {
+            "candidateTLS": 1,
+            "loadBalancer": 2,
+            "nativeLoopback": 65
+          },
+          "rateLimited": {
+            "candidateTLS": 1,
+            "loadBalancer": 1,
+            "nativeLoopback": 71
+          },
+          "admittedTotal": 68,
+          "singleBucketBound": 100,
+          "elapsedSeconds": 1.769,
+          "independentChecks": 1
+        },
+        "metrics": {
+          "admitted": {
+            "loadBalancer": 13,
+            "nativeLoopback": 11
+          },
+          "rateLimited": {
+            "loadBalancer": 1,
+            "nativeLoopback": 9
+          },
+          "admittedTotal": 24,
+          "singleBucketBound": 26,
+          "elapsedSeconds": 8.709,
+          "independentChecks": 3
+        }
+      },
+      "failover": {
+        "fault": "SIGKILL",
+        "leaseTTLSeconds": 10,
+        "firstReplacementReadMs": 9999.079,
+        "firstAcknowledgedReplacementWriteMs": 11206.156,
+        "fallback503": 56,
+        "transportErrors": 8,
+        "acknowledgedUIDRV": 7,
+        "lost": 0,
+        "duplicates": 0
+      }
+    },
+    {
+      "layout": "records-v1",
+      "job": 165022103258,
+      "status": "success",
+      "artifact": {
+        "id": 18461735812,
+        "archiveDigest": "sha256:8485ba2201a2237dbdedf1efee24adf5a9f96d080096c8fd8c8fe0d4c2250111"
+      },
+      "beforePromotion": {
+        "human": {
+          "admitted": {
+            "candidateTLS": 3,
+            "loadBalancer": 2,
+            "nativeLoopback": 64
+          },
+          "rateLimited": {
+            "candidateTLS": 1,
+            "loadBalancer": 1,
+            "nativeLoopback": 84
+          },
+          "admittedTotal": 69,
+          "singleBucketBound": 104,
+          "elapsedSeconds": 1.976,
+          "independentChecks": 1
+        },
+        "metrics": {
+          "admitted": {
+            "loadBalancer": 19,
+            "nativeLoopback": 17
+          },
+          "rateLimited": {
+            "loadBalancer": 2,
+            "nativeLoopback": 1
+          },
+          "admittedTotal": 36,
+          "singleBucketBound": 38,
+          "elapsedSeconds": 14.534,
+          "independentChecks": 3
+        }
+      },
+      "afterPromotion": {
+        "human": {
+          "admitted": {
+            "candidateTLS": 1,
+            "loadBalancer": 2,
+            "nativeLoopback": 65
+          },
+          "rateLimited": {
+            "candidateTLS": 1,
+            "loadBalancer": 1,
+            "nativeLoopback": 98
+          },
+          "admittedTotal": 68,
+          "singleBucketBound": 102,
+          "elapsedSeconds": 1.859,
+          "independentChecks": 1
+        },
+        "metrics": {
+          "admitted": {
+            "loadBalancer": 15,
+            "nativeLoopback": 10
+          },
+          "rateLimited": {
+            "loadBalancer": 1,
+            "nativeLoopback": 131
+          },
+          "admittedTotal": 25,
+          "singleBucketBound": 27,
+          "elapsedSeconds": 9.477,
+          "independentChecks": 3
+        }
+      },
+      "failover": {
+        "fault": "SIGKILL",
+        "leaseTTLSeconds": 10,
+        "firstReplacementReadMs": 9084.38,
+        "firstAcknowledgedReplacementWriteMs": 10370.695,
+        "fallback503": 54,
+        "transportErrors": 2,
+        "acknowledgedUIDRV": 7,
+        "lost": 0,
+        "duplicates": 0
+      }
+    }
+  ],
+  "haActualChecks": [
+    "Both exact active owners show rate429 on HAProxy, direct TLS and direct native loopback within one measured actor budget.",
+    "Independent user and genuine leader proof/mTLS heartbeat during both human and expensive metrics saturation; independent ordinary monitoring and cheap HA metrics remain available.",
+    "Real owner change, unchanged stock kubeconfig, distinct TLS leaves and enrolled mTLS session; stale former primary restart fenced, acknowledged UID/RV and watch history preserved.",
+    "New owner begins its own process-local credit; no claim cumulative quota across failover."
+  ],
+  "sourceEquivalence": {
+    "sameCandidateFileBytesSHA256": {
+      "src/rate_limit.blood": "6dd0b339f373335efa6961ab3a2357a931495c5a7e955b6cfd2728ddbb16bbbf",
+      "src/main.blood": "8ebc429afa10e9edd9bab11e99897ee3b140d451b7230787e3e6297a165d001f",
+      "src/node_log.blood": "4b5bff6fad3bbb9ef829fdb9d1bffc8371a53a1a5f99d690cb1ba20d8dc1aca5",
+      "src/watch.blood": "1762cb04c3449b773f9bd246dea673d750576dcc5ae5bb2120b8b0a73805b15e",
+      "tests/principal-rate-live.sh": "31833a0eeb1c1dd26afe1741523dc4ba3a872c4f7c4105b2f7de88f8adf874e7",
+      "tests/principal-rate-scenario.py": "3e87075e815b968888f13c3f039f77f3e4e16487248a266fa2aae02c254eb9bf",
+      "tests/principal-rate-standalone.py": "861f0979afbfd7e0cabd9add8c653d619079d3bc1bf4322e94e9d6b5635813de",
+      "tests/ha-lb-native-live.py": "8888029cdc955152245d78d803c73a63ebe801dcde5542d77389e77b7d5c166a",
+      ".github/workflows/principal-rate-profile.yml": "4a08367ac2b180d994db647f7f2e0bf3f2bc8d50a05bbaeddfa08cac48a5e019"
+    },
+    "workerFixtureChange": "One exact candidate opt-in marker assertion hunk reapplied at current source's relocated line; compared hunk bytes, preserves current CNI and retained confirmation changes.",
+    "integrationBuildVerified": false
+  },
+  "limits": [
+    "Default off; opt-in only, exact same release/profile on both HA replicas. No durable cross-replica profile agreement, no mixed-version/flag claim.",
+    "Process-local class/actor token buckets, not global quota; failover and restart intentionally reset credit. Cannot prevent pre-auth, forbidden-request or network-layer flood; existing global transport limits remain.",
+    "Mandatory control worker budget is independent from ordinary data and other actors but a worker exhausting its own data budget can self-fence; no unlimited worker privilege.",
+    "HA qualification is API-only on loopback, genuine etcd + HAProxy + mTLS, not multi-VM runtime HA, generic sustained performance SLA, or full Kubernetes conformance.",
+    "Exact candidate results do not imply merged build qualification. Current standard CI includes actual standalone opt-in gate; dedicated workflow manually qualifies expensive HA/worker tests."
+  ]
+}
