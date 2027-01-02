@@ -155,4 +155,6 @@ no child resources or VIP reservations, full API/DeleteOptions and encrypted
 Secret consumer authorization. Actual remote snapshot-v2 and records-v1 etcd
 explicitly refused unsupported preview without changing resource state;
 normal writes succeeded. See [exact evidence](benchmarks/local-dry-run-20270102.json).
-No remote or HA dry-run or rootful CNI execution is claimed.
+That local-only candidate is historical. Remote API preview qualification is
+tracked separately in the [server dry-run contract](local-dry-run.md); no
+rootful CNI execution or general HA claim follows from preview.

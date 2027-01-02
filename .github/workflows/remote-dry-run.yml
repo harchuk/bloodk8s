@@ -1,0 +1,104 @@
+name: Candidate bounded remote server dry-run
+on:
+  push:
+    branches: [candidate/remote-dry-run-20270102]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      BLOOD_TOOLCHAIN: local
+      BLOOD_CRI_REQUIRE_UNIX_TESTS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm pkg-config libclang-dev jq curl openssl
+      - run: |
+          bash scripts/install-blood.sh
+          echo "$PWD/.deps/blood/bin" >> "$GITHUB_PATH"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.12"
+          cache-dependency-path: adapter/cri/go.sum
+      - name: Native/Go, schema and existing protocols
+        run: |
+          bash scripts/build.sh
+          bash scripts/test.sh
+          (cd adapter/cri && go vet ./...)
+          (cd bin && sha256sum bloodk8s bloodk8s-worker blood-cri blood-tls > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: remote-dry-run-binaries-${{ github.sha }}
+          path: |
+            bin/bloodk8s
+            bin/bloodk8s-worker
+            bin/blood-cri
+            bin/blood-tls
+            bin/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 2
+  remote:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        layout: [snapshot-v2, records-v1]
+        encryption: [none, aead-v1]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: remote-dry-run-binaries-${{ github.sha }}
+          path: bin/
+      - run: |
+          (cd bin && sha256sum -c SHA256SUMS)
+          chmod 0755 bin/bloodk8s bin/bloodk8s-worker bin/blood-cri bin/blood-tls
+      - uses: ./.github/actions/pinned-kubectl
+      - run: bash scripts/install-etcd-test.sh
+      - name: Actual remote byte/revision parity, stock clients, capacity boundary
+        run: python3 tests/dry-run-remote-live.py --layout "${{ matrix.layout }}" --encryption "${{ matrix.encryption }}"
+  bound-ha:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        layout: [snapshot-v2, records-v1]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: remote-dry-run-binaries-${{ github.sha }}
+          path: bin/
+      - run: |
+          (cd bin && sha256sum -c SHA256SUMS)
+          chmod 0755 bin/bloodk8s bin/bloodk8s-worker bin/blood-cri bin/blood-tls
+      - uses: ./.github/actions/pinned-kubectl
+      - run: bash scripts/install-etcd-test.sh
+      - name: Actual HA stale-owner lease revocation, promotion and no durable preview
+        env:
+          BLOODK8S_HA_TEST_DISPOSABLE: "1"
+        run: python3 tests/dry-run-ha-live.py --layout "${{ matrix.layout }}"
+  local-regression:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: remote-dry-run-binaries-${{ github.sha }}
+          path: bin/
+      - run: |
+          (cd bin && sha256sum -c SHA256SUMS)
+          chmod 0755 bin/bloodk8s bin/bloodk8s-worker bin/blood-cri bin/blood-tls
+      - uses: ./.github/actions/pinned-kubectl
+      - name: Actual local plaintext and encrypted preview regression
+        run: bash tests/dry-run-focused.sh

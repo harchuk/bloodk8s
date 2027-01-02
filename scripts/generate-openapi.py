@@ -208,7 +208,7 @@ for group, kind, plural, namespaced, writable in [
     if kind in ("ConfigMap","Deployment","Service"):
         for dry_path,dry_method in ((collection,"post"),(item,"put"),(item,"patch")):
             paths[dry_path][dry_method]["parameters"].append(
-                {"name":"dryRun","in":"query","required":False,"type":"string","enum":["All"],"description":"Preview admission and field ownership without durable mutation; local snapshot storage only. Unsupported with remote etcd."})
+                {"name":"dryRun","in":"query","required":False,"type":"string","enum":["All"],"description":"Preview admission and field ownership without durable resource mutation; remote etcd uses exact storage plan capacity and current writer proof."})
         patch=paths[item]["patch"]
         patch["consumes"].append("application/apply-patch+yaml")
         patch["parameters"].extend([

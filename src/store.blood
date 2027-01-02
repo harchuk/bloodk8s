@@ -253,6 +253,62 @@ fn observe()->Observed needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError
     Observed{snapshot:read_local()?}
 }
 pub fn read()->Snapshot needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {observe()?.snapshot}
+
+// Only dry-run retains the exact remote physical observation/owner and
+// complete logical snapshot digest. Normal reads, puts and their CAS remain
+// unchanged. This private fence is never serialized in an API response.
+@derive(Eq)
+pub struct PreviewFence {
+    layout:str="local",
+    mod:u64=0u64,
+    format_mod:u64=0u64,
+    config_hash:str="",
+    snapshot_hash:str="",
+    epoch:str="",
+    lease:str="",
+}
+pub struct PreviewObservation { snapshot:Snapshot, fence:PreviewFence }
+fn preview_fence(observed:Observed)->PreviewFence needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed} {
+    if observed.remote is .Some(c){
+        let owner=bloodk8s.etcd_store.owner_identity(c)?
+        let mod=observed.mod
+        let format_mod=0u64
+        if c.storage_format=="records-v1"{
+            let .Some(meta)=observed.records else{fail std.sys.IoError{kind:.Invalid,path:"etcd preview records observation"}}
+            mod=meta.revision_mod;format_mod=meta.format_mod
+            if format_mod==0u64{fail std.sys.IoError{kind:.Invalid,path:"etcd preview records format"}}
+        }
+        if mod==0u64{fail std.sys.IoError{kind:.Invalid,path:"etcd preview physical revision"}}
+        return PreviewFence{layout:c.storage_format.clone(),mod,format_mod,
+            config_hash:checksum(std.json.encode(c)),snapshot_hash:checksum(std.json.encode(observed.snapshot)),epoch:owner.epoch.clone(),lease:owner.lease.clone()}
+    }
+    PreviewFence{}
+}
+fn preview_owner(c:bloodk8s.etcd_store.Config,fence:PreviewFence)->bloodk8s.etcd_store.Owner needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed}{
+    let owner=bloodk8s.etcd_store.owner_identity(c)?
+    if fence.config_hash!=checksum(std.json.encode(c)) || fence.layout!=c.storage_format || owner.epoch!=fence.epoch || owner.lease!=fence.lease {
+        fail std.sys.IoError{kind:.Invalid,path:"etcd preview local owner changed"}
+    }
+    owner
+}
+fn preview_owner_current(fence:PreviewFence)->bool needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
+    let .Some(c)=bloodk8s.etcd_store.config()? else{return false}
+    let owner:Option<bloodk8s.etcd_store.Owner>=try preview_owner(c,fence)
+    owner.is_some()
+}
+pub fn preview_read()->PreviewObservation needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
+    // Bind local owner/config both before and after the same data observation.
+    // Remote read itself already validates the actual epoch/lease and policy.
+    let initial=bloodk8s.etcd_store.config()?
+    let first:Option<bloodk8s.etcd_store.Owner>=if initial is .Some(c){.Some(bloodk8s.etcd_store.owner_identity(c)?)}else{.None}
+    let observed=observe()?
+    let fence=preview_fence(observed)?
+    if initial is .Some(c){
+        let .Some(owner)=first else{fail std.sys.IoError{kind:.Invalid,path:"etcd preview owner missing"}}
+        if fence.config_hash!=checksum(std.json.encode(c)) || fence.epoch!=owner.epoch || fence.lease!=owner.lease{fail std.sys.IoError{kind:.Invalid,path:"etcd preview backend changed"}}
+    }else if fence.layout!="local"{fail std.sys.IoError{kind:.Invalid,path:"preview backend changed"}}
+    PreviewObservation{snapshot:observed.snapshot,fence}
+}
 fn write(s: Snapshot) needs { std.sys.Fs,std.sys.Random } fails { std.sys.IoError,std.Malformed } {
     // Validate existing marker before any mutation. Publish the entire digest
     // envelope atomically; only then upgrade marker so an interrupted migration
@@ -705,7 +761,7 @@ fn append(mut s: Snapshot, action: str, r: Record, previous: Option<Record>) {
     s.events.push(Event {revision:s.revision,action:action.clone(),record:r.clone(),previous:previous.clone()})
     if s.events.len() > JOURNAL_LIMIT { s.events = s.events.slice(s.events.len()-JOURNAL_LIMIT, s.events.len()) }
 }
-struct ExpectedRecord {uid:str,rv:str,absent:bool=false,global_rv:Option<u64>=.None}
+struct ExpectedRecord {uid:str,rv:str,absent:bool=false,global_rv:Option<u64>=.None,preview_stamp:Option<PreviewFence>=.None}
 pub fn put(kind: str, ns: str, name: str, value: std.json.Value) -> std.json.Value needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let .Some(v)=put_checked(kind,ns,name,value,.None,false)? else{fail std.sys.IoError{kind:.Invalid,path:"store put result"}}
     v
@@ -732,16 +788,16 @@ pub fn put_if_version_at_revision(kind:str,ns:str,name:str,expected_uid:str,expe
 pub fn put_if_absent_at_revision(kind:str,ns:str,name:str,global_rv:u64,value:std.json.Value)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     put_checked(kind,ns,name,value,.Some(ExpectedRecord{uid:"",rv:"",absent:true,global_rv:.Some(global_rv)}),false)?
 }
-// Explicit local-only preview. Uses the *same* observed UID/RV guard,
+// Explicit read-only preview. Uses the *same* observed UID/RV guard,
 // record validation and prospective metadata/event construction as put.
 // The preview never calls commit/write, never reserves identity or revision.
-pub fn preview_at_revision(kind:str,ns:str,name:str,creating:bool,global_rv:u64,prior:std.json.Value,value:std.json.Value)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+pub fn preview_at_revision(kind:str,ns:str,name:str,creating:bool,global_rv:u64,prior:std.json.Value,value:std.json.Value,fence:PreviewFence)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     if kind!="configmaps" && kind!="deployments" && kind!="services"{return .None}
     let meta=bloodk8s.json.field(prior,"metadata")
     let uid=bloodk8s.json.string(meta,"uid")
     let rv=bloodk8s.json.string(meta,"resourceVersion")
     if !creating && (uid=="" || bloodk8s.pagination.decimal(rv).is_none()){return .None}
-    let expected=ExpectedRecord{uid,rv,absent:creating,global_rv:.Some(global_rv)}
+    let expected=ExpectedRecord{uid,rv,absent:creating,global_rv:.Some(global_rv),preview_stamp:.Some(fence)}
     put_checked(kind,ns,name,value,.Some(expected),true)?
 }
 fn put_checked(kind:str,ns:str,name:str,value:std.json.Value,expected:Option<ExpectedRecord>,preview:bool)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
@@ -755,8 +811,14 @@ fn put_checked(kind:str,ns:str,name:str,value:std.json.Value,expected:Option<Exp
         }
     }
     let observed=observe()?
+    let preview_stamp:Option<PreviewFence>=.None
+    if preview{
+        let .Some(want)=expected else{return .None}
+        let .Some(fence)=want.preview_stamp else{return .None}
+        if preview_fence(observed)?!=fence{return .None}
+        preview_stamp=.Some(fence)
+    }
     let remote=observed.remote
-    if preview && remote.is_some(){fail std.sys.IoError{kind:.Invalid,path:"Local dry-run required"}}
     let mod=observed.mod
     let records=observed.records
     let s=observed.snapshot
@@ -852,7 +914,19 @@ fn put_checked(kind:str,ns:str,name:str,value:std.json.Value,expected:Option<Exp
         let previous = bloodk8s.json.field(old.value,"metadata")
         meta = bloodk8s.json.set(meta,"uid",bloodk8s.json.field(previous,"uid"))
         meta = bloodk8s.json.set(meta,"resourceVersion",bloodk8s.json.field(previous,"resourceVersion"))
-        if bloodk8s.json.set(value,"metadata",meta) == old.value { return .Some(old.value.clone()) }
+        if bloodk8s.json.set(value,"metadata",meta) == old.value {
+            if preview && remote.is_some(){
+                let .Some(c)=remote else{return .None}
+                let .Some(fence)=preview_stamp else{return .None}
+                let owner=preview_owner(c,fence)?
+                let valid=if c.storage_format=="records-v1"{
+                    let .Some(m)=records else{return .None}
+                    bloodk8s.etcd_records.preview_current(c,m,owner,old.clone())?
+                }else{bloodk8s.etcd_store.preview_snapshot_current(c,mod,owner)?}
+                if !valid || !preview_owner_current(fence)?{return .None}
+            }
+            return .Some(old.value.clone())
+        }
         action = "MODIFIED"
     }
     if s.revision == std.u64.MAX { fail std.sys.IoError { kind:.Other {code:75}, path:SNAPSHOT } }
@@ -866,6 +940,19 @@ fn put_checked(kind:str,ns:str,name:str,value:std.json.Value,expected:Option<Exp
     else { s.records.replace(idx,rec.clone()) catch { std.NotFound {} => fail std.sys.IoError {kind:.Invalid,path:SNAPSHOT} } }
     append(mut s,action,rec,existing)
     if preview {
+        if remote is .Some(c){
+            let .Some(fence)=preview_stamp else{return .None}
+            require_secret_mode(s,c.storage_encryption=="aead-v1")?
+            if !valid_snapshot(s){fail std.sys.IoError{kind:.Invalid,path:"Prospective remote snapshot invariants"}}
+            let owner=preview_owner(c,fence)?
+            let valid=if c.storage_format=="records-v1"{
+                let .Some(m)=records else{return .None}
+                let event=s.events.get(s.events.len()-1u64) catch {_=>return .None}
+                bloodk8s.etcd_records.preview(c,m,event,owner)?
+            }else{bloodk8s.etcd_store.preview_snapshot(c,mod,encode_snapshot(s),owner)?}
+            if !valid || !preview_owner_current(fence)?{return .None}
+            return .Some(v)
+        }
         // Local write's logical policy and encrypted payload-size limit.
         // A successful preview says nothing about a future disk/IO failure;
         // it performs no durable write, encryption publication or marker change.
@@ -1140,13 +1227,13 @@ test "local dry-run builds the exact put result without consuming UID RV or jour
         let before=std.sys.Fs.read_text(SNAPSHOT)?
         let marker=std.sys.Fs.read_text(INITIALIZED)?
         let global_rv=revision()?
-        let .Some(projected)=preview_at_revision("configmaps","preview","probe",true,global_rv,.Null,value)? else{assert false;return}
+        let .Some(projected)=preview_at_revision("configmaps","preview","probe",true,global_rv,.Null,value,PreviewFence{})? else{assert false;return}
         assert std.sys.Fs.read_text(SNAPSHOT)? == before
         assert std.sys.Fs.read_text(INITIALIZED)? == marker
         assert get("configmaps","preview","probe")?.is_none()
         assert revision()? == global_rv
-        assert preview_at_revision("pods","preview","probe",true,global_rv,.Null,value)?.is_none()
-        assert preview_at_revision("configmaps","preview","probe",true,global_rv-1u64,.Null,value)?.is_none()
+        assert preview_at_revision("pods","preview","probe",true,global_rv,.Null,value,PreviewFence{})?.is_none()
+        assert preview_at_revision("configmaps","preview","probe",true,global_rv-1u64,.Null,value,PreviewFence{})?.is_none()
         // No intervening commit: prospective metadata and the real stored
         // record agree, while a changed snapshot would refuse the preview.
         let real=put("configmaps","preview","probe",value)?
@@ -1154,15 +1241,15 @@ test "local dry-run builds the exact put result without consuming UID RV or jour
         let next=bloodk8s.json.set(real,"data",std.json.Value.parse(r#"{"a":"second"}"#)?)
         let updated_before=std.sys.Fs.read_text(SNAPSHOT)?
         let update_rv=revision()?
-        let .Some(update)=preview_at_revision("configmaps","preview","probe",false,update_rv,real,next)? else{assert false;return}
+        let .Some(update)=preview_at_revision("configmaps","preview","probe",false,update_rv,real,next,PreviewFence{})? else{assert false;return}
         assert std.sys.Fs.read_text(SNAPSHOT)? == updated_before
         assert revision()? == update_rv
         assert get("configmaps","preview","probe")? == .Some(real.clone())
-        let .Some(noop)=preview_at_revision("configmaps","preview","probe",false,update_rv,real,real)? else{assert false;return}
+        let .Some(noop)=preview_at_revision("configmaps","preview","probe",false,update_rv,real,real,PreviewFence{})? else{assert false;return}
         assert noop==real
         assert std.sys.Fs.read_text(SNAPSHOT)? == updated_before
         let actual=put("configmaps","preview","probe",next)?
         assert actual==update
-        assert preview_at_revision("configmaps","preview","probe",false,update_rv,real,next)?.is_none()
+        assert preview_at_revision("configmaps","preview","probe",false,update_rv,real,next,PreviewFence{})?.is_none()
     }
 }

@@ -102,6 +102,6 @@ remaining kinds reject server-side apply. Client-side apply continues to work.
 
 Reference: [Kubernetes Server-Side Apply](https://kubernetes.io/docs/reference/using-api/server-side-apply/).
 
-Bounded [local server dry-run](local-dry-run.md) previews the same ConfigMap
-admission and managed fields without a resource or journal write. Remote
-etcd dry-run is not supported.
+Bounded [server dry-run](local-dry-run.md) previews the same ConfigMap
+admission and managed fields without a resource or journal write. Both
+remote etcd formats use the same capacity and current-owner proof.

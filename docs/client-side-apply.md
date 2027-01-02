@@ -127,7 +127,7 @@ with stable Service UID/VIP. This is **template rendering plus kubectl Apply**,
 not Helm release installation/history, Helm hooks, full Argo CD, Flux or general
 Kubernetes conformance.
 
-For the three supported managed resources, [local server dry-run](local-dry-run.md)
+For the three supported managed resources, [server dry-run](local-dry-run.md)
 projects the same field ownership and conflict behavior without persisting
 state. The actual `kubectl diff --server-side` path uses that preview. Remote
-etcd remains explicitly unsupported.
+etcd previews use the same exact capacity plan and current writer proof.

@@ -323,6 +323,33 @@ fn plan(c:bloodk8s.etcd_store.Config,meta:Meta,event:bloodk8s.store.Event,owner:
     expected.push("response_put")
     Plan{request:bloodk8s.etcd_store.transaction(compares,ops),expected:expected}
 }
+// Build the identical actual record/journal plan, including encrypted item,
+// membership, retained-journal and total capacity checks. Then discard the
+// prospective write ops and execute only its comparisons with an exact
+// nonserializable logical revision range. No renewal or pending marker.
+pub fn preview(c:bloodk8s.etcd_store.Config,meta:Meta,event:bloodk8s.store.Event,owner:bloodk8s.etcd_store.Owner)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.json.Bad}{
+    let txn=plan(c,meta,event,owner)?
+    let compares=bloodk8s.json.items(f(txn.request,"compare"))
+    bloodk8s.etcd_store.preview_matches(c,owner,revision_key(c),meta.revision_mod,.Some(meta.revision),compares)?
+}
+// An actual no-op put does not construct an event. A remote preview still
+// explicitly proves the exact current logical revision and owner/policy.
+pub fn preview_current(c:bloodk8s.etcd_store.Config,meta:Meta,owner:bloodk8s.etcd_store.Owner,record:bloodk8s.store.Record)->bool needs {std.sys.Process} fails {std.sys.IoError,std.json.Bad}{
+    let compares:Vec<std.json.Value>=[
+        bloodk8s.etcd_store.mod_eq(revision_key(c),meta.revision_mod),
+        bloodk8s.etcd_store.mod_eq(format_key(c),meta.format_mod),
+        bloodk8s.etcd_store.epoch_eq(bloodk8s.etcd_store.epoch_key(c),owner.epoch),
+        bloodk8s.etcd_store.lease_eq(c,owner.lease),
+        bloodk8s.etcd_store.absent(bloodk8s.etcd_store.snapshot_key(c)),
+    ]
+    let key=object_key(c,record)
+    let target_mod=0u64
+    for item in meta.object_versions {if item.key==key {target_mod=item.mod;break}}
+    if target_mod==0u64{fail std.sys.IoError{kind:.Invalid,path:"etcd preview no-op record missing"}}
+    compares.push(bloodk8s.etcd_store.mod_eq(key,target_mod))
+    for mode in bloodk8s.etcd_store.mode_compares(c){compares.push(mode.clone())}
+    bloodk8s.etcd_store.preview_matches(c,owner,revision_key(c),meta.revision_mod,.Some(meta.revision),compares)?
+}
 pub fn commit(c:bloodk8s.etcd_store.Config,meta:Meta,event:bloodk8s.store.Event) needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let owner=bloodk8s.etcd_store.active_owner(c)?
     let txn=plan(c,meta,event,owner)?

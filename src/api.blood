@@ -417,7 +417,8 @@ fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->h
     let applying=method==.Patch && bloodk8s.ssa.media(content)
     let dry=dry_run_option(q)
     if !dry.valid{return failure(400,"BadRequest","dryRun must be a single All")}
-    let preview_snapshot:Option<bloodk8s.store.Snapshot>=if dry.requested{.Some(bloodk8s.store.read()?)}else{.None}
+    let preview_observation:Option<bloodk8s.store.PreviewObservation>=if dry.requested{.Some(bloodk8s.store.preview_read()?)}else{.None}
+    let preview_snapshot:Option<bloodk8s.store.Snapshot>=if preview_observation is .Some(view){.Some(view.snapshot.clone())}else{.None}
     let service_snapshot:Option<bloodk8s.store.Snapshot>=if kind=="services" && applying{
         if preview_snapshot is .Some(snap){.Some(snap.clone())}else{.Some(bloodk8s.store.read()?)}
     }else{.None}
@@ -580,14 +581,15 @@ fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->h
         if result.code!=200u16{return failure(result.code,if result.code==503u16{"ServiceUnavailable"}else{"Invalid"},result.message)}
         value=result.value
     }
-    if preview_snapshot is .Some(snap){
+    if preview_observation is .Some(view){
         // Re-evaluate the real original credential and RBAC (including
         // patch+create on absent Apply), never construct a preview-only grant.
         let access=bloodk8s.auth.authorize(req)
         if access.decision!=.Allow || (access.mode!="admin" && access.mode!="rbac") || !bloodk8s.auth.still_valid(access){return bloodk8s.auth.forbidden()}
         if service_access is .Some(original){if !bloodk8s.auth.still_valid(original){return bloodk8s.auth.forbidden()}}
         let candidate=if !creating && bloodk8s.ssa.equal(previous,value){previous.clone()}else{value.clone()}
-        let .Some(projected)=bloodk8s.store.preview_at_revision(kind,ns,actual,creating,snap.revision,previous,candidate)? else{return failure(409,"Conflict","Dry-run admission snapshot changed")}
+        let .Some(projected)=bloodk8s.store.preview_at_revision(kind,ns,actual,creating,view.snapshot.revision,previous,candidate,view.fence)? else{return failure(409,"Conflict","Dry-run admission snapshot changed")}
+        if !bloodk8s.ha.allow_resource_requests(){return failure(503,"ServiceUnavailable","Control-plane writer unavailable")}
         if !bloodk8s.auth.still_valid(access){return bloodk8s.auth.forbidden()}
         return json(if creating{201}else{200},projected).with_added_header("Cache-Control","no-store")
     }
@@ -668,7 +670,6 @@ fn dispatch(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Clock,std
         if !dry.valid{return if ordinary_delete{invalid("dryRun must be a single All")}else{failure(400,"BadRequest","dryRun must be a single All")}}
         if dry.requested{
             if !dry_run_target(req,path){return if ordinary_delete{invalid("Dry run unsupported")}else{failure(400,"BadRequest","Dry run unsupported on this route")}}
-            if bloodk8s.etcd_store.config()?.is_some(){return failure(400,"BadRequest","Dry run supported only with local storage")}
         }
     }
     if (bloodk8s.node_log.route(path,req.method()).is_some() ||

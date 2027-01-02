@@ -133,7 +133,7 @@ class OpenAPIGates(unittest.TestCase):
             review=defs["io.bloodk8s.SelfSubjectAccessReview"]
             self.assertEqual(set(review["properties"]["spec"]["properties"]),{"resourceAttributes"})
             self.assertNotIn("user",review["properties"]["spec"]["properties"])
-    def test_dry_run_is_bounded_to_managed_local_write_routes(self):
+    def test_dry_run_is_bounded_to_managed_write_routes(self):
         allowed={
             "/api/v1/namespaces/{ns}/configmaps","/api/v1/namespaces/{ns}/configmaps/{name}",
             "/api/v1/namespaces/{ns}/services","/api/v1/namespaces/{ns}/services/{name}",
@@ -145,7 +145,7 @@ class OpenAPIGates(unittest.TestCase):
                 if path in allowed and method in ("post","put","patch"):
                     self.assertEqual(len(params),1)
                     self.assertEqual(params[0]["enum"],["All"])
-                    self.assertIn("local snapshot",params[0]["description"])
+                    self.assertIn("remote etcd uses exact storage plan capacity",params[0]["description"])
                 else:
                     self.assertFalse(params)
     def test_scale_metadata_is_identity_only(self):
