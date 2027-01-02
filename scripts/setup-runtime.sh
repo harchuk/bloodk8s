@@ -110,7 +110,7 @@ runtime_config() {
     install -m 0755 network/bloodk8s-guard "$LIB/cni/bloodk8s-guard"
     local guarded_conf
     guarded_conf=$(mktemp "$HOME_DIR/.cni-guarded.XXXXXX")
-    jq --arg state "$HOME_DIR/guard-receipts" '.plugins += [{type:"bloodk8s-guard",stateDir:$state}]' \
+    jq --arg state "$HOME_DIR/guard-receipts" '.plugins += [{type:"bloodk8s-guard",stateDir:$state,durableIPAM:true}]' \
       network/10-bloodk8s.conflist > "$guarded_conf"
     install -m 0644 "$guarded_conf" "$HOME_DIR/cni/10-bloodk8s.conflist"
     rm -f "$guarded_conf"

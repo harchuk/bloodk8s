@@ -35,6 +35,10 @@ jobs:
         run: python3 -m unittest discover -s tests -p test_release_evidence.py
       - name: Verify trusted release workflow reference and permission boundary
         run: python3 -m unittest discover -s tests -p test_release_workflow_security.py
+      - name: Verify independent runner proof policy
+        run: python3 -m unittest discover -s tests -p test_release_runner_proof.py
+      - name: Record disposable build runner proof (not included in archive)
+        run: python3 tests/release-runner-proof.py write "$RUNNER_TEMP/bloodk8s-build-runner-proof.json"
       - name: Verify the optional isolated HA API-only service profile
         run: |
           bash tests/systemd-units.sh
@@ -56,6 +60,53 @@ jobs:
           path: build/candidate-a/
           if-no-files-found: error
           retention-days: 14
+
+      - name: Upload separate disposable runner proof
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: bloodk8s-release-runner-proof-${{ github.sha }}
+          path: ${{ runner.temp }}/bloodk8s-build-runner-proof.json
+          if-no-files-found: error
+          retention-days: 14
+
+  reproduce-independent:
+    # An additional fresh runner, no credentials or signing key. The
+    # original package job still performs both same-runner builds first.
+    if: >-
+      github.repository == 'harchuk/bloodk8s' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # exact qualified v4 revision
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: bloodk8s-linux-amd64-candidate-${{ github.sha }}
+          path: ${{ runner.temp }}/bloodk8s-first-candidate
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: bloodk8s-release-runner-proof-${{ github.sha }}
+          path: ${{ runner.temp }}/bloodk8s-first-proof
+      - name: Install exact compiler prerequisites on second fresh runner
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm lld pkg-config libclang-dev binutils python3-venv curl ca-certificates
+          bash scripts/install-blood.sh
+          echo "$PWD/.deps/blood/bin" >> "$GITHUB_PATH"
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: '1.26.12'
+          cache-dependency-path: adapter/cri/go.sum
+          cache: false
+      - name: Rebuild exact source and compare every byte of archive and sidecars
+        run: |
+          python3 scripts/package-release.py --output-dir build/candidate-independent
+          python3 scripts/verify-release.py build/candidate-independent/*.tar.gz
+          python3 tests/release-runner-proof.py compare "$RUNNER_TEMP/bloodk8s-first-proof/bloodk8s-build-runner-proof.json" "$RUNNER_TEMP/bloodk8s-first-candidate" build/candidate-independent
 
   systemd-acceptance:
     # Privileged acceptance is for the exact candidate on main or explicitly
@@ -203,14 +254,14 @@ jobs:
 
   attest-candidate:
     # Signing authority only on the canonical public main branch, after
-    # the candidate passed reproducibility, Go scanning and all three real install E2E gates.
+    # the candidate passed same/independent-VM reproducibility, Go scanning and all three real install E2E gates.
     # No PR/fork code, self-hosted runner, publication or long-lived key.
     if: >-
       github.repository == 'harchuk/bloodk8s' &&
       github.event.repository.private == false &&
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-    needs: [package, supply-chain, systemd-acceptance, ha-api-isolation, root-immutable-acceptance]
+    needs: [package, supply-chain, systemd-acceptance, ha-api-isolation, root-immutable-acceptance, reproduce-independent]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

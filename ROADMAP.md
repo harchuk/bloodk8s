@@ -101,9 +101,20 @@ merely an etcd quorum. Workstreams proceed in parallel with strict gates:
   control-plane restart and sibling/stale-owner closure refusal passed on exact
   isolated source b628ad4 ([evidence](docs/benchmarks/guarded-containerd-sigkill-20270102.json)).
   The integrated main CI job is the continuing release gate.
+- [x] Complete successful local guarded CNI ADD durably persists the exact
+  host-local owner file and directory chain under its existing lock before
+  the verified veth receipt. Actual isolated KVM pre-cut ADD and post-reboot
+  sampled allocation inventory had zero empty, malformed, orphan or missing
+  owner files ([evidence](docs/benchmarks/local-guarded-ipam-add-durability-20270102.json)).
+  No old or partial allocation repair, dynamic-worker or whole-reboot claim.
 - [ ] Abrupt full worker/host power loss and recovery, including persisted
-  runtime state, orphan/IPAM cleanup and fenced restart on another host; the
-  verified daemon-only SIGKILL is not a host-power-loss or multi-VM HA test.
+  runtime state, orphan/IPAM cleanup and fenced restart on another host.
+  Real isolated KVM process SIGKILL and same-disk fresh guest boot reached
+  authenticated API liveness, CRI and DNS, but failed the original readiness/
+  runtime gate with repeated successful RunPodSandbox followed by actual
+  sandbox exits and no application container starts. Compound fault not
+  reached. Daemon-only SIGKILL and local ADD durability are not host-power-loss
+  or multi-VM HA qualification.
 - [x] Verify deletion of Deployment-owned real sandboxes, containers, Pods and ReplicaSets; unrelated probe survives.
 - [x] Final CNI allocation leak assertion passed (CI 53132639082); expanded failures remain separate gates.
 - [x] Actual absent-image failure preserves Pending, backs off, reports error and reclaims sandbox; healthy Pods remain Running.
