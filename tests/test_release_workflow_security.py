@@ -7,7 +7,7 @@ import unittest
 
 PATH=Path(__file__).resolve().parents[1]/'.github/workflows/release-candidate.yml'
 EXTERNAL_ALLOWED={
-    'actions/checkout','actions/setup-go','actions/upload-artifact',
+    'actions/checkout','actions/upload-artifact',
     'actions/download-artifact','actions/attest',
 }
 ACTION_LINE=re.compile(r'^(\s*)(?:-\s+)?uses:\s+([a-z0-9-]+/[a-z0-9-]+)@([a-f0-9]{40})(?:\s+#.*)?$')
@@ -60,6 +60,10 @@ def validate(source):
             'needs: package' in second and 'tests/release-runner-proof.py write ' in first and
             'tests/release-runner-proof.py compare ' in second and 'container:' not in first and 'container:' not in second):
         raise ValueError('release independent fresh hosted job contract changed')
+    for job,following in (('package','reproduce-independent'),('reproduce-independent','systemd-acceptance'),('supply-chain','attest-candidate')):
+        own=source.split('\n  '+job+':\n')[1].split('\n  '+following+':\n')[0]
+        if own.count('python3 scripts/install-go-release.py')!=1 or own.count('echo "$PWD/.deps/go-release/go/bin" >> "$GITHUB_PATH"')!=1:
+            raise ValueError('trusted release job missing checksum-pinned Go installer')
     return True
 
 
@@ -84,6 +88,7 @@ class ReleaseWorkflowSecurity(unittest.TestCase):
             self.source.replace('needs: [package, supply-chain, systemd-acceptance, ha-api-isolation, root-immutable-acceptance, reproduce-independent]','needs: [package]'),
             self.source.replace("github.ref == 'refs/heads/main'","github.ref == 'refs/heads/other'"),
             self.source.replace('--deny-self-hosted-runners',''),
+            self.source.replace('python3 scripts/install-go-release.py','go version',1),
         ):
             with self.assertRaises(ValueError):validate(bad)
 

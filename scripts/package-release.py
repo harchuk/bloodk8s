@@ -23,7 +23,9 @@ ROOT = Path(__file__).resolve().parents[1]
 EVIDENCE = runpy.run_path(str(Path(__file__).with_name("release-evidence.py")))
 BLOOD_VERSION = "blood 0.0.29 (#60aab0c7, store vintage #0a10e4f8)"
 BLOOD_ARCHIVE_SHA = "9b79537d6096747979ea1d63d92a14aacd4a041ab8e1b4c6e8e74329ab421083"
-GO_VERSION = "go1.26.12"
+GO_INSTALLER = runpy.run_path(str(Path(__file__).with_name("install-go-release.py")))
+GO_VERSION = GO_INSTALLER["GO_VERSION"]
+GO_ARCHIVE_SHA = GO_INSTALLER["GO_ARCHIVE_SHA"]
 BINARIES = ("bloodk8s", "bloodk8s-worker", "blood-cri", "blood-tls")
 SUPPORT = (
     "README.md", "ARCHITECTURE.md", "ROADMAP.md", "SECURITY.md",
@@ -155,7 +157,7 @@ def add_notices(files, directory, prefix, required):
         raise ValueError(f"Missing third-party license for {prefix}")
 
 
-def sbom_and_provenance(stage, files, commit, epoch, env, blood_tool):
+def sbom_and_provenance(stage, files, commit, epoch, env, blood_tool, go_executable_sha):
     lock = files["package.lock"][0]
     blood_deps, blood_graph = blood_components(lock.decode())
     components = list(blood_deps)
@@ -193,7 +195,9 @@ def sbom_and_provenance(stage, files, commit, epoch, env, blood_tool):
             {"type": "vcs", "url": "https://github.com/anomalyco/blood/tree/v0.0.29"}],
         "properties": [prop("bloodk8s:compiler:archive-sha256", BLOOD_ARCHIVE_SHA)],
     })
-    components.append({"type": "library", "name": "Go standard library/runtime", "version": GO_VERSION, "bom-ref": "go:stdlib"})
+    components.append({"type": "library", "name": "Go standard library/runtime", "version": GO_VERSION, "bom-ref": "go:stdlib",
+                       "properties": [prop("bloodk8s:compiler:archive-sha256", GO_ARCHIVE_SHA),
+                                      prop("bloodk8s:compiler:executable-sha256", go_executable_sha)]})
     go_root = Path(run("go", "env", "GOROOT", cwd=stage, env=env))
     add_notices(files, go_root, "go-stdlib", required=True)
     for name in ("LICENSE", "THIRD-PARTY-NOTICES.md", "UNICODE-LICENSE.txt"):
@@ -237,7 +241,8 @@ def sbom_and_provenance(stage, files, commit, epoch, env, blood_tool):
         "target": "linux/amd64", "compiler": {
             "blood": BLOOD_VERSION, "blood_archive_sha256": BLOOD_ARCHIVE_SHA,
             "blood_executable_sha256": sha(checked_file(blood_tool)),
-            "go": GO_VERSION, "clang": run(clang, "--version", env=env).splitlines()[0],
+            "go": GO_VERSION, "go_archive_sha256": GO_ARCHIVE_SHA,
+            "go_executable_sha256": go_executable_sha, "clang": run(clang, "--version", env=env).splitlines()[0],
             "cc": run("cc", "--version", env=env).splitlines()[0],
             "ld": run("ld", "--version", env=env).splitlines()[0],
             "glibc": run("getconf", "GNU_LIBC_VERSION", env=env),
@@ -293,8 +298,11 @@ def main():
         raise SystemExit("Release requires the exact pinned Blood compiler")
     if (blood_tool.parent / ".archive-sha256").read_text().strip() != BLOOD_ARCHIVE_SHA:
         raise SystemExit("Blood installed archive digest marker differs from the pin")
-    if run("go", "version", env=env).split()[2] != GO_VERSION:
-        raise SystemExit("Release requires Go " + GO_VERSION)
+    env = GO_INSTALLER["go_environment"](env)
+    go_tool, go_executable_sha = GO_INSTALLER["verified_install"](ROOT / ".deps/go-release/go", env)
+    env["PATH"] = str(go_tool.parent) + os.pathsep + env["PATH"]
+    if run("go", "version", env=env) != "go version " + GO_VERSION + " linux/amd64":
+        raise SystemExit("Release requires the exact checksum-pinned Go toolchain")
     output_dir = args.output_dir.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
     top = f"bloodk8s-{commit[:12]}-linux-amd64"
@@ -327,7 +335,7 @@ def main():
             files[name] = (data, mode)
         evidence = EVIDENCE["verify_evidence"]({name: data for name, (data, _) in files.items()})
         print(f"Included {evidence['evidence_members']} benchmark evidence members and {evidence['verified_links']} exact links")
-        bom, provenance = sbom_and_provenance(stage, files, commit, epoch, env, blood_tool)
+        bom, provenance = sbom_and_provenance(stage, files, commit, epoch, env, blood_tool, go_executable_sha)
         files["sbom.cdx.json"] = (bom, 0o644)
         files["build-info.json"] = (provenance, 0o644)
         files["MANIFEST.sha256"] = ("".join(f"{sha(data)}  {name}\n" for name, (data, _) in sorted(files.items())).encode(), 0o644)

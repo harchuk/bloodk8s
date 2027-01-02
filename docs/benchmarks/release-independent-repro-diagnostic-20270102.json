@@ -1,4 +1,41 @@
 {
+  "canonicalIntegrated": {
+    "attestationJob": 165043012925,
+    "commit": "8b13b077edb1cbbfb1b76e53e38e1a56e2c366fa",
+    "exactAllFourArchiveAndSidecarsEqual": true,
+    "independentJob": 165042176785,
+    "members": [
+      {
+        "bytes": 23686408,
+        "kind": "archive",
+        "sha256": "1caca0ba22df4555139d75d4f8ed54ffa081042d518a283dfeab4a1a4c2e9bcd"
+      },
+      {
+        "bytes": 107,
+        "kind": "checksum",
+        "sha256": "b6ae4fa3ab78ed2c5b33a7252040cffa2153c6fbf5e168b543559188449270ba"
+      },
+      {
+        "bytes": 19213,
+        "kind": "sbom",
+        "sha256": "ca708bccbd31da76b112b0da8553e5bbc495e54867b3beeff917d1c796f4102c"
+      },
+      {
+        "bytes": 2618,
+        "kind": "build-info",
+        "sha256": "d433b4bc1dcb32bfdbcb280d8c077eabc151a2d317df0afd9f2f1de32c2d90cd"
+      }
+    ],
+    "packageJob": 165041551219,
+    "passedJobs": {
+      "ha-api-isolation": 165042176749,
+      "root-immutable-acceptance": 165042176766,
+      "supply-chain": 165042176789,
+      "systemd-acceptance": 165042176838
+    },
+    "run": 53293025290,
+    "status": "passed-seven-actual-jobs-including-main-actual-attestation"
+  },
   "dateUtc": "2027-01-02",
   "diagnosticCandidate": {
     "commit": "688adc4bd28bf88350456fbec01091c547989b01",

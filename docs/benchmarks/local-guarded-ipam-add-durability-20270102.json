@@ -62,6 +62,48 @@
   "sourceKind": "isolated exact candidate, local guarded ADD durability qualified; whole-KVM-recovery gate failed",
   "sourceOnlyPatchSha256": "77fce3750a31a2eb3d8001794a30b95225eed1844d60425104fcc142ba9f44b8",
   "sourceParent": "81f6c0b550bfb2368bce6e2546f4385c50737f2e",
+  "subsequentPauseExitQualificationAttempt": {
+    "actualDedicatedMemoryCgroupOomAndMaxEvents": 0,
+    "actualFixedKernelOomSegfaultIoCounts": 0,
+    "actualInitialReadyPods": 3,
+    "actualKvmSigkillSameDiskFreshBoot": true,
+    "actualMonotonicSequenceCounts": {
+      "exitAfterRunReturnNoPriorStopObserved": 86,
+      "exitAtRunReturnNoPriorStopObserved": 3,
+      "exitBeforeRunReturnNoPriorStopObserved": 25,
+      "rejectedJournalRecords": 0,
+      "stopOrRemoveAfterFirstExit": 111,
+      "stopOrRemoveBeforeOrAtFirstExit": 0
+    },
+    "actualPairedTaskExitSandboxExitUniqueIds": 114,
+    "actualPostCutCriAndDnsReady": true,
+    "actualPostCutDesiredUidMatches": 3,
+    "actualPostCutExpectedPauseOciCommandImageRuntimeCgroup": 3,
+    "actualPostCutIpamGuardExact": 3,
+    "actualPostCutLivez": 200,
+    "actualPostCutPodsUnknown": 3,
+    "actualPostCutReadyz": 503,
+    "actualPostCutSandboxCreatedCurrentBoot": 3,
+    "actualPostCutSandboxNotReady": 3,
+    "actualPostCutSandboxProcessDeletedOpenNetns": 3,
+    "actualUniqueExitCodeCounts": {
+      "255": 114
+    },
+    "compoundTrialReached": false,
+    "evidenceArtifact": 18463883596,
+    "evidenceZipDigest": "sha256:ddf23d3a1002710fefd43c842d48bff7f5e2cee897b5f1f55fc4f51692b7d0ad",
+    "interpretation": "All 114 paired actual containerd TaskExit/SandboxExit events had code255. Within the collected bounded journal excerpt each exact ID had a Run return and no observed Stop/Remove before or at first exit, 111 later cleanup calls. All three sampled current sandbox identities matched desired UIDs, were created after reboot, had expected /pause image/command/runtime and exact actual guard/receipt/IPAM; containerd process state was deleted while netns remained open. No observed fixed OOM/segfault/disk failure categories or dedicated cgroup memory limit events. Pinned containerd UnknownExitStatus is 255 for unavailable task Wait/status and shim disconnected without exit result, so actual process exit code versus synthetic runtime unknown remains unresolved; do not claim OS exit, CNI/IPAM or root cause.",
+    "overallConclusion": "failure",
+    "rootfulJob": 165042017528,
+    "sourceCommit": "4b4016602562500e675b72be03dd277f1fcb8f54",
+    "upstreamSource": {
+      "podSandboxWaitMonitor": "https://github.com/containerd/containerd/blob/v2.4.2/internal/cri/server/podsandbox/controller.go#L158-L208",
+      "shimDisconnectCleanup": "https://github.com/containerd/containerd/blob/v2.4.2/core/runtime/v2/shim.go#L146-L195",
+      "unknownTaskWait": "https://github.com/containerd/containerd/blob/v2.4.2/client/task.go#L53-L56"
+    },
+    "wholeGuestPowerLossRecoveryVerified": false,
+    "workflowRun": 53293173782
+  },
   "upstream": "https://github.com/containernetworking/plugins/blob/v1.7.1/plugins/ipam/host-local/backend/disk/backend.go",
   "workflowRun": 53292137213
 }

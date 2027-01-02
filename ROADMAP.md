@@ -111,9 +111,11 @@ merely an etcd quorum. Workstreams proceed in parallel with strict gates:
   runtime state, orphan/IPAM cleanup and fenced restart on another host.
   Real isolated KVM process SIGKILL and same-disk fresh guest boot reached
   authenticated API liveness, CRI and DNS, but failed the original readiness/
-  runtime gate with repeated successful RunPodSandbox followed by actual
-  sandbox exits and no application container starts. Compound fault not
-  reached. Daemon-only SIGKILL and local ADD durability are not host-power-loss
+  runtime gate with repeated successful RunPodSandbox and actual
+  sandbox exits (114 paired exit255 events, no observed Stop/Remove first,
+  expected actual pause OCI configuration and guard/IPAM intact) and no
+  application container starts. Exit255 may be runtime-generated unknown;
+  actual cause and compound fault remain unqualified. Daemon-only SIGKILL and local ADD durability are not host-power-loss
   or multi-VM HA qualification.
 - [x] Verify deletion of Deployment-owned real sandboxes, containers, Pods and ReplicaSets; unrelated probe survives.
 - [x] Final CNI allocation leak assertion passed (CI 53132639082); expanded failures remain separate gates.

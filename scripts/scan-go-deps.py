@@ -55,21 +55,28 @@ def main():
                GOFLAGS="-mod=readonly", GOPROXY="https://proxy.golang.org",
                GOSUMDB="sum.golang.org", GOPRIVATE="", GONOPROXY="none", GONOSUMDB="")
     source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
-    go = subprocess.check_output(["go", "env", "GOVERSION"], env=env, text=True).strip()
     report = {
         "source_commit": source,
         "timestamp_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "scanner": COMMAND + "@" + VERSION, "scanner_module_checksum": MODULE_CHECKSUM,
         "database": DATABASE,
-        "go": go, "target": "linux/amd64+cgo", "scans": [],
+        "target": "linux/amd64+cgo", "scans": [],
         "scope": "Go source reachability and optional linked candidate binary symbols only",
     }
     result = 1
     try:
+        expected_go_sha = None
+        installer = runpy.run_path(str(ROOT / "scripts/install-go-release.py"))
+        if args.candidate:
+            env = installer["go_environment"](env)
+            tool, expected_go_sha = installer["verified_install"](ROOT / ".deps/go-release/go", env)
+            env["PATH"] = str(tool.parent) + os.pathsep + env["PATH"]
+        go = subprocess.check_output(["go", "env", "GOVERSION"], env=env, text=True).strip()
+        report["go"] = go
         if subprocess.check_output(["git", "status", "--porcelain", "--", "adapter/cri"],
                                    cwd=ROOT, text=True).strip():
             raise ValueError("Go source/dependencies must match the checked-out commit")
-        expected_go = runpy.run_path(str(ROOT / "scripts/package-release.py"))["GO_VERSION"]
+        expected_go = installer["GO_VERSION"]
         if go != expected_go:
             raise ValueError(f"Go pin mismatch: expected {expected_go}, got {go}")
         candidate_files = None
@@ -78,7 +85,9 @@ def main():
             verifier = runpy.run_path(str(ROOT / "scripts/verify-release.py"))
             candidate_files, provenance = verifier["read_archive"](archive)
             verifier["check_sbom"](candidate_files, provenance, None)
-            if provenance["source_commit"] != source or provenance["compiler"]["go"] != go:
+            if (provenance["source_commit"] != source or provenance["compiler"]["go"] != go
+                    or provenance["compiler"]["go_archive_sha256"] != installer["GO_ARCHIVE_SHA"]
+                    or provenance["compiler"]["go_executable_sha256"] != expected_go_sha):
                 raise ValueError("Candidate must match exact checkout and Go pin")
             for filename, internal in (
                 (archive.name.removesuffix(".tar.gz") + ".sbom.cdx.json", "sbom.cdx.json"),
@@ -91,6 +100,8 @@ def main():
                 if (ROOT / name).read_bytes() != candidate_files[name]:
                     raise ValueError("Candidate dependency input differs from checkout")
             report["candidate_sha256"] = sha(archive.read_bytes())
+            report["go_archive_sha256"] = installer["GO_ARCHIVE_SHA"]
+            report["go_executable_sha256"] = expected_go_sha
         with tempfile.TemporaryDirectory(prefix="bloodk8s-go-scan-") as tmp:
             directory = Path(tmp)
             install_env = dict(env, GOBIN=tmp, GOFLAGS="")
