@@ -206,7 +206,7 @@ def main():
         stale["metadata"]["resourceVersion"] = "1"
         req("PUT", route + "?dryRun=All", stale, code=409)
         req("PUT", route, stale, code=409)
-        req("DELETE", route + "?dryRun=All", code=400)
+        req("DELETE", route + "?dryRun=All", code=422)
         req("DELETE", route, {"dryRun":["All"]}, code=422)
         expect_unchanged(baseline)
         change = copy.deepcopy(original)

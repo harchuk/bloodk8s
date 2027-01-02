@@ -662,9 +662,12 @@ fn dispatch(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Clock,std
         let raw=std.bytes.to_str(req.query()) ?? ""
         let .Ok(q)=try http.parse_query_pairs(raw) else{return failure(400,"BadRequest","Malformed query")}
         let dry=dry_run_option(q)
-        if !dry.valid{return failure(400,"BadRequest","dryRun must be a single All")}
+        // Preserve the existing Kubernetes DeleteOptions invalid-constraint
+        // 422 contract on registered ordinary resource DELETE routes.
+        let ordinary_delete=req.method()==.Delete && req.route_id!=http.NO_ROUTE && (path.starts_with("/api/v1/") || path.starts_with("/apis/"))
+        if !dry.valid{return if ordinary_delete{invalid("dryRun must be a single All")}else{failure(400,"BadRequest","dryRun must be a single All")}}
         if dry.requested{
-            if !dry_run_target(req,path){return failure(400,"BadRequest","Dry run unsupported on this route")}
+            if !dry_run_target(req,path){return if ordinary_delete{invalid("Dry run unsupported")}else{failure(400,"BadRequest","Dry run unsupported on this route")}}
             if bloodk8s.etcd_store.config()?.is_some(){return failure(400,"BadRequest","Dry run supported only with local storage")}
         }
     }
