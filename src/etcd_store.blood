@@ -747,7 +747,7 @@ fn optional_proof_field(v:std.json.Value,key:str,expected:std.json.Value)->bool 
 }
 fn proof_nested_cluster(c:Config,header:std.json.Value)->bool {
     if (try header.get("cluster_id")) is .Ok(actual){
-        return actual.as_str()==.Some("0") || actual.as_str()==.Some(c.etcd_cluster_id)
+        return actual.as_str()==.Some("0") || actual.as_str()==.Some(c.etcd_cluster_id.clone())
     }
     true
 }
