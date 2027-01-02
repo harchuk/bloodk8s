@@ -6,6 +6,8 @@ bloodk8s owns the control plane: API semantics, persistent desired state, schedu
 
 [Get started](getting-started.md){ .md-button .md-button--primary } [Read the architecture](architecture.md){ .md-button }
 
+**Development is paused.** See the [frozen development checkpoint](development-status.md) for verified functionality, remaining release gates and preserved work. Not qualified for production.
+
 ## What it does
 
 - Standard kubectl discovery, resource operations, watch and JSON/strategic merge patch for documented resource types.

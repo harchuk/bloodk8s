@@ -26,6 +26,19 @@ gateway trace shape; the manual fixture now separates this bounded root
 proof count from payload full-range reads. Historical measurements are
 unchanged and refer only to the exact prior binaries.
 
+The actual post-owner-proof [run 53296934553](https://github.com/harchuk/bloodk8s/actions/runs/53296934553)
+on `720df6c` passed all three jobs (both layouts, both modes) on the same
+native binary. Each pair had six GET200 and six successful controller
+passes, unchanged actual leased owner, exact normal-operation fallback
+checks. Full payload read transactions were 198->138 (-30.3%) in both
+layouts; the separate bounded owner-root proofs were exactly 12->12
+in each pair, not reduced or counted as full reads. Mean controller duration
+fell 29.27% (records) and 32.43% (snapshot); sampled GET p95 fell 35.75% and
+39.26%. Cascade convergence again increased slightly in both profiles.
+[Exact third reduced measurement](benchmarks/indexed-ordinary-linear-proof-720df6c.json).
+All earlier large-workload failures remain; no default activation, larger
+workload, runtime or general performance qualification follows.
+
 **The larger 8+8 workload remains unqualified:** both OFF profiles failed
 at initial HTTP 503, the ON records profile failed rolling HTTP 503, and
 only the ON snapshot profile completed. See the

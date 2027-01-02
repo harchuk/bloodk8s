@@ -24,6 +24,368 @@
     "postCutVeths": 3,
     "sameWritableQcow2Inode": true
   },
+  "directCriOnlyBootComparison": {
+    "emptyBeforeCut": {
+      "actualCut": {
+        "actualKvm": true,
+        "exactQemuPidfdSigkill": true,
+        "freshKernelBoot": true,
+        "samePersistentQcow2Inode": true
+      },
+      "classification": "direct-cri-new-sandbox-remains-ready-30s",
+      "diagnosticConclusion": "success",
+      "evidenceArtifact": 18464853058,
+      "evidenceZipDigest": "sha256:3ac18b3a94b577d15b0daa04237c887eba447f8caae4916060bee1a0f84fe94a",
+      "initialAndPostCutFixedEnvironmentEqual": true,
+      "initialEmptyInventory": {
+        "ipamOwnerCount": 0,
+        "receiptCount": 0,
+        "sandboxCount": 0,
+        "vethCount": 0
+      },
+      "nativeApiAbsentBeforeAndAfter": true,
+      "newDirectRunReturnedExactPrivateId": true,
+      "newSandboxAfterCut": {
+        "actualFinalPauseProcess": true,
+        "actualGuardIpamSuccessfulSamples": 28,
+        "actualInspectStates": {
+          "SANDBOX_READY": 28
+        },
+        "actualListStates": {
+          "SANDBOX_READY": 28
+        },
+        "actualNotReadyOrAbsentSamples": 0,
+        "allObservationsReady": true,
+        "exactNewIdExitSequence": {
+          "monotonicEventOrderCounts": {},
+          "pairedSandboxExitEventTypes": 0,
+          "rejectedJournalRecords": 0,
+          "runReturnWithoutObservedExit": 1,
+          "uniqueSandboxExitCodes": {}
+        },
+        "exactNewIdShimDisconnectCleanup": 0,
+        "fixedKernelFailureCount": 0,
+        "fixedProbeErrors": 0,
+        "samples": 28
+      },
+      "oldSandboxCountBeforeRun": 0,
+      "postCutEmptyInventoryImmediatelyBeforeRun": {
+        "ipamOwnerCount": 0,
+        "receiptCount": 0,
+        "sandboxCount": 0,
+        "vethCount": 0
+      },
+      "rootfulJob": 165054283942,
+      "sameRuntimeConfigurationAndFilesystem": true,
+      "sourceCommit": "b9d783de613803db93f3c06d5787e903f8b5f063",
+      "workflowRun": 53297091198
+    },
+    "imageOnlyBeforeCut": {
+      "actualCut": {
+        "actualKvm": true,
+        "exactQemuPidfdSigkill": true,
+        "freshKernelBoot": true,
+        "samePersistentQcow2Inode": true
+      },
+      "actualSameCachedPauseImageBeforeAfterCut": {
+        "imageBytes": 320368,
+        "imageId": "sha256:873ed75102791e5b0b8a7fcd41606c92fcec98d56d05ead4ac5131650004c136",
+        "repoDigest": "registry.k8s.io/pause@sha256:ee6521f290b2168b6e0935a181d4cff9be1ac3f505666ef0e3c98fae8199917a"
+      },
+      "classification": "direct-cri-reproduces-new-sandbox-exit255",
+      "diagnosticConclusion": "success",
+      "evidenceArtifact": 18466226046,
+      "evidenceZipDigest": "sha256:4b5f7624e36b0ce5c5b988892da15807a344fc3fac32ae79488e5455e6081e46",
+      "fixtureExplicitlyRepulledAfterCut": false,
+      "initialAndPostCutFixedEnvironmentEqual": true,
+      "initialEmptyInventory": {
+        "ipamOwnerCount": 0,
+        "receiptCount": 0,
+        "sandboxCount": 0,
+        "vethCount": 0
+      },
+      "internalRuntimeRegistryAccessOrUnpackedRootfsIntegrityProven": false,
+      "nativeApiAbsentBeforeAndAfter": true,
+      "newDirectRunReturnedExactPrivateId": true,
+      "newSandboxAfterCut": {
+        "actualFinalPauseProcess": false,
+        "actualGuardIpamSuccessfulSamples": 28,
+        "actualInspectStates": {
+          "SANDBOX_NOTREADY": 28
+        },
+        "actualListStates": {
+          "SANDBOX_NOTREADY": 28
+        },
+        "actualNotReadyOrAbsentSamples": 28,
+        "allObservationsReady": false,
+        "exactNewIdExitSequence": {
+          "monotonicEventOrderCounts": {
+            "exitAfterObservedRunReturnNoPriorStopObserved": 1
+          },
+          "pairedSandboxExitEventTypes": 1,
+          "rejectedJournalRecords": 0,
+          "runReturnWithoutObservedExit": 0,
+          "uniqueSandboxExitCodes": {
+            "255": 1
+          }
+        },
+        "exactNewIdShimDisconnectCleanup": 1,
+        "fixedKernelFailureCount": 0,
+        "fixedProbeErrors": 0,
+        "samples": 28
+      },
+      "oldSandboxCountBeforeRun": 0,
+      "postCutEmptyInventoryImmediatelyBeforeRun": {
+        "ipamOwnerCount": 0,
+        "receiptCount": 0,
+        "sandboxCount": 0,
+        "vethCount": 0
+      },
+      "rootfulJob": 165056269817,
+      "sameRuntimeConfigurationAndFilesystem": true,
+      "sourceCommit": "a582a086602135d4c0be0c1ad9034a975b5f377a",
+      "workflowRun": 53297708063
+    },
+    "interpretation": "The empty-before-cut guest (A) had exact zero sandbox/IPAM/receipt/veth inventory before and after cut, then 28/28 Ready. A separate prior A fixture attempt used an incorrect guest wire key and did not observe the new sandbox. The existing-sandbox guest (B) had 28/28 NotReady both immediately after actual power cut and after a genuine dedicated containerd restart in the same boot/config; same-ID paired exit255 and shim-disconnect signatures reproduced both times. Image-only (C) pulled the official pause image before cut, with both pre/post-cut sandbox/network inventory zero; exact prior CRI image ID/repo digest/size was verified inside guest before actual new direct Run, no explicit fixture pull after cut. C reproduced 28/28 NotReady/guard success and paired exact new-ID exit255 after Run return, no prior Stop/Remove. Thus old sandbox metadata is not necessary for reproduction; persisted image-related state in this environment is sufficient. Cached image metadata does not prove content/unpacked rootfs integrity or absence of containerd-internal registry access. The precise failure mechanism and OS exit versus synthetic unknown are unresolved. Diagnostic GREEN means faithful classification, not product recovery. No repair was attempted.",
+    "limitations": {
+      "actualWholeBloodk8sRecoveryVerified": false,
+      "compoundFailureReached": false,
+      "multiHostRuntimeHaVerified": false,
+      "physicalHostPowerLossVerified": false,
+      "preciseShimDisconnectCauseVerified": false
+    },
+    "oldSandboxAndDedicatedRestart": {
+      "actualAfterRestartInventory": {
+        "ipamOwnerCount": 2,
+        "receiptCount": 2,
+        "sandboxCount": 2,
+        "vethCount": 1
+      },
+      "actualBeforeRestartInventory": {
+        "ipamOwnerCount": 2,
+        "receiptCount": 2,
+        "sandboxCount": 2,
+        "vethCount": 1
+      },
+      "actualCut": {
+        "actualKvm": true,
+        "exactQemuPidfdSigkill": true,
+        "freshKernelBoot": true,
+        "samePersistentQcow2Inode": true
+      },
+      "actualDedicatedDaemonRestartSameBootConfig": true,
+      "classification": "dedicated-restart-direct-cri-reproduces-new-sandbox-exit255",
+      "diagnosticConclusion": "success",
+      "evidenceArtifact": 18465960102,
+      "evidenceZipDigest": "sha256:027b412ea8c412f7ff08c4af9af14fb17d691851b0b42889e0259e242eb3a811",
+      "initialAndPostCutFixedEnvironmentEqual": true,
+      "initialRealReadySamples": 14,
+      "nativeApiAbsentBeforeAndAfter": true,
+      "newDirectRunAfterRestartReturnedExactPrivateId": true,
+      "newDirectRunReturnedExactPrivateId": true,
+      "newSandboxAfterCut": {
+        "actualFinalPauseProcess": false,
+        "actualGuardIpamSuccessfulSamples": 28,
+        "actualInspectStates": {
+          "SANDBOX_NOTREADY": 28
+        },
+        "actualListStates": {
+          "SANDBOX_NOTREADY": 28
+        },
+        "actualNotReadyOrAbsentSamples": 28,
+        "allObservationsReady": false,
+        "exactNewIdExitSequence": {
+          "monotonicEventOrderCounts": {
+            "exitBeforeObservedRunReturnNoPriorStopObserved": 1
+          },
+          "pairedSandboxExitEventTypes": 1,
+          "rejectedJournalRecords": 0,
+          "runReturnWithoutObservedExit": 0,
+          "uniqueSandboxExitCodes": {
+            "255": 1
+          }
+        },
+        "exactNewIdShimDisconnectCleanup": 1,
+        "fixedKernelFailureCount": 0,
+        "fixedProbeErrors": 0,
+        "samples": 28
+      },
+      "newSandboxAfterRestart": {
+        "actualFinalPauseProcess": false,
+        "actualGuardIpamSuccessfulSamples": 28,
+        "actualInspectStates": {
+          "SANDBOX_NOTREADY": 28
+        },
+        "actualListStates": {
+          "SANDBOX_NOTREADY": 28
+        },
+        "actualNotReadyOrAbsentSamples": 28,
+        "allObservationsReady": false,
+        "exactNewIdExitSequence": {
+          "monotonicEventOrderCounts": {
+            "exitBeforeObservedRunReturnNoPriorStopObserved": 1
+          },
+          "pairedSandboxExitEventTypes": 1,
+          "rejectedJournalRecords": 0,
+          "runReturnWithoutObservedExit": 0,
+          "uniqueSandboxExitCodes": {
+            "255": 1
+          }
+        },
+        "exactNewIdShimDisconnectCleanup": 1,
+        "fixedKernelFailureCount": 0,
+        "fixedProbeErrors": 0,
+        "samples": 28
+      },
+      "oldSandboxCountBeforePostRestartRun": 2,
+      "oldSandboxCountBeforeRun": 1,
+      "rootfulJob": 165052436156,
+      "sameFixedRuntimeEnvironmentDigestBeforeAfterRestart": true,
+      "sameRuntimeConfigurationAndFilesystem": true,
+      "sourceCommit": "d675c2fa3410a9b82b942fbf079c8f5a2f8c5265",
+      "workflowRun": 53296501353
+    },
+    "priorEmptyFixtureFailure": {
+      "actualCut": {
+        "actualKvm": true,
+        "exactQemuPidfdSigkill": true,
+        "freshKernelBoot": true,
+        "samePersistentQcow2Inode": true
+      },
+      "actualInitialEmptyInventory": {
+        "ipamOwnerCount": 0,
+        "receiptCount": 0,
+        "sandboxCount": 0,
+        "vethCount": 0
+      },
+      "actualNewDirectRunReturnedExactPrivateId": true,
+      "classification": "inconclusive",
+      "diagnosticConclusion": "failure",
+      "evidenceArtifact": 18464977236,
+      "evidenceZipDigest": "sha256:428a9cc2993d889bc6419436a0d2037ea0a3744c56d13686690cc337f7adbdaa",
+      "knownFixtureFailure": "KeyError: outer guest wire key typo before subsequent observation; no runtime classification",
+      "oldSandboxCountBeforeNewRun": 0,
+      "rootfulJob": 165052436481,
+      "sourceCommit": "d675c2fa3410a9b82b942fbf079c8f5a2f8c5265",
+      "stage": "direct-new-sandbox-after-cut",
+      "workflowRun": 53296501353
+    },
+    "runtime": {
+      "containerd": "2.4.2",
+      "localGuardedCni": "1.7.1 host-local+bridge",
+      "runc": "1.3.4"
+    },
+    "schema": "bloodk8s-cri-only-kvm-pause-reboot-diagnostic-v1"
+  },
+  "directCriOnlyImageIntegrityDiagnostic": {
+    "actualCut": {
+      "actualKvm": true,
+      "exactQemuPidfdSigkill": true,
+      "freshKernelBoot": true,
+      "samePersistentQcow2Inode": true
+    },
+    "actualInitialEmptyInventory": {
+      "ipamOwnerCount": 0,
+      "receiptCount": 0,
+      "sandboxCount": 0,
+      "vethCount": 0
+    },
+    "actualNewDirectRunAttempted": false,
+    "actualPostCutEmptyInventoryBeforeRun": {
+      "ipamOwnerCount": 0,
+      "receiptCount": 0,
+      "sandboxCount": 0,
+      "vethCount": 0
+    },
+    "actualPostCutImageIntegrity": {
+      "actual": {
+        "bytes": 0,
+        "digest": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "gid": 0,
+        "mode": 493,
+        "uid": 0
+      },
+      "expected": {
+        "bytes": 735760,
+        "digest": "sha256:1195470f0c65dbb06bc71136ba0c1871186313d641d9fca280bef68c27836277",
+        "gid": 0,
+        "mode": 493,
+        "uid": 0
+      },
+      "failureClass": "observed-digest-size-mismatch",
+      "failureStage": "overlay-pause-executable",
+      "verified": false
+    },
+    "actualPreCutImageIntegrity": {
+      "committedOverlayPause": {
+        "bytes": 735760,
+        "digest": "sha256:1195470f0c65dbb06bc71136ba0c1871186313d641d9fca280bef68c27836277",
+        "gid": 0,
+        "mode": 493,
+        "uid": 0
+      },
+      "compressedLayer": {
+        "bytes": 316581,
+        "digest": "sha256:61d9e957431bdf7a34f31cbcb23fe7966ab9da5c1df35138b1e752af15b69669"
+      },
+      "config": {
+        "bytes": 881,
+        "digest": "sha256:873ed75102791e5b0b8a7fcd41606c92fcec98d56d05ead4ac5131650004c136"
+      },
+      "index": {
+        "bytes": 2405,
+        "digest": "sha256:ee6521f290b2168b6e0935a181d4cff9be1ac3f505666ef0e3c98fae8199917a"
+      },
+      "manifest": {
+        "bytes": 501,
+        "digest": "sha256:7c38f24774e3cbd906d2d33c38354ccf787635581c122965132c9bd309754d4a"
+      },
+      "oneCommittedSnapshotAndPhysicalDirectory": true,
+      "tarPause": {
+        "bytes": 735760,
+        "digest": "sha256:1195470f0c65dbb06bc71136ba0c1871186313d641d9fca280bef68c27836277",
+        "gid": 0,
+        "mode": 493,
+        "uid": 0
+      },
+      "uncompressedLayer": {
+        "bytes": 737792,
+        "digest": "sha256:d8bdedd33a4e22f5cb6ca641a7ada5f9e6a92ad001589480818a136184c7ce34"
+      },
+      "verified": true
+    },
+    "actualSameCachedPauseImageBeforeAfterCut": {
+      "imageBytes": 320368,
+      "imageId": "sha256:873ed75102791e5b0b8a7fcd41606c92fcec98d56d05ead4ac5131650004c136",
+      "repoDigest": "registry.k8s.io/pause@sha256:ee6521f290b2168b6e0935a181d4cff9be1ac3f505666ef0e3c98fae8199917a"
+    },
+    "classification": "cached-pause-observed-integrity-mismatch-before-run",
+    "diagnosticConclusion": "success",
+    "directRunWithheldForIntegrity": true,
+    "evidenceArtifact": 18465324447,
+    "evidenceZipDigest": "sha256:9201ac9234454f18d695d2e3614cdc2f79dceba4b5f6b52ab4954cde9cd3504d",
+    "fixedRuntimeEnvironmentUnchanged": true,
+    "interpretation": "One actual official pause image, no sandbox/container/network allocation before or after cut. Pre-cut verified OCI index, Linux amd64 manifest, config, compressed blob SHA/size, uncompressed DiffID, in-memory tar /pause and exact sole committed overlay snapshot /pause all matched. Post-cut same CRI image ID/digest/size and valid blob/tar chain reached actual sole committed overlay executable check; /pause was zero bytes (SHA256 of empty), mode0755 and UID/GID0 unchanged, compared to expected 735760 bytes. No run was permitted from damaged image. This proves actual torn unpacked executable in persistent committed snapshot, consistent with pinned runtime path and upstream bug reports. It does not execute damaged file or prove earlier exact exit255 OS-vs-unknown mechanism, repair old cache, qualify whole Bloodk8s reboot, physical host, compound failure or distributed HA.",
+    "nativeApiAbsentBeforeAndAfter": true,
+    "rootfulJob": 165059858338,
+    "sameBootJournalExitSequence": {
+      "monotonicEventOrderCounts": {},
+      "pairedSandboxExitEventTypes": 0,
+      "rejectedJournalRecords": 0,
+      "runReturnWithoutObservedExit": 0,
+      "uniqueSandboxExitCodes": {}
+    },
+    "sameRuntimeConfigurationAndFilesystem": true,
+    "sourceCommit": "67fbd21c2a174487ee3fa19aab882d973e7214c0",
+    "upstream": [
+      "https://github.com/containerd/containerd/issues/14503",
+      "https://github.com/containerd/containerd/issues/14336",
+      "https://github.com/containerd/containerd/blob/v2.4.2/plugins/snapshots/overlay/overlay.go#L276-L292",
+      "https://github.com/containerd/containerd/blob/v2.4.2/internal/cri/config/config.go#L505-L573",
+      "https://github.com/containerd/containerd/blob/v2.4.2/internal/cri/server/images/image_pull.go#L245-L256"
+    ],
+    "workflowRun": 53298852088
+  },
   "directCriOnlyInconclusiveDiagnostic": {
     "actualKvmSigkillSameDiskFreshBoot": true,
     "classification": "inconclusive",

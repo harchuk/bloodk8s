@@ -1,0 +1,68 @@
+{
+  "schemaVersion": 1,
+  "kind": "guarded-pull-transport-feasibility",
+  "qualification": "passed-synthetic-transport-only",
+  "sourceCommit": "22955d70805c2f58c184c30ca407752936b4c3f1",
+  "sourceBase": "44aeba0104fcc92e14a35610d0143ab702457a9c",
+  "workflowRunId": 53299849662,
+  "jobId": 165063001617,
+  "workflowUrl": "https://github.com/harchuk/bloodk8s/actions/runs/53299849662",
+  "compiler": "Blood 0.0.29 #60aab0c7",
+  "httpDependencyCommit": "e81cbcb1b714fe58b5f7105029795fb684385674",
+  "nativeTests": {
+    "picked": 258,
+    "executed": 258,
+    "passed": 258,
+    "failed": 0,
+    "refused": 0
+  },
+  "fixtureBinarySha256": "90fa87836c9416510806c85de48894bd90f2de3c117b731df3404e277f673118",
+  "summaryArtifact": {
+    "id": 18466503104,
+    "archiveSha256": "34b37be769347e7e5b58ed2ca084ff5462f2ea36ed59b75ec6b2d2635d11a500"
+  },
+  "actualSocketSummary": {
+    "actualCredentialGenerationRevoked": true,
+    "actualDisconnectBeforeCompletion": true,
+    "actualFencedDenial": true,
+    "actualOneActiveOneQueuedSaturation": true,
+    "actualOwnerGenerationABA": true,
+    "actualPostHeadAbortNoPayload": true,
+    "actualSameSlotNewGeneration": true,
+    "actualSocketSuccess": true,
+    "firstCaseCounts": {
+      "aborted": 1,
+      "canceled": 0,
+      "denied": 3,
+      "emitted": 3,
+      "grants": 4,
+      "prepared": 7,
+      "rejected": 1,
+      "tickets": []
+    },
+    "lateOldCompletionNoBytesToReplacement": true,
+    "nativeDisposableGuardVerified": true,
+    "ownedLoopbackListenerVerified": true,
+    "productionAuthorityVerified": false,
+    "reactorFastWhileParked": true,
+    "reuseCaseCounts": {
+      "aborted": 0,
+      "canceled": 1,
+      "denied": 0,
+      "emitted": 1,
+      "grants": 1,
+      "prepared": 2,
+      "rejected": 0,
+      "tickets": []
+    },
+    "runtimeHAVerified": false,
+    "scope": "actual loopback socket transport; synthetic fixture authority only",
+    "status": "passed"
+  },
+  "limitations": [
+    "Synthetic fixture generation controls, not actual Kubernetes authorization or etcd proof.",
+    "Pre-send one-use consume linearization only, not prevention of revocation after consume/kernel publication.",
+    "Separate worker pool composition and real actual authority/read pilot still unqualified.",
+    "No standard API route, runtime HA qualification or performance/SLA claim."
+  ]
+}

@@ -5,6 +5,8 @@ orchestrator in Blood, with reproducible release evidence. The release gates
 below are ordered by dependencies and risk; independent work can proceed in
 parallel. A checkbox denotes verified evidence, not simply merged code.
 
+Development paused on 2027-01-02. See [the frozen checkpoint](docs/development-status.md) for exact evidence and preserved branches. No outstanding item implies active development.
+
 ## HA critical path (current release priority)
 
 The availability goal includes the control plane and actual node agents, not
@@ -118,8 +120,17 @@ merely an etcd quorum. Workstreams proceed in parallel with strict gates:
   A separate actual direct CRI-only KVM diagnostic reproduces exact new-ID
   exit255 and shim disconnect after reboot with no Blood API installed, while
   28/28 real guard/IPAM checks passed; first direct diagnostic was incomplete.
-  The failure is independently reproducible in the pinned runtime path, but
-  the shim-disconnect cause, recovery and compound fault remain unqualified. Daemon-only SIGKILL and local ADD durability are not host-power-loss
+  Actual direct CRI-only differential: empty pre-cut runtime stays Ready;
+  prior sandbox fails even after restarting the dedicated daemon; pre-pulled
+  matching pause-image cache with zero sandbox/network inventory also fails
+  with exact-ID exit255. Persisted image-related runtime state suffices in
+  this environment; prior sandbox metadata is not required. A subsequent
+  actual read-only OCI/overlay KVM diagnostic proved a committed unpacked
+  pause executable shrank from 735760 bytes to zero despite valid cached
+  image/content/diffID/tar identity and unchanged metadata; it withheld Run.
+  This establishes torn image snapshot bytes, not the exact earlier OS
+  exit mechanism. Mitigation, old-cache recovery, product recovery and
+  compound fault remain unqualified. Daemon-only SIGKILL and local ADD durability are not host-power-loss
   or multi-VM HA qualification.
 - [x] Verify deletion of Deployment-owned real sandboxes, containers, Pods and ReplicaSets; unrelated probe survives.
 - [x] Final CNI allocation leak assertion passed (CI 53132639082); expanded failures remain separate gates.

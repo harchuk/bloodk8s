@@ -48,9 +48,41 @@ identity completed. [Precise repeat and standard-suite history](indexed-ordinary
 Standard full CI 53294334707 initially passed 44/45; snapshot DR failed a
 pre-backup source GET with unknown cause and passed one unchanged diagnostic
 retry (job 165051338560). Do not silently relabel the first attempt green.
-The latest linearizable bounded root-proof change is a separate implementation
-change; future manual trace counts distinguish that proof from data reads.
-No post-owner-proof measurement is claimed here.
+The latest linearizable bounded root-proof change is separately qualified
+on the same reduced normal workload below.
+
+## Post-linearizable-proof third reduced comparison
+
+[Run 53296934553](https://github.com/harchuk/bloodk8s/actions/runs/53296934553)
+at `720df6ce81105a0204a8a8860f57268b7f0a561b`, all three jobs passed.
+Actual records-v1 [165054836430](https://github.com/harchuk/bloodk8s/actions/runs/53296934553/job/165054836430)
+and snapshot-v2 [165054836440](https://github.com/harchuk/bloodk8s/actions/runs/53296934553/job/165054836440),
+same native SHA256
+`2874253de3c1e8734bd898382ac71cd3bb88f92a1b9854733b5fcb4de7458579`.
+All four reduced profiles converged with exact Pending-only desired state,
+fallback, identity and cascade; six HTTP200 reads and six controller successes,
+zero controller failures each; unchanged actual leased owner.
+
+| Metric (off -> on) | records-v1 | snapshot-v2 |
+|---|---:|---:|
+| Full payload range transactions | 198 -> 138 (-30.3%) | 198 -> 138 (-30.3%) |
+| Bounded keys-only owner proofs | 12 -> 12 | 12 -> 12 |
+| Total idle gateway calls | 216 -> 156 | 216 -> 156 |
+| Mean controller duration | 5.875 -> 4.155 s (-29.3%) | 6.056 -> 4.092 s (-32.4%) |
+| Sampled GET p95 | 4.890 -> 3.142 s (-35.8%) | 5.026 -> 3.053 s (-39.3%) |
+| Seed including initial convergence | 31.795 -> 27.843 s | 32.974 -> 27.962 s |
+| Scale-up convergence | 12.963 -> 10.396 s | 13.114 -> 10.463 s |
+| Scale-down fallback | 12.247 -> 11.778 s | 12.454 -> 11.919 s |
+| Recreate fallback | 21.955 -> 20.278 s | 22.463 -> 20.470 s |
+| Rolling fallback | 15.120 -> 13.170 s | 15.182 -> 13.149 s |
+| Owner cascade | 10.546 -> 11.012 s (+4.4%) | 10.613 -> 11.012 s (+3.8%) |
+
+[Exact sanitized per-profile reports](indexed-ordinary-linear-proof-720df6c.json).
+The gateway trace separates the 12 unchanged bounded keys-only owner proofs
+from full payload-range transactions. Older measurements retain their original
+classification and binary identity. This is repeatability for the explicitly
+small workload only, not a latency SLA, default activation, broad scaling,
+runtime or HA failover claim.
 
 ## Previous high-load result remains unqualified
 
