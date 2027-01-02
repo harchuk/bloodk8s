@@ -935,7 +935,7 @@ test "bounded owner proof requires exact nonserializable keys-only root response
         assert s(op,"key")==key && f(op,"keys_only").as_bool()==.Some(true) && f(op,"serializable").as_bool()==.Some(false) && s(op,"limit")=="1"
         let row=set(set(set(set(obj(),"key",t(key)),"create_revision",t("9")),"mod_revision",t(modified)),"version",t("1"))
         let head=set(obj(),"revision",t("12"))
-        let range=set(set(set(obj(),"header",head),"count",t("1")),"kvs",bloodk8s.json.array([row]))
+        let range=set(set(set(obj(),"header",head),"count",t("1")),"kvs",bloodk8s.json.array([row.clone()]))
         let response=set(set(set(obj(),"header",head),"succeeded",.Bool{value:true}),"responses",bloodk8s.json.array([set(obj(),"response_range",range)]))
         assert root_proof_revision(cfg,response)?==12u64
         let explicit=set(set(set(range,"header",set(head,"cluster_id",t("1"))),"more",.Bool{value:false}),"kvs",bloodk8s.json.array([set(set(row,"value",t("")),"lease",t("0"))]))
