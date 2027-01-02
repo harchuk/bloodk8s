@@ -1,0 +1,112 @@
+{
+  "date": "2027-01-02",
+  "scope": "actual GitHub Actions rootful CNI/containerd qualification; diagnostic change intentionally preserves fail-closed identity checks",
+  "priorSchedulerFailure": {
+    "commit": "6d8729d1613ed4cb3dedcca22f67477c23f46b8d",
+    "run": 53273524672,
+    "job": 164980300794,
+    "actualCniAddRefusals": 21,
+    "protectedHealthRefusals": 1,
+    "userPodRefusals": 20,
+    "protectedHealthSandboxSuccesses": 1,
+    "firstRefusalUtc": "2027-01-02T08:44:20.339611886Z",
+    "lastRefusalUtc": "2027-01-02T08:46:58.834797247Z",
+    "message": "reciprocal veth identity, namespace or bridge membership mismatch",
+    "causeProven": false
+  },
+  "diagnosticTransportQualification": {
+    "commit": "cfaafb08da228cee19bee3ad4eaae22cf7dff6c0",
+    "run": 53275237141,
+    "job": 164985044824,
+    "conclusion": "success",
+    "actualDeliberateCrossVethRefusalCodes": [
+      "pod-peer-index-mismatch",
+      "host-peer-namespace-id-mismatch",
+      "host-mac-mismatch"
+    ],
+    "verified": [
+      "actual IPv4/MAC/ARP/IPv6 guard ADD/CHECK/DEL",
+      "same-worker guarded raw Pod traffic under restrictive FORWARD",
+      "both atomic kernel gates and actual SIGKILL expiry/recovery/withdrawal"
+    ],
+    "limits": "The deliberately invalid cross-veth test confirms diagnostic labels and refusal only; it is not evidence that the earlier real containerd failure had these particular mismatches."
+  },
+  "diagnosticCommitSchedulerQualification": {
+    "commit": "cfaafb08da228cee19bee3ad4eaae22cf7dff6c0",
+    "run": 53275237106,
+    "jobs": [
+      {
+        "id": 164988086663,
+        "name": "worker-scheduler-runtime",
+        "conclusion": "success",
+        "scope": "actual standard kubectl Deployment scheduling, protected health, containerd/CNI/Service DNS and HTTP, cleanup; Never/overcapacity refused; one actual worker"
+      },
+      {
+        "id": 164988086548,
+        "name": "worker-health-runtime",
+        "conclusion": "success",
+        "scope": "actual protected Running health workload, CNI receipt, current execution capability and expiry"
+      },
+      {
+        "id": 164988086625,
+        "name": "worker-assigned-runtime",
+        "conclusion": "success",
+        "scope": "actual assigned Running/Ready workload, CNI, Service DNS/HTTP, cleanup"
+      },
+      {
+        "id": 164988086421,
+        "name": "worker-network-runtime",
+        "conclusion": "success",
+        "scope": "actual dedicated dynamic runtime/bridge/WireGuard/CNI/logs/cleanup"
+      },
+      {
+        "id": 164988086488,
+        "name": "runtime",
+        "conclusion": "success",
+        "scope": "actual ordinary Linux containerd runtime E2E, including runtime lifecycle, Secret consumption and complete CRI/CNI IPAM cleanup"
+      }
+    ],
+    "reportedReciprocalMismatchLines": 0,
+    "causeProven": false,
+    "limits": "The previous scheduler failure did not reproduce in the completed scheduler job. Absence of failure lines in a successful job log is not a deterministic root-cause diagnosis; no assertion was removed and no host policy was modified."
+  },
+  "independentRepeatQualification": {
+    "commit": "11489b50745f3337b5e3b19d09ee996a667d054b",
+    "run": 53275959441,
+    "jobs": [
+      {
+        "id": 164988292053,
+        "name": "worker-scheduler-runtime",
+        "conclusion": "success",
+        "scope": "actual protected health, standard kubectl placement, containerd/CNI/Service DNS and HTTP, exact cleanup; single worker only"
+      },
+      {
+        "id": 164988292209,
+        "name": "worker-assigned-runtime",
+        "conclusion": "success",
+        "scope": "actual assigned Running/Ready workload and log/Service DNS/HTTP/IPAM cleanup"
+      },
+      {
+        "id": 164988291894,
+        "name": "worker-network-runtime",
+        "conclusion": "success",
+        "scope": "actual dynamically assigned dedicated containerd, bridge/WireGuard, CNI and independent unacknowledged lease quarantine"
+      },
+      {
+        "id": 164988292308,
+        "name": "worker-health-runtime",
+        "conclusion": "failure",
+        "scope": "distinct early supervised worker exit before actual ACK renewal and before any logged RunPodSandbox/CNI refusal",
+        "observed": [
+          "Worker heartbeat acknowledged",
+          "{\"quarantined\":true}"
+        ],
+        "failureUtc": "2027-01-02T09:12:06.698Z",
+        "causeProven": false
+      }
+    ],
+    "reportedReciprocalMismatchLinesInSuccessfulJobs": 0,
+    "causeProven": false,
+    "limits": "The unrelated isolated health failure occurred before actual sandbox creation. The original reciprocal identity failure did not reproduce in either independent actual scheduler run; no root cause, host-policy fix or universal runtime availability is claimed."
+  }
+}

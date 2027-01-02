@@ -1,0 +1,63 @@
+{
+  "date": "2027-01-02",
+  "commit": "351c118fba83f86fe2842441b2cf8044dede4844",
+  "workflowRun": 53277334153,
+  "buildJob": 164991771723,
+  "scope": "Strict real kubectl native TLS API-only profile; dedicated runtime socket absent; no substitute client or request rewriting.",
+  "source": "tests/kubectl-matrix.py --require-full",
+  "actualClients": [
+    {
+      "version": "v1.30.0",
+      "sha256": "7c3807c0f5c1b30110a2ff1e55da1d112a6d0096201f1beb81b269f582b5d1c5",
+      "job": 164992709397,
+      "conclusion": "success",
+      "actualChecks": 22,
+      "passed": 22,
+      "blocked": 0,
+      "profile": "full-tested-profile",
+      "serviceSSACheck": "Service SSA create/no-op/conflict/force+immutable VIP",
+      "unsupportedCheck": "Job server-side Apply explicitly refused without mutation"
+    },
+    {
+      "version": "v1.36.8",
+      "sha256": "ce77dd448bc306a1dee7b5913fa805b2dd1d6039340b8032b17be1b1c0c79f4d",
+      "job": 164992709437,
+      "conclusion": "success",
+      "actualChecks": 22,
+      "passed": 22,
+      "blocked": 0,
+      "profile": "full-tested-profile",
+      "serviceSSACheck": "Service SSA create/no-op/conflict/force+immutable VIP",
+      "unsupportedCheck": "Job server-side Apply explicitly refused without mutation"
+    },
+    {
+      "version": "v1.37.4",
+      "sha256": "dbb78632a3ce9f64c5dbe98bf4200d3063ef67f806745cdf95caf0e1497f4ca8",
+      "job": 164992709492,
+      "conclusion": "success",
+      "actualChecks": 22,
+      "passed": 22,
+      "blocked": 0,
+      "profile": "full-tested-profile",
+      "serviceSSACheck": "Service SSA create/no-op/conflict/force+immutable VIP",
+      "unsupportedCheck": "Job server-side Apply explicitly refused without mutation"
+    },
+    {
+      "version": "v1.38.0",
+      "sha256": "1926169e7cc6b4db41157ea544fb523ef2bf610602d2685839e5628fea9c6cdd",
+      "job": 164992709659,
+      "conclusion": "success",
+      "actualChecks": 22,
+      "passed": 22,
+      "blocked": 0,
+      "profile": "full-tested-profile",
+      "serviceSSACheck": "Service SSA create/no-op/conflict/force+immutable VIP",
+      "unsupportedCheck": "Job server-side Apply explicitly refused without mutation"
+    }
+  ],
+  "priorMatrixFailure": "5f00e3a old test required rejection of now-supported Service SSA; revised fixture exercises supported behavior, preserves a real negative case. No native source change between those matrix fixes.",
+  "limits": [
+    "No actual CRI/Service packet forwarding covered by this API-only profile.",
+    "No whole upstream Kubernetes conformance, general SSA, Helm release storage or other untested client APIs."
+  ]
+}

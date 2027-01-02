@@ -98,8 +98,9 @@ BLOODK8S_REMOTE_SCHEDULING=1
 ```
 
 Set these on the control-plane process environment, not on an ordinary Pod.
-For HA, keep both settings identical on every API/controller replica; the
-current shared credential digest does not encode these operator flags.
+For HA, both flags also require fresh explicit `ha-runtime-bound` configuration
+with matching `ha_remote_runtime_policy` on every candidate. The separately
+persisted policy is immutable; legacy `ha-api-only` prefixes remain off/off.
 Workers must complete explicit root-owned mesh and assigned-runtime setup as
 described in [worker networking](worker-network.md).
 
@@ -119,3 +120,9 @@ not silently evict, transfer or reassign an older worker's workloads. Finite
 workloads, terminal retention and fenced lost-worker recovery are separate
 gates. The manually dispatched GitHub Actions `multi-vm-ha.yml` qualification
 exercises the explicit opt-in path.
+
+
+For HA candidates, the two remote flags are accepted only with an explicitly
+fresh ha-runtime-bound prefix and matching durable config policy; legacy
+ha-api-only defaults off/off. See [HA runtime policy](ha-runtime-policy-design.md).
+Standalone qualification retains its separate established flags.

@@ -8,6 +8,7 @@ const EPOCH:str="etcd.writer"
 const BLOCKED:str="etcd.pending"
 const AUTH_REQUIRED:str="etcd.auth-required"
 const LEASE_FILE:str="etcd.lease"
+const RUNTIME_REVISION:str="ha-runtime-policy.revision"
 const MAX_ENVELOPE:u64=786432u64
 
 @derive(std.Json)
@@ -26,10 +27,12 @@ pub struct Config {
     storage_encryption:str="none",
     control_plane_mode:str="single",
     ha_auth_digest:str="",
+    ha_remote_runtime_policy:Option<bloodk8s.ha_runtime_policy.Policy>=.None,
+    runtime_policy_revision:u64=0u64,
 }
-pub struct Entry { raw:str, mod:u64, lease:str="0" }
+pub struct Entry { raw:str, mod:u64, lease:str="0", created:u64=0u64 }
 pub struct Owner { epoch:str, lease:str }
-pub struct View { snapshot:Option<Entry>, epoch:Option<Entry>, etcd_revision:u64=0u64, policy_bound:bool=false }
+pub struct View { snapshot:Option<Entry>, epoch:Option<Entry>, etcd_revision:u64=0u64, policy_bound:bool=false, runtime_revision:u64=0u64 }
 
 fn obj()->std.json.Value {bloodk8s.json.empty()}
 fn t(v:str)->std.json.Value {bloodk8s.json.text(v)}
@@ -44,26 +47,143 @@ fn marker(c:Config)->str {
     let format=if c.storage_format=="records-v1" {"bloodk8s-etcd-records-v1:"}else{"bloodk8s-etcd-v1:"}
     let identity="${format}\n${c.cluster}\n${c.etcd_cluster_id}"
     let protected_=if c.storage_encryption=="aead-v1" {"${identity}\naead-v1"} else {identity}
-    if is_ha(c) {"${protected_}\nha-api-only"}else{protected_}
+    if runtime_bound(c) {
+        let raw=runtime_policy_value(c) ?? ""
+        "${protected_}\nha-runtime-bound\n${raw}"
+    }else if is_ha(c) {"${protected_}\nha-api-only"}else{protected_}
 }
 pub fn cluster_prefix(c:Config)->str {"/bloodk8s/${c.cluster}/"}
 const HA_MODE:str="bloodk8s-control-plane-ha-api-only-v1"
-pub fn is_ha(c:Config)->bool {c.control_plane_mode=="ha-api-only"}
+pub fn runtime_bound(c:Config)->bool {c.control_plane_mode==bloodk8s.ha_runtime_policy.BOUND_CONFIG}
+pub fn is_ha(c:Config)->bool {c.control_plane_mode==bloodk8s.ha_runtime_policy.LEGACY_CONFIG || runtime_bound(c)}
+fn runtime_expected(c:Config)->bloodk8s.ha_runtime_policy.Expected {
+    bloodk8s.ha_runtime_policy.Expected{etcd_cluster_id:c.etcd_cluster_id.clone(),cluster:c.cluster.clone(),
+        storage_format:c.storage_format.clone(),config_mode:c.control_plane_mode.clone(),
+        configured:c.ha_remote_runtime_policy.clone(),api_policy_sha256:c.ha_auth_digest.clone(),initialize:c.initialize}
+}
+pub fn ha_policy(c:Config)->Option<bloodk8s.ha_runtime_policy.Policy> {
+    bloodk8s.ha_runtime_policy.effective(runtime_expected(c))
+}
+fn runtime_policy_value(c:Config)->Option<str> {
+    if !runtime_bound(c){return .None}
+    let .Some(p)=ha_policy(c) else{return .None}
+    bloodk8s.ha_runtime_policy.policy_value(p)
+}
+fn mode_value(c:Config)->str {
+    if runtime_bound(c){bloodk8s.ha_runtime_policy.BOUND_MODE}else{HA_MODE}
+}
 pub fn mode_key(c:Config)->str {"${cluster_prefix(c)}control-plane-mode"}
 pub fn mode_policy_key(c:Config)->str {"${cluster_prefix(c)}control-plane-auth-sha256"}
+pub fn runtime_policy_key(c:Config)->str {"${cluster_prefix(c)}control-plane-runtime-policy"}
+fn runtime_root_key(c:Config)->str {
+    if c.storage_format=="records-v1"{"${records_prefix(c)}format"}else{snapshot_key(c)}
+}
+pub fn runtime_compares(c:Config)->Vec<std.json.Value> {
+    if runtime_bound(c){
+        let .Some(raw)=runtime_policy_value(c) else{
+            // Invalid config is rejected before any real claim/commit. A
+            // deliberately impossible compare remains fail closed here.
+            return [cmp(runtime_policy_key(c),"VERSION","version","-1")]
+        }
+        let revision=c.runtime_policy_revision
+        if revision==0u64{return [cmp(runtime_policy_key(c),"VERSION","version","-1")]}
+        let compares:Vec<std.json.Value>=[epoch_eq(runtime_policy_key(c),raw),cmp(runtime_policy_key(c),"LEASE","lease","0"),
+            cmp(runtime_policy_key(c),"CREATE","create_revision","${revision}"),
+            mod_eq(runtime_policy_key(c),revision),
+            cmp(mode_key(c),"CREATE","create_revision","${revision}"),mod_eq(mode_key(c),revision),
+            cmp(mode_policy_key(c),"CREATE","create_revision","${revision}"),mod_eq(mode_policy_key(c),revision),
+            cmp(runtime_root_key(c),"CREATE","create_revision","${revision}"),
+            cmp(runtime_root_key(c),"LEASE","lease","0")]
+        if c.storage_format=="records-v1"{compares.push(mod_eq(runtime_root_key(c),revision))}
+        return compares
+    }
+    [absent(runtime_policy_key(c))]
+}
 pub fn mode_compares(c:Config)->Vec<std.json.Value> {
-    if is_ha(c) {
-        [epoch_eq(mode_key(c),HA_MODE),cmp(mode_key(c),"LEASE","lease","0"),
+    let compares:Vec<std.json.Value>=if is_ha(c) {
+        [epoch_eq(mode_key(c),mode_value(c)),cmp(mode_key(c),"LEASE","lease","0"),
          epoch_eq(mode_policy_key(c),c.ha_auth_digest),cmp(mode_policy_key(c),"LEASE","lease","0")]
     } else {[absent(mode_key(c)),absent(mode_policy_key(c))]}
+    for comparison in runtime_compares(c){compares.push(comparison.clone())}
+    compares
 }
-pub fn mode_put(c:Config)->std.json.Value {put_op(mode_key(c),HA_MODE)}
+pub fn mode_put(c:Config)->std.json.Value {put_op(mode_key(c),mode_value(c))}
 pub fn mode_policy_put(c:Config)->std.json.Value {put_op(mode_policy_key(c),c.ha_auth_digest)}
+pub fn runtime_policy_put(c:Config)->Option<std.json.Value> {
+    let .Some(raw)=runtime_policy_value(c) else{return .None}
+    .Some(put_op(runtime_policy_key(c),raw))
+}
+pub fn verify_runtime_policy(c:Config,entry:Option<Entry>,initialized:bool) fails {std.sys.IoError} {
+    if runtime_bound(c) && initialized{
+        if entry is .Some(value){
+            if value.lease=="0" && value.created>0u64 && value.mod==value.created &&
+                (c.runtime_policy_revision==0u64 || c.runtime_policy_revision==value.created) &&
+                runtime_policy_value(c)==.Some(value.raw.clone()){return}
+        }
+        fail std.sys.IoError{kind:.Invalid,path:"etcd HA runtime policy missing or mismatched"}
+    }
+    if entry.is_some(){fail std.sys.IoError{kind:.Invalid,path:"etcd unexpected HA runtime policy"}}
+}
+// New bound-mode initialization creates these three keys atomically.
+// Snapshot's create revision survives ordinary writes; records format is
+// immutable. Value ABA/delete-recreate of mode or runtime key changes its
+// mod/create revision and is refused, even by a fresh unpinned candidate.
+// This does not defend against arbitrary raw rewrite of every root key by
+// an untrusted datastore writer; scoped/trusted principals remain required.
+pub fn runtime_anchor(c:Config,mode:Option<Entry>,auth:Option<Entry>,runtime:Option<Entry>,root:Option<Entry>)->u64 fails {std.sys.IoError} {
+    if !runtime_bound(c){return 0u64}
+    if root.is_none() && mode.is_none() && auth.is_none() && runtime.is_none(){
+        if c.runtime_policy_revision!=0u64{fail std.sys.IoError{kind:.Invalid,path:"HA runtime policy root vanished"}}
+        return 0u64
+    }
+    let .Some(a)=mode else{fail std.sys.IoError{kind:.Invalid,path:"HA mode anchor missing"}}
+    let .Some(d)=auth else{fail std.sys.IoError{kind:.Invalid,path:"HA auth anchor missing"}}
+    let .Some(b)=runtime else{fail std.sys.IoError{kind:.Invalid,path:"HA runtime anchor missing"}}
+    let .Some(r)=root else{fail std.sys.IoError{kind:.Invalid,path:"HA storage root anchor missing"}}
+    if r.created==0u64 || r.lease!="0" || (c.storage_format=="records-v1" && r.mod!=r.created) ||
+       a.created!=r.created || a.mod!=r.created || d.created!=r.created || d.mod!=r.created ||
+       b.created!=r.created || b.mod!=r.created ||
+       (c.runtime_policy_revision!=0u64 && c.runtime_policy_revision!=r.created){
+        fail std.sys.IoError{kind:.Invalid,path:"HA runtime policy immutable revision drift"}
+    }
+    r.created
+}
+pub fn save_runtime_revision(c:Config,revision:u64) needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed} {
+    if !runtime_bound(c){return}
+    if revision==0u64 || (c.runtime_policy_revision!=0u64 && c.runtime_policy_revision!=revision){
+        fail std.sys.IoError{kind:.Invalid,path:"HA runtime policy revision mismatch"}
+    }
+    if std.sys.Fs.exists(RUNTIME_REVISION)?{
+        if private_text(RUNTIME_REVISION,32u64)?!="${revision}" {fail std.sys.IoError{kind:.Invalid,path:RUNTIME_REVISION}}
+        return
+    }
+    std.sys.Fs.write_durable(RUNTIME_REVISION,std.bytes.of_str("${revision}"),.Stable)?
+}
+// Only exact process observations distinguish absent from malformed/error.
+// Native HA startup AND every standby claim validates against the actual
+// configured desired policy; runtime controllers then consume that config.
+fn env_flag(name:str)->Option<Option<str>> needs {std.sys.Process} {
+    let cmd=std.sys.command("printenv");std.sys.arg(mut cmd,name)
+    let .Some(out):Option<std.sys.Output>=try std.sys.Process.run_status(cmd) else{return .None}
+    if out.status==(.Code{code:1u8}) && out.stdout=="" {return .Some(.None)}
+    if out.status!= (.Code{code:0u8}){return .None}
+    if out.stdout=="0\n"{return .Some(.Some("0"))}
+    if out.stdout=="1\n"{return .Some(.Some("1"))}
+    .None
+}
+pub fn runtime_flags_match(c:Config)->bool needs {std.sys.Process} {
+    let .Some(p)=ha_policy(c) else{return false}
+    let .Some(health)=env_flag("BLOODK8S_REMOTE_HEALTH_BOOTSTRAP") else{return false}
+    let .Some(schedule)=env_flag("BLOODK8S_REMOTE_SCHEDULING") else{return false}
+    bloodk8s.ha_runtime_policy.flags_match(p,health,schedule)
+}
 pub fn verify_mode_policy(c:Config,entry:Option<Entry>,initialized:bool,allow_unbound:bool) fails {std.sys.IoError} {
     if is_ha(c) && initialized {
-        if allow_unbound && entry.is_none(){return}
+        if allow_unbound && !runtime_bound(c) && entry.is_none(){return}
         if entry is .Some(value) {
-            if valid_epoch(c.ha_auth_digest) && value.raw==c.ha_auth_digest && value.lease=="0" {return}
+            if valid_epoch(c.ha_auth_digest) && value.raw==c.ha_auth_digest && value.lease=="0" &&
+                (!runtime_bound(c) || (value.created>0u64 && value.mod==value.created &&
+                (c.runtime_policy_revision==0u64 || c.runtime_policy_revision==value.created))) {return}
         }
         fail std.sys.IoError{kind:.Invalid,path:"etcd HA durable API policy missing or mismatched"}
     }
@@ -72,7 +192,9 @@ pub fn verify_mode_policy(c:Config,entry:Option<Entry>,initialized:bool,allow_un
 pub fn verify_mode(c:Config,entry:Option<Entry>,initialized:bool) fails {std.sys.IoError} {
     if is_ha(c) && initialized {
         if entry is .Some(value) {
-            if value.raw==HA_MODE && value.lease=="0" {return}
+            if value.raw==mode_value(c) && value.lease=="0" &&
+                (!runtime_bound(c) || (value.created>0u64 && value.mod==value.created &&
+                  (c.runtime_policy_revision==0u64 || c.runtime_policy_revision==value.created))) {return}
         }
         fail std.sys.IoError{kind:.Invalid,path:"etcd HA durable mode missing or mismatched"}
     }
@@ -130,6 +252,18 @@ pub fn config()->Option<Config> needs {std.sys.Fs} fails {std.sys.IoError,std.Ma
         fail std.sys.IoError{kind:.Invalid,path:BACKEND}
     }
     let raw=private_text(CONFIG,16384u64)?
+    let shape=std.json.Value.parse(raw)?
+    if !bloodk8s.networkpolicy.unique(shape) || !bloodk8s.admission.only(shape,
+        ["endpoint","ca","certificate","private_key","gateway","cluster","etcd_cluster_id","initialize","auth_file",
+         "storage_format","lease_ttl_seconds","storage_encryption","control_plane_mode","ha_auth_digest","ha_remote_runtime_policy"]){
+        fail std.sys.IoError{kind:.Invalid,path:CONFIG}
+    }
+    let configured=f(shape,"ha_remote_runtime_policy")
+    if !configured.is_null() && (!bloodk8s.admission.only(configured,["health_bootstrap","remote_scheduling"]) ||
+         configured.len()!=2u64 || f(configured,"health_bootstrap").as_bool().is_none() ||
+         f(configured,"remote_scheduling").as_bool().is_none()){
+        fail std.sys.IoError{kind:.Invalid,path:"HA runtime policy configuration"}
+    }
     let c=std.json.decode<Config>(raw)?
     if !label(c.cluster) || (std.num.parse_u64(c.etcd_cluster_id) ?? 0u64)==0u64 ||
         !std.text.starts_with(c.endpoint.clone(),"https://") || !absolute(c.ca) ||
@@ -137,7 +271,8 @@ pub fn config()->Option<Config> needs {std.sys.Fs} fails {std.sys.IoError,std.Ma
         (c.auth_file!="" && !absolute(c.auth_file)) ||
         (c.storage_format!="snapshot-v2" && c.storage_format!="records-v1") ||
         (c.storage_encryption!="none" && c.storage_encryption!="aead-v1") ||
-        (c.control_plane_mode!="single" && c.control_plane_mode!="ha-api-only") ||
+        (c.control_plane_mode!="single" && !is_ha(c)) ||
+        (!is_ha(c) && c.ha_remote_runtime_policy.is_some()) ||
         (is_ha(c) && (c.storage_encryption!="aead-v1" || c.auth_file=="")) ||
         c.ha_auth_digest!="" ||
         c.lease_ttl_seconds<5u64 || c.lease_ttl_seconds>300u64 {
@@ -155,6 +290,14 @@ pub fn config()->Option<Config> needs {std.sys.Fs} fails {std.sys.IoError,std.Ma
             fail std.sys.IoError{kind:.Invalid,path:"HA API policy not provisioned or locally changed"}
         }
         c.ha_auth_digest=digest
+        if ha_policy(c).is_none(){fail std.sys.IoError{kind:.Invalid,path:"HA runtime policy configuration"}}
+    }
+    if std.sys.Fs.exists(RUNTIME_REVISION)?{
+        if !runtime_bound(c){fail std.sys.IoError{kind:.Invalid,path:RUNTIME_REVISION}}
+        let raw_revision=private_text(RUNTIME_REVISION,32u64)?
+        let revision=std.num.parse_u64(raw_revision) ?? 0u64
+        if revision==0u64 || raw_revision!="${revision}"{fail std.sys.IoError{kind:.Invalid,path:RUNTIME_REVISION}}
+        c.runtime_policy_revision=revision
     }
     if std.sys.Fs.exists(AUTH_REQUIRED)? &&
        (private_text(AUTH_REQUIRED,128u64)?!="bloodk8s-etcd-auth-v1" || c.auth_file=="") {
@@ -278,21 +421,22 @@ pub fn entry(response:std.json.Value,key:str)->Option<Entry> fails {std.sys.IoEr
     if kv.len()!=1u64 {fail std.sys.IoError{kind:.Invalid,path:"etcd range response"}}
     let item=kv.at(0u64) catch { _=>fail std.sys.IoError{kind:.Invalid,path:"etcd range item"} }
     let mod=std.num.parse_u64(s(item,"mod_revision")) ?? 0u64
-    if mod==0u64 || s(item,"key")!=b64(key) || !f(item,"value").as_str().is_some() {
+    let created=std.num.parse_u64(s(item,"create_revision")) ?? 0u64
+    if created==0u64 || created>mod || mod==0u64 || s(item,"key")!=b64(key) || !f(item,"value").as_str().is_some() {
         fail std.sys.IoError{kind:.Invalid,path:"etcd range item"}
     }
     let lease=s(item,"lease")
     if lease!="" && lease!="0" && !valid_lease(lease) {fail std.sys.IoError{kind:.Invalid,path:"etcd lease identity"}}
-    .Some(Entry{raw:decoded(s(item,"value"))?,mod:mod,lease:if lease=="" {"0"}else{lease}})
+    .Some(Entry{raw:decoded(s(item,"value"))?,mod:mod,created:created,lease:if lease=="" {"0"}else{lease}})
 }
 pub fn inspect(c:Config)->View needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     inspect_policy_binding(c,false)?
 }
 pub fn inspect_policy_binding(c:Config,allow_unbound:bool)->View needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     if c.storage_format!="snapshot-v2" {fail std.sys.IoError{kind:.Invalid,path:"etcd storage format"}}
-    let resp=call(c,transaction([],[range_op(snapshot_key(c)),range_op(epoch_key(c)),prefix_range(records_prefix(c),1u64),range_op(mode_key(c)),range_op(mode_policy_key(c))]))?
+    let resp=call(c,transaction([],[range_op(snapshot_key(c)),range_op(epoch_key(c)),prefix_range(records_prefix(c),1u64),range_op(mode_key(c)),range_op(mode_policy_key(c)),range_op(runtime_policy_key(c))]))?
     let responses=f(resp,"responses")
-    if f(resp,"succeeded").as_bool()!=.Some(true) || !responses.is_array() || responses.len()!=5u64 {
+    if f(resp,"succeeded").as_bool()!=.Some(true) || !responses.is_array() || responses.len()!=6u64 {
         fail std.sys.IoError{kind:.Invalid,path:"etcd read transaction"}
     }
     let items=bloodk8s.json.items(responses)
@@ -306,13 +450,16 @@ pub fn inspect_policy_binding(c:Config,allow_unbound:bool)->View needs {std.sys.
     verify_mode(c,mode,snap.is_some())?
     let policy=entry(items.get(4u64) ?? .Null,mode_policy_key(c))?
     verify_mode_policy(c,policy,snap.is_some(),allow_unbound)?
+    let runtime=entry(items.get(5u64) ?? .Null,runtime_policy_key(c))?
+    verify_runtime_policy(c,runtime,snap.is_some())?
+    let pin=runtime_anchor(c,mode,policy,runtime,snap)?
     if snap.is_none() && epoch.is_some() {fail std.sys.IoError{kind:.Invalid,path:"etcd incomplete cluster"}}
     let plaintext:Option<Entry>=.None
     if snap is .Some(v) {
         if v.raw.len()>MAX_ENVELOPE {fail std.sys.IoError{kind:.Invalid,path:"etcd capacity"}}
-        plaintext=.Some(Entry{raw:open_value(c,snapshot_key(c),v.raw)?,mod:v.mod,lease:v.lease.clone()})
+        plaintext=.Some(Entry{raw:open_value(c,snapshot_key(c),v.raw)?,mod:v.mod,created:v.created,lease:v.lease.clone()})
     }
-    View{snapshot:plaintext,epoch:epoch,etcd_revision:response_revision(resp)?,policy_bound:policy.is_some()}
+    View{snapshot:plaintext,epoch:epoch,etcd_revision:response_revision(resp)?,policy_bound:policy.is_some(),runtime_revision:pin}
 }
 pub fn fresh_epoch()->str needs {std.sys.Random} fails {std.sys.IoError} {
     {
@@ -348,24 +495,35 @@ fn committed(resp:std.json.Value,expected:u64)->bool fails {std.sys.IoError} {
 // Cheap real standby election observation. No lease, object mutation or
 // full snapshot reconstruction while another active writer exists. A later
 // complete inspect and atomic mode/epoch/data CAS still gate every claim.
-pub fn ha_may_claim(c:Config)->bool needs {std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+pub fn ha_may_claim(c:Config)->bool needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     if !is_ha(c){return false}
-    let response=call(c,transaction([],[range_op(mode_key(c)),range_op(epoch_key(c)),range_op(mode_policy_key(c))]))?
+    let ranges:Vec<std.json.Value>=[range_op(mode_key(c)),range_op(epoch_key(c)),range_op(mode_policy_key(c)),range_op(runtime_policy_key(c))]
+    if runtime_bound(c){ranges.push(range_op(runtime_root_key(c)))}
+    let response=call(c,transaction([],ranges.clone()))?
     let rows=bloodk8s.json.items(f(response,"responses"))
-    if f(response,"succeeded").as_bool()!=.Some(true) || rows.len()!=3u64 {
+    if f(response,"succeeded").as_bool()!=.Some(true) || rows.len()!=ranges.len() {
         fail std.sys.IoError{kind:.Invalid,path:"HA standby epoch observation"}
     }
     let mode=entry(rows.get(0u64) ?? .Null,mode_key(c))?
     let epoch=entry(rows.get(1u64) ?? .Null,epoch_key(c))?
     let policy=entry(rows.get(2u64) ?? .Null,mode_policy_key(c))?
+    let runtime=entry(rows.get(3u64) ?? .Null,runtime_policy_key(c))?
+    verify_runtime_policy(c,runtime,mode.is_some())?
     if mode.is_some(){verify_mode(c,mode,true)?;verify_mode_policy(c,policy,true,false)?}
-    else {
-        verify_mode_policy(c,policy,false,false)?
-        if !c.initialize{return false}
+    else {verify_mode_policy(c,policy,false,false)?}
+    if runtime_bound(c){
+        let root=entry(rows.get(4u64) ?? .Null,runtime_root_key(c))?
+        let revision=runtime_anchor(c,mode,policy,runtime,root)?
+        if revision>0u64 && c.runtime_policy_revision==0u64{
+            if !runtime_flags_match(c){fail std.sys.IoError{kind:.Invalid,path:"HA runtime flags mismatch"}}
+            save_runtime_revision(c,revision)?
+        }
     }
+    if mode.is_none() && !c.initialize{return false}
     epoch.is_none()
 }
 pub fn require_offline_export(c:Config) needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed} {
+    if runtime_bound(c){fail std.sys.IoError{kind:.Invalid,path:"Bound HA runtime escrow/rotation not versioned"}}
     if c.storage_encryption!="aead-v1" || !std.sys.Fs.exists(BACKEND)? ||
        private_text(BACKEND,1024u64)?!=marker(c) || std.sys.Fs.exists(BLOCKED)? {
         fail std.sys.IoError{kind:.Invalid,path:"etcd offline backup source"}
@@ -378,7 +536,7 @@ pub fn require_offline_export(c:Config) needs {std.sys.Fs} fails {std.sys.IoErro
 pub fn bind_policy(c:Config,data_compares:Vec<std.json.Value>) needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     require_offline_export(c)?
     if !is_ha(c) || !valid_epoch(c.ha_auth_digest){fail std.sys.IoError{kind:.Invalid,path:"HA policy binding requires valid offline HA state"}}
-    let compares:Vec<std.json.Value>=[epoch_eq(mode_key(c),HA_MODE),cmp(mode_key(c),"LEASE","lease","0"),absent(epoch_key(c)),absent(mode_policy_key(c))]
+    let compares:Vec<std.json.Value>=[epoch_eq(mode_key(c),HA_MODE),cmp(mode_key(c),"LEASE","lease","0"),absent(epoch_key(c)),absent(mode_policy_key(c)),absent(runtime_policy_key(c))]
     for comparison in data_compares{compares.push(comparison.clone())}
     if !committed(call(c,transaction(compares,[mode_policy_put(c)]))?,1u64)? {
         fail std.sys.IoError{kind:.Invalid,path:"HA policy binding CAS conflict"}
@@ -405,13 +563,14 @@ pub fn rotate_policy(c:Config,previous:str,data_compares:Vec<std.json.Value>) ne
     require_offline_export(c)?
     if rotation_previous(c)?!=previous {fail std.sys.IoError{kind:.Invalid,path:"HA policy rotation intent mismatch"}}
     let compares:Vec<std.json.Value>=[epoch_eq(mode_key(c),HA_MODE),cmp(mode_key(c),"LEASE","lease","0"),
-        absent(epoch_key(c)),epoch_eq(mode_policy_key(c),previous),cmp(mode_policy_key(c),"LEASE","lease","0")]
+        absent(epoch_key(c)),epoch_eq(mode_policy_key(c),previous),cmp(mode_policy_key(c),"LEASE","lease","0"),absent(runtime_policy_key(c))]
     for comparison in data_compares{compares.push(comparison.clone())}
     if !committed(call(c,transaction(compares,[mode_policy_put(c)]))?,1u64)? {
         fail std.sys.IoError{kind:.Invalid,path:"HA policy rotation CAS conflict"}
     }
 }
 pub fn require_fresh_restore(c:Config,ha:bool) needs {std.sys.Fs} fails {std.sys.IoError} {
+    if runtime_bound(c){fail std.sys.IoError{kind:.Invalid,path:"Bound HA runtime restore not versioned"}}
     if c.storage_encryption!="aead-v1" || c.initialize || is_ha(c)!=ha ||
        std.sys.Fs.exists(BACKEND)? || std.sys.Fs.exists(BLOCKED)? ||
        std.sys.Fs.exists(EPOCH)? || std.sys.Fs.exists(LEASE_FILE)? ||
@@ -477,7 +636,9 @@ pub fn claim(c:Config,v:View,initial:Option<str>) needs {std.sys.Fs,std.sys.Proc
     let compares:Vec<std.json.Value>=[]
     let ops:Vec<std.json.Value>=[]
     if v.snapshot is .Some(snapshot) {
-        for mode in mode_compares(c){compares.push(mode.clone())}
+        let policy_config=c.clone()
+        policy_config.runtime_policy_revision=v.runtime_revision
+        for mode in mode_compares(policy_config){compares.push(mode.clone())}
         compares.push(mod_eq(snapshot_key(c),snapshot.mod))
         if v.epoch is .Some(old) {compares.push(legacy_compare(c,old)?)}
         else {compares.push(absent(epoch_key(c)))}
@@ -490,10 +651,12 @@ pub fn claim(c:Config,v:View,initial:Option<str>) needs {std.sys.Fs,std.sys.Proc
         compares.push(prefix_absent(records_prefix(c)))
         compares.push(absent(mode_key(c)))
         compares.push(absent(mode_policy_key(c)))
+        compares.push(absent(runtime_policy_key(c)))
         if is_ha(c) {
             compares.push(prefix_absent(cluster_prefix(c)))
             ops.push(mode_put(c))
             ops.push(mode_policy_put(c))
+            if runtime_policy_put(c) is .Some(op){ops.push(op.clone())}
         }
         ops.push(put_op(snapshot_key(c),sealed))
     }
@@ -501,12 +664,14 @@ pub fn claim(c:Config,v:View,initial:Option<str>) needs {std.sys.Fs,std.sys.Proc
     ops.push(put_leased_epoch(c,next,lease))
     pending()?
     let expected=ops.len()
-    let ok=committed(call(c,transaction(compares,ops))?,expected)?
+    let response=call(c,transaction(compares,ops))?
+    let ok=committed(response,expected)?
     if !ok {
         finish()?
         let _unused:Option<()>=try revoke(c,lease)
         fail std.sys.IoError{kind:.Invalid,path:"etcd writer claim conflict"}
     }
+    if runtime_bound(c){save_runtime_revision(c,if v.snapshot.is_some(){v.runtime_revision}else{response_revision(response)?})?}
     save_owner(next,lease)?
     finish()?
 }
@@ -515,6 +680,7 @@ pub fn claim(c:Config,v:View,initial:Option<str>) needs {std.sys.Fs,std.sys.Proc
 // This avoids a redundant gateway/Authenticate/keepalive subprocess on each
 // read without accepting local timestamps or stale ownership as proof.
 pub fn owner_identity(c:Config)->Owner needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed} {
+    if runtime_bound(c) && c.runtime_policy_revision==0u64{fail std.sys.IoError{kind:.Invalid,path:"HA runtime policy pin missing"}}
     if !std.sys.Fs.exists(BACKEND)? || private_text(BACKEND,1024u64)?!=marker(c) ||
        std.sys.Fs.exists(BLOCKED)? {
         fail std.sys.IoError{kind:.Invalid,path:"etcd backend blocked; restart required"}
@@ -528,15 +694,42 @@ pub fn active_owner(c:Config)->Owner needs {std.sys.Fs,std.sys.Process} fails {s
     let owner=owner_identity(c)?
     // Mutations still renew against the actual leader-backed lease service.
     // Expired leases never become new ownership through local timestamps.
-    renew(c,owner.lease)?
+    let confirmed:Option<()>=try renew_checked(c,owner)
+    if confirmed.is_none(){
+        if is_ha(c){fence_failed_owner(c)}
+        fail std.sys.IoError{kind:.Invalid,path:"etcd writer renewal fenced"}
+    }
     owner
+}
+fn renew_checked(c:Config,owner:Owner) needs {std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    prove(c,owner,true)?
+    renew(c,owner.lease)?
+    prove_owner(c,owner)?
+}
+fn fence_failed_owner(c:Config) needs {std.sys.Fs,std.sys.Process} {
+    let blocked:Option<()>=try pending()
+    if blocked.is_none(){std.sys.Process.exit(1u8)}
+    let _release:Option<()>=try release_owned(c)
+}
+pub fn check_conflict_owner(c:Config,owner:Owner) needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError} {
+    if is_ha(c){
+        let actual:Option<()>=try prove_owner(c,owner)
+        if actual.is_none(){fence_failed_owner(c);fail std.sys.IoError{kind:.Invalid,path:"etcd HA writer fenced"}}
+    }
 }
 // A bounded actual linearizable compare-only proof. No data fetch/decode,
 // lease renewal, timestamp cache or ownership reacquisition. The digest and
 // durable mode remain part of the same transaction for HA.
 pub fn prove_owner(c:Config,expected:Owner) needs {std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    prove(c,expected,false)?
+}
+fn prove(c:Config,expected:Owner,before_renew:bool) needs {std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let compares:Vec<std.json.Value>=[epoch_eq(epoch_key(c),expected.epoch),lease_eq(c,expected.lease)]
     for mode in mode_compares(c){compares.push(mode.clone())}
+    if before_renew{
+        let key=if c.storage_format=="records-v1"{"${records_prefix(c)}format"}else{snapshot_key(c)}
+        compares.push(set(cmp(key,"VERSION","version","0"),"result",t("GREATER")))
+    }
     let response=call(c,transaction(compares,[]))?
     let responses=f(response,"responses")
     if f(response,"succeeded").as_bool()!=.Some(true) ||
@@ -552,7 +745,7 @@ pub fn prove_current_owner(c:Config) needs {std.sys.Fs,std.sys.Process} fails {s
 // Recheck the actual epoch and lease immediately before a new mutation,
 // retaining a fresh explicit renewal for this mutating path.
 pub fn assert_current_owner(c:Config) needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
-    prove_owner(c,active_owner(c)?)?
+    let _=active_owner(c)?
 }
 pub fn heartbeat_interval(ttl:u64)->u64 {
     std.num.clamp<u64>(ttl/3u64,1u64,5u64)*1000000000u64
@@ -607,6 +800,7 @@ pub fn commit(c:Config,observed_mod:u64,payload:str) needs {std.sys.Fs,std.sys.P
                                       [put_op(snapshot_key(c),sealed)]))?,1u64)?
     // A transport/parse/identity failure leaves pending durable, blocking the
     // next operation until startup validates authoritative state and reclaims.
+    if !ok{check_conflict_owner(c,owner)?}
     finish()?
     if !ok {fail std.sys.IoError{kind:.Invalid,path:"etcd snapshot compare conflict"}}
 }
@@ -638,9 +832,41 @@ test "HA policy guard requires exact durable unleased digest; migration only tol
     let leased:Option<()>=try verify_mode_policy(cfg,.Some(Entry{raw:cfg.ha_auth_digest.clone(),mod:2u64,lease:"123"}),true,false)
     assert leased.is_none()
     let compares=mode_compares(cfg)
-    assert compares.len()==4u64
+    assert compares.len()==5u64
     cfg.control_plane_mode="single"
-    assert mode_compares(cfg).len()==2u64
+    assert mode_compares(cfg).len()==3u64
     let unexpected:Option<()>=try verify_mode_policy(cfg,.Some(exact),true,false)
     assert unexpected.is_none()
+}
+
+test "bound HA runtime pin detects immutable value ABA, leased or mismatched root" {
+    let cfg=std.json.decode<Config>(r#"{"endpoint":"https://localhost:2379","ca":"/ca","certificate":"/client","private_key":"/key","gateway":"/gateway","cluster":"ha-test","etcd_cluster_id":"1","initialize":false,"control_plane_mode":"ha-runtime-bound","storage_encryption":"aead-v1","auth_file":"/private","ha_remote_runtime_policy":{"health_bootstrap":true,"remote_scheduling":true}}"#)?
+    cfg.ha_auth_digest="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    cfg.runtime_policy_revision=9u64
+    let mode=Entry{raw:mode_value(cfg),mod:9u64,created:9u64}
+    let auth=Entry{raw:cfg.ha_auth_digest.clone(),mod:9u64,created:9u64}
+    let runtime=Entry{raw:runtime_policy_value(cfg) ?? "",mod:9u64,created:9u64}
+    let root=Entry{raw:"opaque",mod:14u64,created:9u64}
+    verify_mode(cfg,.Some(mode.clone()),true)?
+    verify_runtime_policy(cfg,.Some(runtime.clone()),true)?
+    assert runtime_anchor(cfg,.Some(mode.clone()),.Some(auth.clone()),.Some(runtime.clone()),.Some(root.clone()))?==9u64
+    let changed=runtime.clone();changed.mod=10u64
+    let rejected:Option<()>=try verify_runtime_policy(cfg,.Some(changed.clone()),true)
+    assert rejected.is_none()
+    let bad:Option<u64>=try runtime_anchor(cfg,.Some(mode.clone()),.Some(auth.clone()),.Some(changed),.Some(root.clone()))
+    assert bad.is_none()
+    let wrong_root=root.clone();wrong_root.created=10u64
+    let bad2:Option<u64>=try runtime_anchor(cfg,.Some(mode.clone()),.Some(auth.clone()),.Some(runtime.clone()),.Some(wrong_root))
+    assert bad2.is_none()
+    let leased_root=root.clone();leased_root.lease="12345"
+    let bad3:Option<u64>=try runtime_anchor(cfg,.Some(mode.clone()),.Some(auth.clone()),.Some(runtime.clone()),.Some(leased_root))
+    assert bad3.is_none()
+    let auth_changed=auth.clone();auth_changed.mod=10u64
+    let bad4:Option<()>=try verify_mode_policy(cfg,.Some(auth_changed),true,false)
+    assert bad4.is_none()
+    assert mode_compares(cfg).len()==14u64
+    cfg.storage_format="records-v1"
+    let bad5:Option<u64>=try runtime_anchor(cfg,.Some(mode),.Some(auth),.Some(runtime),.Some(root))
+    assert bad5.is_none()
+    assert mode_compares(cfg).len()==15u64
 }

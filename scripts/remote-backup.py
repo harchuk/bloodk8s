@@ -39,6 +39,8 @@ def configuration(fd):
     raw = private.read_file(fd, CONFIG, 16384)
     config = private.decode_json(raw)
     private.require(isinstance(config, dict), "Invalid remote configuration")
+    private.require(config.get("control_plane_mode","single") in ("single","ha-api-only") and config.get("ha_remote_runtime_policy") is None,
+                    "Bound HA runtime escrow/restore not versioned")
     private.require(config.get("storage_encryption") == "aead-v1" and
                     config.get("storage_format", "snapshot-v2") in ("snapshot-v2", "records-v1") and
                     isinstance(config.get("cluster"), str) and LABEL.fullmatch(config["cluster"]) and
@@ -141,7 +143,7 @@ def backup(state, output, recipient, binary):
 
 
 FRESH_MARKERS = ("cluster.backend", "etcd.pending", "etcd.writer", "etcd.lease", "etcd.auth-required", ".tls-rotation",
-                 "ha.role", "ha-auth.pending", "ha-auth.rotation.json", "ha-auth.rotate.intent")
+                 "ha.role", "ha-runtime-policy.revision", "ha-auth.pending", "ha-auth.rotation.json", "ha-auth.rotate.intent")
 
 
 def fresh(fd):

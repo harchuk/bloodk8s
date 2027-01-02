@@ -29,6 +29,11 @@ merely an etcd quorum. Workstreams proceed in parallel with strict gates:
 - [x] Coordinated offline shared-auth policy rotation in both encrypted
   formats, actual committed policy CAS ACK loss/resume, TLS/API/backup pending
   guards, old client/candidate denial, exact UID/RV/watch and escrow recovery.
+- [x] Immutable fresh HA runtime policy binding on both encrypted layouts:
+  actual drifted/older candidate refusal, acknowledged UID/RV/watch continuity,
+  same-value ABA in the real renewal gap, foreign-root lease fencing, and
+  genuine legacy transport-history refusal. Isolated policy-only acceptance;
+  separate actual worker readiness/VM gates and versioned migration remain.
 - [ ] Combined snapshot-v2 LB CI, snapshot-v2 ambiguous ACK, repeated multi-host load tests.
   No standby or stale runtime mutations; no same-node runtime takeover claim.
 - [x] Dedicated node-agent CA, enrollment and scoped mTLS identity, durable
@@ -127,7 +132,7 @@ this gate passes.
 - [x] Strict DeleteOptions, stale UID/resourceVersion protection and explicit unsupported grace/orphan/foreground rejection.
 - [x] ConfigMap-only server-side apply with durable field ownership, conflicts/force, shared ownership and deletion/pruning; actual kubectl 1.30 and 1.38.
 - [x] Bounded Deployment SSA for associative container membership, typed fields, conflicts, force and scale ownership, actual kubectl TLS/restart; rejects unsupported live fields.
-- [x] Bounded Service SSA with atomic selector, associative port/protocol ownership, immutable allocated/headless VIP, exact snapshot admission/RBAC/CAS and restart; actual kubectl v1.30 TLS and checksum-pinned Helm client-template GitOps smoke passed. Actual SSA-driven traffic withdrawal/restoration gate added; privileged acceptance pending.
+- [x] Bounded Service SSA with atomic selector, associative port/protocol ownership, immutable allocated/headless VIP, exact snapshot admission/RBAC/CAS and restart; actual kubectl v1.30 TLS and checksum-pinned Helm client-template GitOps smoke passed. Actual rootful SSA-driven endpoint and TCP ClusterIP HTTP traffic withdrawal/restoration with unchanged VIP passed CI 53276752677/job 164990856783; full TLS API/restart job 164990856906 passed.
 - [ ] Wider server-side apply (remaining workload/list semantics), finalizers/deletion propagation,
   remaining multi-container semantics and termination grace periods.
 - [x] Explicit Deployment RollingUpdate subset (one surge, zero unavailable); native, real API and actual containerd rollout tests passed.
@@ -143,7 +148,7 @@ this gate passes.
 - [ ] Complete Deployment rollout/rollback, remaining StatefulSet volume semantics, additional Secret consumers, service accounts,
   volumes and supported storage lifecycle.
 - [x] Strict Kubernetes protobuf request transport via official pinned API serializers; real TLS native admission remains authoritative.
-- [x] Actual checksum-pinned kubectl matrix: 1.30/1.36/1.37/1.38 each 20/20; full strict CI matrix passed 53133341046.
+- [x] Actual checksum-pinned kubectl matrix: 1.30/1.36/1.37/1.38 each 20/20; full strict CI matrix passed 53133341046. Expanded strict matrix including Service SSA and unsupported Job Apply denial passed 22/22 for each in 53277334153.
 - [ ] Helm/GitOps and wider client library compatibility.
 - [ ] Evaluate CRDs and admission extension mechanisms after the core API
   and security invariants are stable.

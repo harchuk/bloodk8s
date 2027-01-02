@@ -69,7 +69,8 @@ def check_denials(instance,monitor,reader):
 
 def proof_ack_gate(work):
     # Forward every real request to the actual scoped etcd gateway. A serial
-    # heartbeat always renews before comparing, so do not cut that exchange.
+    # Heartbeat pre-renew proof includes data format existence and post-renew
+    # proof follows keepalive; do not cut either ownership exchange.
     # The one armed, pure direct-leader comparison loses its actual successful
     # gateway response; no fake backend result is returned to the API server.
     wrapper=work/'proof-gateway.py';last=work/'last-gateway-op';trigger=work/'arm-proof-loss';seen=work/'proof-response-lost'
@@ -83,7 +84,7 @@ trigger=pathlib.Path({str(trigger)!r})
 if result.returncode==0 and trigger.exists() and op=='txn' and prev!='lease-keepalive':
     req=json.loads(raw);response=json.loads(result.stdout)
     keys=sorted((base64.b64decode(c['key']).rsplit(b'/',1)[-1],c['target'].upper()) for c in req.get('compare',[]))
-    expected=sorted((key,target) for key in (b'writer-epoch',b'control-plane-mode',b'control-plane-auth-sha256') for target in ('VALUE','LEASE'))
+    expected=sorted([(key,target) for key in (b'writer-epoch',b'control-plane-mode',b'control-plane-auth-sha256') for target in ('VALUE','LEASE')]+[(b'control-plane-runtime-policy','VERSION')])
     if keys==expected and not req.get('success') and response.get('succeeded') is True:
         pathlib.Path({str(seen)!r}).write_text(str(response['header']['revision']))
         trigger.unlink()

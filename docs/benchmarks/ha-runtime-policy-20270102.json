@@ -1,0 +1,278 @@
+{
+  "artifact_sha256": {
+    "blood-cri": "88dabcb5254739cc5f22e1745bbe103921ce046e22f6763fc01295ed7a05d7ed",
+    "blood-tls": "d4936cb1191c8aa7b76637953725944be947a990e95ec1814e016a2ee95a36e0",
+    "bloodk8s": "7605c60fdca5cf276bb32ebbf90c7dd180f95add249d3da9583f221ca2b80905",
+    "bloodk8s-worker": "9ddfab8187b76ba92077b2217df022f166cfd69f95404fb6969da02cf4857107"
+  },
+  "base_native_source": "043723062e9416e4fe57a49a81e37e46a96aaa81",
+  "ci": "Fast current-only both-layout bound/leased-root acceptance plus separate exact-source old-compatibility CI job added; CI not yet executed.",
+  "date": "2027-01-02",
+  "fixture_refinements": [
+    "Initial records bound pass, snapshot old reused listener liveness failed. Fresh independent old state/listeners and distinct scoped account, reran both layouts without weakening authenticated native 503 or vector assertions.",
+    "Initial records leased-root pass, snapshot full-observe durable ha.role=fenced rather than heartbeat pending marker. Revised both-layout fixture requires exact persisted old epoch/lease identity, real owner lease absent, native resource read/mutation503, same-state restart fenced, fresh candidate denied and foreign lease remains attached at final check; no owner deadline relaxation."
+  ],
+  "fixture_sha256": "8a4fadf832af4abcbb1c1d088208aaa790e5cf8f858269e61f5d3e2266ead909",
+  "legacy_native_sha256": "71bd5e64b97fa81fc6fe8bc95a23b158c05c9743b9e63cb6f1f55bccda0a1ccc",
+  "legacy_native_source": "043723062e9416e4fe57a49a81e37e46a96aaa81",
+  "legacy_source_fixture": "6d8729d1613ed4cb3dedcca22f67477c23f46b8d",
+  "limitations": [
+    "Fresh explicit runtime-bound prefix only; no in-place migration from legacy worker history.",
+    "One actual renewal may race between pre- and postproof; no mutation or additional renewal after detected immutable drift.",
+    "Raw privileged rewrite of all roots is outside this immutable pin security boundary.",
+    "Bound backup/restore and rotation refused until explicit versioned protocol.",
+    "No containerd/CNI/worker execution or two-VM readiness attested by this API fixture."
+  ],
+  "logs": [
+    {
+      "file": "bound-live-final.log",
+      "results": [
+        {
+          "actual_bound_transport_enrollment_preserved": true,
+          "actual_old_binary_mode_sentinel_refused": true,
+          "actual_three_member_etcd": true,
+          "atomic_bound_mode_auth_runtime_storage": true,
+          "exact_policy_new_owner_uid_rv_watch": true,
+          "former_active_restart_fenced": true,
+          "fresh_exact_candidate_refuses_immutable_drift": true,
+          "layout": "records-v1",
+          "legacy_and_wrong_policy_no_claim_even_without_owner": true,
+          "local_flag_drift_refused": true,
+          "old_lease_released_or_expired": true,
+          "one_actual_keepalive_then_fenced": true,
+          "runtime_activation_verified": false,
+          "same_value_actual_policy_aba_in_renewal_gap": true,
+          "status": "passed",
+          "unversioned_bound_backup_restore_refused": true
+        },
+        {
+          "actual_bound_transport_enrollment_preserved": true,
+          "actual_old_binary_mode_sentinel_refused": true,
+          "actual_three_member_etcd": true,
+          "atomic_bound_mode_auth_runtime_storage": true,
+          "exact_policy_new_owner_uid_rv_watch": true,
+          "former_active_restart_fenced": true,
+          "fresh_exact_candidate_refuses_immutable_drift": true,
+          "layout": "snapshot-v2",
+          "legacy_and_wrong_policy_no_claim_even_without_owner": true,
+          "local_flag_drift_refused": true,
+          "old_lease_released_or_expired": true,
+          "one_actual_keepalive_then_fenced": true,
+          "runtime_activation_verified": false,
+          "same_value_actual_policy_aba_in_renewal_gap": true,
+          "status": "passed",
+          "unversioned_bound_backup_restore_refused": true
+        }
+      ],
+      "sha256": "74e5ff6262fdcf88751583a4a6ed375d92561dc0fd721cbf313c7d0046e15348"
+    },
+    {
+      "file": "legacy-live.log",
+      "results": [
+        {
+          "actual_prefix_unchanged": true,
+          "layout": "records-v1",
+          "new_default_off_history_refused_before_claim": true,
+          "new_legacy_default_off_crud_identity_only_takeover": true,
+          "new_legacy_nonzero_flags_refused": true,
+          "new_legacy_transport_enrollment_denied": true,
+          "old_actual_runtime_flags_enabled": true,
+          "old_real_transport_enrollment": true,
+          "runtime_activation_verified": false,
+          "scenario": "legacy-existing-transport-history",
+          "status": "passed"
+        },
+        {
+          "actual_prefix_unchanged": true,
+          "layout": "snapshot-v2",
+          "new_default_off_history_refused_before_claim": true,
+          "new_legacy_default_off_crud_identity_only_takeover": true,
+          "new_legacy_nonzero_flags_refused": true,
+          "new_legacy_transport_enrollment_denied": true,
+          "old_actual_runtime_flags_enabled": true,
+          "old_real_transport_enrollment": true,
+          "runtime_activation_verified": false,
+          "scenario": "legacy-existing-transport-history",
+          "status": "passed"
+        }
+      ],
+      "sha256": "74a43b91e19e00fc20746a3e657decfaee428488969470bea1906369e57d0efd"
+    },
+    {
+      "file": "leased-root-live-final.log",
+      "results": [
+        {
+          "actual_same_value_same_create_root_leased": true,
+          "bounded_leader_proof_denied": true,
+          "foreign_lease_not_revoked": true,
+          "fresh_candidate_refused": true,
+          "layout": "records-v1",
+          "owner_fenced_lease_released": true,
+          "runtime_activation_verified": false,
+          "same_state_restart_fenced": true,
+          "scenario": "leased-storage-root",
+          "status": "passed"
+        },
+        {
+          "actual_same_value_same_create_root_leased": true,
+          "bounded_leader_proof_denied": true,
+          "foreign_lease_not_revoked": true,
+          "fresh_candidate_refused": true,
+          "layout": "snapshot-v2",
+          "owner_fenced_lease_released": true,
+          "runtime_activation_verified": false,
+          "same_state_restart_fenced": true,
+          "scenario": "leased-storage-root",
+          "status": "passed"
+        }
+      ],
+      "sha256": "adfa8c8702929618af92cf4954dc59de632cf03b48d7aef6733599400322cf46"
+    }
+  ],
+  "merged_acceptance": {
+    "actual_logs": [
+      {
+        "file": "merged-bound-live.log",
+        "results": [
+          {
+            "actual_bound_transport_enrollment_preserved": true,
+            "actual_old_binary_mode_sentinel_refused": true,
+            "actual_three_member_etcd": true,
+            "atomic_bound_mode_auth_runtime_storage": true,
+            "exact_policy_new_owner_uid_rv_watch": true,
+            "former_active_restart_fenced": true,
+            "fresh_exact_candidate_refuses_immutable_drift": true,
+            "layout": "records-v1",
+            "legacy_and_wrong_policy_no_claim_even_without_owner": true,
+            "local_flag_drift_refused": true,
+            "old_lease_released_or_expired": true,
+            "one_actual_keepalive_then_fenced": true,
+            "runtime_activation_verified": false,
+            "same_value_actual_policy_aba_in_renewal_gap": true,
+            "status": "passed",
+            "unversioned_bound_backup_restore_refused": true
+          },
+          {
+            "actual_bound_transport_enrollment_preserved": true,
+            "actual_old_binary_mode_sentinel_refused": true,
+            "actual_three_member_etcd": true,
+            "atomic_bound_mode_auth_runtime_storage": true,
+            "exact_policy_new_owner_uid_rv_watch": true,
+            "former_active_restart_fenced": true,
+            "fresh_exact_candidate_refuses_immutable_drift": true,
+            "layout": "snapshot-v2",
+            "legacy_and_wrong_policy_no_claim_even_without_owner": true,
+            "local_flag_drift_refused": true,
+            "old_lease_released_or_expired": true,
+            "one_actual_keepalive_then_fenced": true,
+            "runtime_activation_verified": false,
+            "same_value_actual_policy_aba_in_renewal_gap": true,
+            "status": "passed",
+            "unversioned_bound_backup_restore_refused": true
+          }
+        ],
+        "sha256": "74e5ff6262fdcf88751583a4a6ed375d92561dc0fd721cbf313c7d0046e15348"
+      },
+      {
+        "file": "merged-legacy-live.log",
+        "results": [
+          {
+            "actual_prefix_unchanged": true,
+            "layout": "records-v1",
+            "new_default_off_history_refused_before_claim": true,
+            "new_legacy_default_off_crud_identity_only_takeover": true,
+            "new_legacy_nonzero_flags_refused": true,
+            "new_legacy_transport_enrollment_denied": true,
+            "old_actual_runtime_flags_enabled": true,
+            "old_real_transport_enrollment": true,
+            "runtime_activation_verified": false,
+            "scenario": "legacy-existing-transport-history",
+            "status": "passed"
+          },
+          {
+            "actual_prefix_unchanged": true,
+            "layout": "snapshot-v2",
+            "new_default_off_history_refused_before_claim": true,
+            "new_legacy_default_off_crud_identity_only_takeover": true,
+            "new_legacy_nonzero_flags_refused": true,
+            "new_legacy_transport_enrollment_denied": true,
+            "old_actual_runtime_flags_enabled": true,
+            "old_real_transport_enrollment": true,
+            "runtime_activation_verified": false,
+            "scenario": "legacy-existing-transport-history",
+            "status": "passed"
+          }
+        ],
+        "sha256": "74a43b91e19e00fc20746a3e657decfaee428488969470bea1906369e57d0efd"
+      },
+      {
+        "file": "merged-leased-root-live.log",
+        "results": [
+          {
+            "actual_same_value_same_create_root_leased": true,
+            "bounded_leader_proof_denied": true,
+            "foreign_lease_not_revoked": true,
+            "fresh_candidate_refused": true,
+            "layout": "records-v1",
+            "owner_fenced_lease_released": true,
+            "runtime_activation_verified": false,
+            "same_state_restart_fenced": true,
+            "scenario": "leased-storage-root",
+            "status": "passed"
+          },
+          {
+            "actual_same_value_same_create_root_leased": true,
+            "bounded_leader_proof_denied": true,
+            "foreign_lease_not_revoked": true,
+            "fresh_candidate_refused": true,
+            "layout": "snapshot-v2",
+            "owner_fenced_lease_released": true,
+            "runtime_activation_verified": false,
+            "same_state_restart_fenced": true,
+            "scenario": "leased-storage-root",
+            "status": "passed"
+          }
+        ],
+        "sha256": "adfa8c8702929618af92cf4954dc59de632cf03b48d7aef6733599400322cf46"
+      }
+    ],
+    "actual_matrix_exit": 0,
+    "artifact_sha256": {
+      "blood-cri": "d952099899d742116aebaba9fc8bd1b12d3a5000779be86a1b8363b679c61d72",
+      "blood-tls": "d4936cb1191c8aa7b76637953725944be947a990e95ec1814e016a2ee95a36e0",
+      "bloodk8s": "041a22eacf0548e2526bb0706aa48a2676fdc1fd1b07ba6fa0574d30974ff9f2",
+      "bloodk8s-worker": "4c7746904c4191ccd57515868f1b21f11aed23a7af227cc6162d341841462dc8"
+    },
+    "base_native_commit": "5f00e3a0a6515fa02eac75e53e87746fdad4d8dc",
+    "base_test_docs_commit": "351c118fba83f86fe2842441b2cf8044dede4844",
+    "fixture_sha256": "8a4fadf832af4abcbb1c1d088208aaa790e5cf8f858269e61f5d3e2266ead909",
+    "native_build_exit": 0,
+    "native_build_log_sha256": "a09160108432d6988baea665398cc5916a2989a3b1a6ad7ea429f70f2f5b4503",
+    "native_check": "passed",
+    "native_unit_tests": {
+      "failed": 0,
+      "passed": 234
+    },
+    "openapi_generation": "check passed",
+    "owned_fixture_cleanup": "all fixtures cleaned; all owned API ports checked closed",
+    "python_unit_tests": {
+      "ha_auth_provision": 8,
+      "remote_backup": 5,
+      "storage_keys": 6
+    },
+    "runtime_activation_verified": false,
+    "source_after_build": "No native or tested fixture source changes after exact build/actual matrix. Evidence documentation only.",
+    "source_patch_sha256": "8cdadf54754ecaaa06adcdd73247d0c378e1cf79e4dd42f5a9dabe408177d0b1"
+  },
+  "native_check": "passed",
+  "native_unit_tests": {
+    "failed": 0,
+    "passed": 229
+  },
+  "patch_sha256": "8cdadf54754ecaaa06adcdd73247d0c378e1cf79e4dd42f5a9dabe408177d0b1",
+  "python_unit_tests": {
+    "ha_auth_provision": 8,
+    "storage_keys": 6
+  },
+  "scope": "isolated native HA runtime policy authority; not actual workload readiness or multi-VM qualification"
+}

@@ -1,0 +1,340 @@
+namespace bloodk8s.ha_runtime_policy
+
+// Pure contract for future HA remote-runtime policy binding. No caller,
+// etcd transaction, startup flag, API or worker execution changes here.
+// Tuple equality is not ownership, authorization or fencing proof.
+pub const LEGACY_CONFIG:str="ha-api-only"
+pub const BOUND_CONFIG:str="ha-runtime-bound"
+pub const LEGACY_MODE:str="bloodk8s-control-plane-ha-api-only-v1"
+pub const BOUND_MODE:str="bloodk8s-control-plane-ha-runtime-policy-v2"
+pub const PROPOSED_KEY_SUFFIX:str="control-plane-runtime-policy"
+const FORMAT:str="bloodk8s-ha-remote-runtime-policy-v1"
+@derive(std.Json)
+pub struct Policy {health_bootstrap:bool,remote_scheduling:bool}
+pub fn off()->Policy {Policy{health_bootstrap:false,remote_scheduling:false}}
+pub fn valid_policy(p:Policy)->bool {!p.remote_scheduling || p.health_bootstrap}
+fn same(a:Policy,b:Policy)->bool {
+    a.health_bootstrap==b.health_bootstrap && a.remote_scheduling==b.remote_scheduling
+}
+pub fn policy_value(p:Policy)->Option<str> {
+    if !valid_policy(p){return .None}
+    let health=if p.health_bootstrap{"1"}else{"0"}
+    let schedule=if p.remote_scheduling{"1"}else{"0"}
+    .Some("${FORMAT}\nhealth-bootstrap=${health}\nremote-scheduling=${schedule}")
+}
+pub fn decode_policy(raw:str)->Option<Policy> {
+    // Only three valid canonical byte strings. No whitespace, duplicate
+    // field, alias, JSON normalization, or invalid scheduling-only mode.
+    for p in [off(),Policy{health_bootstrap:true,remote_scheduling:false},
+                    Policy{health_bootstrap:true,remote_scheduling:true}] {
+        if policy_value(p)==.Some(raw.clone()){return .Some(p.clone())}
+    }
+    .None
+}
+fn flag(value:Option<str>)->Option<bool> {
+    let .Some(raw)=value else{return .Some(false)}
+    if raw=="0"{return .Some(false)}
+    if raw=="1"{return .Some(true)}
+    .None
+}
+pub fn local_flags(health:Option<str>,schedule:Option<str>)->Option<Policy> {
+    let .Some(h)=flag(health) else{return .None}
+    let .Some(s)=flag(schedule) else{return .None}
+    let p=Policy{health_bootstrap:h,remote_scheduling:s}
+    if valid_policy(p){.Some(p)}else{.None}
+}
+// Future process adapter must distinguish actual unset from failed read and
+// strip exactly one printenv newline; "invalid" is not an unset flag.
+pub fn flags_match(policy:Policy,health:Option<str>,schedule:Option<str>)->bool {
+    let .Some(local)=local_flags(health,schedule) else{return false}
+    valid_policy(policy) && same(policy,local)
+}
+fn valid_cluster_id(v:str)->bool {
+    let id=std.num.parse_u64(v) ?? 0u64
+    id>0u64 && v=="${id}"
+}
+fn valid_label(v:str)->bool {
+    if v.len()==0u64 || v.len()>63u64{return false}
+    let raw:[u8]=v
+    if raw[0]==45u8 || raw[raw.len()-1u64]==45u8{return false}
+    for b in raw{
+        if !(b>=97u8 && b<=122u8) && !(b>=48u8 && b<=57u8) && b!=45u8{return false}
+    }
+    true
+}
+fn valid_digest(v:str)->bool {
+    v.len()==64u64 && std.enc.is_lower_hex(v) &&
+      v!="0000000000000000000000000000000000000000000000000000000000000000"
+}
+@derive(std.Json)
+pub struct Expected {
+    etcd_cluster_id:str,
+    cluster:str,
+    storage_format:str,
+    config_mode:str,
+    configured:Option<Policy>=.None,
+    api_policy_sha256:str,
+    initialize:bool=false,
+}
+pub fn effective(e:Expected)->Option<Policy> {
+    if !valid_cluster_id(e.etcd_cluster_id) || !valid_label(e.cluster) ||
+        (e.storage_format!="records-v1" && e.storage_format!="snapshot-v2") || !valid_digest(e.api_policy_sha256){return .None}
+    if e.config_mode==LEGACY_CONFIG {
+        if e.configured.is_some(){return .None}
+        return .Some(off())
+    }
+    if e.config_mode!=BOUND_CONFIG{return .None}
+    let .Some(p)=e.configured else{return .None}
+    if valid_policy(p){.Some(p.clone())}else{.None}
+}
+pub fn mode_value(e:Expected)->Option<str> {
+    if effective(e).is_none(){return .None}
+    if e.config_mode==LEGACY_CONFIG{.Some(LEGACY_MODE)}else{.Some(BOUND_MODE)}
+}
+pub enum RuntimeRequirement {Invalid,Absent,Exact{value:str}}
+pub fn requirement(e:Expected)->RuntimeRequirement {
+    let .Some(p)=effective(e) else{return .Invalid}
+    if e.config_mode==LEGACY_CONFIG{return .Absent}
+    let .Some(raw)=policy_value(p) else{return .Invalid}
+    .Exact{value:raw}
+}
+// Future observation must be derived from one actual checked response with
+// matching etcd cluster header and exact prefix-key ranges, not trust an
+// arbitrary locally supplied bool/string. Owner must be independently
+// verified in the real lease/epoch CAS before any mutating operation.
+@derive(std.Json)
+pub struct Entry {value:str,lease_id:str,mod_revision:u64}
+@derive(std.Json)
+pub struct Observed {
+    etcd_cluster_id:str,
+    cluster:str,
+    storage_format:str,
+    initialized:bool,
+    owner_present:bool,
+    mode:Option<Entry>=.None,
+    api_policy:Option<Entry>=.None,
+    runtime_policy:Option<Entry>=.None,
+}
+fn durable_exact(entry:Option<Entry>,expected:str)->bool {
+    let .Some(v)=entry else{return false}
+    v.value==expected && v.lease_id=="0" && v.mod_revision>0u64
+}
+pub fn tuple_matches(e:Expected,o:Observed)->bool {
+    let .Some(mode)=mode_value(e) else{return false}
+    if o.etcd_cluster_id!=e.etcd_cluster_id || o.cluster!=e.cluster || o.storage_format!=e.storage_format{return false}
+    if !o.initialized{
+        return !o.owner_present && o.mode.is_none() && o.api_policy.is_none() && o.runtime_policy.is_none()
+    }
+    if !durable_exact(o.mode,mode) || !durable_exact(o.api_policy,e.api_policy_sha256){return false}
+    match requirement(e){
+        .Invalid=>false,
+        .Absent=>o.runtime_policy.is_none(),
+        .Exact{value}=>durable_exact(o.runtime_policy,value),
+    }
+}
+pub fn candidate_tuple_matches(e:Expected,o:Observed,health:Option<str>,schedule:Option<str>)->bool {
+    let .Some(p)=effective(e) else{return false}
+    flags_match(p,health,schedule) && tuple_matches(e,o)
+}
+pub fn may_consider_claim(e:Expected,o:Observed,health:Option<str>,schedule:Option<str>)->bool {
+    !o.owner_present && (o.initialized || e.initialize) &&
+        candidate_tuple_matches(e,o,health,schedule)
+}
+// A migration planner precondition only. Real operator flow must also
+// verify full current+history snapshot is worker-fence-free, independently
+// stop old candidates/disable legacy writer principals, hold local locks,
+// and compare actual storage versions and absent epoch in one transaction.
+// No action authorized by this pure comparison.
+pub fn legacy_binding_tuple(source:Expected,target:Expected,o:Observed)->bool {
+    if source.config_mode!=LEGACY_CONFIG || target.config_mode!=BOUND_CONFIG ||
+        source.initialize || target.initialize || !o.initialized || o.owner_present ||
+        source.etcd_cluster_id!=target.etcd_cluster_id || source.cluster!=target.cluster ||
+        source.storage_format!=target.storage_format ||
+        source.api_policy_sha256!=target.api_policy_sha256{return false}
+    let .Some(p)=effective(target) else{return false}
+    // Only explicit positive opt-in needs old-prefix migration. Existing
+    // default-off prefixes stay compatible with absent runtime key.
+    p.health_bootstrap && tuple_matches(source,o)
+}
+
+fn digest(v:str)->str {std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(v)))}
+fn legacy()->Expected {
+    Expected{etcd_cluster_id:"123",cluster:"test",storage_format:"records-v1",config_mode:LEGACY_CONFIG,
+             api_policy_sha256:digest("api policy")}
+}
+fn bound(p:Policy)->Expected {
+    let e=legacy()
+    e.config_mode=BOUND_CONFIG
+    e.configured=.Some(p.clone())
+    e
+}
+fn row(v:str)->Entry {Entry{value:v.clone(),lease_id:"0",mod_revision:9u64}}
+fn observation(e:Expected)->Observed {
+    let mode=mode_value(e) ?? ""
+    let runtime:Option<Entry>=match requirement(e){
+        .Exact{value}=>.Some(row(value)),
+        _=>.None,
+    }
+    Observed{etcd_cluster_id:e.etcd_cluster_id.clone(),cluster:e.cluster.clone(),storage_format:e.storage_format.clone(),
+        initialized:true,owner_present:false,mode:.Some(row(mode)),
+        api_policy:.Some(row(e.api_policy_sha256)),runtime_policy:runtime}
+}
+test "HA remote runtime flag parsing is default-off strict and dependency closed" {
+    let .Some(defaults)=local_flags(.None,.None) else{assert false;return}
+    assert same(defaults,off())
+    assert flags_match(off(),.Some("0"),.None)
+    assert local_flags(.Some(""),.None).is_none()
+    assert local_flags(.Some("yes"),.None).is_none()
+    assert local_flags(.Some("1\n"),.None).is_none()
+    assert local_flags(.None,.Some("1")).is_none()
+    let bootstrap=Policy{health_bootstrap:true,remote_scheduling:false}
+    let full=Policy{health_bootstrap:true,remote_scheduling:true}
+    assert flags_match(bootstrap,.Some("1"),.None)
+    assert !flags_match(bootstrap,.Some("1"),.Some("1"))
+    assert flags_match(full,.Some("1"),.Some("1"))
+    for p in [off(),bootstrap,full]{
+        let raw=policy_value(p) ?? ""
+        let .Some(decoded)=decode_policy(raw) else{assert false;return}
+        assert same(p,decoded)
+        assert decode_policy("${raw}\n").is_none()
+    }
+    assert policy_value(Policy{health_bootstrap:false,remote_scheduling:true}).is_none()
+}
+test "HA old default prefix compatible, opt-in requires bound mode and exact durable key" {
+    let old=legacy()
+    let old_view=observation(old)
+    assert tuple_matches(old,old_view)
+    assert may_consider_claim(old,old_view,.None,.None)
+    assert !may_consider_claim(old,old_view,.Some("1"),.None)
+    let extra=old_view.clone()
+    extra.runtime_policy=.Some(row(policy_value(off()) ?? ""))
+    assert !tuple_matches(old,extra)
+    let bootstrap=bound(Policy{health_bootstrap:true,remote_scheduling:false})
+    assert !tuple_matches(bootstrap,old_view)
+    let observed=observation(bootstrap)
+    assert tuple_matches(bootstrap,observed)
+    assert candidate_tuple_matches(bootstrap,observed,.Some("1"),.None)
+    assert !candidate_tuple_matches(bootstrap,observed,.None,.None)
+    let full=bound(Policy{health_bootstrap:true,remote_scheduling:true})
+    assert !tuple_matches(full,observed)
+    assert !candidate_tuple_matches(full,observed,.Some("1"),.Some("1"))
+    let missing=observed.clone()
+    missing.runtime_policy=.None
+    assert !tuple_matches(bootstrap,missing)
+    let leased=observed.clone()
+    let .Some(p)=leased.runtime_policy else{assert false;return}
+    leased.runtime_policy=.Some(Entry{value:p.value.clone(),lease_id:"1234",mod_revision:p.mod_revision})
+    assert !tuple_matches(bootstrap,leased)
+    let wrong_id=observed.clone()
+    wrong_id.etcd_cluster_id="456"
+    assert !tuple_matches(bootstrap,wrong_id)
+    let wrong_layout=observed.clone()
+    wrong_layout.storage_format="snapshot-v2"
+    assert !tuple_matches(bootstrap,wrong_layout)
+}
+test "HA runtime policy fresh publication and owner absence are distinct gates" {
+    let e=bound(Policy{health_bootstrap:true,remote_scheduling:true})
+    let fresh=Observed{etcd_cluster_id:"123",cluster:"test",storage_format:"records-v1",initialized:false,owner_present:false}
+    assert tuple_matches(e,fresh)
+    assert !may_consider_claim(e,fresh,.Some("1"),.Some("1"))
+    let initialize=e.clone()
+    initialize.initialize=true
+    assert may_consider_claim(initialize,fresh,.Some("1"),.Some("1"))
+    let partial=fresh.clone()
+    partial.runtime_policy=.Some(row(policy_value(off()) ?? ""))
+    assert !tuple_matches(initialize,partial)
+    let active=observation(e)
+    active.owner_present=true
+    assert candidate_tuple_matches(e,active,.Some("1"),.Some("1"))
+    assert !may_consider_claim(e,active,.Some("1"),.Some("1"))
+}
+test "HA runtime policy offline legacy binding tuple rejects drift and already bound source" {
+    let old=legacy()
+    let view=observation(old)
+    let next=bound(Policy{health_bootstrap:true,remote_scheduling:true})
+    assert legacy_binding_tuple(old,next,view)
+    assert !legacy_binding_tuple(old,bound(off()),view)
+    let active=view.clone()
+    active.owner_present=true
+    assert !legacy_binding_tuple(old,next,active)
+    let auth=next.clone()
+    auth.api_policy_sha256=digest("different")
+    assert !legacy_binding_tuple(old,auth,view)
+    let prefix=next.clone()
+    prefix.cluster="another"
+    assert !legacy_binding_tuple(old,prefix,view)
+    let layout=next.clone()
+    layout.storage_format="snapshot-v2"
+    assert !legacy_binding_tuple(old,layout,view)
+    assert !legacy_binding_tuple(old,next,observation(next))
+}
+
+// Existing legacy HA identity-only sessions are safe to preserve, but old
+// transport enrollment or any actual remote execution history must not
+// become authoritative just because a local flag was turned off. Current
+// records, retained event records AND previous values are checked.
+fn field(v:std.json.Value,k:str)->std.json.Value {bloodk8s.json.field(v,k)}
+fn text(v:std.json.Value,k:str)->str {bloodk8s.json.string(v,k)}
+fn empty_list(v:std.json.Value)->bool {v.is_null() || (v.is_array() && v.len()==0u64)}
+fn off_record_safe(r:bloodk8s.store.Record)->bool {
+    if r.kind=="nodes" || text(r.value,"kind")=="Node"{return false}
+    if r.kind=="nodeenrollments" || r.kind=="nodeagents"{
+        let expected=if r.kind=="nodeenrollments"{"BloodNodeEnrollment"}else{"BloodNodeSession"}
+        let spec=field(r.value,"spec")
+        if text(r.value,"kind")!=expected || !spec.is_object(){return false}
+        for key in ["transportIPv4","transportPublicKey","transportPort"]{
+            if !field(spec,key).is_null(){return false}
+        }
+        return true
+    }
+    if r.kind=="pods" || text(r.value,"kind")=="Pod" {
+        let spec=field(r.value,"spec")
+        let node=field(spec,"nodeName")
+        if !node.is_null() && node.as_str()!=.Some(""){return false}
+        let annotations=field(field(r.value,"metadata"),"annotations")
+        if !annotations.is_null() && !annotations.is_object(){return false}
+        for key in ["bloodk8s.io/node-terminal-proof","bloodk8s.io/binding-node-uid",
+                    "bloodk8s.io/binding-node-epoch","bloodk8s.io/node-sandbox-proof",
+                    "bloodk8s.io/node-container-attempts","bloodk8s.io/node-report-sequence",
+                    "bloodk8s.io/worker-attempt-floor","bloodk8s.io/worker-health-probe"]{
+            if (try annotations.get(key)) is .Ok(_){return false}
+        }
+    }
+    if r.kind=="endpoints"{
+        let subsets=field(r.value,"subsets")
+        if !subsets.is_null() && !subsets.is_array(){return false}
+        for subset in bloodk8s.json.items(subsets){
+            if !empty_list(field(subset,"addresses")) || !empty_list(field(subset,"notReadyAddresses")){return false}
+        }
+    }
+    if r.kind=="endpointslices" && !empty_list(field(r.value,"endpoints")){return false}
+    !bloodk8s.worker_restore.requires_fencing(r)
+}
+pub fn off_snapshot_safe(s:bloodk8s.store.Snapshot)->bool {
+    for r in s.records{if !off_record_safe(r){return false}}
+    for event in s.events{
+        if !off_record_safe(event.record){return false}
+        if event.previous is .Some(r){if !off_record_safe(r){return false}}
+    }
+    true
+}
+fn fixture_record(kind:str,raw:str)->bloodk8s.store.Record fails {std.json.Bad} {
+    bloodk8s.store.Record{kind:kind.clone(),namespace_:"",name:"test",value:std.json.Value.parse(raw)?}
+}
+test "HA runtime off preserves identity-only sessions, never transport or execution history" {
+    let identity=fixture_record("nodeenrollments",r#"{"kind":"BloodNodeEnrollment","spec":{"fingerprint":"identity","active":true}}"#)?
+    let session=fixture_record("nodeagents",r#"{"kind":"BloodNodeSession","spec":{"epoch":"identity"}}"#)?
+    assert off_snapshot_safe(bloodk8s.store.Snapshot{records:[identity.clone(),session]})
+    let transport=fixture_record("nodeenrollments",r#"{"kind":"BloodNodeEnrollment","spec":{"transportIPv4":"10.0.0.1"}}"#)?
+    assert !off_snapshot_safe(bloodk8s.store.Snapshot{records:[transport.clone()]})
+    assert !off_snapshot_safe(bloodk8s.store.Snapshot{records:[identity.clone()],events:[
+        bloodk8s.store.Event{revision:1u64,action:"MODIFIED",record:identity,previous:.Some(transport)}]})
+    let pod=fixture_record("pods",r#"{"kind":"Pod","spec":{"nodeName":"worker-a"}}"#)?
+    assert !off_snapshot_safe(bloodk8s.store.Snapshot{records:[pod]})
+    let mesh=fixture_record("meshacks",r#"{"kind":"BloodMeshAck"}"#)?
+    assert !off_snapshot_safe(bloodk8s.store.Snapshot{records:[mesh]})
+    let empty=fixture_record("endpointslices",r#"{"kind":"EndpointSlice","endpoints":[]}"#)?
+    assert off_snapshot_safe(bloodk8s.store.Snapshot{records:[empty]})
+    let old=fixture_record("endpointslices",r#"{"kind":"EndpointSlice","endpoints":[{"addresses":["10.244.0.2"]}]}"#)?
+    assert !off_snapshot_safe(bloodk8s.store.Snapshot{records:[old]})
+}

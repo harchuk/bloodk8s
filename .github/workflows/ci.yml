@@ -50,6 +50,109 @@ jobs:
           if-no-files-found: error
           retention-days: 2
 
+  ha-runtime-policy:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        layout: [records-v1, snapshot-v2]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bloodk8s-tested-binaries-${{ github.sha }}
+          path: bin/
+      - name: Verify tested binary digests and permissions
+        run: |
+          (cd bin && sha256sum -c SHA256SUMS)
+          chmod 0755 bin/bloodk8s bin/bloodk8s-worker bin/blood-cri bin/blood-tls
+      - uses: ./.github/actions/pinned-kubectl
+      - name: Install verified pinned etcd
+        run: bash scripts/install-etcd-test.sh
+      - name: Actual bound HA policy drift and renewal-gap ABA
+        env:
+          BLOODK8S_HA_TEST_DISPOSABLE: "1"
+        run: |
+          set -o pipefail
+          mkdir -p build/ha-runtime-policy-evidence
+          python3 tests/ha-runtime-policy-live.py --layout "${{ matrix.layout }}" | tee "build/ha-runtime-policy-evidence/${{ matrix.layout }}.jsonl"
+      - name: Actual foreign lease on storage root fencing
+        env:
+          BLOODK8S_HA_TEST_DISPOSABLE: "1"
+        run: |
+          set -o pipefail
+          python3 tests/ha-runtime-policy-live.py --layout "${{ matrix.layout }}" --scenario leased-root | tee "build/ha-runtime-policy-evidence/${{ matrix.layout }}-leased-root.jsonl"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ha-runtime-policy-${{ matrix.layout }}-${{ github.sha }}
+          path: build/ha-runtime-policy-evidence/
+          if-no-files-found: warn
+          retention-days: 14
+
+  ha-runtime-policy-old-compat:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      actions: read
+    env:
+      BLOOD_TOOLCHAIN: local
+      BLOODK8S_HA_TEST_DISPOSABLE: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bloodk8s-tested-binaries-${{ github.sha }}
+          path: bin/
+      - name: Verify tested current binary digests
+        run: |
+          (cd bin && sha256sum -c SHA256SUMS)
+          chmod 0755 bin/bloodk8s bin/bloodk8s-worker bin/blood-cri bin/blood-tls
+      - uses: ./.github/actions/pinned-kubectl
+      - name: Install verified pinned etcd
+        run: bash scripts/install-etcd-test.sh
+      - name: Checkout exact older public source and compatible test helper
+        uses: actions/checkout@v4
+        with:
+          ref: 6d8729d1613ed4cb3dedcca22f67477c23f46b8d
+          path: prior-bloodk8s
+          persist-credentials: false
+      - name: Install previous native compiler prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm pkg-config libclang-dev jq curl openssl
+          test "$(git -C prior-bloodk8s rev-parse HEAD)" = 6d8729d1613ed4cb3dedcca22f67477c23f46b8d
+          bash prior-bloodk8s/scripts/install-blood.sh
+          echo "$PWD/prior-bloodk8s/.deps/blood/bin" >> "$GITHUB_PATH"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.12"
+          cache-dependency-path: prior-bloodk8s/adapter/cri/go.sum
+      - name: Build genuine pre-binding executable
+        run: |
+          bash prior-bloodk8s/scripts/build.sh
+          mkdir -p build/ha-runtime-policy-old-evidence
+          (cd prior-bloodk8s/bin && sha256sum bloodk8s bloodk8s-worker blood-cri blood-tls) > build/ha-runtime-policy-old-evidence/old-binaries.sha256
+      - name: Actual old mode sentinel and prior transport-history refusal (both layouts)
+        run: |
+          set -o pipefail
+          python3 tests/ha-runtime-policy-live.py --layout both --scenario bound --legacy-old-root prior-bloodk8s | tee build/ha-runtime-policy-old-evidence/bound.jsonl
+          python3 tests/ha-runtime-policy-live.py --layout both --scenario legacy-history --legacy-old-root prior-bloodk8s | tee build/ha-runtime-policy-old-evidence/legacy.jsonl
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ha-runtime-policy-old-compat-${{ github.sha }}
+          path: build/ha-runtime-policy-old-evidence/
+          if-no-files-found: warn
+          retention-days: 14
+
   api:
     needs: build
     runs-on: ubuntu-24.04

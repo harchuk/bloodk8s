@@ -76,6 +76,7 @@ fn reply_decode(input:std.json.Value,request:std.json.Value)->Option<bloodk8s.no
 pub fn handle(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Process,std.sys.Clock,bloodk8s.node_log_queue.Queue}{
     let path=std.bytes.to_str(req.path()) ?? ""
     let .Some(r)=route(path,req.method()) else{return fail_response(404u16,"NotFound","Node log request not found")}
+    if !bloodk8s.node.remote_runtime_authorized(){return bloodk8s.auth.forbidden()}
     let .Some(identity)=bloodk8s.node_agent.authenticate(req) else{return bloodk8s.auth.forbidden()}
     if !bloodk8s.ha.allow_resource_requests(){return unavailable()}
     let .Some(owner)=bloodk8s.node.capability_owner_proof() else{return unavailable()}
@@ -150,6 +151,7 @@ fn user_log(meta:http.RequestMeta,req:http.Request,access:bloodk8s.auth.Access)-
            s(f(p,"metadata"),"uid")!=s(f(current,"metadata"),"uid") || actual_container(current,container)!=.Some(actual){return unavailable()}
         return success(log)
     }
+    if !bloodk8s.node.remote_runtime_authorized(){return unavailable()}
     let .Some(now)=wall() else{return unavailable()}
     let .Some(target)=bloodk8s.node_workloads.current_log_target(snap,ns,pod,container,now) else{return unavailable()}
     let .Some(random):Option<Vec<u8>>=try std.sys.Random.bytes(32u64) else{return unavailable()}
@@ -161,7 +163,7 @@ fn user_log(meta:http.RequestMeta,req:http.Request,access:bloodk8s.auth.Access)-
     defer bloodk8s.node_log_queue.Queue.cancel(meta.request_id)
     while std.sys.Clock.now()<deadline{
         if bloodk8s.node_log_queue.Queue.take(id,meta.request_id,owner,std.sys.Clock.now()) is .Some(result){
-            if !result.available{return unavailable()}
+            if !result.available || !bloodk8s.node.remote_runtime_authorized(){return unavailable()}
             let .Some(final)=snapshot() else{return unavailable()}
             let .Some(final_time)=wall() else{return unavailable()}
             if !log_allowed(final,access,ns){return bloodk8s.auth.forbidden()}
@@ -200,6 +202,7 @@ pub layer Worker:http.WorkerHandler needs {std.sys.Fs,std.sys.Process,std.sys.Cl
             let .Some((ns,pod))=log_path(path) else{return .Reply(unavailable())}
             let fresh=true
             if s(initial,"nodeName")!=bloodk8s.node_scope.LOCAL{
+                if !bloodk8s.node.remote_runtime_authorized(){return .Reply(unavailable())}
                 let .Some(now)=wall() else{return .Reply(unavailable())}
                 let current=bloodk8s.node_workloads.current_log_target(final,ns,pod,s(initial,"container"),now)
                 fresh=current.is_some()

@@ -105,6 +105,18 @@ validated desired spec. No status, NodePort, LoadBalancer, ExternalName,
 selector-less Services, dry-run, or arbitrary schema-driven Apply support
 is implied. Manager and ownership limits match the ConfigMap profile.
 
+The exact primary runtime [CI job 164990856783](https://github.com/harchuk/bloodk8s/actions/runs/53276752677/job/164990856783)
+passed standard kubectl Service SSA against real nginx containers: forced
+atomic selector emptied actual Endpoints/EndpointSlices, Pod HTTP and
+Service DNS still worked but the empty Service stopped forwarding. Force
+restoration republished actual Ready endpoints and restored ClusterIP and
+Service FQDN HTTP with the same Service UID/VIP. This qualifies the tested
+single-node TCP HTTP ClusterIP path, not arbitrary protocols, multi-node
+availability or full Kubernetes conformance. The full actual TLS API/Helm/
+restart [job 164990856906](https://github.com/harchuk/bloodk8s/actions/runs/53276752677/job/164990856906)
+also passed. See [Service SSA evidence](benchmarks/service-ssa-20270102.json).
+
+
 ### Template-based GitOps smoke
 
 The CI scenario pins the official [Helm v4.3.3 release](https://github.com/helm/helm/releases/tag/v4.3.3)

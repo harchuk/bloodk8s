@@ -68,9 +68,17 @@ def remote_config(fd):
     private.require(isinstance(config, dict), "Invalid etcd configuration")
     mode = config.get("storage_encryption", "none")
     cp_mode = config.get("control_plane_mode", "single")
-    private.require(cp_mode in ("single", "ha-api-only") and
+    private.require(cp_mode in ("single", "ha-api-only", "ha-runtime-bound") and
                     (cp_mode == "single" or (mode == "aead-v1" and bool(config.get("auth_file")))),
                     "Invalid control-plane writer mode")
+    runtime=config.get("ha_remote_runtime_policy")
+    if cp_mode=="ha-runtime-bound":
+        private.require(isinstance(runtime,dict) and set(runtime)=={"health_bootstrap","remote_scheduling"} and
+                        all(type(v) is bool for v in runtime.values()) and
+                        (runtime["health_bootstrap"] or not runtime["remote_scheduling"]),
+                        "Invalid bound HA runtime policy")
+    else:
+        private.require(runtime is None,"Unexpected HA runtime policy")
     storage_format = config.get("storage_format", "snapshot-v2")
     private.require(mode in ("none", "aead-v1") and storage_format in ("snapshot-v2", "records-v1"), "Invalid etcd storage mode")
     private.require(not any(private.exists(fd, name) for name in (CONTEXT, "cluster.json", "cluster.initialized")),
@@ -86,6 +94,9 @@ def remote_config(fd):
     if private.exists(fd, "cluster.backend"):
         prefix = "bloodk8s-etcd-records-v1:" if storage_format == "records-v1" else "bloodk8s-etcd-v1:"
         suffix = "\nha-api-only" if cp_mode == "ha-api-only" else ""
+        if cp_mode=="ha-runtime-bound":
+            suffix=("\nha-runtime-bound\nbloodk8s-ha-remote-runtime-policy-v1"
+                    f"\nhealth-bootstrap={int(runtime['health_bootstrap'])}\nremote-scheduling={int(runtime['remote_scheduling'])}")
         expected = f"{prefix}\n{cluster}\n{cluster_id}\naead-v1{suffix}".encode("ascii")
         private.require(private.read_file(fd, "cluster.backend", 1024) == expected, "Encrypted backend identity mismatch")
     return config, mode
@@ -132,7 +143,7 @@ def operate(state, action, binary):
                 config, mode = remote_config(fd)
                 private.require(mode == "aead-v1", "Set storage_encryption to aead-v1 explicitly")
                 if action == "init-remote":
-                    private.require(not private.exists(fd, "cluster.backend") and config.get("initialize") is True,
+                    private.require(not private.exists(fd, "cluster.backend") and not private.exists(fd,"ha-runtime-policy.revision") and config.get("initialize") is True,
                                     "Remote initialization requires a fresh local state and new empty prefix")
                     if not present:
                         keys = {}
@@ -141,7 +152,7 @@ def operate(state, action, binary):
                     else:
                         decode(private.read_file(fd, KEYRING, 1024))
                 else:
-                    private.require(config.get("control_plane_mode", "single") != "ha-api-only",
+                    private.require(config.get("control_plane_mode", "single") not in ("ha-api-only","ha-runtime-bound"),
                                     "Coordinated HA storage-key rotation is not implemented")
                     private.require(private.exists(fd, "cluster.backend") and present,
                                     "Remote rotation requires initialized encrypted state and exact existing keyring")

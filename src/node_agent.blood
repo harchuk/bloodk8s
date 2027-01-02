@@ -310,6 +310,7 @@ fn enroll(req:http.Request,name:str)->http.Response needs {std.sys.Fs,std.sys.Cl
         let .Some(body)=read_body(req) else{return invalid()}
         if !bloodk8s.admission.only(body,["fingerprint","transportIPv4","transportPublicKey","transportPort"]) ||
            !transport_fields(body,1u64) || !hex64(s(body,"fingerprint")){return invalid()}
+        if !f(body,"transportIPv4").is_null() && !bloodk8s.node.remote_runtime_authorized(){return forbidden()}
         fingerprint=s(body,"fingerprint")
         transport=body.clone()
         let total=0u64

@@ -74,13 +74,21 @@ def single_mode_refused(work,instance,cluster,marker):
 
 
 class Instance:
-    def __init__(self,work,cluster,ports,*,initialize,layout,endpoint,account,keyring=None,auth_source=None):
+    def __init__(self,work,cluster,ports,*,initialize,layout,endpoint,account,keyring=None,auth_source=None,runtime_policy=None):
         self.work=work;work.mkdir(mode=0o700);self.state=work/'state';self.state.mkdir(mode=0o700)
         self.api_port,self.tls_port=ports;self.cluster=cluster;self.process=None
         self.env=dict(os.environ,BLOODK8S_STATE_DIR=str(self.state),BLOODK8S_TLS_PORT=str(self.tls_port),KUBECONFIG=str(work/'kubeconfig'),PATH=str(ROOT/'bin')+':'+os.environ['PATH'])
-        for name in ('BLOODK8S_CRI_ENDPOINT','BLOODK8S_NETWORK_SYNC'):self.env.pop(name,None)
+        for name in ('BLOODK8S_CRI_ENDPOINT','BLOODK8S_NETWORK_SYNC','BLOODK8S_REMOTE_HEALTH_BOOTSTRAP','BLOODK8S_REMOTE_SCHEDULING'):self.env.pop(name,None)
         response=cluster.transport(0,'range',read(PREFIX+b'writer-epoch'))
         config={'cluster':'api-live','endpoint':endpoint,'ca':str(cluster.ca),'certificate':str(cluster.client),'private_key':str(cluster.key),'gateway':str(ROOT/'adapter/etcd/gateway.py'),'auth_file':str(cluster.accounts[account][0]),'etcd_cluster_id':str(response['header']['cluster_id']),'initialize':initialize,'storage_format':layout,'storage_encryption':'aead-v1','control_plane_mode':'ha-api-only','lease_ttl_seconds':LEASE_TTL}
+        if runtime_policy is not None:
+            require(isinstance(runtime_policy,dict) and set(runtime_policy)=={"health_bootstrap","remote_scheduling"} and
+                    all(type(v) is bool for v in runtime_policy.values()) and
+                    (runtime_policy["health_bootstrap"] or not runtime_policy["remote_scheduling"]),"invalid fixture runtime policy")
+            config["control_plane_mode"]="ha-runtime-bound"
+            config["ha_remote_runtime_policy"]=runtime_policy
+            self.env["BLOODK8S_REMOTE_HEALTH_BOOTSTRAP"]=str(int(runtime_policy["health_bootstrap"]))
+            self.env["BLOODK8S_REMOTE_SCHEDULING"]=str(int(runtime_policy["remote_scheduling"]))
         private(self.state/'etcd.config.json',json.dumps(config).encode())
         if keyring is None:
             subprocess.run(['python3',str(ROOT/'scripts/storage-keys.py'),'--state-dir',str(self.state),'init-remote'],env=self.env,check=True,capture_output=True,timeout=30)

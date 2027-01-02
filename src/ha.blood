@@ -50,7 +50,7 @@ pub fn fence() needs {std.sys.Fs,std.sys.Process,bloodk8s.ha_metrics.Stats} {
 pub fn fence_if_former_active() needs {std.sys.Fs,std.sys.Process,bloodk8s.ha_metrics.Stats} {
     if saved_role()=="active"{fence()}
 }
-pub fn prepare() needs {std.sys.Fs,std.sys.Stdio,bloodk8s.ha_metrics.Stats} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+pub fn prepare() needs {std.sys.Fs,std.sys.Stdio,std.sys.Process,bloodk8s.ha_metrics.Stats} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     if std.sys.Fs.exists("ha-auth.pending")? {
         std.sys.Stdio.eprintln("Pending HA API credential provision; resume offline")
         fail std.sys.IoError{kind:.Invalid,path:"HA API credential provision"}
@@ -59,6 +59,10 @@ pub fn prepare() needs {std.sys.Fs,std.sys.Stdio,bloodk8s.ha_metrics.Stats} fail
     if !bloodk8s.etcd_store.is_ha(c){
         std.sys.Stdio.eprintln("HA control-plane mode required")
         fail std.sys.IoError{kind:.Invalid,path:"HA control-plane mode required"}
+    }
+    if !bloodk8s.etcd_store.runtime_flags_match(c){
+        std.sys.Stdio.eprintln("HA runtime flags do not match explicit configured policy")
+        fail std.sys.IoError{kind:.Invalid,path:"HA runtime flags mismatch"}
     }
     let saved=saved_role()
     if has_previous_owner() || (saved!="missing" && saved!="standby") {

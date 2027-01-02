@@ -79,6 +79,30 @@ wire and size limits, authentication forwarding, Go adapter tests, vet
 and exact official descriptor regeneration passed. This is a tested
 API-only profile, not full Kubernetes compatibility or runtime conformance.
 
+## Strict Service Apply profile (2027-01-02)
+
+The exact published [`351c118`](https://github.com/harchuk/bloodk8s/commit/351c118fba83f86fe2842441b2cf8044dede4844) native API build passed every strict check in all four pinned, unmodified clients ([CI run 53277334153](https://github.com/harchuk/bloodk8s/actions/runs/53277334153)).
+
+| Client | Checks passed | Blocked | Actual job |
+| --- | ---: | ---: | --- |
+| v1.30.0 | 22/22 | 0 | [164992709397](https://github.com/harchuk/bloodk8s/actions/runs/53277334153/job/164992709397) |
+| v1.36.8 | 22/22 | 0 | [164992709437](https://github.com/harchuk/bloodk8s/actions/runs/53277334153/job/164992709437) |
+| v1.37.4 | 22/22 | 0 | [164992709492](https://github.com/harchuk/bloodk8s/actions/runs/53277334153/job/164992709492) |
+| v1.38.0 | 22/22 | 0 | [164992709659](https://github.com/harchuk/bloodk8s/actions/runs/53277334153/job/164992709659) |
+
+Each actual client verified Service SSA creation, an identical no-op, atomic
+selector conflict and force with exact immutable UID/ClusterIP and associative
+TCP/UDP port ownership. Unsupported Job Apply was refused without creating a
+Job. The prior `5f00e3a` matrix had correctly exposed a stale test expectation
+that Service Apply should be refused; the exact revised test now asserts the
+implemented supported behavior and retains a real unsupported-resource
+negative case. No native API change was needed for that correction.
+
+These remain API-only compatibility tests, with runtime deliberately absent.
+They do not qualify actual Service packet forwarding, whole upstream
+version-skew compatibility, general server-side apply, Helm release storage
+or other untested Kubernetes behavior. See [recorded evidence](benchmarks/kubectl-service-ssa-20270102.json).
+
 ## Reproduce and interpret CI
 
 ```sh

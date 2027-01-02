@@ -58,6 +58,31 @@ class SharedPolicy(unittest.TestCase):
             self.assertNotEqual(subprocess.run(command,env=env,capture_output=True).returncode,0)
         self.assertEqual(subprocess.run(["bash",str(ROOT/"scripts/auth-readers.sh"),"check"],env=env,capture_output=True).returncode,0)
 
+    def test_bound_exact_runtime_policy_before_provision(self):
+        full={"health_bootstrap":True,"remote_scheduling":True}
+        bootstrap={"health_bootstrap":True,"remote_scheduling":False}
+        self.config(self.a,control_plane_mode="ha-runtime-bound",ha_remote_runtime_policy=full,initialize=True)
+        self.config(self.b,control_plane_mode="ha-runtime-bound",ha_remote_runtime_policy=bootstrap)
+        with self.assertRaises(ha.private.BackupError):ha.operate(self.a,self.b,"provision")
+        self.assertFalse((self.b/"auth.token").exists())
+        self.config(self.b)
+        with self.assertRaises(ha.private.BackupError):ha.operate(self.a,self.b,"provision")
+        self.config(self.b,control_plane_mode="ha-runtime-bound",ha_remote_runtime_policy=full)
+        private(self.b/"ha-runtime-policy.revision",b"19")
+        with self.assertRaises(ha.private.BackupError):ha.operate(self.a,self.b,"provision")
+        (self.b/"ha-runtime-policy.revision").unlink()
+        ha.operate(self.a,self.b,"provision");ha.operate(self.a,self.b,"verify")
+        self.config(self.b,control_plane_mode="ha-runtime-bound",ha_remote_runtime_policy=bootstrap)
+        with self.assertRaises(ha.private.BackupError):ha.operate(self.a,self.b,"verify")
+
+    def test_bound_invalid_policy_shape(self):
+        for policy in ({"health_bootstrap":False,"remote_scheduling":True},
+                       {"health_bootstrap":1,"remote_scheduling":False},
+                       {"health_bootstrap":True}, {"health_bootstrap":True,"remote_scheduling":True,"extra":False}):
+            self.config(self.a,control_plane_mode="ha-runtime-bound",ha_remote_runtime_policy=policy)
+            with self.assertRaises(ha.private.BackupError):ha.operate(self.a,self.b,"provision")
+            self.assertFalse((self.b/"auth.token").exists())
+
     def test_frozen_missing_admin_is_not_regenerated(self):
         ha.operate(self.a,self.b,"provision")
         (self.b/"auth.token").unlink()

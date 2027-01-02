@@ -25,14 +25,25 @@ SHARED = "ha-auth.shared"
 
 def config(fd):
     value = private.decode_json(private.read_file(fd, "etcd.config.json", 16384))
-    private.require(isinstance(value, dict) and value.get("control_plane_mode") == "ha-api-only"
+    private.require(isinstance(value, dict) and value.get("control_plane_mode") in ("ha-api-only","ha-runtime-bound")
                     and value.get("storage_encryption") == "aead-v1"
                     and value.get("storage_format", "snapshot-v2") in ("snapshot-v2", "records-v1")
                     and isinstance(value.get("cluster"), str)
                     and isinstance(value.get("etcd_cluster_id"), str)
                     and isinstance(value.get("auth_file"), str) and value["auth_file"].startswith("/"),
                     "Expected explicit encrypted HA config")
+    mode=value["control_plane_mode"]
+    runtime=value.get("ha_remote_runtime_policy")
+    if mode=="ha-runtime-bound":
+        private.require(isinstance(runtime,dict) and set(runtime)=={"health_bootstrap","remote_scheduling"} and
+                        all(type(v) is bool for v in runtime.values()) and
+                        (runtime["health_bootstrap"] or not runtime["remote_scheduling"]),
+                        "Invalid bound HA runtime policy")
+    else:
+        private.require(runtime is None,"Legacy HA runtime policy must be absent")
     ident = (value["cluster"], value["etcd_cluster_id"], value.get("storage_format", "snapshot-v2"))
+    if mode=="ha-runtime-bound":
+        ident += (mode,runtime["health_bootstrap"],runtime["remote_scheduling"])
     keys = private.read_file(fd, "storage.keys", 1024)
     private.validate_storage_keyring(keys)
     return ident, keys, value
@@ -86,6 +97,7 @@ def operate(source, destination, action, binary=None):
                             and private.read_file(dst, SHARED, 64) == digest,
                             "HA API credential policy differs")
             if action == "bind":
+                private.require(sc["control_plane_mode"]=="ha-api-only","Bound runtime legacy API policy migration unsupported")
                 private.require(binary is not None, "Native binding executable required")
                 result = subprocess.run([str(binary), "--bind-ha-policy"], cwd=source,
                                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -94,7 +106,7 @@ def operate(source, destination, action, binary=None):
             return
         private.require(dc.get("initialize") is False and not any(private.exists(dst, p) for p in
                         ("ha.role", "cluster.backend", "etcd.writer", "etcd.lease", "etcd.pending",
-                         "cluster.json", "cluster.initialized")), "Destination is not a fresh HA standby")
+                         "cluster.json", "cluster.initialized", "ha-runtime-policy.revision")), "Destination is not a fresh HA standby")
         pending = private.exists(dst, PENDING)
         if pending:
             private.require(private.read_file(dst, PENDING, 128) == INTENT,

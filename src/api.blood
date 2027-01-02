@@ -566,6 +566,13 @@ fn scale(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->http.Respo
 }
 fn dispatch(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio,bloodk8s.reconcile_metrics.Stats,bloodk8s.services.SyncClock,std.sys.Net,std.sys.Random,bloodk8s.node_log_queue.Queue} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let path=std.bytes.to_str(req.path()) ?? ""
+    if (bloodk8s.node_log.route(path,req.method()).is_some() ||
+        bloodk8s.node_workloads.route(path,req.method()).is_some() ||
+        bloodk8s.mesh_protocol.route(path,req.method()).is_some() ||
+        bloodk8s.mesh_service_protocol.route(path,req.method()).is_some() ||
+        bloodk8s.node.capability_route(path,req.method()).is_some()) && !bloodk8s.node.remote_runtime_authorized(){
+        return failure(403,"Forbidden","HA runtime policy does not authorize remote worker execution")
+    }
     if bloodk8s.node_log.route(path,req.method()).is_some(){return bloodk8s.node_log.handle(req)}
     if bloodk8s.node_workloads.route(path,req.method()).is_some(){return bloodk8s.node_workloads.handle(req)?}
     if bloodk8s.mesh_protocol.route(path,req.method()).is_some(){return bloodk8s.mesh_protocol.handle(req)?}

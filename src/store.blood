@@ -229,15 +229,26 @@ struct Observed {
     mod:u64=0u64,
     records:Option<bloodk8s.etcd_records.Meta>=.None,
 }
+fn require_ha_runtime_state(c:bloodk8s.etcd_store.Config,s:Snapshot) fails {std.sys.IoError} {
+    if bloodk8s.etcd_store.is_ha(c){
+        let .Some(p)=bloodk8s.etcd_store.ha_policy(c) else{fail std.sys.IoError{kind:.Invalid,path:"HA runtime policy invalid"}}
+        if !p.health_bootstrap && !bloodk8s.ha_runtime_policy.off_snapshot_safe(s){
+            fail std.sys.IoError{kind:.Invalid,path:"HA off policy requires externally fenced runtime history"}
+        }
+    }
+}
 fn observe()->Observed needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     if bloodk8s.etcd_store.config()? is .Some(c) {
         if c.storage_format=="records-v1" {
             let v=bloodk8s.etcd_records.read(c)?
             if !valid_snapshot(v.snapshot) {fail std.sys.IoError{kind:.Invalid,path:"etcd records invariants"}}
+            require_ha_runtime_state(c,v.snapshot)?
             return Observed{snapshot:checked_secret_mode(v.snapshot,c.storage_encryption=="aead-v1")?,remote:.Some(c),records:.Some(v.meta)}
         }
         let e=bloodk8s.etcd_store.read(c)?
-        return Observed{snapshot:checked_secret_mode(decode_snapshot(e.raw,MARKER_V2)?,c.storage_encryption=="aead-v1")?,remote:.Some(c),mod:e.mod}
+        let snapshot=decode_snapshot(e.raw,MARKER_V2)?
+        require_ha_runtime_state(c,snapshot)?
+        return Observed{snapshot:checked_secret_mode(snapshot,c.storage_encryption=="aead-v1")?,remote:.Some(c),mod:e.mod}
     }
     Observed{snapshot:read_local()?}
 }
@@ -283,7 +294,8 @@ pub fn ha_try_promote()->bool needs {std.sys.Fs,std.sys.Process,std.sys.Random} 
         fail std.sys.IoError{kind:.Invalid,path:"HA fresh standby required"}
     }
     if !bloodk8s.etcd_store.ha_may_claim(c)?{return false}
-    let fresh=bloodk8s.etcd_store.begin(c)?
+    if !bloodk8s.etcd_store.runtime_flags_match(c){fail std.sys.IoError{kind:.Invalid,path:"HA runtime flags mismatch"}}
+    let fresh=!std.sys.Fs.exists("cluster.backend")?
     let claimed:Option<()>=.None
     if c.storage_format=="records-v1" {
         let view=bloodk8s.etcd_records.inspect(c)?
@@ -291,24 +303,29 @@ pub fn ha_try_promote()->bool needs {std.sys.Fs,std.sys.Process,std.sys.Random} 
             if fresh && c.initialize {fail std.sys.IoError{kind:.Invalid,path:"HA records prefix already initialized"}}
             if !valid_snapshot(view.snapshot){fail std.sys.IoError{kind:.Invalid,path:"HA records invariants"}}
             require_secret_mode(view.snapshot,true)?
+            require_ha_runtime_state(c,view.snapshot)?
             if view.epoch.is_some(){return false}
         } else {
             if !c.initialize {return false}
             if !fresh {fail std.sys.IoError{kind:.Invalid,path:"HA initialization requires fresh state"}}
         }
+        let _=bloodk8s.etcd_store.begin(c)?
         claimed=try bloodk8s.etcd_records.claim(c,view)
     } else {
         let view=bloodk8s.etcd_store.inspect(c)?
         let initial:Option<str>=.None
         if view.snapshot is .Some(entry) {
             if fresh && c.initialize {fail std.sys.IoError{kind:.Invalid,path:"HA snapshot prefix already initialized"}}
-            require_secret_mode(decode_snapshot(entry.raw,MARKER_V2)?,true)?
+            let snapshot=decode_snapshot(entry.raw,MARKER_V2)?
+            require_secret_mode(snapshot,true)?
+            require_ha_runtime_state(c,snapshot)?
             if view.epoch.is_some(){return false}
         } else {
             if !c.initialize {return false}
             if !fresh {fail std.sys.IoError{kind:.Invalid,path:"HA initialization requires fresh state"}}
             initial=.Some(encode_snapshot(Snapshot{}))
         }
+        let _=bloodk8s.etcd_store.begin(c)?
         claimed=try bloodk8s.etcd_store.claim(c,view,initial)
     }
     if claimed.is_none() {

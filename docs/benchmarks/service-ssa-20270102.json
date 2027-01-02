@@ -56,8 +56,34 @@
   },
   "limits": [
     "API-only actual TLS fixture directs CRI to unique missing socket; no live Pod/traffic readiness claimed.",
-    "Rootful Service SSA endpoint withdrawal/restore and actual HTTP/VIP stability scenario is separately added to tests/e2e/run.sh and requires CI acceptance.",
     "Helm template rendering plus kubectl Apply, not Helm release storage/install/history/hooks or Argo CD/Flux conformance.",
-    "Bounded Service types/fields only; no broad Kubernetes conformance or multiwriter performance claim."
-  ]
+    "Bounded Service types/fields only; no broad Kubernetes conformance or multiwriter performance claim.",
+    "Privileged acceptance above covers the controlled single-node TCP ClusterIP HTTP and DNS path. It does not establish generic protocol/traffic-policy, headless SSA traffic or multi-node availability."
+  ],
+  "privilegedAcceptance": {
+    "sourceCommit": "5f00e3a0a6515fa02eac75e53e87746fdad4d8dc",
+    "workflowRun": 53276752677,
+    "runtimeJob": 164990856783,
+    "conclusion": "success",
+    "actualChecks": [
+      "standard kubectl SSA first application and identical no-op",
+      "conflicting selector denied without resource mutation",
+      "forced atomic selector emptied actual Endpoints and EndpointSlices",
+      "actual direct Pod HTTP and Service DNS still worked, empty Service stopped ClusterIP forwarding",
+      "force restored actual endpoint views and exact ClusterIP/FQDN HTTP response",
+      "Service UID and allocated VIP unchanged"
+    ],
+    "scope": "actual single-node rootful containerd/CNI/CoreDNS, TCP HTTP ClusterIP path; not arbitrary-protocol or multi-node Service SSA qualification"
+  },
+  "fullAPIIntegration": {
+    "sourceCommit": "5f00e3a0a6515fa02eac75e53e87746fdad4d8dc",
+    "workflowRun": 53276752677,
+    "job": 164990856906,
+    "conclusion": "success",
+    "actualChecks": [
+      "real standard kubectl bounded Service Apply including conflicts/force/pruning, immutable VIP and RBAC",
+      "official checksum-pinned Helm v4.3.3 client template plus actual kubectl Apply",
+      "actual API restart preserves managed fields, UID/VIP and conflict"
+    ]
+  }
 }

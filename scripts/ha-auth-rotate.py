@@ -166,6 +166,8 @@ def operate(source,destination,binary):
         private.require((a.st_dev,a.st_ino)!=(b.st_dev,b.st_ino),"Distinct private state directories required")
         sid,skeys,sc=ha.config(src)
         did,dkeys,dc=ha.config(dst)
+        private.require(sc.get("control_plane_mode")=="ha-api-only" and dc.get("control_plane_mode")=="ha-api-only",
+                        "Bound HA runtime credential rotation not versioned")
         private.require(sid==did and skeys==dkeys and sc["auth_file"]!=dc["auth_file"],"HA identity mismatch")
         private.require(not any(private.exists(fd,p) for fd in (src,dst) for p in ("etcd.pending",".tls-rotation")),
                         "Pending unrelated state operation")

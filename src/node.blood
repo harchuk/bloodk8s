@@ -473,11 +473,36 @@ fn remote_flag(name:str)->bool needs {std.sys.Process}{
     let .Some(out):Option<std.sys.Output>=try std.sys.Process.run_status(cmd) else{return false}
     out.status==(.Code{code:0u8}) && out.stdout=="1\n"
 }
-fn health_bootstrap_enabled()->bool needs {std.sys.Process}{remote_flag("BLOODK8S_REMOTE_HEALTH_BOOTSTRAP")}
-pub fn remote_scheduling_enabled()->bool needs {std.sys.Process}{remote_flag("BLOODK8S_REMOTE_SCHEDULING")}
+pub fn remote_runtime_authorized()->bool needs {std.sys.Fs}{
+    let .Some(parsed):Option<Option<bloodk8s.etcd_store.Config>>=try bloodk8s.etcd_store.config() else{return false}
+    if parsed is .Some(c){
+        if bloodk8s.etcd_store.is_ha(c){
+            let .Some(p)=bloodk8s.etcd_store.ha_policy(c) else{return false}
+            return p.health_bootstrap
+        }
+    }
+    true
+}
+fn remote_runtime_policy()->bloodk8s.ha_runtime_policy.Policy needs {std.sys.Fs,std.sys.Process}{
+    let .Some(parsed):Option<Option<bloodk8s.etcd_store.Config>>=try bloodk8s.etcd_store.config() else{return bloodk8s.ha_runtime_policy.off()}
+    if parsed is .Some(c){
+        if bloodk8s.etcd_store.is_ha(c){
+            // Startup/claim checked immutable inherited flags. The
+            // sticky local marker and each datastore observation bind
+            // this configured policy; do not fork printenv per Pod.
+            return bloodk8s.etcd_store.ha_policy(c) ?? bloodk8s.ha_runtime_policy.off()
+        }
+    }
+    // Standalone qualification retains its established local gates.
+    bloodk8s.ha_runtime_policy.Policy{health_bootstrap:remote_flag("BLOODK8S_REMOTE_HEALTH_BOOTSTRAP"),remote_scheduling:remote_flag("BLOODK8S_REMOTE_SCHEDULING")}
+}
+fn health_bootstrap_enabled()->bool needs {std.sys.Fs,std.sys.Process}{remote_runtime_policy().health_bootstrap}
+pub fn remote_scheduling_enabled()->bool needs {std.sys.Fs,std.sys.Process}{remote_runtime_policy().remote_scheduling}
 pub fn reconcile_remote()->bool needs {std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
-    let bootstrap=health_bootstrap_enabled()
-    let activate=remote_scheduling_enabled()
+    if !remote_runtime_authorized(){return true}
+    let policy=remote_runtime_policy()
+    let bootstrap=policy.health_bootstrap
+    let activate=policy.remote_scheduling
     for _ in 0u64..REMOTE_BATCH{
         // A remote etcd snapshot read can take appreciable wall time. Evaluate
         // actual lease freshness after acquiring the exact snapshot we CAS.

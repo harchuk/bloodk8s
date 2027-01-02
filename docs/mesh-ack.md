@@ -101,8 +101,9 @@ protected health qualification have passed real CRI/CNI tests. An explicit
 qualification operator may set both BLOODK8S_REMOTE_HEALTH_BOOTSTRAP=1
 and BLOODK8S_REMOTE_SCHEDULING=1 to admit only supported Always-restart
 workloads, subject to exact current and two-second future lease proofs,
-resource limits, and global snapshot CAS. All HA replicas must share the
-same flags. The opt-in automatically cordons a Node and clears allocatable
+resource limits, and global snapshot CAS. HA requires fresh explicit
+`ha-runtime-bound` configuration and the same immutable policy and flags
+on every candidate. The opt-in automatically cordons a Node and clears allocatable
 on expiry or loss; default behavior is unchanged. Real automatic scheduling
 and separate VM acceptance are required before broader deployment claims.
 
@@ -116,3 +117,9 @@ identity floors are refused. Ordinary assignment reads revalidate the
 certificate enrollment, exact epoch and fresh heartbeat against the same
 snapshot supplying the payload. A stale/cross-writer request must refetch or
 be denied; it cannot overwrite a newer generation or observation.
+
+
+For HA candidates, the two remote flags are accepted only with an explicitly
+fresh ha-runtime-bound prefix and matching durable config policy; legacy
+ha-api-only defaults off/off. See [HA runtime policy](ha-runtime-policy-design.md).
+Standalone qualification retains its separate established flags.

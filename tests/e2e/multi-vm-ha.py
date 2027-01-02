@@ -388,14 +388,14 @@ def main():
             cluster.healthy([0,1,2]);rbac["gateway_client_certificate"](cluster)
             cluster.accounts=rbac["provision"](cluster,{"native-writer":PREFIX,"ha-primary":PREFIX,"ha-standby":PREFIX})
             ports=HA["E"]["free_ports"](4)
-            primary=Instance(control/"primary",cluster,ports[:2],initialize=True,layout="records-v1",endpoint=cluster.endpoints[0],account="ha-primary")
-            standby=Instance(control/"standby",cluster,ports[2:],initialize=False,layout="records-v1",endpoint=cluster.endpoints[0],account="ha-standby",keyring=(primary.state/"storage.keys").read_bytes(),auth_source=primary.state)
+            runtime_policy={"health_bootstrap":True,"remote_scheduling":True}
+            primary=Instance(control/"primary",cluster,ports[:2],initialize=True,layout="records-v1",endpoint=cluster.endpoints[0],account="ha-primary",runtime_policy=runtime_policy)
+            standby=Instance(control/"standby",cluster,ports[2:],initialize=False,layout="records-v1",endpoint=cluster.endpoints[0],account="ha-standby",keyring=(primary.state/"storage.keys").read_bytes(),auth_source=primary.state,runtime_policy=runtime_policy)
             # This manually dispatched qualification explicitly enables
             # protected health bootstrap and verified remote scheduling on
             # both actual HA replicas. Their normal defaults stay off.
-            for instance in (primary,standby):
-                instance.env["BLOODK8S_REMOTE_HEALTH_BOOTSTRAP"]="1"
-                instance.env["BLOODK8S_REMOTE_SCHEDULING"]="1"
+            # Both local flags are set by Instance from the explicit fresh
+            # runtime policy; the durable bound mode must match on failover.
             ca=control/"node-ca";make_ca(ca)
             pairs={g.name:cert(ca,control,g.name,g.name) for g in guests}
             candidates=[]

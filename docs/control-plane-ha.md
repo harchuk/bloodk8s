@@ -221,3 +221,23 @@ BLOODK8S_HA_TEST_DISPOSABLE=1 python3 tests/ha-policy-rotation-live.py --layout 
 Tests require the pinned etcd and kubectl fixtures; do not run them
 against production. This is offline credential rotation evidence, not an
 availability SLA or a workload/runtime HA claim.
+
+
+### Explicit fresh remote runtime policy
+
+Legacy HA mode is off/off and does not accept remote-runtime flag opt-in.
+For independently provisioned fresh prefix/candidates only, select
+ha-runtime-bound with explicit ha_remote_runtime_policy and matching
+local flags; see [runtime policy contract](ha-runtime-policy-design.md).
+The actual nonleased policy key and distinct mode are immutable and
+checked with owner/pin. Existing legacy worker-bearing history cannot
+silently migrate; old bound-mode escrow/credential/key rotation helpers
+are refused until versioned. No runtime readiness claim follows from
+the policy binding alone.
+
+Isolated qualification passed both encrypted layouts with real distinct
+three-member candidate tests: mismatched flags/config, genuine old binary
+mode refusal, acknowledged UID/RV/watch recovery, one actual renewal during
+same-value policy ABA followed by permanent fencing, old transport-bearing
+legacy history refusal, and foreign-root lease denial. See the exact
+[policy acceptance evidence](benchmarks/ha-runtime-policy-20270102.json).
