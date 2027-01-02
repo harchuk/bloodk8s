@@ -285,10 +285,31 @@ pub fn prepare_report(p:std.json.Value,body:std.json.Value)->Prepared{
     let annotations=set(set(bloodk8s.json.unset(f(meta,"annotations"),bloodk8s.node_scope.SANDBOX_PROOF),bloodk8s.node_scope.REPORT_SEQ,t("$seq")),bloodk8s.node_scope.CONTAINER_ATTEMPTS,t(attempt_wire(floors).encode()))
     Prepared{value:set(set(p,"status",status),"metadata",set(meta,"annotations",annotations))}
 }
+// Collection LIST only: one immutable, fully validated actual store
+// observation binds signed mTLS enrollment, live session, exact Node and
+// complete assignment projection. No cache/partial list, no change to
+// named reads, runtime-spec, ACK, mutation or destructive GC decisions.
+fn authenticated_list(req:http.Request,route_:Route)->http.Response needs {std.sys.Fs,std.sys.Process,std.sys.Clock}{
+    let .Some(before)=now_seconds() else{return failure(503u16,"ServiceUnavailable","Node workload clock unavailable")}
+    let .Some((identity,snapshot))=bloodk8s.node_agent.authenticate_snapshot(req) else{return forbidden()}
+    if identity.name!=route_.name{return forbidden()}
+    let .Some(now)=now_seconds() else{return failure(503u16,"ServiceUnavailable","Node workload clock unavailable")}
+    if now<before || !snapshot_identity(snapshot,identity,route_.epoch,now){return forbidden()}
+    let .Some(node)=node_in(snapshot,route_.name) else{return forbidden()}
+    if req.body_bytes().len()>0u64{return failure(400u16,"BadRequest","GET body unsupported")}
+    let result=list(snapshot,node,route_.epoch)
+    // Check again after actual snapshot retrieval and bounded serialization.
+    // The same authoritative snapshot determines every row and RV. A
+    // later request obtains fresh authority; never reuse this result.
+    let .Some(after)=now_seconds() else{return failure(503u16,"ServiceUnavailable","Node workload clock unavailable")}
+    if after<now || !snapshot_identity(snapshot,identity,route_.epoch,after){return forbidden()}
+    result
+}
 pub fn handle(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
     let path=std.bytes.to_str(req.path()) ?? ""
     let .Some(route_)=route(path,req.method()) else{return not_found()}
     if (std.bytes.to_str(req.query()) ?? "")!=""{return failure(400u16,"BadRequest","Node workload query unsupported")}
+    if route_.action=="list"{return authenticated_list(req,route_)}
     let .Some(identity)=bloodk8s.node_agent.authenticate(req) else{return forbidden()}
     if identity.name!=route_.name{return forbidden()}
     let .Some(session)=bloodk8s.node_agent.current_session(identity,route_.epoch) else{return forbidden()}
@@ -300,10 +321,6 @@ pub fn handle(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Process
     // Do not expose payload from a post-revocation or replacement snapshot.
     if !snapshot_identity(snapshot,identity,route_.epoch,now){return forbidden()}
     let .Some(node)=node_in(snapshot,route_.name) else{return forbidden()}
-    if route_.action=="list"{
-        if req.body_bytes().len()>0u64{return failure(400u16,"BadRequest","GET body unsupported")}
-        return list(snapshot,node,route_.epoch)
-    }
     let .Some(p)=pod_in(snapshot,route_.ns,route_.pod) else{return not_found()}
     if !bloodk8s.node_scope.exact(p,node,route_.epoch){return not_found()}
     if route_.action=="get"{

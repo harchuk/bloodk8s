@@ -1,0 +1,156 @@
+name: Candidate narrow assignment LIST reuse
+
+on:
+  push:
+    branches: [candidate/assignment-list-reuse-20270102]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [baseline, candidate]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      BLOOD_TOOLCHAIN: local
+      BLOOD_CRI_REQUIRE_UNIX_TESTS: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Exact baseline assignment collection source only
+        if: matrix.variant == 'baseline'
+        run: |
+          git show dcbbbbfc0e585966118b5e48dfd290552c0ac509:src/node_workloads.blood > src/node_workloads.blood
+          test "$(git diff --name-only)" = src/node_workloads.blood
+      - name: Install compiler prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm pkg-config libclang-dev jq curl openssl
+      - name: Install pinned Blood compiler
+        run: |
+          bash scripts/install-blood.sh
+          echo "$PWD/.deps/blood/bin" >> "$GITHUB_PATH"
+          "$PWD/.deps/blood/bin/blood" --version
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.12"
+          cache-dependency-path: adapter/cri/go.sum
+      - name: Build real orchestrator
+        run: bash scripts/build.sh
+      - name: Unit, native codec, protocol and integration tests
+        run: bash scripts/test.sh
+      - name: Record tested binary digests
+        run: (cd bin && sha256sum bloodk8s bloodk8s-worker blood-cri blood-tls > SHA256SUMS)
+      - name: Publish exact tested binaries for independent acceptance jobs
+        uses: actions/upload-artifact@v4
+        with:
+          name: assignment-list-${{ matrix.variant }}-${{ github.sha }}
+          path: |
+            bin/bloodk8s
+            bin/bloodk8s-worker
+            bin/blood-cri
+            bin/blood-tls
+            bin/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 2
+
+  actual-bound-list:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        layout: [records-v1, snapshot-v2]
+        variant: [baseline, candidate]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: assignment-list-${{ matrix.variant }}-${{ github.sha }}
+          path: bin/
+      - name: Verify tested binary digests and permissions
+        run: |
+          (cd bin && sha256sum -c SHA256SUMS)
+          chmod 0755 bin/bloodk8s bin/bloodk8s-worker bin/blood-cri bin/blood-tls
+      - uses: ./.github/actions/pinned-kubectl
+      - name: Install verified pinned etcd
+        run: bash scripts/install-etcd-test.sh
+      - name: Actual complete assignment LIST exact gateway interval and expiry
+        env:
+          BLOODK8S_HA_TEST_DISPOSABLE: "1"
+        run: |
+          set -o pipefail
+          mkdir -p build/assignment-list-evidence
+          python3 tests/ha-assignment-list-live.py --layout "${{ matrix.layout }}" --variant "${{ matrix.variant }}" | tee "build/assignment-list-evidence/result.jsonl"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: assignment-list-evidence-${{ matrix.variant }}-${{ matrix.layout }}-${{ github.sha }}
+          path: build/assignment-list-evidence/
+          if-no-files-found: warn
+          retention-days: 14
+
+  worker-assigned-runtime:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: assignment-list-candidate-${{ github.sha }}
+          path: bin/
+      - name: Verify tested binary digests and permissions
+        run: |
+          (cd bin && sha256sum -c SHA256SUMS)
+          chmod 0755 bin/bloodk8s bin/bloodk8s-worker bin/blood-cri bin/blood-tls
+      - name: Prepare isolated dedicated worker runtime
+        run: |
+          sudo env BLOODK8S_WORKER_HOST=1 bash scripts/setup-worker-runtime.sh install
+          sudo env BLOODK8S_WORKER_HOST=1 bash scripts/setup-worker-runtime.sh prepare
+          sudo systemd-run --unit=bloodk8s-worker-assigned-ci --property=Type=simple --property=Delegate=yes /bin/bash "$(pwd)/scripts/setup-worker-runtime.sh" foreground
+          sudo bash scripts/setup-worker-runtime.sh ready
+      - name: Actual native assigned worker CRI and Service lifecycle
+        run: sudo env PATH="/usr/local/bin:$PATH" BLOODK8S_E2E_DISPOSABLE=1 BLOODK8S_WORKER_EXECUTE=1 python3 tests/e2e/worker-mesh-live.py
+      - name: Stop dedicated runtime
+        if: always()
+        run: |
+          sudo journalctl -u bloodk8s-worker-assigned-ci --no-pager -n 300 || true
+          sudo systemctl stop bloodk8s-worker-assigned-ci || true
+
+
+  worker-health-runtime:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: assignment-list-candidate-${{ github.sha }}
+          path: bin/
+      - name: Verify tested binary digests and permissions
+        run: |
+          (cd bin && sha256sum -c SHA256SUMS)
+          chmod 0755 bin/bloodk8s bin/bloodk8s-worker bin/blood-cri bin/blood-tls
+      - name: Prepare isolated dedicated worker runtime
+        run: |
+          sudo env BLOODK8S_WORKER_HOST=1 bash scripts/setup-worker-runtime.sh install
+          sudo env BLOODK8S_WORKER_HOST=1 bash scripts/setup-worker-runtime.sh prepare
+          sudo systemd-run --unit=bloodk8s-worker-health-ci --property=Type=simple --property=Delegate=yes /bin/bash "$(pwd)/scripts/setup-worker-runtime.sh" foreground
+          sudo bash scripts/setup-worker-runtime.sh ready
+      - name: Actual automatic protected health workload and capability lease
+        run: sudo env PATH="/usr/local/bin:$PATH" BLOODK8S_E2E_DISPOSABLE=1 BLOODK8S_WORKER_HEALTH=1 python3 tests/e2e/worker-mesh-live.py
+      - name: Stop dedicated runtime
+        if: always()
+        run: |
+          sudo journalctl -u bloodk8s-worker-health-ci --no-pager -n 300 || true
+          sudo systemctl stop bloodk8s-worker-health-ci || true
+
