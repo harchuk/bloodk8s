@@ -351,16 +351,66 @@ def main():
                     # container output without echoing it in CI diagnostics.
                     kube=work/"logs.kubeconfig"
                     kube.write_text(json.dumps({"apiVersion":"v1","kind":"Config","clusters":[{"name":"cluster","cluster":{"server":"https://127.0.0.1:6443","certificate-authority":str(state/"api.crt")}}],"users":[{"name":"admin","user":{"token":admin}}],"contexts":[{"name":"ctx","context":{"cluster":"cluster","user":"admin","namespace":"default"}}],"current-context":"ctx"}));kube.chmod(0o600)
-                    marker=next((line for line in cli("logs",cid).splitlines() if re.fullmatch(r"blood-worker-private-[0-9a-f-]{36}",line)),None)
+                    marker=next((line.encode() for line in cli("logs",cid).splitlines() if re.fullmatch(r"blood-worker-private-[0-9a-f-]{36}",line)),None)
                     assert marker is not None,"actual random CRI log marker missing"
+                    # Compare with actual CRI records, rather than assume
+                    # the marker was the final record (the web process may
+                    # also log startup output). Prove the precise local
+                    # runtime-owned log and stable bytes across each query.
+                    actual_status=cri_json("inspect",cid)["status"]
+                    actual_attempt=actual_status["metadata"]["attempt"]
+                    log_path=Path(actual_status["logPath"])
+                    assert actual_attempt==0 and log_path==Path("/var/log/bloodk8s/worker")/uid/("web-"+str(actual_attempt)+".log")
+                    log_info=log_path.lstat()
+                    assert stat.S_ISREG(log_info.st_mode) and log_info.st_uid==0 and log_info.st_nlink==1
+                    def actual_frames():
+                        raw=log_path.read_bytes()
+                        assert len(raw)<=65536,"fixture actual CRI log exceeds bounded remote reader"
+                        frames=[line.split(b" ",3) for line in raw.splitlines(keepends=True)]
+                        assert frames and all(len(f)==4 and f[1] in (b"stdout",b"stderr") and f[2]==b"F" and f[3].endswith(b"\n") for f in frames),"fixture log has incomplete actual CRI records"
+                        return raw,frames
                     def logs(*args):
-                        return subprocess.run(["kubectl","--kubeconfig",str(kube),"logs","worker-web","-c","web",*args],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,timeout=30,check=False)
-                    full=logs();assert full.returncode==0 and marker in full.stdout,"standard kubectl remote logs missing actual marker"
-                    tail=logs("--tail=1");assert tail.returncode==0 and tail.stdout.splitlines()==[marker],"remote tail did not return exact actual final record"
-                    stamped=logs("--tail=1","--timestamps=true");assert stamped.returncode==0 and re.fullmatch(r"\d{4}-\d{2}-\d{2}T[^ ]+ "+re.escape(marker)+r"\n?",stamped.stdout),"actual remote CRI timestamp missing"
-                    empty=logs("--tail=0");assert empty.returncode==0 and empty.stdout=="","genuine empty current log response failed"
-                    previous=logs("--previous=true");assert previous.returncode!=0,"unsupported previous log unexpectedly succeeded"
-                    raw=marker.encode()
+                        return subprocess.run(["kubectl","--kubeconfig",str(kube),"--request-timeout=22s","logs","worker-web","-c","web",*args],stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=28,check=False)
+                    def status_class(result):
+                        if result.returncode==0:return "success"
+                        if b"ServiceUnavailable" in result.stderr or b"server is currently unable to handle the request" in result.stderr:return "unavailable"
+                        if b"Forbidden" in result.stderr:return "forbidden"
+                        if b"BadRequest" in result.stderr:return "bad-request"
+                        return "other"
+                    def assert_exact_log(operation,options,expected_fn):
+                        retries=0
+                        for _ in range(5):
+                            before,frames=actual_frames()
+                            result=logs(*options)
+                            kind=status_class(result)
+                            expected=expected_fn(frames)
+                            after,_=actual_frames()
+                            if before!=after:
+                                # No equality assertion against changing
+                                # actual source. Only a stable actual read
+                                # can qualify the requested semantics.
+                                retries+=1;time.sleep(.2);continue
+                            if kind=="unavailable" and result.stdout==b"" and marker not in result.stderr:
+                                # Lease acquisition/expiry may legitimately
+                                # refuse a fresh request. Retry only explicit
+                                # unavailability with no leaked payload.
+                                retries+=1;time.sleep(.5);continue
+                            assert result.returncode==0 and result.stdout==expected,(f"remote {operation} exact actual CRI comparison failed: status={kind}, rc={result.returncode}, expectedBytes={len(expected)}, actualBytes={len(result.stdout)}, expectedFrames={len(frames)}, actualLines={len(result.stdout.splitlines())}, markerPresent={marker in result.stdout}")
+                            print(f"Actual remote {operation} exact CRI bytes verified; transient retries={retries}",flush=True)
+                            return result.stdout
+                        raise AssertionError(f"remote {operation} never returned exact actual CRI bytes within bounded retries={retries}")
+                    def stamped_last(frames):
+                        stamp=re.fullmatch(rb"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})",frames[-1][0])
+                        assert stamp is not None,"actual CRI timestamp format unavailable"
+                        zone=b"Z" if stamp[3] in (b"Z",b"+00:00",b"-00:00") else stamp[3]
+                        return stamp[1]+b"."+(stamp[2] or b"").ljust(9,b"0")+zone+b" "+frames[-1][3]
+                    full=assert_exact_log("full",[],lambda frames:b"".join(f[3] for f in frames))
+                    assert marker in full,"actual random marker missing from exact CRI read"
+                    assert_exact_log("tail",["--tail=1"],lambda frames:frames[-1][3])
+                    assert_exact_log("timestamps",["--tail=1","--timestamps=true"],stamped_last)
+                    assert_exact_log("empty",["--tail=0"],lambda frames:b"")
+                    previous=logs("--previous=true");assert previous.returncode!=0 and marker not in previous.stdout+previous.stderr,"unsupported previous log disclosed payload"
+                    raw=marker
                     # Check ordinary plaintext and canonical base64 interior
                     # alignment without printing or reading credentials.
                     forbidden=[raw]+[base64.b64encode(raw[i:len(raw)-(len(raw)-i)%3]) for i in range(3)]

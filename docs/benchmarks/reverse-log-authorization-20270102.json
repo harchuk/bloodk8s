@@ -53,7 +53,25 @@
   },
   "realRuntimeQualification": {
     "job": "worker-remote-logs",
-    "state": "pending",
-    "gate": "actual dedicated containerd/CNI worker, supervised opt-in, standard kubectl actual random CRI log marker, tail/timestamps/empty, no payload persistence"
+    "state": "failed at tail assertion after actual standard kubectl full read",
+    "gate": "actual dedicated containerd/CNI worker, supervised opt-in, standard kubectl actual random CRI log marker, tail/timestamps/empty, no payload persistence",
+    "commit": "0437230",
+    "jobId": 164977895606,
+    "runId": 53272674599,
+    "scope": "Real supervised worker with containerd/CNI and Running/Ready Pod. Full log contained actual random CRI marker. Initial tail assertion gave no exit/status distinction; immutable source evidence is incomplete. Exact actual CRI frame oracle added for rerun; timestamps, empty and privacy checks not yet reached."
+  },
+  "mergedStandaloneVerification": {
+    "commit": "0437230",
+    "date": "2027-01-02",
+    "artifactsSha256": {
+      "bloodk8s": "71bd5e64b97fa81fc6fe8bc95a23b158c05c9743b9e63cb6f1f55bccda0a1ccc",
+      "blood-tls": "d4936cb1191c8aa7b76637953725944be947a990e95ec1814e016a2ee95a36e0",
+      "blood-cri": "88dabcb5254739cc5f22e1745bbe103921ce046e22f6763fc01295ed7a05d7ed"
+    },
+    "fixtureSha256": "0116c54d9503d1cc3a67b04776579043f4681479cea8b3f901a4f998e7d8aeb5",
+    "nativePort": 8080,
+    "tlsPort": 6443,
+    "exitCode": 0,
+    "scope": "Same full actual deferred TLS/mTLS/RBAC/audit fixture after merged fairness integration; synthetic CRI observation/reply only, no real CRI log collection claim."
   }
 }
