@@ -1,0 +1,671 @@
+{
+  "accelerator": "kvm",
+  "actualControlPlaneFailoverExecuted": false,
+  "actualCrossVMServicesExecuted": false,
+  "actualDurableRuntimePolicy": {
+    "healthBootstrap": true,
+    "remoteScheduling": true
+  },
+  "actualQmpKvmEnabled": true,
+  "actualReadyGatePassed": false,
+  "actualWorkloadVMPlacementExecuted": false,
+  "artifactSha256": "c259430a55624bff573fb13e5614dead0c56afea25c5d5b38cd9063f89d5e485",
+  "distinctLinuxBootIDsVerified": true,
+  "healthPodObservations": [
+    {
+      "phase": "Pending",
+      "podIPPresent": false,
+      "proofPresent": false,
+      "worker": "worker-b"
+    },
+    {
+      "phase": "Pending",
+      "podIPPresent": false,
+      "proofPresent": false,
+      "worker": "worker-a"
+    }
+  ],
+  "initialActiveOnlyLBVerified": true,
+  "interpretation": "Seven actual mesh ACK HTTP200 and clock-confirm/watcher grants, but no Ready, no RunPodSandbox log entry and no sandbox proof. Actual workload list/current exact runtime-spec requests unavailable before CRI. The same-digest renewal ended on actual API HTTP503 while prior lease had time left; no local active-mesh-gate failure or lease-expired reason observed. This is not qualification of a continuity behavior change. Native active-role log is not continuous ownership attestation.",
+  "lastReadinessSampleElapsedSeconds": 300,
+  "lbHealthDownCheckDurationMs": [
+    5003,
+    5004,
+    5003,
+    5003,
+    5003,
+    5003,
+    5002,
+    5002,
+    5003,
+    5002,
+    5003,
+    5002,
+    5002,
+    5003
+  ],
+  "lbHealthDownCount": 14,
+  "lbHealthUpCount": 15,
+  "nodeObservations": [
+    {
+      "allocatablePods": "0",
+      "conditions": [
+        {
+          "reason": "RemoteExecutionCapabilityUnavailable",
+          "status": "False",
+          "type": "Ready"
+        },
+        {
+          "reason": "WorkerReportedRuntimeAndNetworkReady",
+          "status": "True",
+          "type": "Bloodk8sRemoteRuntime"
+        },
+        {
+          "reason": "CurrentGuardedMeshAcknowledgement",
+          "status": "True",
+          "type": "Bloodk8sMeshLease"
+        },
+        {
+          "reason": "ObservedHostPrerequisites",
+          "status": "True",
+          "type": "Bloodk8sRemotePrerequisites"
+        },
+        {
+          "reason": "WorkerCapabilityUnavailable",
+          "status": "False",
+          "type": "Bloodk8sExecutionCapability"
+        }
+      ],
+      "unschedulable": true,
+      "worker": "worker-a"
+    },
+    {
+      "allocatablePods": "0",
+      "conditions": [
+        {
+          "reason": "RemoteExecutionCapabilityUnavailable",
+          "status": "False",
+          "type": "Ready"
+        },
+        {
+          "reason": "WorkerReportedRuntimeAndNetworkReady",
+          "status": "True",
+          "type": "Bloodk8sRemoteRuntime"
+        },
+        {
+          "reason": "CurrentGuardedMeshAcknowledgement",
+          "status": "True",
+          "type": "Bloodk8sMeshLease"
+        },
+        {
+          "reason": "ObservedHostPrerequisites",
+          "status": "True",
+          "type": "Bloodk8sRemotePrerequisites"
+        },
+        {
+          "reason": "WorkerCapabilityUnavailable",
+          "status": "False",
+          "type": "Bloodk8sExecutionCapability"
+        }
+      ],
+      "unschedulable": true,
+      "worker": "worker-b"
+    }
+  ],
+  "pinnedRuntimeSetupVerified": true,
+  "readyAttempts": 33,
+  "readyLastPredicate": "predicate-false",
+  "readyWaitSeconds": 301,
+  "sameDigestRenewalObserved": {
+    "nextAckElapsedMs": 57,
+    "nextAckHTTP503GuestMonotonicSeconds": 94.819,
+    "nextHostVerifyMs": 142,
+    "nextPlanHTTP200GuestMonotonicSeconds": 94.399,
+    "priorAckGuestMonotonicSeconds": 85.173,
+    "priorWatcherGuestMonotonicSeconds": 85.526,
+    "priorWatcherRemainingMs": 16280,
+    "supervisorExitGuestMonotonicSeconds": 94.88,
+    "worker": "worker-b"
+  },
+  "schema": "bloodk8s-two-linux-vm-post-ack-diagnostic-v1",
+  "sourceCommit": "fd1ae4e5a07962ae9bdbcd7ede5f88b8bb93c91b",
+  "sshBootGateElapsedSeconds": {
+    "worker-a": 16,
+    "worker-b": 16
+  },
+  "stableLBStatusProbes": [
+    {
+      "maxMs": 4070,
+      "meanMs": 1870.8,
+      "minMs": 157,
+      "path": "/api/v1/namespaces/kube-system/pods",
+      "samples": 5,
+      "status": 200,
+      "transportCategory": null
+    },
+    {
+      "maxMs": 3,
+      "meanMs": 2.2,
+      "minMs": 2,
+      "path": "/api/v1/namespaces/kube-system/pods",
+      "samples": 4,
+      "status": 503,
+      "transportCategory": null
+    },
+    {
+      "maxMs": 8011,
+      "meanMs": 8010.2,
+      "minMs": 8009,
+      "path": "/api/v1/nodes",
+      "samples": 6,
+      "status": 0,
+      "transportCategory": "TimeoutError"
+    },
+    {
+      "maxMs": 7441,
+      "meanMs": 3530.8,
+      "minMs": 178,
+      "path": "/api/v1/nodes",
+      "samples": 23,
+      "status": 200,
+      "transportCategory": null
+    },
+    {
+      "maxMs": 4,
+      "meanMs": 2.8,
+      "minMs": 2,
+      "path": "/api/v1/nodes",
+      "samples": 4,
+      "status": 503,
+      "transportCategory": null
+    }
+  ],
+  "workers": {
+    "worker-a": {
+      "activeMeshGateUnavailableMatches": 0,
+      "actualRunPodSandboxLogMatches": 0,
+      "leaseStageTimings": [
+        {
+          "maxMs": 23,
+          "meanMs": 9.2,
+          "minMs": 6,
+          "samples": 17,
+          "stage": "actual-runtime-observation",
+          "status": 1
+        },
+        {
+          "maxMs": 117,
+          "meanMs": 90.4,
+          "minMs": 71,
+          "samples": 10,
+          "stage": "clock-ack-start",
+          "status": 1
+        },
+        {
+          "maxMs": 118,
+          "meanMs": 94.3,
+          "minMs": 75,
+          "samples": 10,
+          "stage": "clock-begin",
+          "status": 1
+        },
+        {
+          "maxMs": 107,
+          "meanMs": 98.2,
+          "minMs": 85,
+          "samples": 4,
+          "stage": "clock-confirm",
+          "status": 1
+        },
+        {
+          "maxMs": 5865,
+          "meanMs": 2023.7,
+          "minMs": 100,
+          "samples": 3,
+          "stage": "heartbeat",
+          "status": 0
+        },
+        {
+          "maxMs": 4670,
+          "meanMs": 2222,
+          "minMs": 1167,
+          "samples": 14,
+          "stage": "heartbeat",
+          "status": 1
+        },
+        {
+          "maxMs": 5056,
+          "meanMs": 5056,
+          "minMs": 5056,
+          "samples": 1,
+          "stage": "heartbeat-http",
+          "status": 0
+        },
+        {
+          "maxMs": 4670,
+          "meanMs": 2221.7,
+          "minMs": 1167,
+          "samples": 14,
+          "stage": "heartbeat-http",
+          "status": 200
+        },
+        {
+          "maxMs": 54,
+          "meanMs": 51.5,
+          "minMs": 49,
+          "samples": 2,
+          "stage": "heartbeat-http",
+          "status": 503
+        },
+        {
+          "maxMs": 808,
+          "meanMs": 808,
+          "minMs": 808,
+          "samples": 1,
+          "stage": "heartbeat-recovery-http",
+          "status": 200
+        },
+        {
+          "maxMs": 52,
+          "meanMs": 50.5,
+          "minMs": 49,
+          "samples": 2,
+          "stage": "heartbeat-recovery-http",
+          "status": 503
+        },
+        {
+          "maxMs": 428,
+          "meanMs": 363.1,
+          "minMs": 302,
+          "samples": 10,
+          "stage": "host-apply",
+          "status": 1
+        },
+        {
+          "maxMs": 4967,
+          "meanMs": 3262.6,
+          "minMs": 413,
+          "samples": 13,
+          "stage": "initialize-session",
+          "status": 1
+        },
+        {
+          "maxMs": 5070,
+          "meanMs": 5060.2,
+          "minMs": 5055,
+          "samples": 5,
+          "stage": "mesh-ack",
+          "status": 0
+        },
+        {
+          "maxMs": 3980,
+          "meanMs": 3193,
+          "minMs": 1521,
+          "samples": 4,
+          "stage": "mesh-ack",
+          "status": 200
+        },
+        {
+          "maxMs": 52,
+          "meanMs": 52,
+          "minMs": 52,
+          "samples": 1,
+          "stage": "mesh-ack",
+          "status": 503
+        },
+        {
+          "maxMs": 4874,
+          "meanMs": 4149.5,
+          "minMs": 2303,
+          "samples": 10,
+          "stage": "mesh-plan",
+          "status": 200
+        },
+        {
+          "maxMs": 1782,
+          "meanMs": 1782,
+          "minMs": 1782,
+          "samples": 1,
+          "stage": "mesh-plan",
+          "status": 403
+        },
+        {
+          "maxMs": 99,
+          "meanMs": 72.3,
+          "minMs": 58,
+          "samples": 3,
+          "stage": "mesh-plan",
+          "status": 503
+        }
+      ],
+      "runtimeDiagnostics": [
+        {
+          "diagnostic": "reconcile no selectable workload rows=0 count=0 capacity=20",
+          "guestMonotonicSeconds": 89.337956
+        },
+        {
+          "diagnostic": "reconcile assignment rows=1 count=1 capacity=20 selected=0",
+          "guestMonotonicSeconds": 119.764631
+        },
+        {
+          "diagnostic": "reconcile selected runtime spec unavailable or invalid",
+          "guestMonotonicSeconds": 119.83144
+        },
+        {
+          "diagnostic": "reconcile assignment rows=1 count=1 capacity=20 selected=0",
+          "guestMonotonicSeconds": 356.274605
+        },
+        {
+          "diagnostic": "reserve current exact workload unavailable",
+          "guestMonotonicSeconds": 358.307635
+        },
+        {
+          "diagnostic": "reconcile complete assignment list unavailable",
+          "guestMonotonicSeconds": 360.654685
+        }
+      ],
+      "serverLeaseSeconds": [
+        24,
+        21,
+        20,
+        22
+      ],
+      "supervisorReasons": {
+        "mesh-child-exited": 31,
+        "watcher-identity-verified": 4,
+        "watcher-started": 4
+      },
+      "watcherGrants": [
+        {
+          "phase": "active",
+          "remainingMs": 18433,
+          "stage": "watcher-started"
+        },
+        {
+          "phase": "active",
+          "remainingMs": 18332,
+          "stage": "watcher-identity-verified"
+        },
+        {
+          "phase": "active",
+          "remainingMs": 14889,
+          "stage": "watcher-started"
+        },
+        {
+          "phase": "active",
+          "remainingMs": 14788,
+          "stage": "watcher-identity-verified"
+        },
+        {
+          "phase": "active",
+          "remainingMs": 14027,
+          "stage": "watcher-started"
+        },
+        {
+          "phase": "active",
+          "remainingMs": 13926,
+          "stage": "watcher-identity-verified"
+        },
+        {
+          "phase": "active",
+          "remainingMs": 18357,
+          "stage": "watcher-started"
+        },
+        {
+          "phase": "active",
+          "remainingMs": 18257,
+          "stage": "watcher-identity-verified"
+        }
+      ]
+    },
+    "worker-b": {
+      "activeMeshGateUnavailableMatches": 0,
+      "actualRunPodSandboxLogMatches": 0,
+      "leaseStageTimings": [
+        {
+          "maxMs": 30,
+          "meanMs": 9.2,
+          "minMs": 6,
+          "samples": 21,
+          "stage": "actual-runtime-observation",
+          "status": 1
+        },
+        {
+          "maxMs": 124,
+          "meanMs": 84.8,
+          "minMs": 71,
+          "samples": 11,
+          "stage": "clock-ack-start",
+          "status": 1
+        },
+        {
+          "maxMs": 129,
+          "meanMs": 96.5,
+          "minMs": 71,
+          "samples": 11,
+          "stage": "clock-begin",
+          "status": 1
+        },
+        {
+          "maxMs": 107,
+          "meanMs": 97.7,
+          "minMs": 89,
+          "samples": 3,
+          "stage": "clock-confirm",
+          "status": 1
+        },
+        {
+          "maxMs": 5145,
+          "meanMs": 5141.5,
+          "minMs": 5138,
+          "samples": 2,
+          "stage": "heartbeat",
+          "status": 0
+        },
+        {
+          "maxMs": 5626,
+          "meanMs": 2696.4,
+          "minMs": 962,
+          "samples": 19,
+          "stage": "heartbeat",
+          "status": 1
+        },
+        {
+          "maxMs": 5067,
+          "meanMs": 5061,
+          "minMs": 5055,
+          "samples": 2,
+          "stage": "heartbeat-http",
+          "status": 0
+        },
+        {
+          "maxMs": 4662,
+          "meanMs": 2533.4,
+          "minMs": 962,
+          "samples": 18,
+          "stage": "heartbeat-http",
+          "status": 200
+        },
+        {
+          "maxMs": 1787,
+          "meanMs": 1787,
+          "minMs": 1787,
+          "samples": 1,
+          "stage": "heartbeat-http",
+          "status": 409
+        },
+        {
+          "maxMs": 3839,
+          "meanMs": 3839,
+          "minMs": 3839,
+          "samples": 1,
+          "stage": "heartbeat-recovery-http",
+          "status": 200
+        },
+        {
+          "maxMs": 83,
+          "meanMs": 78,
+          "minMs": 73,
+          "samples": 2,
+          "stage": "heartbeat-recovery-http",
+          "status": 503
+        },
+        {
+          "maxMs": 451,
+          "meanMs": 373.1,
+          "minMs": 306,
+          "samples": 10,
+          "stage": "host-apply",
+          "status": 1
+        },
+        {
+          "maxMs": 142,
+          "meanMs": 142,
+          "minMs": 142,
+          "samples": 1,
+          "stage": "host-verify",
+          "status": 1
+        },
+        {
+          "maxMs": 4708,
+          "meanMs": 2525.6,
+          "minMs": 399,
+          "samples": 18,
+          "stage": "initialize-session",
+          "status": 1
+        },
+        {
+          "maxMs": 5061,
+          "meanMs": 5058.8,
+          "minMs": 5056,
+          "samples": 4,
+          "stage": "mesh-ack",
+          "status": 0
+        },
+        {
+          "maxMs": 3358,
+          "meanMs": 2141.3,
+          "minMs": 1523,
+          "samples": 3,
+          "stage": "mesh-ack",
+          "status": 200
+        },
+        {
+          "maxMs": 57,
+          "meanMs": 51.2,
+          "minMs": 49,
+          "samples": 4,
+          "stage": "mesh-ack",
+          "status": 503
+        },
+        {
+          "maxMs": 5052,
+          "meanMs": 5052,
+          "minMs": 5052,
+          "samples": 1,
+          "stage": "mesh-plan",
+          "status": 0
+        },
+        {
+          "maxMs": 4875,
+          "meanMs": 3486.1,
+          "minMs": 1349,
+          "samples": 11,
+          "stage": "mesh-plan",
+          "status": 200
+        },
+        {
+          "maxMs": 3678,
+          "meanMs": 2341.8,
+          "minMs": 1043,
+          "samples": 4,
+          "stage": "mesh-plan",
+          "status": 403
+        },
+        {
+          "maxMs": 62,
+          "meanMs": 54.7,
+          "minMs": 47,
+          "samples": 3,
+          "stage": "mesh-plan",
+          "status": 503
+        }
+      ],
+      "runtimeDiagnostics": [
+        {
+          "diagnostic": "reconcile no selectable workload rows=0 count=0 capacity=20",
+          "guestMonotonicSeconds": 89.324419
+        },
+        {
+          "diagnostic": "reconcile complete assignment list unavailable",
+          "guestMonotonicSeconds": 117.987454
+        },
+        {
+          "diagnostic": "reconcile complete assignment list unavailable",
+          "guestMonotonicSeconds": 120.232801
+        },
+        {
+          "diagnostic": "reconcile complete assignment list unavailable",
+          "guestMonotonicSeconds": 122.363363
+        },
+        {
+          "diagnostic": "reconcile complete assignment list unavailable",
+          "guestMonotonicSeconds": 156.141191
+        },
+        {
+          "diagnostic": "reconcile complete assignment list unavailable",
+          "guestMonotonicSeconds": 158.31726
+        },
+        {
+          "diagnostic": "reconcile complete assignment list unavailable",
+          "guestMonotonicSeconds": 160.443321
+        }
+      ],
+      "serverLeaseSeconds": [
+        22,
+        23,
+        21
+      ],
+      "supervisorReasons": {
+        "mesh-child-exited": 31,
+        "watcher-identity-verified": 3,
+        "watcher-started": 3
+      },
+      "watcherGrants": [
+        {
+          "phase": "active",
+          "remainingMs": 16482,
+          "stage": "watcher-started"
+        },
+        {
+          "phase": "active",
+          "remainingMs": 16280,
+          "stage": "watcher-identity-verified"
+        },
+        {
+          "phase": "active",
+          "remainingMs": 19360,
+          "stage": "watcher-started"
+        },
+        {
+          "phase": "active",
+          "remainingMs": 19259,
+          "stage": "watcher-identity-verified"
+        },
+        {
+          "phase": "active",
+          "remainingMs": 17270,
+          "stage": "watcher-started"
+        },
+        {
+          "phase": "active",
+          "remainingMs": 17169,
+          "stage": "watcher-identity-verified"
+        }
+      ]
+    }
+  },
+  "workflowArtifact": 18459773185,
+  "workflowJob": 165007930199,
+  "workflowRun": 53282412710
+}

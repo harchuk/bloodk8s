@@ -54,7 +54,7 @@ not an independent physical-host, availability-zone, storage-network or
 long-duration HA certification. Do not claim success until the actual
 workflow passes, and do not publish private fixture credentials or state.
 
-## Latest actual qualification: pre-ACK transport failure
+## Earlier actual qualification: pre-ACK transport failure
 
 [Exact workflow run 53279326896](https://github.com/harchuk/bloodk8s/actions/runs/53279326896)
 at `121c9eb9241aad121d19811e4beb76572b84d36d` failed the initial
@@ -84,3 +84,80 @@ renewal fix. The bounded native log showed an active role, not continuous
 attestation of etcd ownership at every transition. Runtime HA remains
 unqualified; the next gate is actual timely authenticated control-plane
 requests and mesh ACKs under the same real bound-policy setup.
+
+## Earlier actual qualification: mesh ACK reached, runtime gate not reached
+
+[Exact workflow run 53282412710](https://github.com/harchuk/bloodk8s/actions/runs/53282412710)
+at `fd1ae4e5a07962ae9bdbcd7ede5f88b8bb93c91b` used the coupled HA
+single-request TLS/LB transport and again booted two actual QMP KVM Linux
+VMs (SSH 16 s each), pinned runtime and initial active-only bound-policy API.
+The initial two-Ready gate still **failed after 301 s** (33 attempts).
+The final actual status of both Nodes was current guarded mesh ACK and
+observed runtime/host prerequisites true, but execution capability false,
+Ready false, cordoned, zero allocatable Pods. Both server-created protected
+health Pods remained Pending, without Pod IP or sandbox proof.
+
+[Sanitized actual stage measurements](benchmarks/two-linux-vm-post-ack-fd1ae4e-20270102.json)
+show seven real mesh ACK HTTP200 replies (A4/B3), seven actual clock-confirm
+and watcher-identity grants, server lease TTL 20–24 s and local remaining
+lease approximately 14–19 s. All 20 host applications succeeded (302–451 ms),
+as did the one actual unchanged-digest host verification (142 ms).
+However, nine mesh ACK requests failed at approximately the native 5 s
+transport deadline, and five returned HTTP503. The HAProxy log recorded
+14 health-down and 15 health-up events; each health-down check lasted
+5002–5004 ms. The actual Node status probes included 23 HTTP200 (mean
+3531 ms, max 7441 ms), four HTTP503, and six 8 s timeouts.
+
+The full guest serial logs contain no `RunPodSandbox` invocation. Worker A
+selected a real assignment, followed by an unavailable/invalid exact runtime
+spec at guest monotonic 119.831 s, and a later unavailable current exact
+workload check at 358.308 s; worker B reported six unavailable complete
+assignment lists. Thus the observed blocker is before actual CRI sandbox
+creation; no CNI rejection was observed. The record does not identify a
+specific server response for every unavailable runtime-spec request.
+One unchanged-digest renewal ended on actual HTTP503 (57 ms), while the
+previous active lease still had time remaining; neither a local active-mesh
+gate denial nor a lease-expired reason was recorded. A prior-active clock
+continuity change is not qualified by this evidence. No lease deadlines
+were extended. Actual two-VM workload placement, cross-VM Service/DNS and
+subsequent owner failover were not reached. Runtime HA remains unqualified.
+
+## Latest isolated qualification: ACK/workload candidate still not Ready
+
+[Exact workflow run 53284470811](https://github.com/harchuk/bloodk8s/actions/runs/53284470811)
+at `e29b0714d08be2e2ec9eb07e53310711fbddbc0a` evaluated an isolated
+candidate branch, **not a default-main change**. Native exact build/tests,
+QMP KVM and two distinct real Linux guest boots (SSH 16 s each), pinned
+runtime and initial active-only bound-policy LB passed. The two-Ready gate
+failed after 308 s (34 attempts). Both protected health Pods were Pending
+without IP or sandbox proof; neither VM was Ready/allocatable. Later workload
+placement, cross-VM Service/DNS and owner failover were not reached.
+
+[Sanitized stage evidence](benchmarks/two-linux-vm-ack-workload-e29b071-20270102.json)
+shows nine genuine mesh ACK HTTP200 replies, up from seven in `fd1ae4e`,
+and two HTTP0 / one HTTP503 ACK outcomes, down from nine/five. But only seven
+clock-confirm/watcher grants actually succeeded, unchanged: two real
+HTTP200 ACKs carried a short 9 s and 7 s server TTL and clock-confirm refused.
+The local successful grants had approximately 9.4–19.8 s remaining; there
+were two actual active lease expiries and five runtime local mesh-gate
+unavailable observations. All twelve actual host applies succeeded; no
+same-digest host-verify renewal was observed. This does not qualify a
+prior-active/pending-successor continuity behavior change.
+
+The new fixed workload HTTP diagnostics recorded twelve assignment list
+HTTP200 replies (A six, mean 3509 ms; B six, mean 1335 ms), eight HTTP0
+outcomes at 5080–5148 ms, and six HTTP503 at 73–88 ms. One actual
+runtime-spec request timed out (5068 ms, HTTP0 at guest monotonic 298.487 s).
+A separate selection on VM A followed a 3765 ms successful LIST at 338.182 s;
+its lease expired at 341.598 s before a runtime-spec reply was reported.
+No runtime-spec HTTP409, named GET or reserve-authority result was logged;
+no `RunPodSandbox` invocation or CNI rejection was observed. Thus the
+observed blocker is still authenticated request/lease availability before
+actual container creation, not the separate CNI host-MAC issue.
+
+The stable LB logged 15 health-down and 16 health-up events (health-down
+checks 5001–5005 ms). Node status GETs: 26 HTTP200 (mean 4248 ms, max 8003 ms),
+six fallback HTTP503 and two 8 s timeouts. These failed measurements do not
+qualify the isolated candidate or any broad performance claim. The previous
+and current failures retain real deadline/epoch/owner/storage fences; no
+lease or timeout was widened. Runtime HA remains unqualified.

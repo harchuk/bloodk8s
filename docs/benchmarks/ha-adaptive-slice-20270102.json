@@ -1,0 +1,207 @@
+{
+  "baseline": {
+    "actualAPIReplicas": 2,
+    "actualEtcdMembers": 3,
+    "actualHeartbeatOnlyNativeWorkers": 2,
+    "apiSha256": "58bd252b95afaaef99e8629b4085773182f35a531130edeb6bbe0c4589baa755",
+    "bothAuthorizedMeshPlansMs": 40103,
+    "bothWorkerSessionsSequenceAtLeast3Ms": null,
+    "boundRuntimePolicy": {
+      "health_bootstrap": true,
+      "remote_scheduling": false
+    },
+    "durationSeconds": 45,
+    "label": "adaptive-baseline",
+    "loadProfile": "startup-first-serialized-status-v2",
+    "nativeHeartbeatAcknowledgements": {
+      "queue-worker-a": 1,
+      "queue-worker-b": 3
+    },
+    "ownerPreserved": true,
+    "probeErrorKinds": [],
+    "qualificationPassed": false,
+    "queueProbes": {
+      "leader": {
+        "http200": 5,
+        "maxMs": 5014.44,
+        "meanMs": 3765.18,
+        "p95Ms": 5014.44,
+        "requests": 11,
+        "timeoutsOrOther": 6
+      },
+      "mesh-plan-queue-worker-a": {
+        "http200": 1,
+        "maxMs": 3305.11,
+        "meanMs": 3305.11,
+        "p95Ms": 3305.11,
+        "requests": 1,
+        "timeoutsOrOther": 0
+      },
+      "mesh-plan-queue-worker-b": {
+        "http200": 1,
+        "maxMs": 4250.46,
+        "meanMs": 4250.46,
+        "p95Ms": 4250.46,
+        "requests": 1,
+        "timeoutsOrOther": 0
+      },
+      "nodes": {
+        "http200": 2,
+        "maxMs": 5014.27,
+        "meanMs": 2771.43,
+        "p95Ms": 5014.27,
+        "requests": 3,
+        "timeoutsOrOther": 1
+      },
+      "queue-worker-a": {
+        "http200": 2,
+        "maxMs": 5008.0,
+        "meanMs": 2801.57,
+        "p95Ms": 5008.0,
+        "requests": 3,
+        "timeoutsOrOther": 1
+      },
+      "queue-worker-b": {
+        "http200": 2,
+        "maxMs": 5009.57,
+        "meanMs": 3012.64,
+        "p95Ms": 5009.57,
+        "requests": 3,
+        "timeoutsOrOther": 1
+      }
+    },
+    "runtimeAvailable": false,
+    "startupAckMs": {
+      "queue-worker-a": 8490,
+      "queue-worker-b": 10279
+    },
+    "startupExitReasons": {
+      "queue-worker-a": [],
+      "queue-worker-b": []
+    },
+    "twoDistinctCordonedNodeCIDRsMs": 42461,
+    "workerProcessesAlive": true,
+    "workerSha256": "bc04140119309b5db0160a3d2c02c323f4fed0b19aa1ac14c66e5aa59b9e2b65"
+  },
+  "candidate": {
+    "actualAPIReplicas": 2,
+    "actualEtcdMembers": 3,
+    "actualHeartbeatOnlyNativeWorkers": 2,
+    "apiSha256": "b5e5a6e0ab2da3f2a7371d69ecb9be1e2e31bb262640b4ab3cc13d82c2c3701e",
+    "bothAuthorizedMeshPlansMs": null,
+    "bothWorkerSessionsSequenceAtLeast3Ms": 45007,
+    "boundRuntimePolicy": {
+      "health_bootstrap": true,
+      "remote_scheduling": false
+    },
+    "durationSeconds": 45,
+    "label": "adaptive-candidate",
+    "loadProfile": "startup-first-serialized-status-v2",
+    "nativeHeartbeatAcknowledgements": {
+      "queue-worker-a": 2,
+      "queue-worker-b": 3
+    },
+    "ownerPreserved": true,
+    "probeErrorKinds": [],
+    "qualificationPassed": false,
+    "queueProbes": {
+      "leader": {
+        "http200": 3,
+        "maxMs": 5023.94,
+        "meanMs": 4222.23,
+        "p95Ms": 5023.94,
+        "requests": 10,
+        "timeoutsOrOther": 7
+      },
+      "mesh-plan-queue-worker-a": {
+        "http200": 0,
+        "maxMs": 5006.96,
+        "meanMs": 4192.47,
+        "p95Ms": 5006.96,
+        "requests": 2,
+        "timeoutsOrOther": 2
+      },
+      "mesh-plan-queue-worker-b": {
+        "http200": 1,
+        "maxMs": 5009.47,
+        "meanMs": 4055.77,
+        "p95Ms": 5009.47,
+        "requests": 2,
+        "timeoutsOrOther": 1
+      },
+      "nodes": {
+        "http200": 3,
+        "maxMs": 2873.21,
+        "meanMs": 1732.89,
+        "p95Ms": 2873.21,
+        "requests": 3,
+        "timeoutsOrOther": 0
+      },
+      "queue-worker-a": {
+        "http200": 3,
+        "maxMs": 3317.66,
+        "meanMs": 2574.16,
+        "p95Ms": 3317.66,
+        "requests": 3,
+        "timeoutsOrOther": 0
+      },
+      "queue-worker-b": {
+        "http200": 2,
+        "maxMs": 3439.05,
+        "meanMs": 2487.65,
+        "p95Ms": 3439.05,
+        "requests": 2,
+        "timeoutsOrOther": 0
+      }
+    },
+    "runtimeAvailable": false,
+    "startupAckMs": {
+      "queue-worker-a": 8937,
+      "queue-worker-b": 10590
+    },
+    "startupExitReasons": {
+      "queue-worker-a": [],
+      "queue-worker-b": []
+    },
+    "twoDistinctCordonedNodeCIDRsMs": null,
+    "workerProcessesAlive": true,
+    "workerSha256": "bc04140119309b5db0160a3d2c02c323f4fed0b19aa1ac14c66e5aa59b9e2b65"
+  },
+  "candidateNativeBuild": "PASS",
+  "candidateNativeCheck": "PASS",
+  "candidateNativeTests": {
+    "cached": 181,
+    "executed": 68,
+    "failed": 0,
+    "initialFixtureFailure": "duplicate active synthetic fingerprint rejected by production identity CAS; fixture corrected by revoking A before enrolling B, preserving pending Node/ledger demotion/retirement",
+    "passed": 249
+  },
+  "candidatePatchSha256": "409e979676d1ee7ce7afc6864ce281a99f08e4bb04c3fc7e5fb3d8c417c1585a",
+  "dateUTC": "2027-01-02",
+  "decision": "HOLD: both controlled startup-first gates failed; candidate did not converge both distinct cordoned Node CIDRs or both authorized mesh plans; no high-load run because prerequisite failed. No runtime HA or readiness claim.",
+  "fixture": {
+    "actualAPIReplicas": 2,
+    "actualMembers": 3,
+    "actualMtlsHeartbeatOnlyWorkers": 2,
+    "boundRuntimePolicy": {
+      "health_bootstrap": true,
+      "remote_scheduling": false
+    },
+    "command": "python3 tests/ha-remote-queue-startup-live.py --label <baseline-or-candidate> --seconds 45",
+    "deadlineChanged": false,
+    "path": "tests/ha-remote-queue-startup-live.py",
+    "quietSequential": true,
+    "runtimeAvailable": false,
+    "sameCompanionArtifacts": {
+      "blood-cri": "d952099899d742116aebaba9fc8bd1b12d3a5000779be86a1b8363b679c61d72",
+      "blood-tls": "ff3391d7a108ea8fef5b3de4c3e0e9bdd25a88160c5f9487da22d6512bc9b0cb",
+      "bloodk8s-worker": "bc04140119309b5db0160a3d2c02c323f4fed0b19aa1ac14c66e5aa59b9e2b65"
+    },
+    "sameFixtureSource": true,
+    "sha256": "085b4e7f8b598bc164b762fead88f53158abe0794c6236df6b2315b07338be31"
+  },
+  "interpretation": "Adaptive source preserved local pure invariants and real serialized owner, but neither provided qualified startup. Candidate improved some sampled Node/heartbeat latency while worsening leader response and complete allocation/plan convergence; do not claim hard latency cap or performance improvement.",
+  "scope": "Controller-only actual queue behavior; no real CRI, kernel mesh ACK, worker Ready, application scheduling, workload or service runtime inferred.",
+  "sourceBaselineCommit": "d0bf2ecf25f2b2331a505e3285b8c0125cf53671",
+  "staticReviewFollowup": "No demonstrated authority bypass; current candidate reuses sampled wall time through expiry/remote assessments and Cron invocation. Before revisiting candidate, re-sample wall/floor immediately before remote and dependent family, recheck expiration/safety across second boundary or defer, and preserve fresh Cron wall. This is another HOLD reason, not a tested correction."
+}

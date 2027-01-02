@@ -1,0 +1,110 @@
+{
+  "schema": "bloodk8s-cni-host-mac-pin-acceptance-v1",
+  "candidate_commit": "bde4334125af0d6cdca46d6edf435a531150173a",
+  "base_commit": "d0bf2ec",
+  "previous_failure": {
+    "commit": "b9ded11",
+    "job": 165010116972,
+    "diagnostic": "host-mac-mismatch",
+    "other_reciprocal_predicates": "not reported as failed",
+    "writer_of_change": "unidentified; asynchronous udev .link policy remains a hypothesis, not an observed causal writer"
+  },
+  "repair": "ADD only after exact pinned namespace, reciprocal veth identity, bridge and PodMAC/IP proof; restore original CNI host MAC via exact ifindex RTM_SETLINK+IFLA_ADDRESS kernel ACK, exact bounded per-device udev initialization if relevant, verify NET_ADDR_SET and strict full pre/post checks; CHECK/receipt still reject later drift; DEL no repair and guard remains until upstream deletes veth.",
+  "rootful_cni_run": 53285072679,
+  "primary_run": 53285078584,
+  "rootful_guard_pure_tests": {
+    "passed": 11,
+    "total": 11
+  },
+  "jobs": [
+    {
+      "job": 165016458106,
+      "name": "CNI rootful legacy and dynamic",
+      "conclusion": "success",
+      "pass_lines": [
+        "2027-01-02T10:32:09.9877312Z PASS: real owned veth ADD restores original CNI host MAC, exact NET_ADDR_SET, upstream CHECK; cross-veth/malformed/Pod MAC denial and later CHECK/receipt drift refusal",
+        "2027-01-02T10:32:12.5217088Z PASS: real CNI veth source IPv4/MAC/ARP guard and IPv6 drop, including CHECK/DEL after drift and actual bridge/IPAM cleanup",
+        "2027-01-02T10:32:47.7944900Z PASS: real owned veth ADD restores original CNI host MAC, exact NET_ADDR_SET, upstream CHECK; cross-veth/malformed/Pod MAC denial and later CHECK/receipt drift refusal",
+        "2027-01-02T10:32:59.3795709Z PASS: actual same-worker guarded raw Pod-to-Pod HTTP under restrictive FORWARD, both atomic kernel gates, SIGKILL expiry with real CNI intact, recovery and withdrawal",
+        "2027-01-02T10:33:02.1264373Z PASS: real CNI veth source IPv4/MAC/ARP guard and IPv6 drop, including CHECK/DEL after drift and actual bridge/IPAM cleanup"
+      ],
+      "host_mac_mismatch_lines": 0,
+      "run_pod_sandbox_failure_lines": 0
+    },
+    {
+      "job": 165017346690,
+      "name": "worker-scheduler-runtime",
+      "conclusion": "success",
+      "pass_lines": [
+        "2027-01-02T10:39:36.2130774Z PASS: opt-in native remote scheduler actual protected health, standard kubectl Deployment placement, real containerd/CNI/Service DNS+HTTP and exact cleanup; Never/overcapacity rejected; single actual worker only",
+        "2027-01-02T10:39:39.6960133Z PASS: actual native worker mTLS automatic Node/mesh allocation, actual mesh apply, receipt ACK renewal, control-plane-loss quarantine; actual opt-in single-worker scheduler tested"
+      ],
+      "host_mac_mismatch_lines": 0,
+      "run_pod_sandbox_failure_lines": 0
+    },
+    {
+      "job": 165017346618,
+      "name": "worker-health-runtime",
+      "conclusion": "success",
+      "pass_lines": [
+        "2027-01-02T10:35:53.3696640Z PASS: automatic protected real health sandbox and Running application, actual CNI receipt and excluded Service endpoints, current execution capability then real loss expiry, no forged Node Ready",
+        "2027-01-02T10:35:53.3697744Z PASS: actual native worker mTLS automatic Node/mesh allocation, actual mesh apply, receipt ACK renewal, control-plane-loss quarantine; controlled actual worker health/capability tested, scheduler still cordoned"
+      ],
+      "host_mac_mismatch_lines": 0,
+      "run_pod_sandbox_failure_lines": 0
+    },
+    {
+      "job": 165017346698,
+      "name": "worker-assigned-runtime",
+      "conclusion": "success",
+      "pass_lines": [
+        "2027-01-02T10:36:23.8159285Z PASS: native assigned worker actual CRI Running/Ready, logs, Pod IP, Service DNS/HTTP, API deletion and exact CRI/IPAM cleanup",
+        "2027-01-02T10:36:23.8160137Z PASS: actual native worker mTLS automatic Node/mesh allocation, actual mesh apply, receipt ACK renewal, control-plane-loss quarantine; controlled assigned workload tested, scheduler still cordoned"
+      ],
+      "host_mac_mismatch_lines": 0,
+      "run_pod_sandbox_failure_lines": 0
+    },
+    {
+      "job": 165017346736,
+      "name": "worker-network-runtime",
+      "conclusion": "success",
+      "pass_lines": [
+        "2027-01-02T10:36:20.2523760Z PASS: actual dedicated dynamic worker containerd, assigned bridge/WireGuard, CNI guard receipt, Running container/logs, CRI/IPAM cleanup and independent unacknowledged lease quarantine"
+      ],
+      "host_mac_mismatch_lines": 0,
+      "run_pod_sandbox_failure_lines": 0
+    },
+    {
+      "job": 165017346435,
+      "name": "guarded-runtime",
+      "conclusion": "success",
+      "pass_lines": [
+        "2027-01-02T10:38:39.0692213Z PASS: persisted egress restriction survives guard recovery",
+        "2027-01-02T10:38:42.3182158Z PASS: guarded API ingress/egress isolation matrix"
+      ],
+      "host_mac_mismatch_lines": 0,
+      "run_pod_sandbox_failure_lines": 0
+    }
+  ],
+  "scope": "Actual deliberate host-only drift restored and actual scheduler rerun succeeded; no claim that the unidentified CI writer was udev or that intermittent failure can never recur. Single-worker scheduler and local CNI mechanisms are not multi-VM HA acceptance.",
+  "cni_and_scheduler_relevant_jobs_completed_success": true,
+  "full_primary_ci_claim": false,
+  "separate_retained_terminal_job": {
+    "id": 165017346808,
+    "name": "worker-terminal-retained-logs",
+    "conclusion": "failure",
+    "assertion": "actual durable local terminal confirmation unavailable",
+    "actual_cni_sandbox_start_and_cri_cleanup_succeeded": true,
+    "host_mac_mismatch_lines": 0,
+    "run_pod_sandbox_failure_lines": 0,
+    "selected_redacted_log_lines": [
+      "2027-01-02T10:37:45.5060244Z AssertionError: actual durable local terminal confirmation unavailable",
+      "2027-01-02T10:37:45.5572941Z time=\"2027-01-02T10:36:40.266482781Z\" level=info msg=\"RunPodSandbox for name:\\\"worker-web\\\" uid:\\\"bloodk8s-14\\\" namespace:\\\"default\\\" returns sandbox id \\\"[id]\\\"\"",
+      "2027-01-02T10:37:45.5587212Z time=\"2027-01-02T10:37:05.335595356Z\" level=info msg=\"StartContainer for \\\"[id]\\\" returns successfully\"",
+      "2027-01-02T10:37:45.5633166Z time=\"2027-01-02T10:37:22.289211849Z\" level=info msg=\"RemoveContainer for \\\"[id]\\\" returns successfully\"",
+      "2027-01-02T10:37:45.5643616Z time=\"2027-01-02T10:37:22.857050345Z\" level=info msg=\"StopPodSandbox for \\\"[id]\\\" returns successfully\"",
+      "2027-01-02T10:37:45.5649142Z time=\"2027-01-02T10:37:23.343328138Z\" level=info msg=\"Ensure that sandbox [id] in task-service has been cleanup successfully\"",
+      "2027-01-02T10:37:45.5650244Z time=\"2027-01-02T10:37:23.344382968Z\" level=info msg=\"RemovePodSandbox \\\"[id]\\\" returns successfully\""
+    ]
+  }
+}

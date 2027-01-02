@@ -1,0 +1,1123 @@
+{
+  "actual_profiles": [
+    {
+      "exit_code": 1,
+      "expiry_at_return": {},
+      "expiry_attempts": [],
+      "failed_phase": "steady",
+      "failure": "all measured worker protocol ACKs must actually succeed",
+      "foreign_writer_evidence": {},
+      "layout": "records-v1",
+      "lost_ack_evidence": {},
+      "measured_worker_count": 2,
+      "negative_results": [],
+      "run": "d0bf2ec-records-composed-untraced",
+      "runtime_policy_bound": true,
+      "samples": [
+        {
+          "elapsed_ms": 2517.972,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "bootstrap",
+          "route": "heartbeat",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 3160.682,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "bootstrap",
+          "route": "heartbeat",
+          "status": 200,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 5010.835,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "bootstrap",
+          "route": "mesh-plan",
+          "status": 0,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 5023.585,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "bootstrap",
+          "route": "mesh-plan",
+          "status": 0,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 5016.737,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "bootstrap",
+          "route": "heartbeat",
+          "status": 0,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 3312.071,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "bootstrap",
+          "route": "heartbeat",
+          "status": 200,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 2592.062,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "bootstrap",
+          "route": "mesh-plan",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 2450.883,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "bootstrap",
+          "route": "mesh-plan",
+          "status": 200,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 2752.4,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "steady",
+          "route": "heartbeat",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 3021.563,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "steady",
+          "route": "heartbeat",
+          "status": 200,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 2231.811,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "steady",
+          "route": "mesh-plan",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 2596.353,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "steady",
+          "route": "mesh-ack",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 5006.652,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "steady",
+          "route": "mesh-plan",
+          "status": 0,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 2928.666,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "steady",
+          "route": "heartbeat",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 5006.059,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "steady",
+          "route": "heartbeat",
+          "status": 0,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 5008.545,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "steady",
+          "route": "mesh-plan",
+          "status": 0,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 5012.303,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "steady",
+          "route": "mesh-plan",
+          "status": 0,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 5019.604,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "steady",
+          "route": "heartbeat",
+          "status": 0,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 3032.079,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "steady",
+          "route": "heartbeat",
+          "status": 200,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 5022.207,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "steady",
+          "route": "mesh-plan",
+          "status": 0,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 5010.964,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "steady",
+          "route": "mesh-plan",
+          "status": 0,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 4471.809,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "steady",
+          "route": "heartbeat",
+          "status": 200,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 2742.862,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "steady",
+          "route": "mesh-plan",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 5011.759,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "steady",
+          "route": "mesh-ack",
+          "status": 0,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 5013.493,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "steady",
+          "route": "mesh-plan",
+          "status": 0,
+          "worker": "b"
+        }
+      ],
+      "setup": [
+        {
+          "elapsed_ms": 1254.766,
+          "phase": "enrollment",
+          "route": "admin-enroll",
+          "status": 201,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 2160.67,
+          "phase": "enrollment",
+          "route": "register",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 2116.909,
+          "phase": "enrollment",
+          "route": "admin-enroll",
+          "status": 201,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 2927.093,
+          "phase": "enrollment",
+          "route": "register",
+          "status": 200,
+          "worker": "b"
+        }
+      ],
+      "skipped_unresolved_heartbeats": [
+        {
+          "phase": "bootstrap",
+          "reason": "prior-heartbeat-outcome-unresolved",
+          "route": "heartbeat",
+          "session_status": 0,
+          "worker": "a"
+        },
+        {
+          "phase": "steady",
+          "reason": "prior-heartbeat-outcome-unresolved",
+          "route": "heartbeat",
+          "session_status": 0,
+          "worker": "a"
+        },
+        {
+          "phase": "steady",
+          "reason": "prior-heartbeat-outcome-unresolved",
+          "route": "heartbeat",
+          "session_status": 0,
+          "worker": "a"
+        }
+      ],
+      "startup": {
+        "process_exit_code": null,
+        "shared_policy_marker_present": true
+      },
+      "status": "failed",
+      "trace_enabled": false,
+      "variant": "composed",
+      "worker_http_timeout_seconds": 5
+    },
+    {
+      "exit_code": 1,
+      "expiry_at_return": {},
+      "expiry_attempts": [],
+      "failed_phase": "steady",
+      "failure": "all measured worker protocol ACKs must actually succeed",
+      "foreign_writer_evidence": {},
+      "layout": "records-v1",
+      "lost_ack_evidence": {},
+      "measured_worker_count": 2,
+      "negative_results": [],
+      "run": "d0bf2ec-records-baseline-untraced",
+      "runtime_policy_bound": true,
+      "samples": [
+        {
+          "elapsed_ms": 2729.846,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "bootstrap",
+          "route": "heartbeat",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 5008.534,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "bootstrap",
+          "route": "heartbeat",
+          "status": 0,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 5019.386,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "bootstrap",
+          "route": "mesh-plan",
+          "status": 0,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 4331.516,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "bootstrap",
+          "route": "mesh-plan",
+          "status": 200,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 2448.627,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "bootstrap",
+          "route": "heartbeat",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 2209.78,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "bootstrap",
+          "route": "heartbeat",
+          "status": 200,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 2710.502,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "bootstrap",
+          "route": "mesh-plan",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 2396.99,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "bootstrap",
+          "route": "mesh-plan",
+          "status": 200,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 1691.768,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "steady",
+          "route": "heartbeat",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 2290.287,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "steady",
+          "route": "heartbeat",
+          "status": 200,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 2604.443,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "steady",
+          "route": "mesh-plan",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 3305.147,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "steady",
+          "route": "mesh-ack",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 2380.893,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "steady",
+          "route": "mesh-plan",
+          "status": 200,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 5009.985,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "steady",
+          "route": "mesh-ack",
+          "status": 0,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 3326.542,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "steady",
+          "route": "heartbeat",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 5008.076,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "steady",
+          "route": "heartbeat",
+          "status": 0,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 3095.901,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "steady",
+          "route": "mesh-plan",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 5007.955,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "steady",
+          "route": "mesh-ack",
+          "status": 0,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 5007.413,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "steady",
+          "route": "mesh-plan",
+          "status": 0,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 4487.987,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "steady",
+          "route": "heartbeat",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 5008.587,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "steady",
+          "route": "heartbeat",
+          "status": 0,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 5006.018,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "steady",
+          "route": "mesh-plan",
+          "status": 0,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 3510.526,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "steady",
+          "route": "mesh-plan",
+          "status": 200,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 5009.421,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "steady",
+          "route": "mesh-ack",
+          "status": 0,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 4223.49,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "steady",
+          "route": "heartbeat",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 5011.363,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "steady",
+          "route": "heartbeat",
+          "status": 0,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 5006.454,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "steady",
+          "route": "mesh-plan",
+          "status": 0,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 5006.811,
+          "exact_expected_shape": null,
+          "gateway": null,
+          "gateway_order": null,
+          "phase": "steady",
+          "route": "mesh-plan",
+          "status": 0,
+          "worker": "b"
+        }
+      ],
+      "setup": [
+        {
+          "elapsed_ms": 2936.533,
+          "phase": "enrollment",
+          "route": "admin-enroll",
+          "status": 201,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 3227.986,
+          "phase": "enrollment",
+          "route": "register",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 2246.28,
+          "phase": "enrollment",
+          "route": "admin-enroll",
+          "status": 201,
+          "worker": "b"
+        },
+        {
+          "elapsed_ms": 2685.508,
+          "phase": "enrollment",
+          "route": "register",
+          "status": 200,
+          "worker": "b"
+        }
+      ],
+      "skipped_unresolved_heartbeats": [
+        {
+          "phase": "bootstrap",
+          "reason": "prior-heartbeat-outcome-unresolved",
+          "route": "heartbeat",
+          "session_status": 0,
+          "worker": "b"
+        },
+        {
+          "phase": "steady",
+          "reason": "prior-heartbeat-outcome-unresolved",
+          "route": "heartbeat",
+          "session_status": 0,
+          "worker": "b"
+        }
+      ],
+      "startup": {
+        "process_exit_code": null,
+        "shared_policy_marker_present": true
+      },
+      "status": "failed",
+      "trace_enabled": false,
+      "variant": "baseline",
+      "worker_http_timeout_seconds": 5
+    },
+    {
+      "exit_code": 1,
+      "expiry_at_return": {
+        "attempt": 2,
+        "proof": {
+          "actual_final_compare_succeeded": true,
+          "delay_ms": 1323.922,
+          "final_ns": 129361488423727,
+          "first_ns": 129359781308775,
+          "proof_before_expiry": true,
+          "return_after_expiry": true,
+          "return_ns": 129362813398923
+        },
+        "qualified": true,
+        "status": 503
+      },
+      "expiry_attempts": [
+        {
+          "attempt": 1,
+          "proof": {},
+          "qualified": false,
+          "status": 503
+        },
+        {
+          "attempt": 2,
+          "proof": {
+            "actual_final_compare_succeeded": true,
+            "delay_ms": 1323.922,
+            "final_ns": 129361488423727,
+            "first_ns": 129359781308775,
+            "proof_before_expiry": true,
+            "return_after_expiry": true,
+            "return_ns": 129362813398923
+          },
+          "qualified": true,
+          "status": 503
+        }
+      ],
+      "failed_phase": "expiry-recovery",
+      "failure": "late GET altered durable ACK or fresh recovery failed",
+      "foreign_writer_evidence": {},
+      "layout": "records-v1",
+      "lost_ack_evidence": {},
+      "measured_worker_count": 1,
+      "negative_results": [],
+      "run": "d0bf2ec-composed-expiry-return",
+      "runtime_policy_bound": true,
+      "samples": [
+        {
+          "elapsed_ms": 2314.883,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 3,
+            "lease_renewals": 2,
+            "mutation_txns": 1,
+            "other": 0,
+            "owner_compares": 4
+          },
+          "gateway_order": [
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns"
+          ],
+          "phase": "bootstrap",
+          "route": "heartbeat",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 5007.14,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 9,
+            "lease_renewals": 3,
+            "mutation_txns": 3,
+            "other": 0,
+            "owner_compares": 7
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew"
+          ],
+          "phase": "bootstrap",
+          "route": "mesh-plan",
+          "status": 0,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 4175.926,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 6,
+            "lease_renewals": 3,
+            "mutation_txns": 2,
+            "other": 0,
+            "owner_compares": 8
+          },
+          "gateway_order": [
+            "owner_compares",
+            "mutation_txns",
+            "full_reads",
+            "full_reads",
+            "owner_compares",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns"
+          ],
+          "phase": "bootstrap",
+          "route": "heartbeat",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 1827.671,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 3,
+            "lease_renewals": 1,
+            "mutation_txns": 0,
+            "other": 0,
+            "owner_compares": 3
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "owner_compares",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares"
+          ],
+          "phase": "bootstrap",
+          "route": "mesh-plan",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 2232.252,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 5,
+            "lease_renewals": 1,
+            "mutation_txns": 1,
+            "other": 0,
+            "owner_compares": 2
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns"
+          ],
+          "phase": "steady",
+          "route": "heartbeat",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 1997.972,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 4,
+            "lease_renewals": 1,
+            "mutation_txns": 0,
+            "other": 0,
+            "owner_compares": 3
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_compares",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares"
+          ],
+          "phase": "steady",
+          "route": "mesh-plan",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 2246.161,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 3,
+            "lease_renewals": 2,
+            "mutation_txns": 1,
+            "other": 0,
+            "owner_compares": 4
+          },
+          "gateway_order": [
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns"
+          ],
+          "phase": "steady",
+          "route": "mesh-ack",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 4440.603,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 9,
+            "lease_renewals": 3,
+            "mutation_txns": 3,
+            "other": 0,
+            "owner_compares": 6
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "mutation_txns"
+          ],
+          "phase": "steady",
+          "route": "heartbeat",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 1807.831,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 2,
+            "lease_renewals": 2,
+            "mutation_txns": 0,
+            "other": 0,
+            "owner_compares": 5
+          },
+          "gateway_order": [
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares",
+            "full_reads",
+            "owner_compares",
+            "full_reads",
+            "owner_pre_renew",
+            "lease_renewals",
+            "owner_compares"
+          ],
+          "phase": "steady",
+          "route": "mesh-plan",
+          "status": 200,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 5007.392,
+          "exact_expected_shape": false,
+          "gateway": {
+            "failed_gateway": 0,
+            "full_reads": 21,
+            "lease_renewals": 0,
+            "mutation_txns": 0,
+            "other": 0,
+            "owner_compares": 0
+          },
+          "gateway_order": [
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads",
+            "full_reads"
+          ],
+          "phase": "steady",
+          "route": "mesh-ack",
+          "status": 0,
+          "worker": "a"
+        }
+      ],
+      "setup": [
+        {
+          "elapsed_ms": 1779.764,
+          "phase": "enrollment",
+          "route": "admin-enroll",
+          "status": 201,
+          "worker": "a"
+        },
+        {
+          "elapsed_ms": 2068.411,
+          "phase": "enrollment",
+          "route": "register",
+          "status": 200,
+          "worker": "a"
+        }
+      ],
+      "skipped_unresolved_heartbeats": [],
+      "startup": {
+        "process_exit_code": null,
+        "shared_policy_marker_present": true
+      },
+      "status": "failed",
+      "trace_enabled": true,
+      "variant": "composed",
+      "worker_http_timeout_seconds": 5
+    }
+  ],
+  "base_commit": "d0bf2ecf25f2b2331a505e3285b8c0125cf53671",
+  "baseline_native_sha256": "58bd252b95afaaef99e8629b4085773182f35a531130edeb6bbe0c4589baa755",
+  "baseline_worker_sha256": "bc04140119309b5db0160a3d2c02c323f4fed0b19aa1ac14c66e5aa59b9e2b65",
+  "candidate_native_check_and_pinned_build": "passed",
+  "candidate_native_sha256": "dc4ac1bbaf7b7d6d9a71bbf4d4c4847941d3ea6ed8c818bd618a5a3aec026fc0",
+  "candidate_native_tests": {
+    "passed": 243,
+    "total": 243
+  },
+  "candidate_source_patch_sha256": "190c8006c90cf0056b781f7d33bc17aaf1c2f6a74b5400b320130f11112580d4",
+  "candidate_worker_sha256": "9e5485337e479ab68e8905e1c1304d8ef9f8227ca0f5c75aa4e5b568d5280a69",
+  "common_cri_sha256": "d952099899d742116aebaba9fc8bd1b12d3a5000779be86a1b8363b679c61d72",
+  "common_tls_sha256": "ff3391d7a108ea8fef5b3de4c3e0e9bdd25a88160c5f9487da22d6512bc9b0cb",
+  "date_utc": "2027-01-02",
+  "disposition": "held-unapplied",
+  "expiry_recovery_qualified": false,
+  "local_candidate_regressions": {
+    "mesh_protocol": {
+      "exit_code": 0,
+      "result": "PASS: real mTLS materializes cordoned Nodes, allocates durable CIDRs without seeded ledger, exact mesh ACK sequence/restart, revocation/retirement, stale heartbeat recovery, no tombstone reuse or UID transfer; no Node Ready fabricated"
+    },
+    "node_identity_concurrency": {
+      "capability_without_real_node_denied": true,
+      "duplicate_enrollment_fingerprint_denied": true,
+      "durable_uid_epoch_sequence_verified": true,
+      "exact_enrollment_transitions": 4,
+      "exact_session_journal_events": 10,
+      "exit_code": 0,
+      "old_heartbeat_committed_before_revoke": true,
+      "old_heartbeat_committed_before_rotation": true,
+      "parallel_per_batch": 8,
+      "parallel_same_sequence_batches": 4,
+      "runtime_ready_claimed": false,
+      "stale_generation_writes_after_fence": 0,
+      "status": "passed"
+    },
+    "worker_credential": {
+      "exit_code": 0,
+      "result": "PASS: actual native worker expiry on existing TLS, reconnect refused, live certificate rotation fences prior connection, explicit worker session replacement, valid proof cannot bypass unsafe bridge files, no synthesized Node"
+    }
+  },
+  "notes": "Untraced direct native gateway matched records-v1 both fail steady at original5s. Real isolated expiry delay crossed actual successful final owner proof and exact freshness-specific503; recovery equality failed after earlier second ACK timeout, unknown commit possible but not established. Corrected test-only fixture resolves prior durable ACK via GET; not rerun. No latency claim from one successful ACK each. No full snapshot repeat after failed records pair.",
+  "remote_negative_scope_fencing_lost_ack_qualified": false,
+  "runtime_or_ha_availability_claim": false,
+  "schema": "bloodk8s-ha-private-composed-profile-v1",
+  "snapshot_pair_repeated": false,
+  "source_graph_verification": "Every tracked src/adapter/cri/package.blood/package.lock/scripts/build.sh byte matches main baseline; candidate only src/node_agent.blood and src/mesh_protocol.blood differ. Actual TLS/CRI binaries match. No worker process or host runtime used in these protocol fixtures.",
+  "specific_expiry_return_refusal_observed": true,
+  "stable_two_worker_untraced_24of24": false,
+  "tested_fixture_sha256": "9708eda81e602561c00a3026105dea97e978443ae3b94101ad3ea912f63deca1",
+  "untested_expiry_recovery_fixture_correction_sha256": "70abcd5478e77925e40dd94c4285c13f060cf271d7a922c08b0d836ea480024d"
+}
