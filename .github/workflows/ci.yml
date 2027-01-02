@@ -845,6 +845,72 @@ jobs:
           sudo journalctl -u bloodk8s-worker-logs-ci --no-pager -n 300 || true
           sudo systemctl stop bloodk8s-worker-logs-ci || true
 
+  ha-early-health-reservation:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        layout: [records-v1, snapshot-v2]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bloodk8s-tested-binaries-${{ github.sha }}
+          path: bin/
+      - name: Verify tested binary digests and permissions
+        run: |
+          (cd bin && sha256sum -c SHA256SUMS)
+          chmod 0755 bin/bloodk8s bin/bloodk8s-worker bin/blood-cri bin/blood-tls
+      - uses: ./.github/actions/pinned-kubectl
+      - name: Install verified pinned etcd
+        run: bash scripts/install-etcd-test.sh
+      - name: Actual bound mTLS pre-ACK desired reservation, no runtime attestation
+        env:
+          BLOODK8S_HA_TEST_DISPOSABLE: "1"
+        run: |
+          set -o pipefail
+          mkdir -p build/early-health-evidence
+          python3 tests/ha-early-health-live.py --layout "${{ matrix.layout }}" | tee "build/early-health-evidence/${{ matrix.layout }}.jsonl"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: early-health-${{ matrix.layout }}-${{ github.sha }}
+          path: build/early-health-evidence/
+          if-no-files-found: warn
+          retention-days: 14
+
+  worker-pre-ack-health-runtime:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bloodk8s-tested-binaries-${{ github.sha }}
+          path: bin/
+      - name: Verify tested binary digests and permissions
+        run: |
+          (cd bin && sha256sum -c SHA256SUMS)
+          chmod 0755 bin/bloodk8s bin/bloodk8s-worker bin/blood-cri bin/blood-tls
+      - name: Prepare isolated dedicated worker runtime
+        run: |
+          sudo env BLOODK8S_WORKER_HOST=1 bash scripts/setup-worker-runtime.sh install
+          sudo env BLOODK8S_WORKER_HOST=1 bash scripts/setup-worker-runtime.sh prepare
+          sudo systemd-run --unit=bloodk8s-worker-health-ci --property=Type=simple --property=Delegate=yes /bin/bash "$(pwd)/scripts/setup-worker-runtime.sh" foreground
+          sudo bash scripts/setup-worker-runtime.sh ready
+      - name: Actual automatic protected health workload and capability lease
+        run: sudo env PATH="/usr/local/bin:$PATH" BLOODK8S_E2E_DISPOSABLE=1 BLOODK8S_WORKER_HEALTH=1 BLOODK8S_WORKER_EARLY_HEALTH=1 python3 tests/e2e/worker-mesh-live.py
+      - name: Stop dedicated runtime
+        if: always()
+        run: |
+          sudo journalctl -u bloodk8s-worker-health-ci --no-pager -n 300 || true
+          sudo systemctl stop bloodk8s-worker-health-ci || true
   worker-health-runtime:
     needs: build
     runs-on: ubuntu-24.04

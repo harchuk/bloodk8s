@@ -104,6 +104,36 @@ persisted policy is immutable; legacy `ha-api-only` prefixes remain off/off.
 Workers must complete explicit root-owned mesh and assigned-runtime setup as
 described in [worker networking](worker-network.md).
 
+The opt-in protected health bootstrap may pre-materialize a desired-only
+`Pending` Pod after a fresh exact enrolled worker reports runtime/network
+availability and its active nonretired mesh attachment has been durably
+allocated. Current eligible peer allocations converge first. No mesh ACK is
+invented: this immutable Node-owned reservation does not authorize a sandbox,
+Service lease, capacity, or Ready. The worker sees the reservation in the
+complete assignment LIST, but its protected runtime-spec requires a genuine
+current guarded mesh ACK and host prerequisites. The worker still checks its
+supervised local mesh lease and actual host proof before CRI; readiness still
+requires the observed health container, guarded CNI and Service/DNS. A clean
+worker with CNI not yet configured cannot meet the runtime/network report
+condition; this pre-reservation is particularly useful after actual host apply
+followed by an unsuccessful ACK attempt.
+
+The [exact qualification run 53293716952](https://github.com/harchuk/bloodk8s/actions/runs/53293716952)
+on `4e9910b` passed all six jobs after retrying a dependency download reset and
+a post-revoke read timeout. Actual isolated native worker qualification
+withheld the first ACK request before transmission after genuine host apply,
+verified closed kernel gates and no CRI workloads, then obtained an actual
+native heartbeat. The protected desired Pod existed before ACK, remained
+Pending, and its executable payload and Service lease were denied. The first
+actual ACK retained the exact Pod UID and resourceVersion; an actual
+supervised execution subsequently produced a real Running health application,
+CNI receipt, capability, and quarantine/revocation denial. The two bound
+encrypted etcd layouts independently verified the reported-only protocol
+denials, including an unacknowledged runtime report, wrong identity/epoch,
+heartbeat expiry and revoked enrollment, without any actual CRI/ACK. See
+[sanitized evidence](benchmarks/early-health-reservation-20270102.json).
+This does not qualify full multi-VM runtime HA or a general latency gain.
+
 A remote Node is only Ready and allocatable while its exact current
 authenticated enrollment/session, guarded mesh lease, protected real health
 sandbox, Service/DNS receipt and execution-capability inventory are valid.

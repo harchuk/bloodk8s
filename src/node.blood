@@ -410,6 +410,10 @@ fn remote_pass(snapshot:bloodk8s.store.Snapshot,now:u64,bootstrap:bool,activate:
             return remote_put(snapshot,bloodk8s.mesh.RECORD_KIND,bloodk8s.mesh.RECORD_NAME,ledger_record ?? .Null,value)?
         }
     }
+    // First converge all currently eligible Node and CIDR allocations.
+    // Desired-only health reservations must not add writes between peer
+    // topology generations, or consume a newly acquired ACK window.
+    let health_candidate:Option<std.json.Value>=.None
     for session in snapshot.records{
         if session.kind!="nodeagents" || session.namespace_!=""{continue}
         let .Some(id)=remote_identity(snapshot,session.name,now,true) else{continue}
@@ -447,17 +451,19 @@ fn remote_pass(snapshot:bloodk8s.store.Snapshot,now:u64,bootstrap:bool,activate:
         let included=false
         for row in l.rows{if same_attachment(row,candidate){included=true}}
         if included{
-            // This opt-in privileged bootstrap is not scheduler placement.
-            // Reserve exactly one system-owned fixed probe only after a
-            // fresh worker and guarded mesh ACK. Absence or collision keeps
-            // capability unavailable; do not adopt the user object.
-            if bootstrap && remote_host_prerequisites(snapshot,node,now){
-                let name=bloodk8s.node_scope.health_name(s(f(node,"metadata"),"uid"))
-                let ns_exists=remote_lookup(snapshot,"namespaces","kube-system").is_some()
-                if !health_name_occupied(snapshot,name) && ns_exists{
-                    let .Some(probe)=bloodk8s.node_scope.new_health_probe(node,id.epoch) else{return .Retry}
-                    if bloodk8s.store.put_if_absent_at_revision("pods","kube-system",name,snapshot.revision,probe)?.is_some(){return .Changed}
-                    return .Retry
+            // Opt-in desired reservation only, not runtime authority or
+            // scheduler placement. All real runtime and Ready gates still
+            // require the current guarded ACK. Precreate Pending so the
+            // first valid short-lived ACK need not wait for another CAS.
+            if bootstrap && health_candidate.is_none() && remote_observed_ready(id){
+                if attachment_for(snapshot,node) is .Some(row){
+                    if !row.retired && same_attachment(row,candidate) && bloodk8s.mesh_state.attachment_authorized(snapshot,row){
+                        let name=bloodk8s.node_scope.health_name(s(f(node,"metadata"),"uid"))
+                        if !health_name_occupied(snapshot,name) && remote_lookup(snapshot,"namespaces","kube-system").is_some(){
+                            let .Some(probe)=bloodk8s.node_scope.new_health_probe(node,id.epoch) else{return .Retry}
+                            health_candidate=.Some(probe)
+                        }
+                    }
                 }
             }
             continue
@@ -465,6 +471,11 @@ fn remote_pass(snapshot:bloodk8s.store.Snapshot,now:u64,bootstrap:bool,activate:
         let .Some(next)=bloodk8s.mesh.allocate(l,l.generation,candidate) else{continue}
         let .Some(value)=bloodk8s.mesh.record(next) else{return .Retry}
         return remote_put(snapshot,bloodk8s.mesh.RECORD_KIND,bloodk8s.mesh.RECORD_NAME,ledger_record ?? .Null,value)?
+    }
+    if health_candidate is .Some(probe){
+        let name=s(f(probe,"metadata"),"name")
+        if bloodk8s.store.put_if_absent_at_revision("pods","kube-system",name,snapshot.revision,probe)?.is_some(){return .Changed}
+        return .Retry
     }
     .Idle
 }
@@ -522,7 +533,9 @@ pub fn reconcile_remote()->bool needs {std.sys.Fs,std.sys.Process,std.sys.Clock,
 }
 
 fn test_remote_enrollment(name:str,ip:str,key:str,epoch:str,heartbeat:u64)->std.json.Value needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
-    let es=set(set(set(set(set(set(obj(),"fingerprint",t("cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc")),"generation",rn(1u64)),"active",.Bool{value:true}),"transportIPv4",t(ip)),"transportPublicKey",t(key)),"transportPort",rn(51820u64))
+    // Concurrent test workers must have distinct certificate identities.
+    let fingerprint=std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(name)))
+    let es=set(set(set(set(set(set(obj(),"fingerprint",t(fingerprint)),"generation",rn(1u64)),"active",.Bool{value:true}),"transportIPv4",t(ip)),"transportPublicKey",t(key)),"transportPort",rn(51820u64))
     let e=bloodk8s.node_agent.test_persist_identity("nodeenrollments",name,set(set(set(obj(),"kind",t("BloodNodeEnrollment")),"metadata",set(obj(),"name",t(name))),"spec",es))?
     let ss=set(set(set(set(set(obj(),"epoch",t(epoch)),"enrollmentGeneration",rn(1u64)),"enrollmentUid",f(f(e,"metadata"),"uid")),"registrationNonce",t("dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd")),"previousEpoch",t(""))
     let obs:std.json.Value=if heartbeat==0u64{.Null}else{std.json.Value.parse(r#"{"runtimeReady":true,"networkReady":true,"cpuMilli":2000,"memoryBytes":1048576,"pods":10}"#) ?? .Null}
@@ -599,6 +612,84 @@ test "remote Node materialization requires fresh transport enrollment; monotonic
         let .Some(next)=bloodk8s.store.get("nodes","","worker-c")? else{assert false;return}
         assert s(f(next,"spec"),"podCIDR")=="10.244.2.0/24"
         assert s(f(next,"metadata"),"uid")!=uid
+    }
+}
+
+test "protected health desired reservation precedes ACK but not allocation fresh identity or actual runtime gate"{
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed}{
+        let epoch="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        let _=bloodk8s.store.put("namespaces","","kube-system",std.json.Value.parse(r#"{"kind":"Namespace","metadata":{"name":"kube-system"}}"#)?)?
+        let a=test_remote_enrollment("worker-a","192.168.1.2","AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",epoch,100u64)?
+        let _=test_remote_enrollment("worker-b","192.168.1.3","AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=","bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",100u64)?
+        // First status/Node/CIDR work must complete before health creation.
+        test_remote_drain(100u64)?
+        let before=bloodk8s.store.read()?
+        let .Some(na)=remote_lookup(before,"nodes","worker-a") else{assert false;return}
+        let .Some(nb)=remote_lookup(before,"nodes","worker-b") else{assert false;return}
+        let .Some(ledger)=remote_lookup(before,bloodk8s.mesh.RECORD_KIND,bloodk8s.mesh.RECORD_NAME) else{assert false;return}
+        let .Some(l)=bloodk8s.mesh.decode(f(ledger,"spec")) else{assert false;return}
+        assert l.rows.len()==2u64 && l.generation==2u64
+        let hname=bloodk8s.node_scope.health_name(s(f(na,"metadata"),"uid"))
+        let bname=bloodk8s.node_scope.health_name(s(f(nb,"metadata"),"uid"))
+        assert bloodk8s.store.get("pods","kube-system",hname)?.is_none()
+        // Actual clock staleness cannot create a desired probe.
+        test_remote_drain_mode(131u64,true)?
+        assert bloodk8s.store.get("pods","kube-system",hname)?.is_none()
+        for name in ["worker-a","worker-b"]{
+            let .Some(session)=remote_lookup(bloodk8s.store.read()?,"nodeagents",name) else{assert false;return}
+            let status=set(set(f(session,"status"),"sequence",rn(2u64)),"lastHeartbeatUnixSeconds",rn(140u64))
+            let _=bloodk8s.node_agent.test_persist_identity("nodeagents",name,set(session,"status",status))?
+        }
+        test_remote_drain_mode(140u64,true)?
+        let before_ack=bloodk8s.store.read()?
+        let .Some(p)=bloodk8s.store.get("pods","kube-system",hname)? else{assert false;return}
+        assert bloodk8s.store.get("pods","kube-system",bname)?.is_some()
+        let uid=s(f(na,"metadata"),"uid")
+        assert bloodk8s.node_scope.health_probe(p,"worker-a",uid,epoch) && f(p,"status")==set(obj(),"phase",t("Pending"))
+        assert !remote_host_prerequisites(before_ack,na,140u64) && !remote_execution_capable(before_ack,na,140u64)
+        assert f(f(na,"spec"),"unschedulable").as_bool()==.Some(true) && s(f(f(na,"status"),"allocatable"),"pods")=="0"
+        assert remote_lookup(before_ack,"meshacks","worker-a").is_none()
+        assert !health_binding_current(before_ack,set(p,"status",set(obj(),"phase",t("Running"))))
+        // Actual ACK protocol pure fixture. No CRI/Ready inference, same
+        // reserved Pod UID/RV before and after the first accepted ACK.
+        let .Some(attachment)=attachment_for(before_ack,na) else{assert false;return}
+        let .Some(plan)=bloodk8s.mesh.plan(l,attachment) else{assert false;return}
+        let digest=std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(bloodk8s.mesh_protocol.canonical_plan(plan))))
+        let ack_spec=set(set(set(set(set(set(set(set(set(set(obj(),"nodeUID",t(uid)),"enrollmentUid",f(f(a,"metadata"),"uid")),"enrollmentGeneration",rn(1u64)),"epoch",t(epoch)),"clusterID",t(l.cluster)),"meshGeneration",rn(l.generation)),"receiptDigest",t(digest)),"sequence",rn(1u64)),"observedUnixSeconds",rn(140u64)),"leaseUntilUnixSeconds",rn(170u64))
+        let ack=set(set(set(obj(),"kind",t("BloodMeshAck")),"metadata",set(obj(),"name",t("worker-a"))),"spec",ack_spec)
+        assert bloodk8s.store.put_if_absent_at_revision("meshacks","","worker-a",before_ack.revision,ack)?.is_some()
+        test_remote_drain_mode(140u64,true)?
+        let after=bloodk8s.store.read()?
+        assert bloodk8s.store.get("pods","kube-system",hname)?==.Some(p.clone())
+        assert remote_host_prerequisites(after,na,140u64) && !remote_host_prerequisites(after,na,171u64)
+        assert !remote_execution_capable(after,na,140u64)
+        let _=bloodk8s.node_agent.test_persist_identity("nodeenrollments","worker-a",set(a,"spec",set(set(f(a,"spec"),"active",.Bool{value:false}),"generation",rn(2u64))))?
+        let revoked=bloodk8s.store.read()?
+        assert !health_binding_current(revoked,p) && !remote_host_prerequisites(revoked,na,141u64)
+        test_remote_drain_mode(170u64,true)?
+        let final=bloodk8s.store.read()?
+        let .Some(retired)=attachment_for(final,na) else{assert false;return}
+        assert retired.retired && bloodk8s.store.get("pods","kube-system",hname)?==.Some(p)
+        assert !remote_host_prerequisites(final,na,170u64)
+    }
+}
+
+test "early desired probe does not interleave still-eligible peer topology allocation"{
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed}{
+        let _=bloodk8s.store.put("namespaces","","kube-system",std.json.Value.parse(r#"{"kind":"Namespace","metadata":{"name":"kube-system"}}"#)?)?
+        let _=test_remote_enrollment("worker-a","192.168.1.2","AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=","aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",100u64)?
+        let _=test_remote_enrollment("worker-b","192.168.1.3","AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=","bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",100u64)?
+        for _ in 0u64..32u64{
+            let snapshot=bloodk8s.store.read()?
+            if bloodk8s.store.list("pods","kube-system")?.len()>0u64{
+                let .Some(record)=remote_lookup(snapshot,bloodk8s.mesh.RECORD_KIND,bloodk8s.mesh.RECORD_NAME) else{assert false;return}
+                let .Some(l)=bloodk8s.mesh.decode(f(record,"spec")) else{assert false;return}
+                assert l.rows.len()==2u64 && l.generation==2u64
+                return
+            }
+            match remote_pass(snapshot,100u64,true,false)?{.Changed=>(),_=>{assert false;return}}
+        }
+        assert false
     }
 }
 
@@ -706,7 +797,11 @@ pub fn health_binding_current(snapshot:bloodk8s.store.Snapshot,p:std.json.Value)
     let name=s(f(p,"spec"),"nodeName")
     let .Some(node)=remote_lookup(snapshot,"nodes",name) else{return false}
     let .Some(id)=remote_identity(snapshot,name,0u64,false) else{return false}
-    node_identity_exact(node,id) && bloodk8s.node_scope.health_probe(p,name,s(f(node,"metadata"),"uid"),id.epoch)
+    let .Some(row)=attachment_for(snapshot,node) else{return false}
+    !row.retired && same_attachment(row,remote_attachment(node,id)) &&
+      bloodk8s.mesh_state.attachment_authorized(snapshot,row) && remote_observed_ready(id) &&
+      node_identity_exact(node,id) && bloodk8s.node_scope.health_probe(p,name,s(f(node,"metadata"),"uid"),id.epoch) &&
+      f(p,"status")==set(obj(),"phase",t("Pending"))
 }
 fn capability_live_valid(snapshot:bloodk8s.store.Snapshot,name:str,spec:std.json.Value,now:u64)->bool{
     if !capability_spec_shape(spec){return false}
