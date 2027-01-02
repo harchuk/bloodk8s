@@ -533,7 +533,9 @@ pub fn reconcile_remote()->bool needs {std.sys.Fs,std.sys.Process,std.sys.Clock,
 }
 
 fn test_remote_enrollment(name:str,ip:str,key:str,epoch:str,heartbeat:u64)->std.json.Value needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
-    let es=set(set(set(set(set(set(obj(),"fingerprint",t("cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc")),"generation",rn(1u64)),"active",.Bool{value:true}),"transportIPv4",t(ip)),"transportPublicKey",t(key)),"transportPort",rn(51820u64))
+    // Concurrent test workers must have distinct certificate identities.
+    let fingerprint=std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(name)))
+    let es=set(set(set(set(set(set(obj(),"fingerprint",t(fingerprint)),"generation",rn(1u64)),"active",.Bool{value:true}),"transportIPv4",t(ip)),"transportPublicKey",t(key)),"transportPort",rn(51820u64))
     let e=bloodk8s.node_agent.test_persist_identity("nodeenrollments",name,set(set(set(obj(),"kind",t("BloodNodeEnrollment")),"metadata",set(obj(),"name",t(name))),"spec",es))?
     let ss=set(set(set(set(set(obj(),"epoch",t(epoch)),"enrollmentGeneration",rn(1u64)),"enrollmentUid",f(f(e,"metadata"),"uid")),"registrationNonce",t("dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd")),"previousEpoch",t(""))
     let obs:std.json.Value=if heartbeat==0u64{.Null}else{std.json.Value.parse(r#"{"runtimeReady":true,"networkReady":true,"cpuMilli":2000,"memoryBytes":1048576,"pods":10}"#) ?? .Null}
