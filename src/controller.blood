@@ -561,6 +561,66 @@ pub fn reconcile_ordinary_ha()->bool needs {std.sys.Fs,std.sys.Process,std.sys.R
     true
 }
 
+// Measurement-only path invokes exact original private functions and the
+// same fallback/defer order. There is no new optimization or mutation.
+// Keep the normal/standalone path untouched.
+pub fn reconcile_profiled_ha(indexed:bool)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Random,std.sys.Clock,std.sys.Stdio} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
+    if indexed{
+        bloodk8s.controller_family_trace.begin(.DeploymentOrdinary)
+        let d=ordinary_deployments()?
+        bloodk8s.controller_family_trace.end(.DeploymentOrdinary)
+        match d{
+            .Done=>(),.Deferred=>return false,.Fallback=>{
+                bloodk8s.controller_family_trace.begin(.DeploymentLegacy)
+                sync_deployments()?
+                bloodk8s.controller_family_trace.end(.DeploymentLegacy)
+            },
+        }
+        bloodk8s.controller_family_trace.begin(.ReplicaSetOrdinary)
+        let r=ordinary_replicasets()?
+        bloodk8s.controller_family_trace.end(.ReplicaSetOrdinary)
+        match r{
+            .Done=>(),.Deferred=>return false,.Fallback=>{
+                bloodk8s.controller_family_trace.begin(.ReplicaSetLegacy)
+                sync_replicasets()?
+                bloodk8s.controller_family_trace.end(.ReplicaSetLegacy)
+            },
+        }
+    }else{
+        bloodk8s.controller_family_trace.begin(.DeploymentLegacy)
+        sync_deployments()?
+        bloodk8s.controller_family_trace.end(.DeploymentLegacy)
+        bloodk8s.controller_family_trace.begin(.ReplicaSetLegacy)
+        sync_replicasets()?
+        bloodk8s.controller_family_trace.end(.ReplicaSetLegacy)
+    }
+    bloodk8s.controller_family_trace.begin(.Job)
+    bloodk8s.job.reconcile()?
+    bloodk8s.controller_family_trace.end(.Job)
+    bloodk8s.controller_family_trace.begin(.DaemonSet)
+    bloodk8s.daemonset.reconcile()?
+    bloodk8s.controller_family_trace.end(.DaemonSet)
+    bloodk8s.controller_family_trace.begin(.StatefulSet)
+    bloodk8s.statefulset.reconcile()?
+    bloodk8s.controller_family_trace.end(.StatefulSet)
+    bloodk8s.controller_family_trace.begin(.LocalVolumeCheck)
+    if bloodk8s.ha.allow_local_runtime(){bloodk8s.localvolume.reconcile()?}
+    bloodk8s.controller_family_trace.end(.LocalVolumeCheck)
+    bloodk8s.controller_family_trace.begin(.Scheduler)
+    bloodk8s.scheduler.bind_pending()?
+    bloodk8s.controller_family_trace.end(.Scheduler)
+    bloodk8s.controller_family_trace.begin(.DaemonStatus)
+    bloodk8s.daemonset.refresh_status()?
+    bloodk8s.controller_family_trace.end(.DaemonStatus)
+    bloodk8s.controller_family_trace.begin(.StatefulStatus)
+    bloodk8s.statefulset.refresh_status()?
+    bloodk8s.controller_family_trace.end(.StatefulStatus)
+    bloodk8s.controller_family_trace.begin(.OrdinaryStatus)
+    refresh_status()?
+    bloodk8s.controller_family_trace.end(.OrdinaryStatus)
+    true
+}
+
 test "deployment reconciles two pods, deleted pod replacement, scale and cascading removal" {
     provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed,std.sys.Clock.Live} {
         let deploy = std.json.Value.parse(r#"{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"web"},"spec":{"replicas":2,"selector":{"matchLabels":{"app":"web"}},"template":{"metadata":{"labels":{"app":"web"}},"spec":{"containers":[{"name":"nginx","image":"nginx"}]}}}}"#)?

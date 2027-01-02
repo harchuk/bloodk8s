@@ -1,0 +1,30 @@
+namespace bloodk8s.controller_family_trace
+
+// Candidate-only optional telemetry. No store access, state, authority or
+// externally derived label. Linux Clock.Live uses CLOCK_MONOTONIC.
+pub enum Family { WorkFlags, Expiry, Remote, Cron, DeploymentOrdinary, DeploymentLegacy, ReplicaSetOrdinary, ReplicaSetLegacy, Job, DaemonSet, StatefulSet, LocalVolumeCheck, Scheduler, DaemonStatus, StatefulStatus, OrdinaryStatus, Endpoints }
+fn label(f:Family)->str {
+    match f {
+        .WorkFlags=>"work-flags",.Expiry=>"expiry",.Remote=>"remote",.Cron=>"cron",
+        .DeploymentOrdinary=>"deployment-ordinary",.DeploymentLegacy=>"deployment-legacy",
+        .ReplicaSetOrdinary=>"replicaset-ordinary",.ReplicaSetLegacy=>"replicaset-legacy",
+        .Job=>"job",.DaemonSet=>"daemonset",.StatefulSet=>"statefulset",
+        .LocalVolumeCheck=>"local-volume-check",.Scheduler=>"scheduler",
+        .DaemonStatus=>"daemon-status",.StatefulStatus=>"stateful-status",.OrdinaryStatus=>"ordinary-status",
+        .Endpoints=>"endpoints",
+    }
+}
+pub fn begin(f:Family) needs {std.sys.Clock,std.sys.Stdio} {
+    std.sys.Stdio.eprintln("bloodk8s-family-v1 begin ${label(f)} ${std.sys.Clock.now()}")
+}
+pub fn end(f:Family) needs {std.sys.Clock,std.sys.Stdio} {
+    std.sys.Stdio.eprintln("bloodk8s-family-v1 end ${label(f)} ${std.sys.Clock.now()}")
+}
+pub fn requested()->bool needs {std.sys.Process,std.sys.Stdio} {
+    let cmd=std.sys.command("printenv")
+    std.sys.arg(mut cmd,"BLOODK8S_CONTROLLER_FAMILY_TRACE")
+    let .Some(out):Option<std.sys.Output>=try std.sys.Process.run_status(cmd) else{return false}
+    let ok=out.status==(.Code{code:0u8}) && out.stdout=="1\n"
+    if ok{std.sys.Stdio.eprintln("bloodk8s-family-v1 enabled")}
+    ok
+}

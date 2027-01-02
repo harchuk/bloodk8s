@@ -46,6 +46,39 @@ pub fn reconcile(indexed_ordinary:bool)->bool needs {std.sys.Fs,std.sys.Process,
     true
 }
 
+// Explicit same-order diagnostic wrapper only. All actual authority and
+// observation functions are identical and retain their own exact CAS.
+pub fn reconcile_profiled(indexed_ordinary:bool)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Random,std.sys.Stdio} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
+    bloodk8s.controller_family_trace.begin(.WorkFlags)
+    let flags=work(bloodk8s.store.read()?)
+    bloodk8s.controller_family_trace.end(.WorkFlags)
+    if flags.expire{
+        bloodk8s.controller_family_trace.begin(.Expiry)
+        let ok=bloodk8s.node_workloads.expire_observations()?
+        bloodk8s.controller_family_trace.end(.Expiry)
+        if !ok{return false}
+    }
+    if flags.remote{
+        bloodk8s.controller_family_trace.begin(.Remote)
+        let ok=bloodk8s.node.reconcile_remote()?
+        bloodk8s.controller_family_trace.end(.Remote)
+        if !ok{return false}
+    }
+    if flags.cron{
+        bloodk8s.controller_family_trace.begin(.Cron)
+        bloodk8s.cronjob.reconcile(std.sys.Clock.wall())?
+        bloodk8s.controller_family_trace.end(.Cron)
+    }
+    if flags.workload && !bloodk8s.controller.reconcile_profiled_ha(indexed_ordinary)?{return false}
+    if flags.endpoints{
+        bloodk8s.controller_family_trace.begin(.Endpoints)
+        let ok=bloodk8s.endpoints.reconcile_remote()?
+        bloodk8s.controller_family_trace.end(.Endpoints)
+        if !ok{return false}
+    }
+    true
+}
+
 fn fixture(kinds:Vec<str>)->bloodk8s.store.Snapshot {
     let snapshot=bloodk8s.store.Snapshot{}
     for kind in kinds{snapshot.records.push(bloodk8s.store.Record{kind:kind.clone(),namespace_:"",name:"fixture",value:.Null})}

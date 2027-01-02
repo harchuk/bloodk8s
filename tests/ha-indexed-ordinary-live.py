@@ -29,6 +29,8 @@ FLAG="BLOODK8S_INDEXED_ORDINARY_CONTROLLER"
 DEP_COUNT=8
 DIRECT_COUNT=8
 WORKLOAD="large"
+FAMILY_PROFILE=False
+FAMILY=runpy.run_path(str(ROOT/"tests/ha-family-trace.py"))
 READ_TIMEOUT=25
 CONVERGENCE_SECONDS=120
 
@@ -170,7 +172,14 @@ def percentile(values,q):
     return round(sorted_[max(0,math.ceil(q*len(sorted_))-1)],3)
 
 
-def idle_profile(instance,trace):
+def family_summary(instance,trace,host_floor,window_start,window_end,layout):
+    # Private logs are consumed locally; only fixed aggregate fields leave.
+    log=FAMILY["bounded_read"](instance.work/"server.log",FAMILY["MAX_LOG_BYTES"])
+    rows=FAMILY["load_rows"](trace)
+    return FAMILY["aggregate"](log,rows,host_floor,window_start,window_end,time.monotonic_ns(),layout)
+
+
+def idle_profile(instance,trace,trace_floor=0,layout="records-v1"):
     first=controller_counters(instance)
     start=time.monotonic_ns();times=[];statuses=collections.Counter()
     # Fixed actual request count and gap for both modes.
@@ -179,7 +188,7 @@ def idle_profile(instance,trace):
         code,raw=instance.req("GET",f"/apis/apps/v1/namespaces/{NS}/deployments",timeout=READ_TIMEOUT)
         times.append((time.monotonic_ns()-at)/1e6);statuses[str(code)]+=1
         if code==200:require(len(json.loads(raw)["items"])==DEP_COUNT,"idle ordinary Deployment inventory changed")
-        elif WORKLOAD=="small":
+        elif WORKLOAD=="small" or FAMILY_PROFILE:
             error=ApiFailure("GET",f"/apis/apps/v1/namespaces/{NS}/deployments",code,raw)
             error.evidence["idle_completed_read_samples"]=len(times)
             error.evidence["idle_http_status_counts"]=dict(statuses)
@@ -188,19 +197,25 @@ def idle_profile(instance,trace):
     end=time.monotonic_ns()
     last=controller_counters(instance)
     delta={key:round(last[key]-first[key],6) for key in first}
-    reads=[r for r in P["rows"](trace) if start<=r["start_ns"] and r["end_ns"]<=end]
+    trace_rows=FAMILY["load_rows"](trace) if FAMILY_PROFILE else P["rows"](trace)
+    reads=[r for r in trace_rows if start<=r["start_ns"] and r["end_ns"]<=end]
     # The explicit linearizable owner proof added after the measured
     # candidate is a keys-only root range, not a full payload observation.
     # Keep these actual operations visible, but exclude from full-range counts.
     bounded=sum(r["operation"]=="txn" and bool(r.get("bounded_root")) for r in reads)
     full=sum(r["operation"]=="txn" and not r.get("bounded_root") and r["range_ops"]>0 and r["range_ops"]==r["success_ops"] for r in reads)
     qualified=delta["success"]>=1 and delta["failure"]==0 and statuses=={"200":6} and full>0
-    return {"qualification_passed":qualified,"http_status_counts":dict(statuses),"duration_ms":round((end-start)/1e6,3),"read_samples":len(times),
+    report={"qualification_passed":qualified,"http_status_counts":dict(statuses),"duration_ms":round((end-start)/1e6,3),"read_samples":len(times),
             "read_p50_ms":percentile(times,.5),"read_p95_ms":percentile(times,.95),
             "read_max_ms":round(max(times),3),"controller_delta":delta,
             "actual_full_range_txns":full,"bounded_owner_root_proof_txns":bounded,"gateway_calls":len(reads),
             "full_range_per_completed_success_mixed":round(full/delta["success"],3) if delta["success"] else None,
             "mean_controller_seconds":round(delta["service_seconds"]/delta["success"],6) if delta["success"] else None}
+    if FAMILY_PROFILE:
+        summary=family_summary(instance,trace,trace_floor,start,end,layout)
+        report["family_trace"]=summary
+        report["qualification_passed"]=qualified and summary["valid"] and summary["completed_spans"]>0 and summary["attributed_gateway_calls"]>0
+    return report
 
 
 def after_failure(primary,cluster,initial_owner):
@@ -241,7 +256,8 @@ def case(work,layout,enabled):
             "qualification_passed":False,"stages":{},
             "trace_overhead":"same additional local trace-wrapper process in both modes"}
     cluster=Cluster(work/"etcd");primary=None;ports=H["E"]["free_ports"](2)
-    stage="setup";initial_owner=None
+    stage="setup";initial_owner=None;trace=None;trace_floor=0;trace_cutoff=0
+    if FAMILY_PROFILE:report["family_profiling_enabled"]=True
     report["seed_acknowledged"]={"deployments":0,"direct_replicasets":0}
     try:
         for i in range(3):cluster.start(i)
@@ -252,6 +268,7 @@ def case(work,layout,enabled):
                          endpoint=cluster.endpoints[0],account="ha-primary",
                          runtime_policy={"health_bootstrap":False,"remote_scheduling":False})
         primary.env[FLAG]="1" if enabled else "0"
+        if FAMILY_PROFILE:primary.env["BLOODK8S_CONTROLLER_FAMILY_TRACE"]="1"
         # Real HA offline policy provisioning is required even for a single
         # active API. The fresh companion directory never runs an API process.
         stage="offline-shared-policy"
@@ -271,6 +288,7 @@ def case(work,layout,enabled):
         config=primary.state/"etcd.config.json";data=json.loads(config.read_bytes())
         data["gateway"]=str(wrapper);private(config,json.dumps(data).encode())
         stage="start-active"
+        trace_floor=time.monotonic_ns()
         primary.start()
         stage="initial-leader-proof"
         H["await_leader"](primary,200);initial_owner=owner(cluster)
@@ -281,6 +299,7 @@ def case(work,layout,enabled):
         expected={f"ordinary-{i:02}":[(1,1,"nginx:latest")] for i in range(DEP_COUNT)}
         direct={f"direct-{i:02}":0 for i in range(DIRECT_COUNT)}
         t0=time.monotonic()
+        seed_start=time.monotonic_ns()
         for name in expected:
             api(primary,"POST",f"/apis/apps/v1/namespaces/{NS}/deployments",body(name,1),201)
             report["seed_acknowledged"]["deployments"]+=1
@@ -292,8 +311,11 @@ def case(work,layout,enabled):
                                       "convergence_ms":elapsed,"total_wall_ms":round((time.monotonic()-t0)*1000,3)}
         log=(primary.work/"server.log").read_text(errors="replace")
         require(("Indexed ordinary controller candidate enabled (HA only)" in log)==enabled,"profile selection marker mismatched")
+        if FAMILY_PROFILE:
+            seed_end=time.monotonic_ns()
+            report["stages"]["initial"]["family_trace"]=family_summary(primary,trace,trace_floor,seed_start,seed_end,layout)
         stage="idle"
-        report["stages"]["idle"]=idle_profile(primary,trace)
+        report["stages"]["idle"]=idle_profile(primary,trace,trace_floor,layout)
         require(report["stages"]["idle"]["qualification_passed"],"actual idle controller/reads not fully qualified")
         # Stock kubectl scale through standard API; exact owned Pod count.
         stage="scale-up"
@@ -341,8 +363,10 @@ def case(work,layout,enabled):
         require(code==200 and raw.strip()==b"ok","final active leader proof unavailable")
         report["stages"]["owner_deletion"]={"convergence_ms":elapsed,"exact_cascade":True}
         report["unchanged_leased_owner"]=True;report["qualification_passed"]=True
+        trace_cutoff=time.monotonic_ns()
         return report
     except Exception as exc:
+        trace_cutoff=time.monotonic_ns()
         # Never include raw responses, command details, paths or credentials.
         report["failed_stage"]=stage;report["failure_type"]=type(exc).__name__
         fixed_failures={
@@ -394,6 +418,16 @@ def case(work,layout,enabled):
                 report["startup_failure_reason"]=next((label for message,label in known if message in log),"unclassified")
         return report
     finally:
+        if FAMILY_PROFILE and primary is not None and trace is not None and trace_floor and trace_cutoff:
+            try:
+                report["family_trace_whole_profile"]=family_summary(primary,trace,trace_floor,trace_floor,trace_cutoff,layout)
+                if report["qualification_passed"] and (not report["family_trace_whole_profile"]["valid"] or
+                        report["family_trace_whole_profile"]["completed_spans"]==0):
+                    report["qualification_passed"]=False;report["failed_stage"]="family-trace-invalid"
+            except Exception:
+                report["family_trace_whole_profile"]={"valid":False,"unavailable":True}
+                if report["qualification_passed"]:
+                    report["qualification_passed"]=False;report["failed_stage"]="family-trace-unavailable"
         if primary is not None:primary.stop()
         cluster.cleanup()
         for port in ports:
@@ -403,13 +437,17 @@ def case(work,layout,enabled):
 
 
 def main():
-    global WORKLOAD,DEP_COUNT,DIRECT_COUNT
+    global WORKLOAD,DEP_COUNT,DIRECT_COUNT,FAMILY_PROFILE
     parser=argparse.ArgumentParser()
     parser.add_argument("--layout",choices=("records-v1","snapshot-v2"),required=True)
     parser.add_argument("--mode",choices=("both","off","on"),default="both")
     parser.add_argument("--workload",choices=("large","small"),default="large",
                         help="small is a separate matched 2+2 normal profile, not qualification of large 8+8")
+    parser.add_argument("--family-ladder",action="store_true",
+                        help="instrumented sequential 2,4,8 matched profiles; stop larger sizes on first incomplete pair")
     args=parser.parse_args()
+    FAMILY_PROFILE=args.family_ladder
+    if FAMILY_PROFILE:require(args.mode=="both","family ladder requires paired off/on mode")
     WORKLOAD=args.workload
     DEP_COUNT=DIRECT_COUNT=2 if WORKLOAD=="small" else 8
     require(os.environ.get("BLOODK8S_HA_TEST_DISPOSABLE")=="1","explicit disposable HA fixture required")
@@ -419,14 +457,22 @@ def main():
     base=Path(os.environ.get("BLOODK8S_ETCD_TEST_TMPDIR",ROOT/".deps/indexed-ordinary-tmp"))
     base.mkdir(mode=0o700,parents=True,exist_ok=True)
     reports=[]
-    for enabled in modes:
-        with tempfile.TemporaryDirectory(prefix="ordinary-",dir=base) as tmp:
-            work=Path(tmp);(work/"etcd").mkdir(mode=0o700)
-            report=case(work,args.layout,enabled)
-            report["binary_sha256"]=hashlib.file_digest((ROOT/"bin/bloodk8s").open("rb"),"sha256").hexdigest()
-            reports.append(report)
-            print(json.dumps(report,sort_keys=True),flush=True)
+    sizes=(("small",2),("medium",4),("large",8)) if FAMILY_PROFILE else ((WORKLOAD,DEP_COUNT),)
+    for profile,size in sizes:
+        WORKLOAD=profile;DEP_COUNT=DIRECT_COUNT=size
+        pair=[]
+        for enabled in modes:
+            with tempfile.TemporaryDirectory(prefix="ordinary-",dir=base) as tmp:
+                work=Path(tmp);(work/"etcd").mkdir(mode=0o700)
+                report=case(work,args.layout,enabled)
+                report["binary_sha256"]=hashlib.file_digest((ROOT/"bin/bloodk8s").open("rb"),"sha256").hexdigest()
+                reports.append(report);pair.append(report)
+                print(json.dumps(report,sort_keys=True),flush=True)
+        # Each failed mode stops its own case on the first failure. We retain
+        # its matched partner at this size, but never progress to a larger size.
+        if FAMILY_PROFILE and not all(r["qualification_passed"] for r in pair):break
     require(all(r["qualification_passed"] for r in reports),"normal workload profile not qualified")
+    if FAMILY_PROFILE:require(len(reports)==6,"family ladder did not reach all three matched sizes")
 
 
 if __name__=="__main__":main()

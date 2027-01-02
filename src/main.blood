@@ -1,12 +1,13 @@
 namespace bloodk8s
 
-fn stage_result(stage:reconcile_metrics.Stage,indexed_ordinary:bool)->reconcile_metrics.Outcome needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock,runtime_retry.Retry,probe.Probes,services.SyncClock,std.sys.Random} {
+fn stage_result(stage:reconcile_metrics.Stage,indexed_ordinary:bool,family_trace:bool)->reconcile_metrics.Outcome needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock,runtime_retry.Retry,probe.Probes,services.SyncClock,std.sys.Random} {
     try {
         let local_runtime=ha.allow_local_runtime()
         match stage {
             .Node=>if !local_runtime {.NodeNotReady} else if node.reconcile()? {.Success} else {.NodeNotReady},
             .Controller=>if !local_runtime {
-                if ha_controller.reconcile(indexed_ordinary)?{.Success}else{.StageFailed}
+                let ok=if family_trace{ha_controller.reconcile_profiled(indexed_ordinary)?}else{ha_controller.reconcile(indexed_ordinary)?}
+                if ok{.Success}else{.StageFailed}
             }else{
                 if !node_workloads.expire_observations()? || !node.reconcile_remote()?{.StageFailed}else{cronjob.reconcile(std.sys.Clock.wall())?;controller.reconcile()?;.Success}
             },
@@ -45,6 +46,7 @@ layer Reconcile: http.Ticker needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std
     let cursor:std.sync.Mutex<reconcile_cycle.Cursor>=std.sync.Mutex.new<reconcile_cycle.Cursor>(reconcile_cycle.Cursor{})
     let heartbeat_at:std.sync.Mutex<u64>=std.sync.Mutex.new<u64>(0u64)
     let ordinary_profile:std.sync.Mutex<Option<bool>>=std.sync.Mutex.new<Option<bool>>(.None)
+    let family_trace_profile:std.sync.Mutex<Option<bool>>=std.sync.Mutex.new<Option<bool>>(.None)
     fn on_tick(_now_ms:u64)->http.TickAction {
         // The callback is serial; never run controller/kubelet/store mutation
         // concurrently. A skipped callback releases the reactor immediately.
@@ -107,7 +109,13 @@ layer Reconcile: http.Ticker needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std
                 std.sync.Mutex.with<Option<bool>,()>(ordinary_profile,|mut v:Option<bool>|{v=.Some(enabled);()})
                 enabled
             }
-            let result=stage_result(.Controller,indexed_ordinary)
+            let trace_saved=std.sync.Mutex.with<Option<bool>,Option<bool>>(family_trace_profile,|mut v:Option<bool>|{v.clone()})
+            let trace_enabled=if trace_saved is .Some(v){v}else{
+                let enabled=controller_family_trace.requested()
+                std.sync.Mutex.with<Option<bool>,()>(family_trace_profile,|mut v:Option<bool>|{v=.Some(enabled);()})
+                enabled
+            }
+            let result=stage_result(.Controller,indexed_ordinary,trace_enabled)
             if result is .Io || result is .Malformed || result is .Json {ha.fence()}
             let finish=std.sys.Clock.now()
             reconcile_metrics.report(.Controller,result,start,finish)
@@ -116,7 +124,7 @@ layer Reconcile: http.Ticker needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std
             return .Continue
         }
         let start=std.sys.Clock.now()
-        let result=stage_result(c.stage,false)
+        let result=stage_result(c.stage,false,false)
         let finish=std.sys.Clock.now()
         let next=finish_stage(c,result,start,finish)
         std.sync.Mutex.with<reconcile_cycle.Cursor,()>(cursor,|mut value:reconcile_cycle.Cursor|{value=next.clone();()})
