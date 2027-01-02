@@ -1,4 +1,5 @@
 """Focused archive/evidence policy tests, not release binaries or runtime E2E."""
+import base64
 import hashlib
 import io
 import json
@@ -57,6 +58,24 @@ class EvidencePolicy(unittest.TestCase):
             self.assertGreater(report["evidence_members"], 0)
             self.assertGreater(report["verified_links"], 0)
             print("Committed support closure:", report)
+
+    def test_committed_held_candidate_patch_preserves_measured_bytes(self):
+        # Read exactly the tracked evidence, not mutable checkout bytes.
+        def committed_json(name):
+            return json.loads(subprocess.check_output(["git", "show", "HEAD:" + PREFIX + name], cwd=ROOT))
+        candidate = committed_json("ha-remote-queue-bound-candidate.json")
+        measurement = committed_json("ha-remote-queue-bound-20270102.json")
+        self.assertEqual(candidate["schema"], "bloodk8s-held-candidate-patch-v1")
+        self.assertEqual(candidate["disposition"], "held-unapplied")
+        self.assertEqual(candidate["encoding"], "base64")
+        patch = base64.b64decode(candidate["patchBase64"], validate=True)
+        self.assertEqual(base64.b64encode(patch).decode("ascii"), candidate["patchBase64"])
+        self.assertEqual(len(patch), candidate["patchBytes"])
+        self.assertEqual(hashlib.sha256(patch).hexdigest(), candidate["patchSha256"])
+        self.assertEqual(candidate["patchSha256"], measurement["candidatePatchSha256"])
+        self.assertEqual({line for line in patch.splitlines() if line.startswith(b"--- ")},
+                         {b"--- a/src/node.blood", b"--- a/src/ha_controller.blood"})
+        self.assertEqual(patch.count(b"\n \n"), 2, "exact original blank context lines lost")
 
     def test_collection_rejects_symlink_oversize_and_invalid_name(self):
         with tempfile.TemporaryDirectory() as directory:

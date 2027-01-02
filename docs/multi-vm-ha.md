@@ -5,8 +5,10 @@ two separately booted Ubuntu 24.04 amd64 guests, each with a distinct kernel
 boot ID, private disk, dedicated containerd, guarded dynamic CNI/WireGuard
 and CoreDNS. It requires real rootful QEMU networking on a **disposable**
 Linux CI runner. It does not reuse or change the host containerd, existing
-network interfaces, host firewall or default route. QEMU uses TCG by default
-(2 vCPU and 2 GiB per guest); KVM is opt-in when available.
+network interfaces, host firewall or default route. The workflow requests
+KVM only if the existing device is usable and an actual paused QEMU QMP
+probe confirms KVM present and enabled; otherwise it explicitly falls
+back to TCG (2 vCPU and 2 GiB per guest). Neither proves distinct physical hosts.
 
 Pinned artifacts:
 - Ubuntu cloud image release 20261017, the official
@@ -51,3 +53,34 @@ separate Linux kernels/worker runtime states on the same CI physical host,
 not an independent physical-host, availability-zone, storage-network or
 long-duration HA certification. Do not claim success until the actual
 workflow passes, and do not publish private fixture credentials or state.
+
+## Latest actual qualification: pre-ACK transport failure
+
+[Exact workflow run 53279326896](https://github.com/harchuk/bloodk8s/actions/runs/53279326896)
+at `121c9eb9241aad121d19811e4beb76572b84d36d` failed the initial
+two-worker Ready gate (303 s), despite actual QMP-enabled KVM and two
+independently booted Linux guests. SSH boot gates passed in 19/18 s, pinned
+runtime setup passed, and the initial actual active-only LB gate passed.
+Both worker registrations materialized distinct Node CIDRs with actual
+runtime/network observations true. No worker became genuinely Ready;
+the workload-placement, cross-VM Service/DNS and actual owner-failover
+steps were not reached.
+
+[Sanitized actual stage measurements](benchmarks/two-linux-vm-pre-ack-121c9eb-20270102.json)
+retain the explicit failure: three actual mesh-plan HTTP200 replies;
+all three actual host apply operations completed (359–484 ms), followed
+by successful clock begin and ACK-start. The three mesh ACK operations
+returned transport failure or HTTP503; **zero HTTP200 ACKs, zero server
+TTL, zero clock confirmation, zero watcher start, and zero lease-expired
+diagnostic** were observed. Prior-active renewal was not reached.
+
+The actual stable LB recorded 22 health-down transitions at approximately
+5 s and 23 health-up transitions. Direct Node list requests through the
+stable TLS endpoint included 13 HTTP200, 13 HTTP503, twelve remote
+disconnects and one timeout. Native worker heartbeat-recovery requests
+returned HTTP503 eleven times. These are measured transport/queue
+failures, not a reason to extend worker lease deadlines or claim a
+renewal fix. The bounded native log showed an active role, not continuous
+attestation of etcd ownership at every transition. Runtime HA remains
+unqualified; the next gate is actual timely authenticated control-plane
+requests and mesh ACKs under the same real bound-policy setup.

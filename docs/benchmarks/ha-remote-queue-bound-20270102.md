@@ -1,7 +1,7 @@
 # Bound HA remote control-plane queue: one-mutation candidate held
 
 [Raw results](ha-remote-queue-bound-20270102.json) · [Unapplied candidate
-patch](ha-remote-queue-bound-candidate.patch). No runtime/network readiness,
+patch bytes (base64 JSON)](ha-remote-queue-bound-candidate.json). No runtime/network readiness,
 Kubernetes conformance, capacity limit, or SLA follows from these
 measurements.
 
@@ -72,9 +72,40 @@ not longer leases or weaker worker/network authority.
 
 On a disposable Linux amd64 environment with the pinned Blood compiler,
 etcd and adapters, start from the bound runtime-policy source and build
-the exact baseline. In a separate checkout only, apply the linked
-candidate patch and build the candidate API. Reuse the same worker and
-adapter binaries; the candidate must not run on an existing cluster:
+the exact baseline. In a separate checkout only, extract and verify the
+original measured patch bytes from the linked JSON. The base64 representation
+preserves the exact original diff, including single-space blank context
+lines, without extending the release evidence file allowlist. Its SHA-256
+matches `candidatePatchSha256` in the raw benchmark results. The previously
+tracked plain patch normalized two blank context lines; the evidence
+below restores the original measured bytes, not a replacement benchmark.
+
+From that isolated candidate checkout (never an existing cluster), use
+the verified patch and build the candidate API. Reuse the same worker and
+adapter binaries:
+
+```sh
+export CANDIDATE_PATCH="$(mktemp -t bloodk8s-held-candidate.XXXXXX)"
+python3 - <<'PYTHON'
+import base64, hashlib, json, os
+from pathlib import Path
+evidence = Path("docs/benchmarks")
+candidate = json.loads((evidence / "ha-remote-queue-bound-candidate.json").read_text())
+result = json.loads((evidence / "ha-remote-queue-bound-20270102.json").read_text())
+patch = base64.b64decode(candidate["patchBase64"], validate=True)
+assert candidate["disposition"] == "held-unapplied"
+assert candidate["encoding"] == "base64"
+assert len(patch) == candidate["patchBytes"]
+assert hashlib.sha256(patch).hexdigest() == candidate["patchSha256"] == result["candidatePatchSha256"]
+Path(os.environ["CANDIDATE_PATCH"]).write_bytes(patch)
+PYTHON
+git apply --check "$CANDIDATE_PATCH"
+# Only in an isolated checkout at the measured bound-policy baseline:
+git apply "$CANDIDATE_PATCH"
+```
+
+The candidate remains unapplied in the released source. Run the same
+benchmark commands against baseline and candidate as separate trials:
 
 ```sh
 python3 tests/ha-remote-queue-live.py --label baseline-high --seconds 45
