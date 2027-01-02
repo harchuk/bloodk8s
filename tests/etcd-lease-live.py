@@ -61,12 +61,15 @@ def exercise(cluster):
     result=request(1,"txn",txn([compare(EPOCH,"VALUE",f"writer-{winner}"),lease_compare(EPOCH,owner)],
                                  put(VALUE,"acknowledged")))
     assert result["succeeded"]
-    # The external runtime side-effect guard uses a compare-only transaction:
-    # it must prove the exact epoch/lease against the current quorum without
-    # changing durable object or logical revision.
+    # The external runtime guard's exact bounded root range forces a
+    # quorum-linearizable transaction without storing or fetching values.
     fence = {"compare": [compare(EPOCH, "VALUE", f"writer-{winner}"), lease_compare(EPOCH, owner)],
-             "success": [], "failure": []}
-    assert request(2, "txn", fence)["succeeded"]
+             "success": [{"request_range":{"key":b64(VALUE),"keys_only":True,"serializable":False,"limit":"1"}}], "failure": []}
+    proof=request(2, "txn", fence)
+    assert proof["succeeded"] and proof["header"]["revision"]==result["header"]["revision"]
+    row=proof["responses"][0]["response_range"]
+    assert row["header"]["revision"]==proof["header"]["revision"] and int(row["count"])==1
+    assert row["kvs"][0]["key"]==b64(VALUE) and row["kvs"][0].get("value","")==""
     assert request(2, "range", read(VALUE))["kvs"][0]["mod_revision"] == result["header"]["revision"]
     # Scoped foreign account cannot revoke, inspect or renew another prefix lease.
     request(0,"lease-revoke",{"ID":str(owner)},actor="other",ok=False)

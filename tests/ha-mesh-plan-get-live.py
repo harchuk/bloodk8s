@@ -48,13 +48,13 @@ def case(work,cluster,layout,legacy=False):
             fault=f"""
 from pathlib import Path
 arm=Path({str(arm)!r});receipt=Path({str(receipt)!r})
-if arm.exists() and result.returncode==0 and op=='txn' and not ops:
+if arm.exists() and result.returncode==0 and op=='txn' and row.get('bounded_root') is not None:
     control=json.loads(arm.read_bytes())
     def phase(x):
         if x['gateway_rc']!=0:return 'failed'
         if x['operation']=='lease-keepalive':return 'lease_renewals'
         if x['operation']=='txn' and x['range_ops']==x['success_ops']==control['full_ranges'] and not x['compare'] and not x['put_ops'] and not x['delete_ops']:return 'full_reads'
-        if x['operation']=='txn' and x['success_ops']==0 and set(control['authority']).issubset(x['compare']):
+        if x['operation']=='txn' and x['success_ops']==x['range_ops']==1 and x.get('bounded_root')==control['root'] and set(control['authority']).issubset(x['compare']):
             return 'owner_pre_renew' if control['root']+':VERSION:GREATER' in x['compare_results'] else 'owner_compares'
         return 'other'
     recent=[json.loads(line) for line in Path({str(trace)!r}).read_bytes().splitlines()[-len(control['order']):]]
@@ -141,7 +141,7 @@ if arm.exists() and result.returncode==0 and op=='txn' and not ops:
                 before=H['prefix_read'](cluster,prefix);owner=H['owner'](cluster)
                 t0=time.monotonic_ns();status,result=request('GET',target);t1=time.monotonic_ns()
                 trace_rows=[r for r in P['P']['rows'](trace) if t0<=r['start_ns'] and r['end_ns']<=t1]
-                order=[P['classify'](r,layout,True) for r in trace_rows]
+                order=[P['classify'](r,layout,True,not legacy) for r in trace_rows]
                 after=H['prefix_read'](cluster,prefix);owner_after=H['owner'](cluster)
                 response_ok=(status==403 and isinstance(result,dict) and result.get('message')=='Mesh attachment or fresh enrolled session unavailable' and 'plan' not in result) if kind=='negative' else (status==200 and exact_preview(result))
                 unchanged=before==after and owner is not None and owner_after==owner

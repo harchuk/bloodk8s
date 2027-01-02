@@ -22,6 +22,11 @@ class PrivateProfileShapeTest(unittest.TestCase):
                 cas={**cmp,"success_ops":3,"put_ops":3}
                 self.assertEqual(M["classify"](full,layout,bound),"full_reads")
                 self.assertEqual(M["classify"](cmp,layout,bound),"owner_compares")
+                root="format" if layout=="records-v1" else "snapshot"
+                bounded={**cmp,"range_ops":1,"success_ops":1,"bounded_root":root}
+                self.assertEqual(M["classify"](bounded,layout,bound,True),"owner_compares")
+                self.assertEqual(M["classify"](cmp,layout,bound,True),"other")
+                self.assertEqual(M["classify"]({**bounded,"bounded_root":"wrong"},layout,bound,True),"other")
                 self.assertEqual(M["classify"](cas,layout,bound),"mutation_txns")
                 self.assertEqual(M["classify"]({**cas,"compare":[]},layout,bound),"other")
                 self.assertEqual(M["classify"]({**full,"range_ops":1},layout,bound),"other")

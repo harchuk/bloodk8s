@@ -717,26 +717,79 @@ pub fn check_conflict_owner(c:Config,owner:Owner) needs {std.sys.Fs,std.sys.Proc
         if actual.is_none(){fence_failed_owner(c);fail std.sys.IoError{kind:.Invalid,path:"etcd HA writer fenced"}}
     }
 }
-// A bounded actual linearizable compare-only proof. No data fetch/decode,
+// A bounded actual linearizable owner proof with one exact keys-only root range. No data value fetch/decode,
 // lease renewal, timestamp cache or ownership reacquisition. The digest and
 // durable mode remain part of the same transaction for HA.
 pub fn prove_owner(c:Config,expected:Owner) needs {std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     prove(c,expected,false)?
 }
+// etcd 3.6.18 classifies an empty-success/empty-failure Txn as
+// serializable even if it has compares. The scoped fresh Authenticate
+// remains required, but is not the proof's own quorum read barrier.
+// A single exact keys-only nonserializable range in the success branch
+// forces the server's linearizable read path; no stored values or mutation.
+fn proof_root_range(c:Config)->std.json.Value {
+    let request=set(set(set(set(obj(),"key",t(b64(runtime_root_key(c)))),"keys_only",.Bool{value:true}),
+        "serializable",.Bool{value:false}),"limit",t("1"))
+    set(obj(),"request_range",request)
+}
+fn positive_meta(v:std.json.Value)->u64 {
+    let raw=v.as_str() ?? ""
+    let n=std.num.parse_u64(raw) ?? 0u64
+    if n==0u64 || n>9223372036854775807u64 || raw!="${n}"{return 0u64}
+    n
+}
+// Pinned gateway uses protojson EmitUnpopulated=false. Absence is valid
+// for default scalar/empty bytes; explicit JSON null is never that encoding.
+fn optional_proof_field(v:std.json.Value,key:str,expected:std.json.Value)->bool {
+    if (try v.get(key)) is .Ok(actual){return actual==expected}
+    true
+}
+fn proof_nested_cluster(c:Config,header:std.json.Value)->bool {
+    if (try header.get("cluster_id")) is .Ok(actual){
+        return actual.as_str()==.Some("0") || actual.as_str()==.Some(c.etcd_cluster_id)
+    }
+    true
+}
+fn root_proof_revision(c:Config,response:std.json.Value)->u64 fails {std.sys.IoError} {
+    let responses=f(response,"responses")
+    if f(response,"succeeded").as_bool()!=.Some(true) || !responses.is_array() || responses.len()!=1u64{
+        fail std.sys.IoError{kind:.Invalid,path:"etcd writer fenced"}
+    }
+    let one=responses.at(0u64) catch {_=>fail std.sys.IoError{kind:.Invalid,path:"etcd bounded root proof response"}}
+    let range=f(one,"response_range")
+    let revision=response_revision(response)?
+    let rows=f(range,"kvs")
+    if one.len()!=1u64 || !range.is_object() || revision>9223372036854775807u64 ||
+        response_revision(range)?!=revision || !proof_nested_cluster(c,f(range,"header")) || f(range,"count").as_str()!=.Some("1") ||
+        !optional_proof_field(range,"more",.Bool{value:false}) || !rows.is_array() || rows.len()!=1u64{
+        fail std.sys.IoError{kind:.Invalid,path:"etcd bounded root proof response"}
+    }
+    let row=rows.at(0u64) catch {_=>fail std.sys.IoError{kind:.Invalid,path:"etcd bounded root proof item"}}
+    let created=positive_meta(f(row,"create_revision"))
+    let modified=positive_meta(f(row,"mod_revision"))
+    let version=positive_meta(f(row,"version"))
+    if !row.is_object() || s(row,"key")!=b64(runtime_root_key(c)) ||
+        !optional_proof_field(row,"value",t("")) || !optional_proof_field(row,"lease",t("0")) ||
+        created==0u64 || created>modified || modified>revision || version==0u64 || version>modified{
+        fail std.sys.IoError{kind:.Invalid,path:"etcd bounded root proof item"}
+    }
+    // Bound root anchor compares already enforce these exact revisions.
+    // Also require the returned physical metadata to attest the same pin.
+    if runtime_bound(c) && (created!=c.runtime_policy_revision ||
+        (c.storage_format=="records-v1" && modified!=c.runtime_policy_revision)){
+        fail std.sys.IoError{kind:.Invalid,path:"etcd bounded root proof pin"}
+    }
+    revision
+}
 fn prove(c:Config,expected:Owner,before_renew:bool) needs {std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let compares:Vec<std.json.Value>=[epoch_eq(epoch_key(c),expected.epoch),lease_eq(c,expected.lease)]
     for mode in mode_compares(c){compares.push(mode.clone())}
     if before_renew{
-        let key=if c.storage_format=="records-v1"{"${records_prefix(c)}format"}else{snapshot_key(c)}
-        compares.push(set(cmp(key,"VERSION","version","0"),"result",t("GREATER")))
+        compares.push(set(cmp(runtime_root_key(c),"VERSION","version","0"),"result",t("GREATER")))
     }
-    let response=call(c,transaction(compares,[]))?
-    let responses=f(response,"responses")
-    if f(response,"succeeded").as_bool()!=.Some(true) ||
-       (!responses.is_null() && (!responses.is_array() || responses.len()!=0u64)) {
-        fail std.sys.IoError{kind:.Invalid,path:"etcd writer fenced"}
-    }
-    let _=response_revision(response)?
+    let response=call(c,transaction(compares,[proof_root_range(c)]))?
+    let _=root_proof_revision(c,response)?
 }
 pub fn prove_current_owner(c:Config) needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     prove_owner(c,owner_identity(c)?)?
@@ -752,7 +805,7 @@ pub fn heartbeat_interval(ttl:u64)->u64 {
 }
 // The serial paced reactor invokes this explicit heartbeat independently of
 // API reads or no-op object puts. It renews and verifies the actual remote
-// epoch+lease via a linearizable compare-only transaction. No reacquire.
+// epoch+lease via an explicit bounded linearizable root proof. No reacquire.
 pub fn heartbeat()->Option<u64> needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let .Some(c)=config()? else{return .None}
     assert_current_owner(c)?
@@ -869,4 +922,35 @@ test "bound HA runtime pin detects immutable value ABA, leased or mismatched roo
     let bad5:Option<u64>=try runtime_anchor(cfg,.Some(mode),.Some(auth),.Some(runtime),.Some(root))
     assert bad5.is_none()
     assert mode_compares(cfg).len()==15u64
+}
+
+test "bounded owner proof requires exact nonserializable keys-only root response metadata" {
+    let cfg=std.json.decode<Config>(r#"{"endpoint":"https://localhost:2379","ca":"/ca","certificate":"/client","private_key":"/key","gateway":"/gateway","cluster":"ha-test","etcd_cluster_id":"1","initialize":false,"control_plane_mode":"ha-runtime-bound","storage_encryption":"aead-v1","auth_file":"/private","ha_remote_runtime_policy":{"health_bootstrap":true,"remote_scheduling":true}}"#)?
+    cfg.runtime_policy_revision=9u64
+    for layout in ["snapshot-v2","records-v1"]{
+        cfg.storage_format=layout.clone()
+        let modified=if layout=="records-v1"{"9"}else{"11"}
+        let key=b64(runtime_root_key(cfg))
+        let op=f(proof_root_range(cfg),"request_range")
+        assert s(op,"key")==key && f(op,"keys_only").as_bool()==.Some(true) && f(op,"serializable").as_bool()==.Some(false) && s(op,"limit")=="1"
+        let row=set(set(set(set(obj(),"key",t(key)),"create_revision",t("9")),"mod_revision",t(modified)),"version",t("1"))
+        let head=set(obj(),"revision",t("12"))
+        let range=set(set(set(obj(),"header",head),"count",t("1")),"kvs",bloodk8s.json.array([row]))
+        let response=set(set(set(obj(),"header",head),"succeeded",.Bool{value:true}),"responses",bloodk8s.json.array([set(obj(),"response_range",range)]))
+        assert root_proof_revision(cfg,response)?==12u64
+        let explicit=set(set(set(range,"header",set(head,"cluster_id",t("1"))),"more",.Bool{value:false}),"kvs",bloodk8s.json.array([set(set(row,"value",t("")),"lease",t("0"))]))
+        assert root_proof_revision(cfg,set(response,"responses",bloodk8s.json.array([set(obj(),"response_range",explicit)])))?==12u64
+        for bad in [set(row,"key",t("wrong")),set(row,"value",t("unexpected")),set(row,"value",.Null),set(row,"lease",t("17")),set(row,"lease",.Null),set(row,"create_revision",t("09")),set(row,"mod_revision",t("13")),set(row,"version",t("0")),set(row,"version",t("13"))]{
+            let denied:Option<u64>=try root_proof_revision(cfg,set(response,"responses",bloodk8s.json.array([set(obj(),"response_range",set(range,"kvs",bloodk8s.json.array([bad.clone()])))])))
+            assert denied.is_none()
+        }
+        for bad in [set(range,"count",t("2")),set(range,"more",.Bool{value:true}),set(range,"more",.Null),set(range,"header",set(obj(),"revision",t("11"))),set(range,"header",set(head,"cluster_id",t("2"))),set(range,"header",set(head,"cluster_id",.Null)),set(range,"kvs",bloodk8s.json.array([]))]{
+            let denied:Option<u64>=try root_proof_revision(cfg,set(response,"responses",bloodk8s.json.array([set(obj(),"response_range",bad.clone())])))
+            assert denied.is_none()
+        }
+        let empty:Option<u64>=try root_proof_revision(cfg,set(response,"responses",bloodk8s.json.array([])))
+        assert empty.is_none()
+        let failed:Option<u64>=try root_proof_revision(cfg,set(response,"succeeded",.Bool{value:false}))
+        assert failed.is_none()
+    }
 }

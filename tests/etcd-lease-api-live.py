@@ -42,9 +42,8 @@ if op=="txn":
     req=json.loads(raw)
     ops=req.get("success",[])
     compares=req.get("compare",[])
-    if ops and all("request_range" in x for x in ops):
-        label="linearizable-read"
-    elif not ops and any(x.get("target")=="LEASE" for x in compares):
+    root_proof=ops==[{{"request_range":{{"key":base64.b64encode({root_key!r}).decode(),"keys_only":True,"serializable":False,"limit":"1"}}}}]
+    if root_proof and any(x.get("target")=="LEASE" for x in compares):
         # In this single-mode fixture, exact actual pre-renew proof adds
         # VERSION > 0 for the chosen data root. Post-renew proof has only
         # actual epoch VALUE+LEASE and all three absent HA metadata keys.
@@ -55,6 +54,8 @@ if op=="txn":
         pre=sorted(base+[({root_key!r},"VERSION","GREATER")])
         numeric=all(x.get("version")=="0" for x in compares if x.get("target")=="VERSION")
         label="heartbeat-preproof" if shape==pre and numeric else "heartbeat-postproof" if shape==base and numeric else "unexpected-owner-proof"
+    elif ops and all("request_range" in x for x in ops) and not compares:
+        label="linearizable-read"
     elif any("request_put" in x or "request_delete_range" in x for x in ops):
         label="mutation"
 result=subprocess.run([sys.executable,{str(real)!r},*sys.argv[1:]],input=raw,capture_output=True)
