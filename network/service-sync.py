@@ -7,6 +7,7 @@ selection. This process does not read API state, select Pods, or reconcile.
 import argparse
 import fcntl
 import ipaddress
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -432,12 +433,56 @@ def require_bridge_filter():
         raise RuntimeError("blood0 bridge IPv4 netfilter hooks are disabled")
 
 
-def apply(services, state, data, ingress=(), known=None, bindings=None, egress=()):
+CLOSED_FIELDS = {"services", "headlessServices", "knownPodIPs", "ingressPolicies", "egressPolicies", "podBindings"}
+
+
+def unique_closure_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate guarded closure JSON member")
+        result[key] = value
+    return result
+
+
+def exact_guarded_close(data):
+    return (isinstance(data, dict) and set(data) == CLOSED_FIELDS
+            and all(type(value) is list and not value for value in data.values()))
+
+
+def verify_guarded_close_owner():
+    # The adapter independently verifies inherited kernel lock ownership;
+    # do not trust a caller argument or its earlier native owner check.
+    path = Path(__file__).resolve().parents[1] / "scripts/runtime-guard.py"
+    spec = importlib.util.spec_from_file_location("bloodk8s_runtime_close_guard", path)
+    guard = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(guard)
+    guard.verify_closure_owner(guard.RUNTIME, 0)
+
+
+def apply(services, state, data, ingress=(), known=None, bindings=None, egress=(), *, guarded_close=False):
+    if guarded_close:
+        if not exact_guarded_close(data) or state != STATE or state.resolve(strict=True) != STATE:
+            raise ValueError("guarded closure requires exact empty plan and dedicated state directory")
+        verify_guarded_close_owner()
+        # Derive the adapter inputs from the exact verified snapshot, never
+        # accept an independent caller's precomputed positive rules.
+        services = validate(data)
+        ingress = validate_ingress(data)
+        egress = validate_egress(data, ingress)
+        known = validate_known(data, ingress, egress)
+        bindings = validate_bindings(data, known)
     headless = validate_headless(data, services)
     require_bridge_filter()
     state.mkdir(parents=True, exist_ok=True)
     with (state / "service-sync.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        if guarded_close:
+            # Recheck after acquiring the adapter serialization lock,
+            # before changing owned chains/conntrack/DNS. The inherited
+            # runtime lock stays open until process exit even if its
+            # supervisor dies, so a new owner cannot race these changes.
+            verify_guarded_close_owner()
         # A legacy snapshot without the new member must never erase a policy
         # already installed by a policy-aware reconciler. Explicit [] is the
         # intentional policy removal representation.
@@ -494,13 +539,18 @@ def main():
     parser.add_argument("snapshot", help="JSON file, or - for stdin")
     parser.add_argument("--state-dir", type=Path, default=STATE)
     parser.add_argument("--dry-run", action="store_true", help="print rules and DNS; no changes")
+    parser.add_argument("--guarded-close", action="store_true",
+                        help="close exact empty guarded plan under inherited owner lock even with dead CRI")
     args = parser.parse_args()
+    parser_options = {"object_pairs_hook": unique_closure_object} if args.guarded_close else {}
     if args.snapshot == "-":
         import sys
-        data = json.load(sys.stdin)
+        data = json.load(sys.stdin, **parser_options)
     else:
         with open(args.snapshot) as inp:
-            data = json.load(inp)
+            data = json.load(inp, **parser_options)
+    if args.guarded_close and (args.dry_run or args.state_dir != STATE or not exact_guarded_close(data)):
+        raise ValueError("guarded closure must be the exact empty plan for the fixed runtime")
     services = validate(data)
     headless = validate_headless(data, services)
     ingress = validate_ingress(data)
@@ -512,7 +562,7 @@ def main():
     else:
         if os.geteuid() != 0:
             raise PermissionError("service sync requires root (CAP_NET_ADMIN)")
-        apply(services, args.state_dir, data, ingress, known, bindings, egress)
+        apply(services, args.state_dir, data, ingress, known, bindings, egress, guarded_close=args.guarded_close)
 
 
 if __name__ == "__main__":

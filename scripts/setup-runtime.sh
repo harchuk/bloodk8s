@@ -260,7 +260,7 @@ prepare_runtime() {
   local mode
   mode=$(bash "$REPO/scripts/guarded-mode.sh" check)
   if [[ "$mode" == guarded ]]; then
-    printf '{"services":[],"knownPodIPs":[],"ingressPolicies":[],"egressPolicies":[],"podBindings":[]}\n' |
+    printf '{"services":[],"headlessServices":[],"knownPodIPs":[],"ingressPolicies":[],"egressPolicies":[],"podBindings":[]}\n' |
       python3 "$REPO/network/service-sync.py" -
   # Legacy runtime retains its previous Service-only behavior.
   elif [[ -f $HOME_DIR/services.json ]]; then

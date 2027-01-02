@@ -104,6 +104,16 @@ def ancestor(pid):
     return False
 
 
+def owns_flock(info, owner_pid):
+    for line in info.splitlines():
+        fields = line.split()
+        if (len(fields) == 9 and fields[0] == "lock:" and
+                fields[2:5] == ["FLOCK", "ADVISORY", "WRITE"] and
+                fields[5] == str(owner_pid) and fields[7:] == ["0", "EOF"]):
+            return True
+    return False
+
+
 def verify_owner(directory, uid):
     raw_pid = os.environ.get(PID_ENV, "")
     raw_fd = os.environ.get(FD_ENV, "")
@@ -120,14 +130,31 @@ def verify_owner(directory, uid):
                 "runtime owner lock inode mismatch")
         # fdinfo reports locks on the actual open file description; only an
         # exclusive whole-file FLOCK by the supervisor PID is accepted.
-        owned = False
-        for line in (proc / "fdinfo" / str(fd)).read_text().splitlines():
-            fields = line.split()
-            if (len(fields) == 9 and fields[0] == "lock:" and
-                    fields[2:5] == ["FLOCK", "ADVISORY", "WRITE"] and
-                    fields[5] == str(pid) and fields[7:] == ["0", "EOF"]):
-                owned = True
-        require(owned, "runtime owner does not hold the exclusive flock")
+        require(owns_flock((proc / "fdinfo" / str(fd)).read_text(), pid),
+                "runtime owner does not hold the exclusive flock")
+    finally:
+        os.close(dfd)
+
+
+def verify_closure_owner(directory, uid):
+    """Closing the dedicated dataplane must remain possible with dead CRI.
+
+    In addition to live ancestor identity, require this process to hold the
+    same kernel-locked open file description, keeping a replacement owner
+    fenced until this operation exits. Merely knowing PID/FD or independently
+    opening the same inode does not transfer the lock.
+    """
+    verify_owner(directory, uid)
+    pid = int(os.environ[PID_ENV])
+    fd = int(os.environ[FD_ENV])
+    dfd = private_directory(directory, uid)
+    try:
+        st = os.stat(LOCK, dir_fd=dfd, follow_symlinks=False)
+        private_lock(st, uid)
+        require(os.path.samestat(st, os.fstat(fd)), "closure did not inherit the owner lock inode")
+        require(owns_flock((Path("/proc/self/fdinfo") / str(fd)).read_text(), pid),
+                "closure did not inherit the owner's locked open file description")
+        verify_owner(directory, uid)
     finally:
         os.close(dfd)
 
@@ -149,12 +176,14 @@ def main():
     require(sys.platform == "linux" and os.geteuid() == 0,
             "dedicated runtime guard requires Linux root")
     require(Path("/run").resolve(strict=True) == Path("/run"), "invalid runtime parent")
-    require(len(sys.argv) >= 2, "usage: runtime-guard.py launch COMMAND... | verify")
+    require(len(sys.argv) >= 2, "usage: runtime-guard.py launch COMMAND... | verify | verify-closure")
     if sys.argv[1] == "launch" and len(sys.argv) > 2:
         launch(RUNTIME, 0, sys.argv[2:])
     elif sys.argv[1:] == ["verify"]:
         verify_owner(RUNTIME, 0)
         check_socket(RUNTIME, 0)
+    elif sys.argv[1:] == ["verify-closure"]:
+        verify_closure_owner(RUNTIME, 0)
     else:
         raise RuntimeError("invalid runtime guard operation")
 

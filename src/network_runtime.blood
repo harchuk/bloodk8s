@@ -155,12 +155,14 @@ pub fn preview_policy(candidate:std.json.Value,ns:str,name:str)->Option<bool> ne
 pub fn invalidate() needs {bloodk8s.services.SyncClock} {
     bloodk8s.services.SyncClock.set_transport(.None)
 }
+pub fn closed_snapshot()->std.json.Value {
+    let base=set(set(obj(),"services",bloodk8s.json.array([])),"headlessServices",bloodk8s.json.array([]))
+    bloodk8s.json.merge(base,closed_transport())
+}
 pub fn quarantine()->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Random,bloodk8s.services.SyncClock} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     invalidate()
     // No stale endpoints survive a failed complete runtime observation.
-    let base=set(obj(),"services",bloodk8s.json.array([]))
-    let desired=bloodk8s.json.merge(base,closed_transport())
-    bloodk8s.services.apply_desired(desired,true)?
+    bloodk8s.services.apply_desired(closed_snapshot(),true)?
 }
 pub fn publish()->Option<Active> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Random,bloodk8s.services.SyncClock} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     invalidate()

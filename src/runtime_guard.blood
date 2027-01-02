@@ -11,16 +11,20 @@ pub fn cri_mutates(op:str)->bool {
 
 // API-only invocations without the dedicated launcher may observe state but
 // do not get permission to operate containerd or the host dataplane.
-pub fn allowed()->bool needs {std.sys.Fs,std.sys.Process} {
+fn verify(mode:str,adapter:Option<str>)->bool needs {std.sys.Fs,std.sys.Process} {
     let env=std.sys.command("printenv")
     std.sys.arg(mut env,"BLOODK8S_RUNTIME_GUARD")
     let result:Option<std.sys.Output>=try std.sys.Process.run_status(env)
     let .Some(out)=result else {return false}
     let path=out.stdout.trim()
     if out.status!=(.Code{code:0u8}) || path=="" {return false}
+    if adapter is .Some(script) {
+        let .Some(root):Option<str>=try path.strip_suffix("/scripts/runtime-guard.py") else{return false}
+        if !root.starts_with("/") || script!="$root/network/service-sync.py"{return false}
+    }
     let cmd=std.sys.command("python3")
     std.sys.arg(mut cmd,path)
-    std.sys.arg(mut cmd,"verify")
+    std.sys.arg(mut cmd,mode)
     std.sys.timeout(mut cmd,4000000000u64)
     let verified:Option<std.sys.Output>=try std.sys.Process.run_status(cmd)
     let .Some(proof)=verified else {return false}
@@ -33,6 +37,11 @@ pub fn allowed()->bool needs {std.sys.Fs,std.sys.Process} {
     }
     true
 }
+
+pub fn allowed()->bool needs {std.sys.Fs,std.sys.Process} {verify("verify",.None)}
+// Only the enumerated empty guarded snapshot may use this owner-only
+// closure proof. No positive CNI/CRI operation may select it.
+pub fn allowed_quarantine(adapter:str)->bool needs {std.sys.Fs,std.sys.Process} {verify("verify-closure",.Some(adapter.clone()))}
 
 test "CRI only explicitly observed operations are permitted without runtime ownership" {
     for op in ["status","list-containers","sandbox-status","logs"] {assert !cri_mutates(op)}
