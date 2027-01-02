@@ -35,6 +35,46 @@ class RuntimeGuard(unittest.TestCase):
                               text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               timeout=8, **kwargs)
 
+    def test_socketless_closure_requires_inherited_open_lock_description(self):
+        # Use actual kernel FLOCK and child ancestry, no root host or CRI.
+        child = IMPORT + ("g.verify_closure_owner(d,os.geteuid());"
+                          "print('closure-verified',flush=True);"
+                          "os.close(int(os.environ[g.FD_ENV]));"
+                          "fd=os.open(d/g.LOCK,os.O_RDONLY);"
+                          "os.dup2(fd,int(os.environ[g.FD_ENV]));"
+                          "g.verify_closure_owner(d,os.geteuid())")
+        command = [sys.executable, "-c", IMPORT +
+                   "g.launch(d,os.geteuid(),sys.argv[3:],verify_socket=False)",
+                   *self.args, "bash", "-c", '"$@"; rc=$?; exit "$rc"', "_", sys.executable, "-c", child, *self.args]
+        result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, timeout=8)
+        self.assertIn("closure-verified", result.stdout)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("did not inherit the owner", result.stderr)
+
+    def test_stale_owner_cannot_use_closure_proof(self):
+        child = IMPORT + ("print('inherited-ready',flush=True);"
+                          "import time;time.sleep(0.5);"
+                          "g.verify_closure_owner(d,os.geteuid())")
+        command = [sys.executable, "-c", IMPORT +
+                   "g.launch(d,os.geteuid(),sys.argv[3:],verify_socket=False)",
+                   *self.args, "bash", "-c", '"$@" & wait', "_", sys.executable, "-c", child, *self.args]
+        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              text=True) as proc:
+            try:
+                self.assertTrue(select.select([proc.stdout], [], [], 5)[0], "child never acquired inherited proof")
+                self.assertEqual(proc.stdout.readline().strip(), "inherited-ready")
+                proc.kill()
+                proc.wait(timeout=5)
+                self.assertIn("not a live ancestor", proc.stderr.read())
+                # New owner may acquire only after the dead owner's child
+                # releases the inherited descriptor; old proof is invalid.
+                fd = guard.acquire(self.runtime, UID)
+                os.close(fd)
+            finally:
+                if proc.poll() is None:
+                    proc.kill(); proc.wait(timeout=5)
+
     def test_lock_is_kernel_exclusive_and_stable_across_state_directories(self):
         state1, state2 = self.root / "state1", self.root / "state2"
         state1.mkdir(); state2.mkdir()

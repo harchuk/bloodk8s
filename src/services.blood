@@ -206,6 +206,19 @@ pub fn make_desired(services:Vec<std.json.Value>,pods:Vec<std.json.Value>)->std.
 // Only call with Pods projected from exact authenticated mesh proofs.
 pub fn make_mesh_desired(services:Vec<std.json.Value>,verified:Vec<std.json.Value>)->std.json.Value {make_scoped_desired(services,verified,true)}
 
+// Exactly these six members, all empty arrays, constitute the sole
+// owner-only operation. No service, endpoint, policy or Pod may be enabled.
+pub fn closed_guarded_plan(snapshot:std.json.Value)->bool {
+    if snapshot is .Object {keys,values} {
+        if keys.len()!=6 {return false}
+        for key in ["services","headlessServices","knownPodIPs","ingressPolicies","egressPolicies","podBindings"] {
+            let value=f(snapshot,key)
+            if !value.is_array() || bloodk8s.json.items(value).len()!=0 {return false}
+        }
+        return true
+    }
+    false
+}
 pub fn apply_desired(snapshot:std.json.Value,force:bool)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let desired=snapshot.encode()
     if !force {
@@ -224,9 +237,12 @@ pub fn apply_desired(snapshot:std.json.Value,force:bool)->bool needs {std.sys.Fs
     let cmd=std.sys.command("python3")
     std.sys.arg(mut cmd,out.stdout.trim())
     std.sys.arg(mut cmd,"service-desired.json")
+    let closing=closed_guarded_plan(snapshot) && bloodk8s.network_runtime.required()
+    if closing {std.sys.arg(mut cmd,"--guarded-close")}
     std.sys.timeout(mut cmd,30000000000u64)
-    if !bloodk8s.runtime_guard.allowed() {
-        std.sys.Stdio.eprintln("Dataplane mutation refused: runtime owner or etcd lease unavailable")
+    let authorized=if closing {bloodk8s.runtime_guard.allowed_quarantine(out.stdout.trim())}else{bloodk8s.runtime_guard.allowed()}
+    if !authorized {
+        std.sys.Stdio.eprintln("Dataplane mutation refused: runtime owner, CRI or etcd lease unavailable")
         return false
     }
     let result:Option<std.sys.Output>=try std.sys.Process.run_status(cmd)
@@ -243,15 +259,18 @@ pub fn apply_desired(snapshot:std.json.Value,force:bool)->bool needs {std.sys.Fs
 fn sync(force:bool)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Random,SyncClock} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let services=bloodk8s.store.list("services","")?
     let pods=bloodk8s.store.list("pods","")?
-    bloodk8s.endpoints.reconcile(services,pods)?
     if bloodk8s.network_runtime.required() {
         let transport=SyncClock.transport()
-        let base=make_desired(services,if transport.is_none() {[]} else {pods})
-        let desired=bloodk8s.json.merge(base,transport ?? bloodk8s.network_runtime.closed_transport())
+        // No observed transport means no publishable endpoints or Service
+        // DNS. Preserve the full quarantine rather than advertising a
+        // service from persisted desired objects while CRI is unavailable.
+        bloodk8s.endpoints.reconcile(services,if transport.is_none(){[]}else{pods})?
+        let desired=if transport.is_none() {bloodk8s.network_runtime.closed_snapshot()}
+            else{bloodk8s.json.merge(make_desired(services,pods),transport ?? bloodk8s.network_runtime.closed_transport())}
         let applied=apply_desired(desired,force)?
-        // A successfully closed dataplane is safe, not ready.
         return applied && transport.is_some()
     }
+    bloodk8s.endpoints.reconcile(services,pods)?
     apply_desired(make_desired(services,pods),force)?
 }
 
@@ -364,4 +383,14 @@ test "headless service allocation never consumes VIPs; real ready endpoints only
         let srv=bloodk8s.json.items(f(h,"srv"))[0]
         assert s(srv,"name")=="http" && s(srv,"hostname")=="peer-0" && f(srv,"port").as_u64()==.Some(8080u64)
     }
+}
+
+test "socket-independent guarded closure requires all and only empty members" {
+    let closed=bloodk8s.network_runtime.closed_snapshot()
+    assert closed_guarded_plan(closed)
+    assert !closed_guarded_plan(set(closed.clone(),"services",bloodk8s.json.array([obj()])))
+    assert !closed_guarded_plan(set(closed.clone(),"headlessServices",.Null))
+    assert !closed_guarded_plan(set(closed.clone(),"podBindings",bloodk8s.json.array([obj()])))
+    assert !closed_guarded_plan(set(closed.clone(),"extra",.Null))
+    assert !closed_guarded_plan(bloodk8s.network_runtime.closed_transport())
 }

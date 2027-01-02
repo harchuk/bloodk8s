@@ -317,6 +317,62 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+  guarded-daemon-sigkill:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      BLOODK8S_E2E_DISPOSABLE: "1"
+      BLOODK8S_CRI_ENDPOINT: unix:///run/bloodk8s/containerd.sock
+      BLOODK8S_E2E_ARTIFACTS: "${{ github.workspace }}/tests/e2e/artifacts-daemon-sigkill"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bloodk8s-tested-binaries-${{ github.sha }}
+          path: bin/
+      - name: Verify exact tested binaries
+        run: |
+          (cd bin && sha256sum -c SHA256SUMS)
+          chmod 0755 bin/bloodk8s bin/bloodk8s-worker bin/blood-cri bin/blood-tls
+      - uses: ./.github/actions/pinned-kubectl
+      - name: Prepare checksum-pinned dedicated guarded runtime
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          curl -fsSL --retry 3 --max-time 180 https://github.com/containerd/containerd/releases/download/v2.4.2/containerd-2.4.2-linux-amd64.tar.gz -o "$work/containerd.tgz"
+          curl -fsSL --retry 3 --max-time 120 https://github.com/opencontainers/runc/releases/download/v1.3.4/runc.amd64 -o "$work/runc"
+          printf '%s  %s\n' 35880c1dd4627e8ce56526bfabb39c144e83458ffdb197ce6f05d17d94d7d91e "$work/containerd.tgz" | sha256sum -c -
+          printf '%s  %s\n' 5966ca40b6187b30e33bfc299c5f1fe72e8c1aa01cf3fefdadf391668f47f103 "$work/runc" | sha256sum -c -
+          tar --no-same-owner --no-same-permissions -xf "$work/containerd.tgz" -C "$work" bin/containerd bin/containerd-shim-runc-v2
+          sudo install -d -o root -g root -m 0755 /opt/bloodk8s-e2e-runtime/bin
+          sudo install -o root -g root -m 0755 "$work/bin/containerd" "$work/bin/containerd-shim-runc-v2" "$work/runc" /opt/bloodk8s-e2e-runtime/bin/
+          sudo env PATH="/opt/bloodk8s-e2e-runtime/bin:/usr/local/bin:$PATH" BLOODK8S_GUARDED_RUNTIME=1 bash scripts/setup-runtime.sh
+      - name: Actual abrupt daemon SIGKILL, durable recovery and guarded orphan cleanup
+        run: |
+          mkdir -p "$BLOODK8S_E2E_ARTIFACTS"
+          sudo env PATH="/opt/bloodk8s-e2e-runtime/bin:/usr/local/bin:$PATH" \
+            BLOODK8S_E2E_DISPOSABLE="$BLOODK8S_E2E_DISPOSABLE" \
+            BLOODK8S_CRI_ENDPOINT="$BLOODK8S_CRI_ENDPOINT" \
+            BLOODK8S_E2E_ARTIFACTS="$BLOODK8S_E2E_ARTIFACTS" \
+            python3 tests/e2e/containerd-sigkill.py
+      - name: Stop only dedicated test runtime
+        if: always()
+        run: |
+          sudo bash scripts/setup-runtime.sh stop || true
+          if [ -d "$BLOODK8S_E2E_ARTIFACTS" ]; then
+            sudo find "$BLOODK8S_E2E_ARTIFACTS" -type f -exec chmod a+r {} +
+          fi
+      - name: Upload abrupt daemon test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bloodk8s-guarded-daemon-sigkill-${{ github.sha }}
+          path: tests/e2e/artifacts-daemon-sigkill/
+          if-no-files-found: warn
+          retention-days: 7
+
   kubectl-compatibility:
     needs: build
     runs-on: ubuntu-24.04

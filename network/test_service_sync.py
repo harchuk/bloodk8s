@@ -16,6 +16,21 @@ def service(endpoints):
 
 
 class ServiceSyncTest(unittest.TestCase):
+    def test_guarded_close_accepts_only_six_empty_arrays(self):
+        closed = {key: [] for key in sync.CLOSED_FIELDS}
+        self.assertTrue(sync.exact_guarded_close(closed))
+        encoded = json.dumps(closed)
+        with self.assertRaisesRegex(ValueError, "duplicate guarded closure JSON member"):
+            json.loads(encoded[:-1] + ', "services": []}', object_pairs_hook=sync.unique_closure_object)
+        with self.assertRaisesRegex(ValueError, "duplicate guarded closure JSON member"):
+            json.loads(encoded[:-1] + ', "services": [{}]}', object_pairs_hook=sync.unique_closure_object)
+        for field in sync.CLOSED_FIELDS:
+            for bad in ([{}], {}, None, False):
+                self.assertFalse(sync.exact_guarded_close(dict(closed, **{field: bad})))
+            self.assertFalse(sync.exact_guarded_close({k: v for k, v in closed.items() if k != field}))
+        self.assertFalse(sync.exact_guarded_close(dict(closed, other=[])))
+
+
     def test_bridge_default_route_owned_by_one_plugin(self):
         # bridge v1.7.1 inserts the gateway route when isDefaultGateway is true.
         # An IPAM route without an explicit gateway causes a second default route.

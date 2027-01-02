@@ -93,9 +93,17 @@ merely an etcd quorum. Workstreams proceed in parallel with strict gates:
 - [x] Actual application container host PID SIGKILL, same Pod UID/new running
   CRI container and incremented restart count; CRI daemon pause/resume and
   final dedicated runtime sandbox/container/CNI IPAM inventory empty ([CI 53277334153/runtime](https://github.com/harchuk/bloodk8s/actions/runs/53277334153/job/164992709337)).
-- [ ] Abrupt containerd daemon/host power loss with orphan and IPAM recovery
-  across runtime/host restart; application SIGKILL and daemon pause do not
-  establish that broader failure model.
+- [x] Actual abrupt SIGKILL of only the dedicated containerd daemon with
+  authenticated API liveness, truthful NotReady/Unknown, guarded Service and
+  DNS withdrawal, deletion of desired state while a real orphan task lives,
+  same-state daemon restart, two surviving exact UID/container/process/attempt
+  identities, replacement, orphan/guard/veth/IPAM cleanup, real HTTP, durable
+  control-plane restart and sibling/stale-owner closure refusal passed on exact
+  isolated source b628ad4 ([evidence](docs/benchmarks/guarded-containerd-sigkill-20270102.json)).
+  The integrated main CI job is the continuing release gate.
+- [ ] Abrupt full worker/host power loss and recovery, including persisted
+  runtime state, orphan/IPAM cleanup and fenced restart on another host; the
+  verified daemon-only SIGKILL is not a host-power-loss or multi-VM HA test.
 - [x] Verify deletion of Deployment-owned real sandboxes, containers, Pods and ReplicaSets; unrelated probe survives.
 - [x] Final CNI allocation leak assertion passed (CI 53132639082); expanded failures remain separate gates.
 - [x] Actual absent-image failure preserves Pending, backs off, reports error and reclaims sandbox; healthy Pods remain Running.
