@@ -50,6 +50,8 @@ def main():
     execute=os.environ.get("BLOODK8S_WORKER_EXECUTE")=="1"
     health=os.environ.get("BLOODK8S_WORKER_HEALTH")=="1"
     scheduling=os.environ.get("BLOODK8S_WORKER_SCHEDULER")=="1"
+    early_health=os.environ.get("BLOODK8S_WORKER_EARLY_HEALTH")=="1"
+    assert not early_health or (health and not scheduling), "early-health retry qualification uses dedicated protected health mode"
     recovery=os.environ.get("BLOODK8S_WORKER_RECOVERY")=="1"
     terminal=os.environ.get("BLOODK8S_WORKER_TERMINAL")=="1"
     terminal_exit=int(os.environ.get("BLOODK8S_WORKER_TERMINAL_EXIT","0"))
@@ -153,6 +155,99 @@ def main():
             assert request("POST",service_url,{},who="worker")[0]==403
             assert request("GET",service_url.replace("/worker-live/","/other-worker/"),who="worker")[0]==403
             assert request("GET",service_url.replace(epoch,"f"*64 if epoch!="f"*64 else "e"*64),who="worker")[0]==503
+            early_probe=None
+            if early_health:
+                # Clean CRI starts without CNI. Prove the real retry case:
+                # native mesh helper successfully installs/observes host
+                # network, then the disposable transport withholds its
+                # first ACK *before sending*. No fake response/ACK/Ready.
+                pre=work/"pre-ack-worker";pre.mkdir(mode=0o700)
+                for part in ("scripts","network","bin"):shutil.copytree(ROOT/part,pre/part)
+                transport=pre/"scripts/worker-transport.py"
+                source=transport.read_text()
+                marker=work/"withheld-before-send"
+                old='        envelope=json.dumps(request(sys.argv[1],sys.argv[2],body),separators=(",",":"),ensure_ascii=False)'
+                replacement=("        if sys.argv[2]=='mesh-ack':\n"
+                             f"            marker=Path({str(marker)!r})\n"
+                             "            fd=os.open(marker,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_CLOEXEC,0o600)\n"
+                             "            os.fsync(fd);os.close(fd)\n"
+                             "            sys.exit(1)\n"
+                             +old)
+                assert source.count(old)==1
+                # Path is already imported on the actual transport.
+                assert "from pathlib import Path" in source
+                transport.write_text(source.replace(old,replacement))
+                withheld_log=work/"withheld-worker.log"
+                with withheld_log.open("wb") as out:
+                    withheld=subprocess.Popen(["bash",str(pre/"scripts/run-worker.sh"),str(cfg),"--mesh"],env=launch_env,stdout=out,stderr=out)
+                    try:assert withheld.wait(timeout=45)!=0
+                    finally:
+                        if withheld.poll() is None:withheld.terminate();withheld.wait(timeout=45)
+                assert marker.is_file(),"native actual mesh proof never reached ACK transport"
+                assert re.search(r"Worker lease stage: host-apply elapsedMs=[0-9]+ status=1(?:$|\s)",withheld_log.read_text()),"actual exact host apply success not observed"
+                peer_verify=runpy.run_path(str(ROOT/"network/mesh-lease-kernel.py"))["verify"]
+                assert peer_verify(False) is True
+                assert json.loads((runtime/"mesh/receipt.json").read_text())["applied"] is False
+                assert not (workerstate/"mesh-lease-clock.json").exists()
+                cri=["crictl","--runtime-endpoint","unix:///run/bloodk8s/containerd.sock"]
+                def no_actual_workload():
+                    assert not json.loads(subprocess.check_output([*cri,"pods","-o","json"],timeout=8)).get("items",[])
+                    assert not json.loads(subprocess.check_output([*cri,"ps","-a","-o","json"],timeout=8)).get("containers",[])
+                no_actual_workload()
+                observed=json.loads(subprocess.check_output([*cri,"info"],timeout=8))["status"]["conditions"]
+                assert all([x.get("status") for x in observed if x.get("type")==kind]==[True] for kind in ("RuntimeReady","NetworkReady"))
+                # Native actual heartbeat of same persisted session, not a
+                # fabricated API report. The installed CNI remains while
+                # actual mesh forwarding is quarantined.
+                subprocess.run(["bash",ROOT/"scripts/run-worker.sh",cfg,"--once"],check=True,env=launch_env,timeout=30)
+                code,observed_session=request("GET","/internal/v1/nodes/worker-live/session",who="worker")
+                assert code==200 and observed_session["epoch"]==epoch and observed_session["sequence"]>session["sequence"]
+                probe=f"/api/v1/namespaces/kube-system/pods/bloodk8s-health-{node_uid}"
+                scoped=f"/internal/v1/nodes/worker-live/session/{epoch}/workloads"
+                for _ in range(80):
+                    pc,pending=request("GET",probe)
+                    if pc==200:break
+                    time.sleep(.2)
+                else:raise AssertionError("desired protected health reservation absent before first ACK")
+                pm=pending["metadata"];early_probe=(pm["uid"],pm["resourceVersion"])
+                assert pending["status"]=={"phase":"Pending"} and pm["annotations"]["bloodk8s.io/worker-health-probe"]==node_uid+"/"+epoch
+                assert request("GET",url,who="worker")[1]["ackSequence"]==0
+                node=request("GET","/api/v1/nodes/worker-live")[1]
+                assert node["spec"]["unschedulable"] is True and node["status"]["allocatable"]["pods"]=="0"
+                assert not any(x.get("type")=="Ready" and x.get("status")=="True" for x in node["status"]["conditions"])
+                code,rows=request("GET",scoped,who="worker")
+                assert code==200 and len(rows["items"])==1 and rows["items"][0]["metadata"]["uid"]==early_probe[0]
+                runtime_url=f"{scoped}/kube-system/{pm['name']}/runtime-spec/{early_probe[0]}/{early_probe[1]}"
+                assert request("GET",runtime_url,who="worker")[0]==403
+                assert request("GET",service_url,who="worker")[0]==503
+                assert peer_verify(False) is True
+                no_actual_workload()
+                # First real ACK, no runtime lanes allowed yet: verify the
+                # already-reserved exact UID/RV is not regenerated and the
+                # same authorized runtime spec is now available.
+                with (work/"first-ack-worker.log").open("wb") as out:
+                    first=subprocess.Popen(["bash",str(ROOT/"scripts/run-worker.sh"),str(cfg),"--mesh"],env=launch_env,stdout=out,stderr=out)
+                    try:
+                        for _ in range(80):
+                            assert first.poll() is None,"actual first ACK worker exited"
+                            ac,plan=request("GET",url,who="worker")
+                            try:clock=json.loads((workerstate/"mesh-lease-clock.json").read_text())
+                            except (OSError,ValueError):clock={}
+                            if ac==200 and plan["ackSequence"]>=1 and clock.get("phase")=="active" and clock.get("digest")==plan["receiptDigest"]:break
+                            time.sleep(.25)
+                        else:raise AssertionError("actual first mesh ACK unavailable")
+                        assert peer_verify(True) is True
+                        same=request("GET",probe)[1]
+                        assert (same["metadata"]["uid"],same["metadata"]["resourceVersion"])==early_probe and same["status"]=={"phase":"Pending"}
+                        rc,payload=request("GET",runtime_url,who="worker")
+                        assert rc==200 and payload["metadata"]["uid"]==early_probe[0] and payload["metadata"]["resourceVersion"]==early_probe[1]
+                        assert request("GET",runtime_url.replace(epoch,"f"*64 if epoch!="f"*64 else "e"*64),who="worker")[0]==403
+                        no_actual_workload()
+                    finally:
+                        if first.poll() is None:first.terminate()
+                        first.wait(timeout=45)
+                assert peer_verify(False) is True
+                print("PASS: actual host-applied retry before first ACK; protected Pending exact UID/RV, no runtime-spec/CRI authority; same desired identity after real ACK",flush=True)
             if execute or terminal:
                 stop(p);p=None
                 def seed(snapshot):
@@ -852,6 +947,7 @@ def main():
                 assert 0<cap["sequence"] and time.time()<cap["leaseUntilUnixSeconds"]<=time.time()+10
                 cri=["crictl","--runtime-endpoint","unix:///run/bloodk8s/containerd.sock"]
                 uid=pod["metadata"]["uid"];ip=pod["status"]["podIP"]
+                if early_health:assert uid==early_probe[0],"actual protected health changed pre-ACK identity"
                 rows=json.loads(subprocess.check_output([*cri,"ps","-o","json"],timeout=8)).get("containers",[])
                 cid=next(c["id"] for c in rows if c.get("labels",{}).get("io.kubernetes.pod.uid")==uid and c["metadata"]["name"]=="main")
                 sandboxes=json.loads(subprocess.check_output([*cri,"pods","-o","json"],timeout=8)).get("items",[])
@@ -881,6 +977,13 @@ def main():
                 else:raise AssertionError("stopped worker capability remained active")
                 assert node["metadata"]["uid"]==node_uid
                 assert request("GET",probe)[1]["metadata"]["uid"]==uid
+                if early_health:
+                    final_probe=request("GET",probe)[1]["metadata"]
+                    final_runtime=f"/internal/v1/nodes/worker-live/session/{epoch}/workloads/kube-system/{final_probe['name']}/runtime-spec/{uid}/{final_probe['resourceVersion']}"
+                    assert request("DELETE","/internal/v1/node-enrollments/worker-live")[0]==200
+                    assert request("GET",final_runtime,who="worker")[0] in (401,403)
+                    assert request("GET",probe)[1]["metadata"]["uid"]==uid
+                    print("PASS: exact historical desired health retained after revoke; revoked epoch cannot obtain executable payload",flush=True)
                 print("PASS: automatic protected real health sandbox and Running application, actual CNI receipt and excluded Service endpoints, current execution capability then real loss expiry, no forged Node Ready")
                 stop(p);p=None
             else:
