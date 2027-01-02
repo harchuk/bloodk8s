@@ -444,6 +444,7 @@ fn preview_positive_meta(v:std.json.Value)->u64 {
     if n==0u64 || n>9223372036854775807u64 || raw!="$n"{return 0u64}
     n
 }
+fn preview_has(v:std.json.Value,key:str)->bool {(try v.get(key)) is .Ok(_)}
 fn preview_reply(response:std.json.Value,key:str,expected_mod:u64,logical:Option<u64>,cluster_id:str)->bool fails {std.sys.IoError}{
     let revision=response_revision(response)?
     let responses=f(response,"responses")
@@ -451,12 +452,12 @@ fn preview_reply(response:std.json.Value,key:str,expected_mod:u64,logical:Option
     // Pinned gateway omits default false and empty repeated fields. Explicit
     // null/malformed values are not the canonical omitted defaults.
     let succeeded=false
-    if response.get("succeeded") is .Some(value){
+    if (try response.get("succeeded")) is .Ok(value){
         let .Some(actual)=value.as_bool() else{fail std.sys.IoError{kind:.Invalid,path:"etcd preview proof compare"}}
         succeeded=actual
     }
     if !succeeded{
-        if response.get("responses").is_some() && (!responses.is_array() || responses.len()!=0u64){fail std.sys.IoError{kind:.Invalid,path:"etcd preview proof failure shape"}}
+        if preview_has(response,"responses") && (!responses.is_array() || responses.len()!=0u64){fail std.sys.IoError{kind:.Invalid,path:"etcd preview proof failure shape"}}
         return false
     }
     if !responses.is_array() || responses.len()!=1u64{fail std.sys.IoError{kind:.Invalid,path:"etcd preview proof range"}}
@@ -465,9 +466,9 @@ fn preview_reply(response:std.json.Value,key:str,expected_mod:u64,logical:Option
     let rows=f(range,"kvs")
     let more=f(range,"more")
     let nested=f(range,"header")
-    if nested.get("cluster_id").is_some() && s(nested,"cluster_id")!="0" && s(nested,"cluster_id")!=cluster_id{fail std.sys.IoError{kind:.Invalid,path:"etcd preview nested cluster"}}
+    if preview_has(nested,"cluster_id") && s(nested,"cluster_id")!="0" && s(nested,"cluster_id")!=cluster_id{fail std.sys.IoError{kind:.Invalid,path:"etcd preview nested cluster"}}
     if one.len()!=1u64 || !range.is_object() || response_revision(range)?!=revision ||
-        f(range,"count").as_str()!=.Some("1") || (range.get("more").is_some() && more.as_bool()!=.Some(false)) ||
+        f(range,"count").as_str()!=.Some("1") || (preview_has(range,"more") && more.as_bool()!=.Some(false)) ||
         !rows.is_array() || rows.len()!=1u64{fail std.sys.IoError{kind:.Invalid,path:"etcd preview proof range"}}
     let row=rows.at(0u64) catch {_=>fail std.sys.IoError{kind:.Invalid,path:"etcd preview proof item"}}
     let value=f(row,"value");let lease=f(row,"lease")
@@ -475,10 +476,10 @@ fn preview_reply(response:std.json.Value,key:str,expected_mod:u64,logical:Option
     let modified=preview_positive_meta(f(row,"mod_revision"))
     let version=preview_positive_meta(f(row,"version"))
     if !row.is_object() || s(row,"key")!=b64(key) || created==0u64 || created>modified || modified!=expected_mod || modified>revision || version==0u64 || version>modified ||
-        (row.get("lease").is_some() && lease.as_str()!=.Some("0")){fail std.sys.IoError{kind:.Invalid,path:"etcd preview proof item"}}
+        (preview_has(row,"lease") && lease.as_str()!=.Some("0")){fail std.sys.IoError{kind:.Invalid,path:"etcd preview proof item"}}
     if logical is .Some(rv){
         if value.as_str()!=.Some(b64("$rv")){fail std.sys.IoError{kind:.Invalid,path:"etcd preview logical revision"}}
-    }else if row.get("value").is_some() && value.as_str()!=.Some(""){fail std.sys.IoError{kind:.Invalid,path:"etcd preview keys-only value"}}
+    }else if preview_has(row,"value") && value.as_str()!=.Some(""){fail std.sys.IoError{kind:.Invalid,path:"etcd preview keys-only value"}}
     true
 }
 // Callers provide the exact ordinary write-plan compares. Defensively require

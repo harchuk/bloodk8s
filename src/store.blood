@@ -797,7 +797,7 @@ pub fn preview_at_revision(kind:str,ns:str,name:str,creating:bool,global_rv:u64,
     let uid=bloodk8s.json.string(meta,"uid")
     let rv=bloodk8s.json.string(meta,"resourceVersion")
     if !creating && (uid=="" || bloodk8s.pagination.decimal(rv).is_none()){return .None}
-    let expected=ExpectedRecord{uid,rv,absent:creating,global_rv:.Some(global_rv),preview_stamp:.Some(fence)}
+    let expected=ExpectedRecord{uid,rv,absent:creating,global_rv:.Some(global_rv),preview_stamp:.Some(fence.clone())}
     put_checked(kind,ns,name,value,.Some(expected),true)?
 }
 fn put_checked(kind:str,ns:str,name:str,value:std.json.Value,expected:Option<ExpectedRecord>,preview:bool)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
@@ -816,7 +816,7 @@ fn put_checked(kind:str,ns:str,name:str,value:std.json.Value,expected:Option<Exp
         let .Some(want)=expected else{return .None}
         let .Some(fence)=want.preview_stamp else{return .None}
         if preview_fence(observed)?!=fence{return .None}
-        preview_stamp=.Some(fence)
+        preview_stamp=.Some(fence.clone())
     }
     let remote=observed.remote
     let mod=observed.mod
