@@ -139,7 +139,7 @@ class ExactArchive(unittest.TestCase):
     # Controlled structural fixture only: use a normal Linux ELF for static
     # reader format checks, not a Blood binary, and never execute the archive.
     @staticmethod
-    def fixture(invalid_mode=False, missing=False, extra=False):
+    def fixture(invalid_mode=False, missing=False, extra=False, bad_go_pin=False):
         executable = {
             "network/service-sync.py", "network/mesh-sync.py", "network/mesh-lease-kernel.py",
             "network/mesh-service-sync.py", "network/bloodk8s-guard", "adapter/etcd/gateway.py",
@@ -157,6 +157,7 @@ class ExactArchive(unittest.TestCase):
         sha = lambda name: hashlib.sha256(files[name][0]).hexdigest()
         provenance = {
             "source_commit": "a" * 40, "source_date_epoch": 1700000000, "target": "linux/amd64",
+            "compiler": {"go": PACKAGER["GO_VERSION"], "go_archive_sha256": ("0"*64 if bad_go_pin else PACKAGER["GO_ARCHIVE_SHA"]), "go_executable_sha256": "a"*64},
             "binaries": {n: {"sha256": sha("bin/" + n)} for n in VERIFIER["BINARIES"]},
             "dependency_inputs_sha256": {n: sha(n) for n in ("package.blood", "package.lock", "adapter/cri/go.mod", "adapter/cri/go.sum")},
         }
@@ -186,6 +187,12 @@ class ExactArchive(unittest.TestCase):
             with tarfile.open(a, "r:gz") as tf:
                 member = tf.getmember("bloodk8s-aaaaaaaaaaaa-linux-amd64/" + PREFIX + "raw.json")
                 self.assertEqual((member.uid, member.gid, member.mode, member.mtime), (0, 0, 0o644, 1700000000))
+
+    def test_recomputed_manifest_does_not_hide_bad_go_archive_pin(self):
+        with tempfile.TemporaryDirectory() as directory:
+            a = self.archive(Path(directory) / "bad-pin", bad_go_pin=True)
+            with self.assertRaisesRegex(ValueError, "Go compiler archive or executable identity mismatch"):
+                VERIFIER["read_archive"](a)
 
     def test_recomputed_manifest_does_not_hide_missing_evidence_link(self):
         with tempfile.TemporaryDirectory() as directory:

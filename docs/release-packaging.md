@@ -12,13 +12,14 @@ amd64 compiler host:
 
 ```sh
 bash scripts/install-blood.sh         # pinned upstream archive and installer checksums
-# Go 1.26.12, Clang 16+, C compiler, linker, binutils, Python 3.12+
+python3 scripts/install-go-release.py  # official Go 1.26.12 linux/amd64 archive SHA-256
+# Clang 16+, C compiler, linker, binutils, Python 3.12+
 python3 scripts/package-release.py --output-dir build/releases
 python3 scripts/verify-release.py build/releases/*.tar.gz
 ```
 
 The package builder refuses dirty tracked/untracked source changes, requires
-the pinned compiler archive marker and exact tool versions, and builds
+the pinned compiler archive markers and exact tool versions, and builds
 fresh from a Git archive of HEAD in a private staging directory. It never
 treats an existing `bin/` directory as a release build. Runtime data,
 credentials, source-checkout secrets, ignored state, and arbitrary untracked
@@ -30,7 +31,9 @@ The output is `bloodk8s-<commit-prefix>-linux-amd64.tar.gz`, a matching
 the archive alongside `MANIFEST.sha256`, which identifies every packaged
 file. The verifier checks archive/member bounds, safe paths, normalized
 metadata, all digests, linked binary identities, SBOM cross-references
-and matching external metadata before extracting anything. It does not
+and matching external metadata before extracting anything. New checksum-pinned builds also identify the
+Go archive and installed compiler executable in build-info and SBOM; use
+the exact source commit verifier for historical candidates. It does not
 execute artifacts unless the caller explicitly opts in:
 
 ```sh
@@ -146,12 +149,14 @@ are separate release CI steps.
 ### Release workflow dependency references
 
 All external actions in `release-candidate.yml` resolve to full commit SHAs,
-not moving major tags. The package and systemd jobs use the revisions
-observed in the successful [qualification run 53289289002](https://github.com/harchuk/bloodk8s/actions/runs/53289289002):
+not moving major tags. The prior SHA-pinned workflow qualification used
+the revisions observed in the successful [qualification run 53289289002](https://github.com/harchuk/bloodk8s/actions/runs/53289289002):
 [checkout](https://github.com/actions/checkout/commit/11d5960a326750d5838078e36cf38b85af677262),
 [setup-go](https://github.com/actions/setup-go/commit/40f1582b2485089dde7abd97c1529aa768e1baff),
 [upload-artifact](https://github.com/actions/upload-artifact/commit/ea165f8d65b6e75b540449e92b4886f43607fa02)
 and [download-artifact](https://github.com/actions/download-artifact/commit/d3f86a106a0bac45b974a628896c90dbdf5c8093).
+The setup-go action is superseded in trusted release jobs by the checksum-
+pinned archive installer below; ordinary development workflows are unchanged.
 Previously pinned scanner/attestation references are unchanged. Checkouts do
 not persist credentials. The static release workflow regression rejects
 mutable external action references and changes to the narrow signing
@@ -182,7 +187,7 @@ worker/HA runtime qualification.
 
 In addition to the original two same-runner builds, a separate trusted
 GitHub-hosted Ubuntu job rebuilds the same exact commit with pinned
-Blood/Go and no signing authority, without the setup-go build cache. The
+Blood/Go and no signing authority, without a restored Go build cache. The
 archive and all three sidecars must match **exact bytes**, with no
 normalization of differences. Extra/missing/linked members fail closed.
 The first and second job identities must be exactly `package` and
@@ -210,3 +215,20 @@ passed and the exact bytes matched. The candidate attestation was skipped
 by design. This does not establish a different physical machine,
 reproduction on arbitrary OS/toolchain versions, or signing on a candidate
 branch. No mismatches are normalized away.
+
+### Official Go release archive pin
+
+The package, independent reconstruction and candidate scanner jobs install
+[Go 1.26.12 linux/amd64](https://go.dev/dl/) into a new private unprivileged
+`.deps/go-release/go` from the official HTTPS download. The exact archive
+SHA-256 is `625e6b3f7170876645a980a9c5813c1bba8b3182ba2d06f002b8dcbb599b9f1f`.
+The installer checks the pin before bounded safe extraction, validates the
+actual executable version and root, and records its installed executable
+hash. Packaging checks this identity and requires the private pinned install,
+not a system Go version alone. The scanner independently installs the same
+archive and checks the executable hash against the candidate. This does not
+replace the same-runner and independent exact-byte comparisons, source
+review, signed provenance, or OS/compiler trust. The build directory remains
+trusted to its own OS user; a digest marker is not a protection against a
+compromised builder. No system compiler is modified, and ordinary source-only
+Go development/scanning remains on its existing toolchain workflow.

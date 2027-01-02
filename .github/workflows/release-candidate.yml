@@ -2,7 +2,7 @@ name: Linux amd64 release candidate
 
 on:
   push:
-    branches: [main]
+    branches: [main, candidate/release-go-archive-pin-20270102]
   pull_request:
   workflow_dispatch:
 
@@ -27,14 +27,16 @@ jobs:
         run: |
           bash scripts/install-blood.sh
           echo "$PWD/.deps/blood/bin" >> "$GITHUB_PATH"
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
-        with:
-          go-version: '1.26.12'
-          cache-dependency-path: adapter/cri/go.sum
+      - name: Install official checksum-pinned Go compiler
+        run: |
+          python3 scripts/install-go-release.py
+          echo "$PWD/.deps/go-release/go/bin" >> "$GITHUB_PATH"
       - name: Check tracked benchmark evidence and exact archive link policy
         run: python3 -m unittest discover -s tests -p test_release_evidence.py
       - name: Verify trusted release workflow reference and permission boundary
         run: python3 -m unittest discover -s tests -p test_release_workflow_security.py
+      - name: Verify pinned Go archive installer and marker policy
+        run: python3 -m unittest discover -s tests -p test_go_release_pin.py
       - name: Verify independent runner proof policy
         run: python3 -m unittest discover -s tests -p test_release_runner_proof.py
       - name: Record disposable build runner proof (not included in archive)
@@ -74,7 +76,7 @@ jobs:
     # original package job still performs both same-runner builds first.
     if: >-
       github.repository == 'harchuk/bloodk8s' &&
-      github.ref == 'refs/heads/main' &&
+      github.ref == 'refs/heads/candidate/release-go-archive-pin-20270102' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     needs: package
     runs-on: ubuntu-24.04
@@ -97,11 +99,10 @@ jobs:
           sudo apt-get install -y clang llvm lld pkg-config libclang-dev binutils python3-venv curl ca-certificates
           bash scripts/install-blood.sh
           echo "$PWD/.deps/blood/bin" >> "$GITHUB_PATH"
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
-        with:
-          go-version: '1.26.12'
-          cache-dependency-path: adapter/cri/go.sum
-          cache: false
+      - name: Install official checksum-pinned Go compiler
+        run: |
+          python3 scripts/install-go-release.py
+          echo "$PWD/.deps/go-release/go/bin" >> "$GITHUB_PATH"
       - name: Rebuild exact source and compare every byte of archive and sidecars
         run: |
           python3 scripts/package-release.py --output-dir build/candidate-independent
@@ -150,7 +151,7 @@ jobs:
     # GitHub-hosted disposable runner. No untrusted PR or self-hosted action.
     if: >-
       github.repository == 'harchuk/bloodk8s' &&
-      github.ref == 'refs/heads/main' &&
+      github.ref == 'refs/heads/candidate/release-go-archive-pin-20270102' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     needs: package
     runs-on: ubuntu-24.04
@@ -184,7 +185,7 @@ jobs:
     # enabled in existing deployments or mixed with the normal profile.
     if: >-
       github.repository == 'harchuk/bloodk8s' &&
-      github.ref == 'refs/heads/main' &&
+      github.ref == 'refs/heads/candidate/release-go-archive-pin-20270102' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     needs: package
     runs-on: ubuntu-24.04
@@ -235,10 +236,10 @@ jobs:
         with:
           name: bloodk8s-linux-amd64-candidate-${{ github.sha }}
           path: ${{ runner.temp }}/bloodk8s-scan-candidate
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
-        with:
-          go-version: '1.26.12'
-          cache-dependency-path: adapter/cri/go.sum
+      - name: Install official checksum-pinned Go compiler
+        run: |
+          python3 scripts/install-go-release.py
+          echo "$PWD/.deps/go-release/go/bin" >> "$GITHUB_PATH"
       - name: Scan source and the exact packaged Go binaries
         run: |
           python3 scripts/scan-go-deps.py --output-dir build/go-scan \

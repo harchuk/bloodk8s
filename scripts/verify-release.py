@@ -12,6 +12,7 @@ import tarfile
 import tempfile
 
 EVIDENCE = runpy.run_path(str(Path(__file__).with_name("release-evidence.py")))
+GO_INSTALLER = runpy.run_path(str(Path(__file__).with_name("install-go-release.py")))
 
 BINARIES = {"bloodk8s", "bloodk8s-worker", "blood-cri", "blood-tls"}
 SCHEMA_FILES = {
@@ -103,6 +104,9 @@ def read_archive(archive):
             "source commit mismatches archive name")
     require(provenance["source_date_epoch"] in times, "archive timestamps do not use source commit time")
     require(provenance["target"] == "linux/amd64" and set(provenance["binaries"]) == BINARIES, "invalid binary manifest")
+    compiler = provenance.get("compiler", {})
+    require(isinstance(compiler,dict) and compiler.get("go") == GO_INSTALLER["GO_VERSION"] and compiler.get("go_archive_sha256") == GO_INSTALLER["GO_ARCHIVE_SHA"]
+            and isinstance(compiler.get("go_executable_sha256"),str) and re.fullmatch(r"[0-9a-f]{64}", compiler["go_executable_sha256"]), "Go compiler archive or executable identity mismatch")
     for name, binary in provenance["binaries"].items():
         data = files[f"bin/{name}"]
         require(binary["sha256"] == sha(data), f"binary digest mismatch: {name}")
@@ -124,6 +128,11 @@ def check_sbom(files, provenance, schema_dir):
         refs.add(ref)
     for dep in bom["dependencies"]:
         require(dep["ref"] in refs and set(dep["dependsOn"]) <= refs, "dangling SBOM dependency")
+    go_component = next((c for c in bom["components"] if c["bom-ref"] == "go:stdlib"), {})
+    require(go_component.get("version") == GO_INSTALLER["GO_VERSION"] and go_component.get("properties") == [
+        {"name":"bloodk8s:compiler:archive-sha256","value":GO_INSTALLER["GO_ARCHIVE_SHA"]},
+        {"name":"bloodk8s:compiler:executable-sha256","value":provenance["compiler"]["go_executable_sha256"]},
+    ], "SBOM Go compiler identity mismatch")
     for name in BINARIES:
         component = next(c for c in bom["components"] if c["bom-ref"] == "binary:" + name)
         require({"alg": "SHA-256", "content": sha(files["bin/" + name])} in component["hashes"], "SBOM binary mismatch")
