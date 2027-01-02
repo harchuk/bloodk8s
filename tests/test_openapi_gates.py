@@ -107,6 +107,23 @@ class OpenAPIGates(unittest.TestCase):
         self.assertEqual(set(np["io.bloodk8s.NetworkPolicyPeer"]["properties"]),{"podSelector","namespaceSelector"})
         self.assertNotIn("status",np["io.bloodk8s.NetworkPolicy"]["properties"])
 
+    def test_service_apply_topology(self):
+        v2=g.v2_document(False,False)
+        v3=g.v3_document("api/v1",False,False)
+        for defs in (v2["definitions"],v3["components"]["schemas"]):
+            spec=defs["io.bloodk8s.ServiceSpec"]["properties"]
+            self.assertEqual(spec["selector"]["x-kubernetes-map-type"],"atomic")
+            self.assertEqual(spec["ports"]["x-kubernetes-list-map-keys"],["port","protocol"])
+            self.assertEqual(spec["ports"]["x-kubernetes-list-type"],"map")
+            self.assertIn("managedFields",defs["io.bloodk8s.ServiceMetadata"]["properties"])
+        patch="/api/v1/namespaces/{ns}/services/{name}"
+        self.assertIn("application/apply-patch+yaml",v2["paths"][patch]["patch"]["consumes"])
+        self.assertIn("application/apply-patch+yaml",v3["paths"][patch]["patch"]["requestBody"]["content"])
+        _,defs=protobuf_paths_defs(g.document_pb())
+        service=defs["io.bloodk8s.ServiceSpec"]
+        self.assertIn(b"x-kubernetes-map-type",service)
+        self.assertIn(b"x-kubernetes-list-map-keys",service)
+
     def test_fragment_generation(self):
         # Render asserts byte-exact fragment reconstruction in all gate modes.
         v2=g.render()

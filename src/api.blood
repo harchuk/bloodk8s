@@ -350,13 +350,17 @@ fn default_zero_workload_status(kind:str,state:std.json.Value)->bool {
 fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->http.Response needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Random,bloodk8s.services.SyncClock} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     if read_only(kind){return failure(405,"MethodNotAllowed","Resource is controller managed")}
     if namespaced(kind) && ns==""{return failure(400,"BadRequest","Namespace required")}
-    if ns!="" && bloodk8s.store.get("namespaces","",ns)?.is_none(){return missing("namespaces",ns)}
     let method=req.method()
     let content=req.header("Content-Type") ?? ""
     let strategic=content=="application/strategic-merge-patch+json" || content.starts_with("application/strategic-merge-patch+json;")
     let applying=method==.Patch && bloodk8s.ssa.media(content)
-    let managed=kind=="configmaps" || kind=="deployments"
-    if applying && !managed{return failure(415,"UnsupportedMediaType","Server-side apply is supported only for text ConfigMaps and bounded Deployments")}
+    let service_snapshot:Option<bloodk8s.store.Snapshot>=if kind=="services" && applying{.Some(bloodk8s.store.read()?)}else{.None}
+    if ns!=""{
+        let namespace_exists=if service_snapshot is .Some(snap){bloodk8s.service_ssa.object_in(snap,"namespaces","",ns).is_some()}else{bloodk8s.store.get("namespaces","",ns)?.is_some()}
+        if !namespace_exists{return missing("namespaces",ns)}
+    }
+    let managed=kind=="configmaps" || kind=="deployments" || kind=="services"
+    if applying && !managed{return failure(415,"UnsupportedMediaType","Server-side apply supports text ConfigMaps, bounded Deployments and Services")}
     let merge=content=="application/merge-patch+json" || content.starts_with("application/merge-patch+json;")
     let json_body=content=="application/json" || content.starts_with("application/json;")
     if (method==.Patch && !merge && !strategic && !applying) || (method!=.Patch && !json_body){return failure(415,"UnsupportedMediaType","JSON, JSON merge patch and supported strategic merge patch only")}
@@ -370,8 +374,14 @@ fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->h
     let body_name=s(f(body,"metadata"),"name")
     let actual=if method==.Post {body_name} else {name}
     if !bloodk8s.admission.resource_name(kind,actual) || (body_name!="" && body_name!=actual){return invalid("Invalid or mismatched name")}
-    let old=bloodk8s.store.get(kind,ns,actual)?
+    let old=if service_snapshot is .Some(snap){bloodk8s.service_ssa.object_in(snap,kind,ns,actual)}else{bloodk8s.store.get(kind,ns,actual)?}
     let creating=method==.Post || (applying && old.is_none())
+    let service_access:Option<bloodk8s.auth.Access>=.None
+    if service_snapshot is .Some(snap){
+        let access=bloodk8s.auth.authorize_service_apply(req,snap,ns,creating)
+        if access.decision!=.Allow || (access.mode!="admin" && access.mode!="rbac") || !bloodk8s.auth.still_valid(access){return bloodk8s.auth.forbidden()}
+        service_access=.Some(access)
+    }
     if method==.Post && old.is_some(){return failure(409,"AlreadyExists","$kind/$actual already exists")}
     if creating && kind=="networkpolicies" && bloodk8s.store.list("networkpolicies","")?.len()>=256u64{return failure(429,"TooManyRequests","NetworkPolicy capacity exceeded")}
     if !creating && old.is_none(){return missing(kind,actual)}
@@ -387,7 +397,7 @@ fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->h
     if applying && (body_name!=actual || (s(f(body,"metadata"),"namespace")!="" && s(f(body,"metadata"),"namespace")!=ns)){return invalid("Apply identity mismatch")}
     if !applying && managed && (try f(body,"metadata").get("managedFields")) is .Ok(supplied) && !bloodk8s.ssa.equal(supplied,bloodk8s.ssa.managed_fields(previous)){return invalid("managedFields are server-owned")}
     let value=if applying {
-        let result=if kind=="deployments"{bloodk8s.deployment_ssa.apply(if creating {.Null}else{previous.clone()},body,opts.manager,opts.force)}else{bloodk8s.ssa.apply(if creating {.Null}else{previous.clone()},body,opts.manager,opts.force)}
+        let result=if kind=="deployments"{bloodk8s.deployment_ssa.apply(if creating {.Null}else{previous.clone()},body,opts.manager,opts.force)}else if kind=="services"{bloodk8s.service_ssa.apply(if creating {.Null}else{previous.clone()},body,opts.manager,opts.force)}else{bloodk8s.ssa.apply(if creating {.Null}else{previous.clone()},body,opts.manager,opts.force)}
         if result.code!=200u16{return failure(result.code,if result.code==409u16{"Conflict"}else if result.code==503u16{"ServiceUnavailable"}else{"Invalid"},result.message)}
         result.value
     }else if method==.Patch && strategic {
@@ -476,7 +486,13 @@ fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->h
         if creating {
             let .Some(allocated)=bloodk8s.services.allocate(spec)? else{return failure(503,"ServiceUnavailable","ClusterIP allocation failed")}
             value=set(value,"spec",allocated)
-        } else{value=set(value,"spec",set(set(spec,"clusterIP",t(oldip)),"clusterIPs",arr([t(oldip)])))}
+        } else{
+            value=set(value,"spec",set(set(spec,"clusterIP",t(oldip)),"clusterIPs",arr([t(oldip)])))
+            value=bloodk8s.service_ssa.preserve(previous,value)
+            let generation=f(oldmeta,"generation").as_u64() ?? 1u64
+            if !bloodk8s.ssa.equal(f(value,"spec"),f(previous,"spec")){generation=std.u64.saturating_add(generation,1u64)}
+            value=set(value,"metadata",set(f(value,"metadata"),"generation",num(generation)))
+        }
     }
     if !creating && kind=="configmaps" && !bloodk8s.admission.configmap_update(previous,value){return invalid("Immutable ConfigMap data") }
     if !creating && kind=="secrets" && !bloodk8s.secret.immutable_update(previous,value){return invalid("Immutable Secret data")}
@@ -490,9 +506,20 @@ fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->h
         value=approved
     }
     if managed && !applying{
-        let result=if kind=="deployments"{bloodk8s.deployment_ssa.update(if creating {.Null}else{previous.clone()},value,opts.manager)}else{bloodk8s.ssa.update(if creating {.Null}else{previous.clone()},value,opts.manager)}
+        let result=if kind=="deployments"{bloodk8s.deployment_ssa.update(if creating {.Null}else{previous.clone()},value,opts.manager)}else if kind=="services"{bloodk8s.service_ssa.update(if creating {.Null}else{previous.clone()},value,opts.manager)}else{bloodk8s.ssa.update(if creating {.Null}else{previous.clone()},value,opts.manager)}
         if result.code!=200u16{return failure(result.code,if result.code==503u16{"ServiceUnavailable"}else{"Invalid"},result.message)}
         value=result.value
+    }
+    if service_snapshot is .Some(snap){
+        let .Some(access)=service_access else{return bloodk8s.auth.forbidden()}
+        if !bloodk8s.auth.still_valid(access){return bloodk8s.auth.forbidden()}
+        if !creating && bloodk8s.ssa.equal(previous,value){
+            if bloodk8s.store.read()?.revision!=snap.revision{return failure(409,"Conflict","Service Apply snapshot changed")}
+            if !bloodk8s.auth.still_valid(access){return bloodk8s.auth.forbidden()}
+            return json(200,previous)
+        }
+        let .Some(saved)=bloodk8s.service_ssa.commit(snap,ns,actual,value)? else{return failure(409,"Conflict","Service Apply snapshot changed")}
+        return json(if creating{201}else{200},saved)
     }
     if managed && !creating && bloodk8s.ssa.equal(previous,value){return json(200,previous)}
     json(if creating {201} else {200},bloodk8s.store.put(kind,ns,actual,value)?)

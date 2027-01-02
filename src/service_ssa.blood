@@ -1,0 +1,501 @@
+// Native bounded Service Apply ownership follows the pinned core/v1 schema:
+// selectors are atomic maps, ServicePort entries are keyed by port+protocol,
+// metadata is granular. Allocated VIPs are server-owned immutable identity.
+namespace bloodk8s.service_ssa
+const MAX_FIELDS:u64=1024u64
+const MAX_MANAGERS:u64=32u64
+const MAX_BYTES:u64=32768u64
+fn f(v:std.json.Value,k:str)->std.json.Value {bloodk8s.json.field(v,k)}
+fn s(v:std.json.Value,k:str)->str {bloodk8s.json.string(v,k)}
+fn t(v:str)->std.json.Value {bloodk8s.json.text(v)}
+fn obj()->std.json.Value {bloodk8s.json.empty()}
+fn set(v:std.json.Value,k:str,x:std.json.Value)->std.json.Value {bloodk8s.json.set(v,k,x)}
+fn unset(v:std.json.Value,k:str)->std.json.Value {bloodk8s.json.unset(v,k)}
+fn arr(v:Vec<std.json.Value>)->std.json.Value {bloodk8s.json.array(v)}
+fn items(v:std.json.Value)->Vec<std.json.Value>{bloodk8s.json.items(v)}
+fn has(v:std.json.Value,k:str)->bool {(try v.get(k)) is .Ok(_)}
+fn eq(a:std.json.Value,b:std.json.Value)->bool{bloodk8s.ssa.equal(a,b)}
+fn prefix(path:Vec<str>,base:Vec<str>)->bool{
+    if path.len()<base.len(){return false}
+    for i in 0..base.len(){if path[i]!=base[i]{return false}}
+    true
+}
+fn appended(path:Vec<str>,key:str)->Vec<str>{let out=path.clone();out.push(key.clone());out}
+fn port_key(v:std.json.Value)->Option<std.json.Value>{
+    let .Some(n)=f(v,"port").as_u64() else{return .None}
+    if n==0u64 || n>65535u64{return .None}
+    let proto=f(v,"protocol").as_str() ?? "TCP"
+    if proto!="TCP" && proto!="UDP"{return .None}
+    .Some(set(set(obj(),"port",std.json.Value.from_u64(n)),"protocol",t(proto)))
+}
+fn key_segment(key:std.json.Value)->str{"k:${key.encode()}"}
+fn key_port(segment:str)->Option<std.json.Value>{
+    let .Some(raw):Option<str>=try segment.strip_prefix("k:") else{return .None}
+    let .Some(v):Option<std.json.Value>=try std.json.Value.parse(raw) else{return .None}
+    if !bloodk8s.admission.only(v,["port","protocol"]) || v.len()!=2u64{return .None}
+    let .Some(key)=port_key(v) else{return .None}
+    if key_segment(key)!=segment{return .None}
+    .Some(key)
+}
+fn field_name(segment:str)->Option<str>{let .Some(k):Option<str>=try segment.strip_prefix("f:") else{return .None};.Some(k.clone())}
+fn port_prefix()->Vec<str>{["f:spec","f:ports"]}
+fn map_bases()->Vec<Vec<str>>{[["f:metadata","f:labels"],["f:metadata","f:annotations"]]}
+fn scalar_paths()->Vec<Vec<str>>{[["f:spec","f:type"],["f:spec","f:selector"],["f:spec","f:ipFamilies"],["f:spec","f:ipFamilyPolicy"],["f:spec","f:publishNotReadyAddresses"]]}
+struct Field {path:Vec<str>}
+struct Owner {manager:str,operation:str,fields:Vec<Field>}
+fn same(a:Field,b:Field)->bool{a.path.len()==b.path.len() && prefix(a.path,b.path)}
+fn owns(fields:Vec<Field>,p:Field)->bool{for q in fields{if same(q,p){return true}};false}
+fn removing(fields:Vec<Field>,p:Field)->Vec<Field>{
+    let out:Vec<Field>=[];for q in fields{if !same(q,p){out.push(q.clone())}};out
+}
+fn membership(p:Field)->bool{p.path.len()==4u64 && prefix(p.path,port_prefix()) && p.path[3u64]=="."}
+fn same_port(a:Field,b:Field)->bool{
+    a.path.len()==4u64 && b.path.len()==4u64 && prefix(a.path,port_prefix()) && prefix(b.path,port_prefix()) && a.path[2u64]==b.path[2u64]
+}
+fn known(path:Vec<str>)->bool{
+    for field in scalar_paths(){if path.len()==field.len() && prefix(path,field){return true}}
+    for base in map_bases(){
+        if path.len()==base.len()+1u64 && prefix(path,base){
+            let .Some(k)=field_name(path[path.len()-1u64]) else{return false}
+            return bloodk8s.admission.qualified_key(k)
+        }
+    }
+    if path.len()==4u64 && prefix(path,port_prefix()) && key_port(path[2u64]).is_some(){
+        let leaf=path[3u64]
+        return leaf=="." || leaf=="f:name" || leaf=="f:targetPort"
+    }
+    false
+}
+fn at_path(v:std.json.Value,path:Vec<str>,index:u64)->std.json.Value{
+    if index>=path.len(){return v.clone()}
+    let segment=path[index]
+    if segment=="."{return if v.is_object(){t("present")}else{.Null}}
+    if field_name(segment) is .Some(k){return at_path(f(v,k),path,index+1u64)}
+    if key_port(segment) is .Some(key){
+        for item in items(v){if port_key(item)==.Some(key.clone()){return at_path(item,path,index+1u64)}}
+    }
+    .Null
+}
+fn field_at(v:std.json.Value,p:Field)->std.json.Value{at_path(v,p.path,0u64)}
+fn write_path(v:std.json.Value,path:Vec<str>,index:u64,x:std.json.Value)->std.json.Value{
+    if index>=path.len(){return x.clone()}
+    let segment=path[index]
+    if segment=="."{return if x.is_null(){.Null}else{v.clone()}}
+    if field_name(segment) is .Some(k){
+        let inner=write_path(f(v,k),path,index+1u64,x)
+        let out=if inner.is_null(){unset(v,k)}else{set(v,k,inner)}
+        // Prune empty intermediate maps on removal, not an explicitly applied
+        // atomic empty command/args list.
+        if x.is_null() && out.len()==0u64 && index>0u64{return .Null}
+        return out
+    }
+    if key_port(segment) is .Some(key){
+        let out:Vec<std.json.Value>=[]
+        let found=false
+        for item in items(v){
+            if port_key(item)==.Some(key.clone()) {
+                found=true
+                let inner=write_path(item,path,index+1u64,x)
+                if !inner.is_null(){out.push(inner)}
+            }else{out.push(item.clone())}
+        }
+        if !found && !x.is_null(){
+            let inner=write_path(key,path,index+1u64,x)
+            if !inner.is_null(){out.push(inner)}
+        }
+        if out.len()==0u64 && x.is_null(){return .Null}
+        return arr(out)
+    }
+    v.clone()
+}
+fn write(v:std.json.Value,p:Field,x:std.json.Value)->std.json.Value{write_path(v,p.path,0u64,x)}
+fn map_paths(v:std.json.Value,base:Vec<str>)->Vec<Field>{
+    let out:Vec<Field>=[]
+    if at_path(v,base,0u64) is .Object{keys,values:_}{
+        for i in 0..keys.len(){
+            let k=keys.get(i)
+            out.push(Field{path:appended(base,"f:$k")})
+        }
+    }
+    out
+}
+fn paths(v:std.json.Value)->Vec<Field>{
+    let out:Vec<Field>=[]
+    for base in map_bases(){
+        for p in map_paths(v,base){out.push(p.clone())}
+    }
+    for p in scalar_paths(){
+        if !at_path(v,p,0u64).is_null(){out.push(Field{path:p.clone()})}
+    }
+    for p in items(at_path(v,port_prefix(),0u64)){
+        let .Some(key)=port_key(p) else{continue}
+        let base=appended(port_prefix(),key_segment(key))
+        out.push(Field{path:appended(base,".")})
+        for leaf in ["name","targetPort"]{
+            if !f(p,leaf).is_null(){out.push(Field{path:appended(base,"f:$leaf")})}
+        }
+    }
+    out
+}
+fn checked_map(o:std.json.Value,key:str)->bool{
+    if !has(o,key){return true}
+    let v=f(o,key)
+    if !v.is_object() || v.len()>MAX_FIELDS{return false}
+    if v is .Object{keys,values}{
+        for i in 0..keys.len(){if !bloodk8s.admission.qualified_key(keys.get(i)) || values.get(i).as_str().is_none(){return false}}
+    }
+    true
+}
+fn labels(o:std.json.Value)->bool{checked_map(o,"labels") && checked_map(o,"annotations")}
+fn live_labels(o:std.json.Value)->bool{
+    (f(o,"labels").is_null() || checked_map(o,"labels")) && (f(o,"annotations").is_null() || checked_map(o,"annotations"))
+}
+// Ordinary admission treats null optional fields as absent; Apply input
+// is deliberately stricter. Do not make a valid ordinary replacement
+// unmanageable merely because its optional map or field was null.
+fn supplied(v:std.json.Value,k:str,live:bool)->bool{has(v,k) && (!live || !f(v,k).is_null())}
+fn valid_spec(spec:std.json.Value,live:bool)->bool{
+    if !bloodk8s.admission.only(spec,["type","selector","ports","clusterIP","clusterIPs","ipFamilies","ipFamilyPolicy","publishNotReadyAddresses"]){return false}
+    if supplied(spec,"type",live) && f(spec,"type").as_str()!=.Some("ClusterIP"){return false}
+    if supplied(spec,"ipFamilies",live) && f(spec,"ipFamilies")!=parse(r#"["IPv4"]"#){return false}
+    if supplied(spec,"ipFamilyPolicy",live) && f(spec,"ipFamilyPolicy").as_str()!=.Some("SingleStack"){return false}
+    if supplied(spec,"publishNotReadyAddresses",live) && f(spec,"publishNotReadyAddresses").as_bool()!=.Some(false){return false}
+    if supplied(spec,"clusterIP",live) && (f(spec,"clusterIP").as_str().is_none() || (!live && s(spec,"clusterIP")!="None")){return false}
+    if supplied(spec,"clusterIPs",live) && (!supplied(spec,"clusterIP",live) || f(spec,"clusterIPs")!=arr([f(spec,"clusterIP")])){return false}
+    if supplied(spec,"selector",live) && !checked_map(spec,"selector"){return false}
+    if !supplied(spec,"ports",live){return true}
+    let list=f(spec,"ports")
+    if !list.is_array() || list.len()>64u64{return false}
+    let seen:Vec<str>=[]
+    for p in items(list){
+        if !bloodk8s.admission.only(p,["name","port","protocol","targetPort"]){return false}
+        if supplied(p,"protocol",live) && f(p,"protocol").as_str().is_none(){return false}
+        let .Some(key)=port_key(p) else{return false}
+        let segment=key_segment(key)
+        for old in seen{if old==segment{return false}}
+        seen.push(segment)
+        if supplied(p,"name",live) && f(p,"name").as_str().is_none(){return false}
+        if supplied(p,"targetPort",live){
+            let target=f(p,"targetPort")
+            if target.as_str().is_none() && ((target.as_u64() ?? 0u64)==0u64 || (target.as_u64() ?? 65536u64)>65535u64){return false}
+        }
+    }
+    true
+}
+pub fn valid_body(body:std.json.Value)->bool{
+    if !bloodk8s.admission.only(body,["apiVersion","kind","metadata","spec"]){return false}
+    let meta=f(body,"metadata")
+    if !bloodk8s.admission.only(meta,["name","namespace","labels","annotations"]) || !labels(meta){return false}
+    if s(body,"apiVersion")!="v1" || s(body,"kind")!="Service" || s(meta,"name")==""{return false}
+    if has(meta,"namespace") && f(meta,"namespace").as_str().is_none(){return false}
+    if has(body,"spec") && !valid_spec(f(body,"spec"),false){return false}
+    bloodk8s.ssa.duplicate_free(body) && paths(body).len()<=MAX_FIELDS
+}
+fn valid_live(v:std.json.Value)->bool{
+    v.is_null() || (valid_spec(f(v,"spec"),true) && live_labels(f(v,"metadata")) && bloodk8s.ssa.duplicate_free(f(v,"spec")) && bloodk8s.ssa.duplicate_free(f(v,"metadata")) && paths(v).len()<=MAX_FIELDS)
+}
+fn encode_path(v:std.json.Value,path:Vec<str>,i:u64)->std.json.Value{
+    if i==path.len(){return obj()}
+    let key=path[i]
+    let out=set(v,key,encode_path(f(v,key),path,i+1u64))
+    // Both immutable association keys accompany the membership marker.
+    if key=="."{out=set(set(out,"f:port",obj()),"f:protocol",obj())}
+    out
+}
+fn encode(fields:Vec<Field>)->std.json.Value{
+    let out=obj()
+    for p in fields{out=encode_path(out,p.path,0u64)}
+    out
+}
+fn decode_tree(v:std.json.Value,path:Vec<str>)->Option<Vec<Field>>{
+    if path.len()>4u64 || !v.is_object() || v.len()>MAX_FIELDS{return .None}
+    if v.len()==0u64{
+        if known(path){return .Some([Field{path:path.clone()}])}
+        return .None
+    }
+    let out:Vec<Field>=[]
+    if v is .Object{keys,values}{
+        for i in 0..keys.len(){
+            let key=keys.get(i)
+            if path.len()==3u64 && prefix(path,port_prefix()) && (key=="f:port" || key=="f:protocol"){
+                if !has(v,".") || !values.get(i).is_object() || values.get(i).len()!=0u64{return .None}
+                continue
+            }
+            if key=="." && (!has(v,"f:port") || !has(v,"f:protocol")){return .None}
+            let .Some(ps)=decode_tree(values.get(i),appended(path,key)) else{return .None}
+            for p in ps{
+                if out.len()>=MAX_FIELDS || owns(out,p){return .None}
+                out.push(p.clone())
+            }
+        }
+    }
+    .Some(out)
+}
+fn decode(v:std.json.Value)->Option<Vec<Owner>>{
+    let managed=bloodk8s.ssa.managed_fields(v)
+    let owners:Vec<Owner>=[]
+    if managed.is_null(){return .Some(owners)}
+    if !managed.is_array() || managed.len()>MAX_MANAGERS || managed.encode().len()>MAX_BYTES || !bloodk8s.ssa.duplicate_free(managed){return .None}
+    let total=0u64
+    for e in items(managed){
+        if !bloodk8s.admission.only(e,["manager","operation","apiVersion","fieldsType","fieldsV1"]){return .None}
+        let manager=s(e,"manager");let operation=s(e,"operation")
+        if !bloodk8s.ssa.valid_manager(manager) || (operation!="Apply" && operation!="Update") || s(e,"apiVersion")!="v1" || s(e,"fieldsType")!="FieldsV1"{return .None}
+        let .Some(fields)=decode_tree(f(e,"fieldsV1"),[]) else{return .None}
+        total+=fields.len()
+        if fields.len()==0u64 || total>MAX_FIELDS{return .None}
+        for p in fields{if field_at(v,p).is_null(){return .None}}
+        for owner in owners{if owner.manager==manager && owner.operation==operation{return .None}}
+        owners.push(Owner{manager,operation,fields})
+    }
+    .Some(owners)
+}
+fn with_owners(v:std.json.Value,owners:Vec<Owner>)->Option<std.json.Value>{
+    if paths(v).len()>MAX_FIELDS{return .None}
+    let entries:Vec<std.json.Value>=[]
+    let total=0u64
+    for owner in owners{
+        if owner.fields.len()==0u64{continue}
+        total+=owner.fields.len()
+        if total>MAX_FIELDS || entries.len()>=MAX_MANAGERS{return .None}
+        for p in owner.fields{if field_at(v,p).is_null(){return .None}}
+        entries.push(set(set(set(set(set(obj(),"manager",t(owner.manager)),"operation",t(owner.operation)),"apiVersion",t("v1")),"fieldsType",t("FieldsV1")),"fieldsV1",encode(owner.fields)))
+    }
+    let meta=f(v,"metadata")
+    if entries.len()==0u64{meta=unset(meta,"managedFields")}
+    else{let encoded=arr(entries);if encoded.encode().len()>MAX_BYTES{return .None};meta=set(meta,"managedFields",encoded)}
+    .Some(set(v,"metadata",meta))
+}
+fn denied(code:u16,message:str)->bloodk8s.ssa.Outcome{bloodk8s.ssa.Outcome{code,message:message.clone()}}
+fn other_owner(owners:Vec<Owner>,field:Field,manager:str,port:bool)->bool{
+    for owner in owners{
+        if owner.manager==manager && owner.operation=="Apply"{continue}
+        for p in owner.fields{
+            if same(field,p) || (port && same_port(field,p)){return true}
+        }
+    }
+    false
+}
+// Avoid generation/RV churn from equivalent object key order; existing
+// associative port order stays unchanged because writes target exact keys.
+pub fn preserve(old:std.json.Value,new:std.json.Value)->std.json.Value{
+    if old.is_null(){return new.clone()}
+    if eq(f(old,"spec"),f(new,"spec")){return set(new,"spec",f(old,"spec"))}
+    new.clone()
+}
+pub fn apply(old:std.json.Value,body:std.json.Value,manager:str,force:bool)->bloodk8s.ssa.Outcome{
+    if !valid_body(body) || !valid_live(old){return denied(422u16,"Unsupported Service Apply field or existing Service shape")}
+    // Headless is immutable identity, not an owned field to prune on
+    // omission. Explicit request for an allocated numeric address is not
+    // supported, and an existing ClusterIP cannot become headless.
+    if !old.is_null() && has(f(body,"spec"),"clusterIP") && f(f(body,"spec"),"clusterIP")!=f(f(old,"spec"),"clusterIP"){return denied(422u16,"ClusterIP immutable")}
+    let .Some(owners)=decode(old) else{return denied(503u16,"Stored managed field ownership unavailable")}
+    let wanted=paths(body)
+    let out=if old.is_null(){body.clone()}else{old.clone()}
+    // Remove own obsolete leaf fields first; only then remove a list entry
+    // when nobody else owns any part of that entry.
+    for owner in owners{
+        if owner.manager!=manager || owner.operation!="Apply"{continue}
+        for p in owner.fields{
+            if !membership(p) && !owns(wanted,p) && !other_owner(owners,p,manager,false){out=write(out,p,.Null)}
+        }
+        for p in owner.fields{
+            if membership(p) && !owns(wanted,p) && !other_owner(owners,p,manager,true){out=write(out,p,.Null)}
+        }
+    }
+    for p in wanted{
+        let value=field_at(body,p)
+        if !eq(field_at(old,p),value){
+            if other_owner(owners,p,manager,false) && !force{
+                let description=""
+                for segment in p.path{if description!=""{description.push("/")};description.push(segment)}
+                return denied(409u16,"Apply conflict on $description (use --force-conflicts to take ownership)")
+            }
+            out=write(out,p,value)
+        }
+    }
+    let next:Vec<Owner>=[]
+    let found=false
+    for owner in owners{
+        if owner.manager==manager && owner.operation=="Apply"{
+            next.push(Owner{manager:manager.clone(),operation:"Apply",fields:wanted.clone()});found=true
+        }else{
+            let remaining=owner.fields.clone()
+            for p in wanted{if !eq(field_at(old,p),field_at(body,p)){remaining=removing(remaining,p)}}
+            next.push(Owner{manager:owner.manager.clone(),operation:owner.operation.clone(),fields:remaining})
+        }
+    }
+    if !found{next.push(Owner{manager:manager.clone(),operation:"Apply",fields:wanted})}
+    // Per-input validation alone does not bound a union of keys owned by
+    // different managers. Refuse an oversized resulting live shape before
+    // committing ownership or producing an object future Apply cannot read.
+    if !valid_live(out){return denied(422u16,"Resulting Service outside bounded Apply profile")}
+    let .Some(value)=with_owners(preserve(old,out),next) else{return denied(422u16,"Managed field ownership limit exceeded or required field removed")}
+    bloodk8s.ssa.Outcome{value:if eq(old,value){old.clone()}else{value}}
+}
+pub fn update(old:std.json.Value,new:std.json.Value,manager:str)->bloodk8s.ssa.Outcome{
+    if !bloodk8s.ssa.duplicate_free(new){return denied(422u16,"Ambiguous Service field ownership")}
+    let .Some(owners)=decode(old) else{return denied(503u16,"Stored managed field ownership unavailable")}
+    // Ordinary CRUD predates this bounded ownership profile. Preserve an
+    // unowned valid larger/legacy Service without inventing a partial
+    // managedFields history. Never silently discard existing ownership.
+    if !valid_live(new){
+        if bloodk8s.ssa.managed_fields(old).is_null(){return bloodk8s.ssa.Outcome{value:bloodk8s.ssa.strip(new)}}
+        return denied(422u16,"Update would leave the managed Service Apply profile")
+    }
+    if !valid_live(old) && !bloodk8s.ssa.managed_fields(old).is_null(){return denied(503u16,"Stored Service ownership outside supported profile")}
+    let oldpaths=if valid_live(old){paths(old)}else{[]}
+    let newpaths=paths(new)
+    if oldpaths.len()>MAX_FIELDS || newpaths.len()>MAX_FIELDS{return denied(422u16,"Managed field ownership limit exceeded")}
+    let changed:Vec<Field>=[];let removed:Vec<Field>=[]
+    for p in newpaths{if !eq(field_at(old,p),field_at(new,p)){changed.push(p.clone())}}
+    for p in oldpaths{if field_at(new,p).is_null(){removed.push(p.clone())}}
+    let next:Vec<Owner>=[];let found=false
+    for owner in owners{
+        let remaining=owner.fields.clone()
+        for p in removed{remaining=removing(remaining,p)}
+        if owner.manager==manager && owner.operation=="Update"{
+            for p in changed{if !owns(remaining,p){remaining.push(p.clone())}}
+            found=true
+        }else{for p in changed{remaining=removing(remaining,p)}}
+        next.push(Owner{manager:owner.manager.clone(),operation:owner.operation.clone(),fields:remaining})
+    }
+    if !found{next.push(Owner{manager:manager.clone(),operation:"Update",fields:changed})}
+    let .Some(value)=with_owners(preserve(old,new),next) else{return denied(422u16,"Managed field ownership limit exceeded")}
+    bloodk8s.ssa.Outcome{value:if eq(old,value){old.clone()}else{value}}
+}
+// The reactor takes a complete validated snapshot for Service Apply only.
+// Authorization, namespace, old desired identity and allocation commit are
+// fenced by its exact globally observed revision and the existing owner CAS.
+pub fn object_in(snapshot:bloodk8s.store.Snapshot,kind:str,namespace_:str,name:str)->Option<std.json.Value>{
+    for record in snapshot.records{
+        if record.kind==kind && record.namespace_==namespace_ && record.name==name{return .Some(record.value.clone())}
+    }
+    .None
+}
+pub fn commit(snapshot:bloodk8s.store.Snapshot,ns:str,name:str,value:std.json.Value)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
+    let meta=f(value,"metadata")
+    if ns=="" || object_in(snapshot,"namespaces","",ns).is_none() || s(value,"kind")!="Service" || s(value,"apiVersion")!="v1" || s(meta,"name")!=name || (s(meta,"namespace")!="" && s(meta,"namespace")!=ns){return .None}
+    if object_in(snapshot,"services",ns,name) is .Some(previous){
+        let meta=f(previous,"metadata")
+        return bloodk8s.store.put_if_version_at_revision("services",ns,name,s(meta,"uid"),s(meta,"resourceVersion"),snapshot.revision,value)?
+    }
+    bloodk8s.store.put_if_absent_at_revision("services",ns,name,snapshot.revision,value)?
+}
+fn parse(raw:str)->std.json.Value{std.json.Value.parse(raw) ?? .Null}
+
+test "Service SSA uses atomic selector and associative port+protocol identity"{
+    let a=parse(r#"{"apiVersion":"v1","kind":"Service","metadata":{"name":"demo","labels":{"team":"gitops"}},"spec":{"selector":{"app":"demo","tier":"web"},"ports":[{"name":"http","port":80,"targetPort":8080},{"name":"dns","port":80,"protocol":"UDP","targetPort":5353}]}}"#)
+    let b=parse(r#"{"apiVersion":"v1","kind":"Service","metadata":{"name":"demo","annotations":{"test":"shared"}},"spec":{"selector":{"app":"demo","tier":"web"},"ports":[{"name":"http","port":80,"protocol":"TCP"}]}}"#)
+    let c=parse(r#"{"apiVersion":"v1","kind":"Service","metadata":{"name":"demo","labels":{"team":"gitops"}},"spec":{"selector":{"app":"demo","tier":"web"},"ports":[{"name":"http","port":80,"targetPort":8080}]}}"#)
+    let first=apply(.Null,a,"one",false);assert first.code==200u16
+    let second=apply(first.value,b,"two",false);assert second.code==200u16
+    let third=apply(second.value,c,"one",false);assert third.code==200u16
+    assert items(f(f(third.value,"spec"),"ports")).len()==1u64
+    assert f(items(f(f(third.value,"spec"),"ports"))[0],"targetPort").as_u64()==.Some(8080u64)
+    assert apply(third.value,c,"one",false).value==third.value
+    let change=parse(r#"{"apiVersion":"v1","kind":"Service","metadata":{"name":"demo"},"spec":{"selector":{"app":"other"}}}"#)
+    assert apply(third.value,change,"three",false).code==409u16
+    let forced=apply(third.value,change,"three",true);assert forced.code==200u16
+    assert f(f(forced.value,"spec"),"selector")==parse(r#"{"app":"other"}"#)
+    let .Some(owners)=decode(forced.value) else{assert false;return}
+    assert owners.len()==3u64
+    let fields=bloodk8s.ssa.managed_fields(forced.value)
+    assert fields.encode().contains(r#"k:{\"port\":80,\"protocol\":\"TCP\"}"#)
+    assert !fields.encode().contains(r#"k:{\"port\":80,\"protocol\":\"UDP\"}"#)
+}
+test "Service SSA preserves immutable server VIP and rejects unsupported or duplicate port identities"{
+    let headless=parse(r#"{"apiVersion":"v1","kind":"Service","metadata":{"name":"peer"},"spec":{"clusterIP":"None","selector":{"app":"peer"},"ports":[{"port":80}]}}"#)
+    let first=apply(.Null,headless,"one",false);assert first.code==200u16
+    let omitted=parse(r#"{"apiVersion":"v1","kind":"Service","metadata":{"name":"peer"},"spec":{"selector":{"app":"peer"},"ports":[{"port":80}]}}"#)
+    let second=apply(first.value,omitted,"one",false);assert second.code==200u16
+    assert s(f(second.value,"spec"),"clusterIP")=="None" && !bloodk8s.ssa.managed_fields(second.value).encode().contains("clusterIP")
+    let normal=set(second.value,"spec",set(f(second.value,"spec"),"clusterIP",t("10.96.0.1")))
+    assert apply(normal,headless,"one",true).code==422u16
+    for raw in [r#"{"apiVersion":"v1","kind":"Service","metadata":{"name":"x"},"spec":{"clusterIP":"10.96.0.1"}}"#,
+        r#"{"apiVersion":"v1","kind":"Service","metadata":{"name":"x"},"spec":{"ports":[{"port":80},{"port":80,"protocol":"TCP"}]}}"#,
+        r#"{"apiVersion":"v1","kind":"Service","metadata":{"name":"x"},"spec":{"ports":[{"port":80,"nodePort":30080}]}}"#,
+        r#"{"apiVersion":"v1","kind":"Service","metadata":{"name":"x"},"spec":{"publishNotReadyAddresses":true}}"#]{assert !valid_body(parse(raw))}
+}
+
+test "Service ordinary update transfers only changed supported fields and rejects malformed ownership"{
+    let request=parse(r#"{"apiVersion":"v1","kind":"Service","metadata":{"name":"demo"},"spec":{"selector":{"app":"demo","tier":"web"},"ports":[{"name":"http","port":80,"targetPort":8080}]}}"#)
+    let a=apply(.Null,request,"gitops",false);assert a.code==200u16
+    let original=set(a.value,"spec",set(set(f(a.value,"spec"),"clusterIP",t("10.96.0.1")),"clusterIPs",arr([t("10.96.0.1")])))
+    let changed=set(original,"spec",set(f(original,"spec"),"selector",parse(r#"{"app":"changed"}"#)))
+    let updated=update(original,changed,"imperative");assert updated.code==200u16
+    let old_field=Field{path:["f:spec","f:selector"]}
+    let .Some(owners)=decode(updated.value) else{assert false;return}
+    for owner in owners{
+        if owner.manager=="gitops"{assert !owns(owner.fields,old_field)}
+        if owner.manager=="imperative"{assert owns(owner.fields,old_field)}
+    }
+    assert apply(updated.value,request,"gitops",false).code==409u16
+    assert s(f(updated.value,"spec"),"clusterIP")=="10.96.0.1"
+    let forged=set(updated.value,"metadata",set(f(updated.value,"metadata"),"managedFields",parse(r#"[{"manager":"forged","operation":"Apply","apiVersion":"v1","fieldsType":"FieldsV1","fieldsV1":{"f:spec":{"f:clusterIP":{}}}}]"#)))
+    assert apply(forged,request,"gitops",true).code==503u16
+}
+
+
+test "Service Apply bounds combined membership and keeps unmanaged legacy CRUD without losing ownership"{
+    let base=parse(r#"{"apiVersion":"v1","kind":"Service","metadata":{"name":"wide"},"spec":{"selector":{"app":"wide"}}}"#)
+    let ports:Vec<std.json.Value>=[]
+    for i in 1u64..65u64{ports.push(set(set(obj(),"port",std.json.Value.from_u64(i)),"name",t("p$i")))}
+    assert ports.len()==64u64
+    let wide=set(base,"spec",set(f(base,"spec"),"ports",arr(ports)))
+    let first=apply(.Null,wide,"one",false);assert first.code==200u16
+    let extra=set(base,"spec",set(f(base,"spec"),"ports",arr([parse(r#"{"port":65,"name":"p65"}"#)])))
+    assert apply(first.value,extra,"two",true).code==422u16
+    let too_many=items(f(f(wide,"spec"),"ports"));too_many.push(parse(r#"{"port":65,"name":"p65"}"#))
+    let legacy=set(base,"spec",set(f(base,"spec"),"ports",arr(too_many)))
+    assert update(first.value,legacy,"ordinary").code==422u16
+    let old=update(.Null,legacy,"ordinary");assert old.code==200u16 && bloodk8s.ssa.managed_fields(old.value).is_null()
+    assert apply(old.value,extra,"one",true).code==422u16
+    let shrink=update(old.value,wide,"ordinary");assert shrink.code==200u16
+    assert apply(shrink.value,wide,"one",false).code==200u16
+}
+
+test "Service Apply exact admission CAS refuses revoked principal namespace or replaced target without VIP leak"{
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed}{
+        let ns=parse(r#"{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"svc"}}"#)
+        let role=parse(r#"{"apiVersion":"rbac.authorization.k8s.io/v1","kind":"Role","metadata":{"name":"writer","namespace":"svc"},"rules":[{"apiGroups":[""],"resources":["services"],"verbs":["patch","create"]}]}"#)
+        let binding=parse(r#"{"apiVersion":"rbac.authorization.k8s.io/v1","kind":"RoleBinding","metadata":{"name":"writer","namespace":"svc"},"roleRef":{"apiGroup":"rbac.authorization.k8s.io","kind":"Role","name":"writer"},"subjects":[{"apiGroup":"rbac.authorization.k8s.io","kind":"User","name":"writer"}]}"#)
+        let _=bloodk8s.store.put("namespaces","","svc",ns)?
+        let _=bloodk8s.store.put("roles","svc","writer",role)?
+        let _=bloodk8s.store.put("rolebindings","svc","writer",binding)?
+        let snapshot=bloodk8s.store.read()?
+        assert bloodk8s.rbac.service_apply_allowed(snapshot,"writer","svc",true)
+        assert !bloodk8s.rbac.service_apply_allowed(snapshot,"outsider","svc",true)
+        let request=parse(r#"{"apiVersion":"v1","kind":"Service","metadata":{"name":"demo","namespace":"svc"},"spec":{"selector":{"app":"demo"},"ports":[{"port":80}]}}"#)
+        let desired=apply(.Null,request,"writer",false);assert desired.code==200u16
+        let .Some(allocated)=bloodk8s.services.allocate(f(desired.value,"spec"))? else{assert false;return}
+        let candidate=set(desired.value,"spec",allocated)
+        let ip=s(allocated,"clusterIP");assert ip!="" && ip!="None"
+        assert bloodk8s.store.remove("rolebindings","svc","writer")?
+        let revoked=bloodk8s.store.read()?
+        assert !bloodk8s.rbac.service_apply_allowed(revoked,"writer","svc",true)
+        assert commit(snapshot,"svc","demo",candidate)?.is_none()
+        assert bloodk8s.store.revision()?==revoked.revision && bloodk8s.store.get("services","svc","demo")?.is_none()
+        let .Some(reallocated)=bloodk8s.services.allocate(f(desired.value,"spec"))? else{assert false;return}
+        assert s(reallocated,"clusterIP")==ip
+        let _=bloodk8s.store.put("rolebindings","svc","writer",binding)?
+        let fresh=bloodk8s.store.read()?
+        let .Some(created)=commit(fresh,"svc","demo",candidate)? else{assert false;return}
+        let stale=bloodk8s.store.read()?
+        assert bloodk8s.store.remove("services","svc","demo")?
+        let replacement=bloodk8s.store.put("services","svc","demo",candidate)?
+        assert s(f(replacement,"metadata"),"uid")!=s(f(created,"metadata"),"uid")
+        let after=bloodk8s.store.read()?
+        assert commit(stale,"svc","demo",set(candidate,"spec",set(f(candidate,"spec"),"selector",parse(r#"{"app":"wrong"}"#))))?.is_none()
+        assert bloodk8s.store.revision()?==after.revision && bloodk8s.store.get("services","svc","demo")?==.Some(replacement)
+        assert bloodk8s.store.remove("services","svc","demo")?
+        assert bloodk8s.store.remove("rolebindings","svc","writer")?
+        assert bloodk8s.store.remove("roles","svc","writer")?
+        let stale_namespace=bloodk8s.store.read()?
+        assert bloodk8s.store.remove("namespaces","","svc")?
+        let absent=bloodk8s.store.read()?
+        assert commit(stale_namespace,"svc","demo",candidate)?.is_none()
+        assert commit(absent,"svc","demo",candidate)?.is_none()
+        assert bloodk8s.store.revision()?==absent.revision && bloodk8s.store.get("services","svc","demo")?.is_none()
+    }
+}

@@ -1,0 +1,16 @@
+name: Install pinned Helm
+description: Install checksum-pinned official Linux amd64 Helm for template-only GitOps compatibility tests
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        set -euo pipefail
+        # Official immutable release: https://github.com/helm/helm/releases/tag/v4.3.3
+        tmp="$(mktemp -d)"
+        trap 'rm -rf "$tmp"' EXIT
+        curl --proto '=https' --fail --silent --show-error --location --retry 2 --max-time 180 https://get.helm.sh/helm-v4.3.3-linux-amd64.tar.gz -o "$tmp/helm.tar.gz"
+        (cd "$tmp" && printf '%s  helm.tar.gz\n' 6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656 | sha256sum --check --strict)
+        tar -xzf "$tmp/helm.tar.gz" -C "$tmp" linux-amd64/helm
+        sudo install -m 0755 "$tmp/linux-amd64/helm" /usr/local/bin/helm
+        [[ "$(/usr/local/bin/helm version --short)" == v4.3.3+gcd79a89 ]]

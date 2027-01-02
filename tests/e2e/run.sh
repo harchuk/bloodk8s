@@ -475,6 +475,32 @@ wait_for 60 'ClusterIP HTTP from Pod' probe_http "http://$cluster_ip/"
 wait_for 60 'Service DNS resolves allocated ClusterIP' probe_dns
 wait_for 60 'Service DNS name routes to working Pod' probe_http http://nginx.default.svc.cluster.local/
 
+check 'Service SSA changes actual endpoint selection and ClusterIP traffic without changing VIP'
+cat > "$state_dir/service-apply.json" <<'JSON'
+{"apiVersion":"v1","kind":"Service","metadata":{"name":"nginx","namespace":"default"},"spec":{"selector":{"app":"nginx"},"ports":[{"port":80,"protocol":"TCP","targetPort":80}]}}
+JSON
+kubec apply --server-side --field-manager=service-gitops -f "$state_dir/service-apply.json"
+service_before_uid="$(kubec get service nginx -o json | jq -er '.metadata.uid')"
+service_before_rv="$(kubec get service nginx -o json | jq -er '.metadata.resourceVersion')"
+kubec apply --server-side --field-manager=service-gitops -f "$state_dir/service-apply.json"
+kubec get service nginx -o json | jq -e --arg ip "$cluster_ip" --arg rv "$service_before_rv" '.spec.clusterIP==$ip and .metadata.resourceVersion==$rv'
+jq '.spec.selector={"app":"no-ssa-endpoint-match"}' "$state_dir/service-apply.json" > "$state_dir/service-apply-change.json"
+if kubec apply --server-side --field-manager=other-gitops -f "$state_dir/service-apply-change.json" > "$state_dir/service-apply-conflict" 2>&1; then
+    echo 'Conflicting Service Apply unexpectedly accepted' >&2; exit 1
+fi
+grep -qi conflict "$state_dir/service-apply-conflict"
+kubec get service nginx -o json | jq -e --arg rv "$service_before_rv" '.metadata.resourceVersion==$rv'
+kubec apply --server-side --field-manager=other-gitops --force-conflicts -f "$state_dir/service-apply-change.json"
+wait_for 30 'Actual endpoint views empty after forced atomic selector' endpoint_views empty
+service_unreachable() { probe_http "http://$nginx_ip/" && ! probe_http "http://$cluster_ip/" && probe_dns; }
+wait_for 60 'Actual Pod HTTP and Service DNS persist, but empty Service no longer forwards' service_unreachable
+kubec apply --server-side --field-manager=service-gitops --force-conflicts -f "$state_dir/service-apply.json"
+wait_for 30 'Actual endpoint views restored after forced selector' endpoint_views ready
+wait_for 60 'Actual restored ClusterIP HTTP' probe_http "http://$cluster_ip/"
+wait_for 60 'Actual restored Service FQDN HTTP' probe_http http://nginx.default.svc.cluster.local/
+kubec get service nginx -o json | jq -e --arg ip "$cluster_ip" --arg uid "$service_before_uid" '.spec.clusterIP==$ip and .metadata.uid==$uid'
+echo 'PASS: real kubectl Service SSA selector conflict/force changed and restored actual traffic with same immutable VIP'
+
 check 'Repair owned Service rules after simulated host firewall reload'
 # Test-only: this script is refused outside a dedicated disposable cluster.
 # Flush only the orchestrator-owned Service chain, not the host's firewall.

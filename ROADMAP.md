@@ -127,6 +127,7 @@ this gate passes.
 - [x] Strict DeleteOptions, stale UID/resourceVersion protection and explicit unsupported grace/orphan/foreground rejection.
 - [x] ConfigMap-only server-side apply with durable field ownership, conflicts/force, shared ownership and deletion/pruning; actual kubectl 1.30 and 1.38.
 - [x] Bounded Deployment SSA for associative container membership, typed fields, conflicts, force and scale ownership, actual kubectl TLS/restart; rejects unsupported live fields.
+- [x] Bounded Service SSA with atomic selector, associative port/protocol ownership, immutable allocated/headless VIP, exact snapshot admission/RBAC/CAS and restart; actual kubectl v1.30 TLS and checksum-pinned Helm client-template GitOps smoke passed. Actual SSA-driven traffic withdrawal/restoration gate added; privileged acceptance pending.
 - [ ] Wider server-side apply (remaining workload/list semantics), finalizers/deletion propagation,
   remaining multi-container semantics and termination grace periods.
 - [x] Explicit Deployment RollingUpdate subset (one surge, zero unavailable); native, real API and actual containerd rollout tests passed.

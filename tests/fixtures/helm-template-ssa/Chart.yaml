@@ -1,0 +1,4 @@
+apiVersion: v2
+name: bloodk8s-gitops-smoke
+version: 0.1.0
+type: application

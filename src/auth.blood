@@ -206,6 +206,18 @@ fn metrics_query(req:http.Request)->bool {
     key=="timeout" && value!=""
 }
 pub fn authorize(req: http.Request)->Access needs {std.sys.Fs,std.sys.Process,std.sys.Clock} {
+    authorize_with_service_snapshot(req,bloodk8s.store.Snapshot{},"",false)
+}
+// Narrow same-snapshot Service Apply authorization. Keep the exact same
+// bearer/reader parser and identity proof used for every other API request;
+// only the namespaced RBAC lookup is supplied by already-observed admission.
+pub fn authorize_service_apply(req:http.Request,snapshot:bloodk8s.store.Snapshot,ns:str,creating:bool)->Access needs {std.sys.Fs,std.sys.Process,std.sys.Clock}{
+    if req.route_id==http.NO_ROUTE || req.method()!=.Patch || !bloodk8s.ssa.media(req.header("Content-Type") ?? ""){return anonymous()}
+    let .Some(attr)=bloodk8s.rbac.attributes(std.bytes.to_str(req.path()) ?? "",.Patch,false) else{return anonymous()}
+    if attr.group!="" || attr.resource!="services" || attr.verb!="patch" || attr.ns!=ns{return anonymous()}
+    authorize_with_service_snapshot(req,snapshot,ns,creating)
+}
+fn authorize_with_service_snapshot(req:http.Request,service_snapshot:bloodk8s.store.Snapshot,service_ns:str,service_creating:bool)->Access needs {std.sys.Fs,std.sys.Process,std.sys.Clock}{
     let path=std.bytes.to_str(req.path()) ?? ""
     if bloodk8s.node_agent.is_node_route(path){
         let .Some(node)=bloodk8s.node_agent.authenticate(req) else{return anonymous()}
@@ -237,7 +249,8 @@ pub fn authorize(req: http.Request)->Access needs {std.sys.Fs,std.sys.Process,st
     if ns=="-" {
         if req.route_id==http.NO_ROUTE{return credential_access(.Forbidden,user,"rbac",ns,candidate)}
         if req.method()==.Get && discovery(path){return credential_access(.Allow,user,"rbac",ns,candidate)}
-        let decision:Decision=if bloodk8s.rbac.permitted(user,req){.Allow}else{.Forbidden}
+        let permitted=if service_ns!=""{bloodk8s.rbac.service_apply_allowed(service_snapshot,user,service_ns,service_creating)}else{bloodk8s.rbac.permitted(user,req)}
+        let decision:Decision=if permitted{.Allow}else{.Forbidden}
         return credential_access(decision,user,"rbac",ns,candidate)
     }
     let decision:Decision=if req.method()==.Get && req.route_id!=http.NO_ROUTE && reader_scope(path,ns) {.Allow} else {.Forbidden}

@@ -13,7 +13,7 @@ ordering, and retainKeys on Deployment strategy. Unknown directives, unsupported
 list operations and malformed merge keys fail explicitly (422) rather than being
 persisted or treated as JSON merge patch. Existing server admission, immutable
 fields, and resourceVersion preconditions remain in force. Scale continues to
-support JSON merge patch only; the bounded Deployment Apply contract is below. Other workload resources do not implement server-side apply.
+support JSON merge patch only; bounded Deployment and Service Apply contracts are below. Other workload resources do not implement server-side apply.
 
 ## Bounded Deployment server-side apply
 
@@ -60,3 +60,57 @@ Stock kubectl applies complete valid manifests in JSON request form; raw
 partial Apply requests use the same strict media type and are validated
 after merge. RBAC requires patch and, for creation, create. No claim of
 full GitOps-controller compatibility is made.
+
+## Bounded Service server-side apply
+
+```sh
+kubectl apply --server-side --field-manager=service-gitops -f service.yaml
+kubectl get service example --show-managed-fields -o yaml
+```
+
+The supported Service subset follows core/v1 field topology:
+
+- Root labels and annotations have granular key ownership.
+- `spec.selector` is an **atomic** map. A changed selector is a conflict
+  with another owner; force replaces the entire map, not only some keys.
+- `spec.ports` is an associative list keyed by `(port, protocol)`; omitted
+  protocol means TCP. Membership, name and targetPort are separately owned.
+  Existing item order is stable; newly added keys append. Apply input is
+  bounded to 64 ports in both an input and the cumulative resulting object
+  (ordinary headless admission still limits 16). An unowned legacy Service
+  outside this profile may retain ordinary CRUD without partial ownership;
+  writes cannot silently discard an existing managedFields history.
+- ClusterIP type, IPv4/SingleStack and `publishNotReadyAddresses: false`
+  are the only supported variants. The native admission rules still require
+  a non-empty selector and valid port names/targets.
+- Allocated `clusterIP` and `clusterIPs` remain server-owned immutable
+  identity, not fields that omission can prune. `clusterIP: None` (and
+  optionally `clusterIPs: [None]`) may specify a headless Service on create
+  or match an existing headless Service. A numeric IP in an Apply manifest,
+  or a change between allocated and headless, is refused.
+
+Equal claims share ownership, conflict fails without any mutation, and force
+transfers only changed fields. Omission removes own unshared fields and port
+membership only if nobody else owns its children; invalid resulting Services
+are rejected atomically. Ordinary writes transfer changed field ownership.
+Service Apply evaluates namespace, old object and namespaced RBAC patch/create
+permission from one validated state snapshot; the exact global/UID/RV/owner
+CAS refuses changes against a newer snapshot, including a replacement target
+or revoked binding. The credential is revalidated before commit or no-op
+response. This introduces an explicit complete admission snapshot and final
+revision fence for this resource profile; contending writes may return a
+retryable conflict rather than compromising ownership or reserving a stale VIP.
+The normal Service controller and endpoint/traffic rules consume the resulting
+validated desired spec. No status, NodePort, LoadBalancer, ExternalName,
+selector-less Services, dry-run, or arbitrary schema-driven Apply support
+is implied. Manager and ownership limits match the ConfigMap profile.
+
+### Template-based GitOps smoke
+
+The CI scenario pins the official [Helm v4.3.3 release](https://github.com/helm/helm/releases/tag/v4.3.3)
+by SHA-256, runs `helm template --dry-run=client` on a local chart, and uses
+standard `kubectl apply --server-side` for its supported ConfigMap, zero-replica
+Deployment and Service manifests. It verifies create, no-op and changed values
+with stable Service UID/VIP. This is **template rendering plus kubectl Apply**,
+not Helm release installation/history, Helm hooks, full Argo CD, Flux or general
+Kubernetes conformance.

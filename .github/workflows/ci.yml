@@ -65,9 +65,10 @@ jobs:
           (cd bin && sha256sum -c SHA256SUMS)
           chmod 0755 bin/bloodk8s bin/bloodk8s-worker bin/blood-cri bin/blood-tls
       - uses: ./.github/actions/pinned-kubectl
+      - uses: ./.github/actions/pinned-helm
       - name: Real kubectl TLS API integration (without runtime)
         run: |
-          bash tests/integration-api.sh
+          HELM_TEST_BIN=/usr/local/bin/helm bash tests/integration-api.sh
           bash tests/watch-live.sh
           bash tests/backup-live.sh
           bash tests/snapshot-live.sh

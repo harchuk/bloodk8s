@@ -1,0 +1,63 @@
+{
+  "date": "2027-01-02",
+  "scope": "Isolated native API and real standard kubectl Service Apply; no live container runtime used in API-only fixture.",
+  "baseCommit": "3916b1d",
+  "nativeSourceEquivalentThrough": "11489b5",
+  "sourcePatchSHA256": "2e6929438c4c83cd207be24ccaab95561255fe7ec8c57f66aa098f1ee458dbeb",
+  "toolchain": {
+    "blood": "0.0.29",
+    "go": "1.26.12",
+    "kubectl": "v1.30.0",
+    "helm": "v4.3.3+gcd79a89",
+    "helmLinuxAMD64ArchiveSHA256": "6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656",
+    "helmRelease": "https://github.com/helm/helm/releases/tag/v4.3.3"
+  },
+  "binariesSHA256": {
+    "bloodk8s": "c1e48e4b04b6f86baa3bef9c0e083775935d820ef8e11f372ede7a97110a16f3",
+    "bloodk8s-worker": "983676cba1d957f55dcf8d59470b5355c62fa548dd43a1c3fdd46a6c2d3836c4",
+    "blood-cri": "d952099899d742116aebaba9fc8bd1b12d3a5000779be86a1b8363b679c61d72",
+    "blood-tls": "d4936cb1191c8aa7b76637953725944be947a990e95ec1814e016a2ee95a36e0"
+  },
+  "nativeTests": {
+    "executed": 228,
+    "passed": 228,
+    "failed": 0,
+    "skipped": 0,
+    "refused": 0
+  },
+  "otherChecks": {
+    "nativeTypecheck": "pass",
+    "serverAndWorkerBuild": "pass",
+    "goAllPackagesTestVetBuild": "pass",
+    "openAPIGates": {
+      "passed": 5,
+      "failed": 0
+    },
+    "securityStaticReview": "pass"
+  },
+  "liveFixture": {
+    "serviceScript": "tests/service-ssa-live.sh",
+    "serviceScriptSHA256": "fc482b9b11e5d39c6cdb44b94e1db7338afebb7f77c9be78819471e208a12523",
+    "helmScript": "tests/helm-template-ssa-live.sh",
+    "helmScriptSHA256": "0703e1df95638312c7efe1af68dd929da4b637d1146e3b5e6b0d41dbca26b526",
+    "exitCode": 0,
+    "actualChecks": [
+      "Service Apply create/repeat exact no-op and restart",
+      "atomic selector conflict/force and no mutation on conflict",
+      "associative port/protocol independent ownership and pruning",
+      "64+1 merged port cap rejected without mutation; unowned legacy65 ordinary CRUD and shrink into profile",
+      "immutable allocated ClusterIP/headless identity and no own/prune of VIP",
+      "ordinary Update ownership transfer",
+      "real patch-only RBAC cannot create, create grant then revocation/credential removal reject without mutation",
+      "actual Helm client-only render and kubectl Apply ConfigMap/zero Deployment/Service create/no-op/update",
+      "actual cleanup of namespace after controller-owned endpoints/slices disappear"
+    ],
+    "initialFixtureFailure": "Helm functional assertions passed; initial test attempted namespace deletion while controller-owned Endpoint/EndpointSlice records remained. Only fixture cleanup wait corrected; identical exact binaries rerun exit0."
+  },
+  "limits": [
+    "API-only actual TLS fixture directs CRI to unique missing socket; no live Pod/traffic readiness claimed.",
+    "Rootful Service SSA endpoint withdrawal/restore and actual HTTP/VIP stability scenario is separately added to tests/e2e/run.sh and requires CI acceptance.",
+    "Helm template rendering plus kubectl Apply, not Helm release storage/install/history/hooks or Argo CD/Flux conformance.",
+    "Bounded Service types/fields only; no broad Kubernetes conformance or multiwriter performance claim."
+  ]
+}

@@ -126,6 +126,13 @@ fn allowed(snapshot:bloodk8s.store.Snapshot,user:str,attr:Attribute)->bool {
     }
     false
 }
+// Service Apply authorizes against the same complete snapshot used by
+// admission and its exact global/object/owner CAS. Apply-on-absence always
+// requires both patch and create; no separate stale namespace/Role read.
+pub fn service_apply_allowed(snapshot:bloodk8s.store.Snapshot,user:str,ns:str,creating:bool)->bool{
+    ns!="" && allowed(snapshot,user,Attribute{group:"",ns:ns.clone(),resource:"services",verb:"patch"}) &&
+      (!creating || allowed(snapshot,user,Attribute{group:"",ns:ns.clone(),resource:"services",verb:"create"}))
+}
 // Re-evaluate actual persisted Role/Binding on every Secret watch batch, not
 // only initial credential authentication. Revocation closes the stream.
 pub fn log_get_allowed(snapshot:bloodk8s.store.Snapshot,user:str,ns:str)->bool {
@@ -154,7 +161,7 @@ pub fn permitted(user:str,req:http.Request)->bool needs {std.sys.Fs,std.sys.Proc
     let .Some(attr)=attributes(path,req.method(),watch) else{return false}
     let .Some(snapshot):Option<bloodk8s.store.Snapshot>=try bloodk8s.store.read() else{return false}
     if !allowed(snapshot,user,attr){return false}
-    if req.method()==.Patch && (attr.resource=="configmaps" || attr.resource=="deployments") && bloodk8s.ssa.media(req.header("Content-Type") ?? ""){
+    if req.method()==.Patch && (attr.resource=="configmaps" || attr.resource=="deployments" || attr.resource=="services") && bloodk8s.ssa.media(req.header("Content-Type") ?? ""){
         let parts=std.text.split(path,"/")
         let name=parts[parts.len()-1u64]
         for record in snapshot.records{

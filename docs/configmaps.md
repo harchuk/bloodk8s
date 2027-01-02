@@ -96,7 +96,8 @@ ASCII bytes. Empty maps do not themselves acquire ownership, explicit null
 and unsupported fields are rejected. Raw Apply requests accept JSON bodies
 (the representation kubectl sends) under `application/apply-patch+yaml`;
 native YAML-wire decoding, dry-run, CSA ownership migration/reset and
-schema-driven associative list ownership are not implemented. Other kinds
-reject server-side apply. Client-side apply continues to work.
+schema-driven associative list ownership are not implemented. Deployment and
+Service have their own [bounded Apply contracts](client-side-apply.md);
+remaining kinds reject server-side apply. Client-side apply continues to work.
 
 Reference: [Kubernetes Server-Side Apply](https://kubernetes.io/docs/reference/using-api/server-side-apply/).

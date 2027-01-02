@@ -89,7 +89,7 @@ object_reference=define("ObjectReference",record({"apiVersion":S,"kind":S,"name"
 cron_status=define("CronJobStatus",record({"active":array(object_reference),"lastScheduleTime":S}))
 workload_status = define("WorkloadStatus",record({"observedGeneration":I,"replicas":I,"fullyLabeledReplicas":I,"updatedReplicas":I,"readyReplicas":I,"availableReplicas":I,"unavailableReplicas":I,"conditions":array(condition)}))
 service_port = define("ServicePort",record({"name":S,"port":PORT,"targetPort":INT_OR_STRING,"protocol":S},["port"]))
-service_spec = define("ServiceSpec",record({"type":S,"selector":labelmap,"ports":merge_array(service_port,"port"),"clusterIP":S,"clusterIPs":array(S),"ipFamilies":array(S),"ipFamilyPolicy":S,"publishNotReadyAddresses":B},["selector"],"ClusterIP or selector-based headless Service (clusterIP None); only Ready endpoints. VIP allocation is server-owned."))
+service_spec = define("ServiceSpec",record({"type":S,"selector":{**labelmap,"x-kubernetes-map-type":"atomic"},"ports":{**merge_array(service_port,"port"),"x-kubernetes-list-type":"map","x-kubernetes-list-map-keys":["port","protocol"]},"clusterIP":S,"clusterIPs":array(S),"ipFamilies":array(S),"ipFamilyPolicy":S,"publishNotReadyAddresses":B},["selector"],"ClusterIP or selector-based headless Service (clusterIP None); only Ready endpoints. VIP allocation is server-owned."))
 service_status = define("ServiceStatus",record({"loadBalancer":record({})}))
 namespace_spec = define("NamespaceSpec",record({}))
 namespace_status = define("NamespaceStatus",record({"phase":S}))
@@ -130,6 +130,8 @@ config_schema=record({"apiVersion":S,"kind":S,"metadata":config_meta,"data":mapp
 config_schema[GVK]=[dict(group="",version="v1",kind="ConfigMap")]
 config_ref_object=define("ConfigMap",config_schema)
 define("ConfigMapList",record({"apiVersion":S,"kind":S,"metadata":record({"resourceVersion":S,"continue":S,"remainingItemCount":I}),"items":array(config_ref_object)},["items"]))
+service_meta=define("ServiceMetadata",record({**D["io.bloodk8s.ObjectMeta"]["properties"],"managedFields":array(managed_entry)},description="Object identity, labels and annotations, and server-owned managed fields."))
+D["io.bloodk8s.Service"]["properties"]["metadata"]=service_meta
 resource("apps","Deployment",deployment_spec,workload_status,"Deployment reconciled to an owned ReplicaSet.")
 deployment_meta=define("DeploymentMetadata",record({**D["io.bloodk8s.ObjectMeta"]["properties"],"managedFields":array(managed_entry)},description="Object identity, labels and annotations, and server-owned managed fields."))
 D["io.bloodk8s.Deployment"]["properties"]["metadata"]=deployment_meta
@@ -200,14 +202,14 @@ for group, kind, plural, namespaced, writable in [
         operation(item,"put",group,kind,ref(kind),ref(kind))
         operation(item,"patch",group,kind,ref(kind),{"type":"object","additionalProperties":True,"description":"RFC 7386 JSON merge patch; admission validates the merged resource."})
         operation(item,"delete",group,kind,status,delete_options)
-    if kind in ("ConfigMap","Deployment"):
+    if kind in ("ConfigMap","Deployment","Service"):
         patch=paths[item]["patch"]
         patch["consumes"].append("application/apply-patch+yaml")
         patch["parameters"].extend([
             {"name":"fieldManager","in":"query","required":False,"type":"string","description":"Required for Apply; supported printable ASCII names, 1–128 bytes."},
             {"name":"force","in":"query","required":False,"type":"boolean","description":"Apply-only: transfer conflicting changed fields."},
         ])
-        patch["description"]="JSON merge, supported strategic merge, or server-side apply with a JSON object body in application/apply-patch+yaml (kubectl format). "+("ConfigMap granular key ownership only." if kind=="ConfigMap" else "Bounded Deployment replicas, selectors, metadata and associative containers by name; consult the Apply contract for unsupported paths.")
+        patch["description"]="JSON merge, supported strategic merge, or server-side apply with a JSON object body in application/apply-patch+yaml (kubectl format). "+("ConfigMap granular key ownership only." if kind=="ConfigMap" else "Bounded Service metadata, atomic selector and associative ports by port/protocol; allocated VIP immutable." if kind=="Service" else "Bounded Deployment replicas, selectors, metadata and associative containers by name; consult the Apply contract for unsupported paths.")
     if kind in ("Deployment","ReplicaSet","StatefulSet"):
         for method in ("get","put","patch"):
             operation(item+"/scale",method,"autoscaling","Scale",ref("Scale"),None if method=="get" else ({"type":"object","additionalProperties":True} if method=="patch" else ref("Scale")))
@@ -322,7 +324,7 @@ def schema(s):
     if "type" in s: out+=wire(22,wire(1,s["type"]))
     if "items" in s: out+=wire(23,wire(1,schema(s["items"])))
     if "properties" in s: out+=wire(25,b"".join(wire(1,named(k,schema(v))) for k,v in s["properties"].items()))
-    for key in (GVK,"x-kubernetes-patch-strategy","x-kubernetes-patch-merge-key","x-kubernetes-list-type","x-kubernetes-list-map-keys","x-bloodk8s-write-only"):
+    for key in (GVK,"x-kubernetes-patch-strategy","x-kubernetes-patch-merge-key","x-kubernetes-list-type","x-kubernetes-list-map-keys","x-kubernetes-map-type","x-bloodk8s-write-only"):
         if key in s: out+=wire(31,ext(key,s[key]))
     return out
 def parameter(p):

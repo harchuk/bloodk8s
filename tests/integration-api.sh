@@ -243,6 +243,8 @@ bash "$root/tests/network-policy-api-off.sh" "$work"
 bash "$root/tests/localvolume-api.sh" "$work"
 bash "$root/tests/node-scope-api.sh" "$work"
 bash "$root/tests/stateful-claims-api.sh" "$work"
+bash "$root/tests/service-ssa-live.sh" "$work"
+if [[ -n "${HELM_TEST_BIN:-}" ]]; then bash "$root/tests/helm-template-ssa-live.sh" "$work"; fi
 # Rotate the actual API TLS identity while stopped. Old trust must fail
 # despite unchanged bearer credentials; new trust accesses persisted state.
 cp "$KUBECONFIG" "$work/old-kubeconfig"
@@ -266,6 +268,7 @@ start
 bash "$root/tests/configmap-api.sh" "$work" after-restart
 bash "$root/tests/ssa-live.sh" "$work" after-restart
 bash "$root/tests/deployment-ssa-live.sh" "$work" after-restart
+bash "$root/tests/service-ssa-live.sh" "$work" after-restart
 bash "$root/tests/job-api.sh" "$work" after-restart
 bash "$root/tests/cronjob-api.sh" "$work" after-restart
 bash "$root/tests/daemonset-api.sh" "$work" after-restart
