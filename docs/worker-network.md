@@ -79,6 +79,30 @@ conservative monotonic lease deadline, and current actual CNI/Service proofs.
 A slow image pull does not block heartbeat/lease renewal. Expiry or child
 failure stops the process group and quarantines the data path.
 
+The observation-only lane avoids a complete assignment read for a single
+pass if the actual dedicated CRI, after the current active mesh gate, returns
+a successful unfiltered `ListPodSandbox` with an exact empty inventory.
+No sandbox exists to report at that observation. Failed, malformed,
+ambiguous or nonempty responses retain the ordinary complete LIST path.
+The skip never advances the observation cursor or provides authority to
+reserve, garbage-collect, start, update, or report a workload. The mutation
+lane's complete assignment/GC checks and every live runtime, mesh, CNI and
+Service proof remain unchanged. A concurrently created sandbox is observed
+on the next ordinary observation tick.
+
+[Exact paired rootful qualification run 53295474856](https://github.com/harchuk/bloodk8s/actions/runs/53295474856)
+on `a7e8db3` passed both native builds and both actual worker profiles.
+A seven-second real empty-inventory window withheld only the mutation
+lane's LIST before transmission: baseline started four observer requests
+and received three successful LISTs; candidate started none and verified
+three actual empty-inventory skips. Both then produced a genuine accepted
+observer runtime status for the real sandbox, Running health application,
+CNI receipt, capability and loss quarantine. See
+[sanitized measured evidence](benchmarks/observer-empty-inventory-20270102.json).
+The jobs ran on distinct hosted VMs, so this qualifies removal of useless
+reads in that exact empty scope, not a latency improvement, SLA or full
+multi-VM HA.
+
 This path is not enabled by default and does not by itself create
 scheduling-ready nodes. The independent [guarded placement](node-placement.md)
 opt-in also requires a current actual protected health sandbox, mesh and

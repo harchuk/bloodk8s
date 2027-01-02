@@ -728,8 +728,36 @@ test "idle retained Pod marks retry every valid pass; empty and busy workers ret
     assert terminal_retry_due(1u64,0u64,1u64,8u64) && terminal_retry_due(0u64,1u64,1u64,8u64)
     assert terminal_retry_index(0u64,0u64,1u64,7u64)==7u64 && terminal_retry_index(1u64,0u64,1u64,8u64)==1u64
 }
+// A successful, complete unfiltered CRI ListPodSandbox with an exact
+// empty items array proves the observation-only lane has no present
+// sandbox to report in this pass. Missing, malformed, nonempty and failed
+// responses do not qualify; retain the ordinary complete LIST path.
+fn observed_empty_inventory(v:std.json.Value)->bool {
+    bloodk8s.ssa.duplicate_free(v) && v.len()==1u64 && only(v,["items"]) &&
+      f(v,"items").is_array() && f(v,"items").len()==0u64
+}
+test "observer skips only a successful exact complete empty CRI inventory"{
+    assert observed_empty_inventory(parse(r#"{"items":[]}"#))
+    for invalid in [r#"{}"#,r#"{"items":null}"#,r#"{"items":{}}"#,r#"{"items":[{}]}"#,
+                    r#"{"items":[],"unexpected":true}"#,r#"{"items":[],"items":[]}"#,r#"[]"#,r#"null"#]{
+        assert !observed_empty_inventory(parse(invalid))
+    }
+}
 pub fn runtime_tick(config:str,session:bloodk8s.worker.Session,observe:bool,offset:u64,capacity:u64)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
     let .Some(g)=active_gate(session) else{if !observe{trace("reconcile active mesh gate unavailable")};return false}
+    if observe{
+        // Observation never reserves or garbage collects workloads, and
+        // actual_report is reached only after a real owned sandbox. Make
+        // no API read when the real dedicated CRI has no sandbox at all.
+        // Never use this hint for mutation/GC, another tick, or a cursor
+        // advance. A new concurrent sandbox is observed next normal tick.
+        if bloodk8s.kubelet.call("list-sandboxes",obj()) is .Some(actual){
+            if observed_empty_inventory(actual){
+                trace("observe actual empty sandbox inventory; assignment read skipped")
+                return false
+            }
+        }
+    }
     let .Some(list)=read_assignments(config,session) else{if !observe{trace("reconcile complete assignment list unavailable")};return false}
     let rows=runtime_rows(list)
     if observe{
