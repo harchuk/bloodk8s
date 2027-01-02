@@ -1,0 +1,127 @@
+# Candidate: indexed ordinary desired-state HA controller
+
+Source-only isolated candidate on `d9ef7c2`; later public
+`2f3a5bd` changes no touched native workload source. Default off.
+No compile, unit execution, actual qualification or performance gain
+has been established at initial preparation. The earlier held
+single-action driver is **not** included or activated.
+
+## Exact useful subset and activation
+
+Set `BLOODK8S_INDEXED_ORDINARY_CONTROLLER=1` on the isolated native HA
+API process to select the candidate. Any other or absent value stays
+off. Sample once in the first active HA controller callback, with one
+diagnostic marker; no repeated environment subprocess per tick.
+Standalone and default HA continue the original code. This is a local
+performance profile, not a runtime authority or storage mode. It does
+not change any auth, lease TTL, storage format or worker proof.
+
+The same original single synchronous authority callback executes
+actual expiry, remote lifecycle and Cron before workload orchestration.
+The candidate only specializes the desired-state Deployment and
+ReplicaSet pair. All Job/DaemonSet/StatefulSet/local-volume/scheduler/
+status stages retain the original order and implementations.
+No concurrent writer, actor, time budget change or additional
+controller family pacing.
+
+### Ordinary Deployment phase
+
+One current fully validated store observation becomes a request-local
+index of exact workload key and child positions keyed by owner
+kind/namespace/UID. No payload cache or cross-callback reuse. Existing
+owner-name lookup and UID/namespace checks, full template equality,
+desired replica count, name collision rules and object constructors
+remain shared.
+
+Before **any** candidate mutation, require:
+- canonical supported workload record identity (otherwise full legacy
+  phase);
+- no orphan ReplicaSet, no duplicate/mismatching/deleted owned set;
+- every undeleted Deployment uses ordinary nonrolling behavior.
+  Rolling and Recreate old-set removal remain the original full
+  implementation, even if another earlier ordinary owner could progress.
+
+For an eligible parent, create an absent matching ReplicaSet with the
+same current global-revision-derived name and target, or resize the
+existing matching ReplicaSet's target. Copy exact existing metadata;
+the store retains generation, UID and normal RV behavior. A target
+reduction is only a desired-state spec update: it does not remove or
+select Pods. No time-dependent Ready or capability decision.
+
+### Ordinary ReplicaSet phase
+
+Again a current full observation and whole-phase eligibility before
+any candidate write: no orphan or cleanup-pending Pod, no owned
+terminal/deleted Pod, and each active owner's current child count
+at most the desired target. Otherwise use unchanged legacy phase
+before writing anything. No Ready classification: at count <= target
+all current children would be kept regardless of the original
+ready/unready grouping. Create the exact deficit in original owner
+materialization order, maximum 16 successful creations per ReplicaSet
+per invocation. Use original Pending Pod constructor and existing name
+collision semantics. No removal or placement decision is performed
+here. Downscale excess, terminal/deleted/cleanup and orphan removal
+stay entirely legacy.
+
+### Actual commit and fallback semantics
+
+Read-only no-op owners share one validated observation within the same
+serial callback. Every actual create/update uses existing
+`put_if_absent_at_revision` or `put_if_version_at_revision`: these
+perform a fresh authoritative observation and existing actual
+global/object/physical owner/epoch/lease CAS. After an acknowledged
+ordinary mutation discard old indexed view, read current state, require
+exact next logical RV and revalidate whole phase eligibility. An
+unexpected post-write observation or exact compare conflict defers
+the controller pass without restarting legacy mid-phase. Existing
+typed I/O/parse/commit failures still propagate. No new auth/grant
+behavior or time proof.
+
+A completed ordinary ReplicaSet pass has the same meaning as old
+controller cap: its bounded normal actions completed, not that every
+desired runtime workload is Running or all deficits converged.
+The explicit conservative subset avoids the time-sensitive
+precommit blocker of the held generalized driver. Actual measurements
+may still show that whole-observation/actuation cost dominates; do not
+claim speed or lower tail latency before qualification.
+
+## Test plan
+
+Six deterministic native tests added (unrun at source preparation):
+- exact opt-in parser;
+- full deterministic MemFs object/journal equivalence through two
+  initial owners, idle/no-op, scale-up, scale-down legacy fallback,
+  Recreate fallback, owner deletion;
+- whole Deployment fallback on rolling despite earlier ordinary work;
+- whole ReplicaSet fallback on terminal/excess despite earlier deficit;
+- per-ReplicaSet cap 16/17 and no extra logical event;
+- exact global compare conflict and changed post-write observation.
+
+Dedicated workflow `.github/workflows/indexed-controller-profile.yml`
+runs on `candidate/indexed-controller-20270102` or explicit dispatch.
+It builds exact pinned native and Go artifacts, runs full existing suite,
+records hashes, and runs same-binary off/on paired profile in each
+encrypted bound layout (records-v1 and snapshot-v2). No deployment or
+release. Each normal-load run creates its own disposable actual
+three-member etcd and one actual active native HA API under explicit
+health=false/scheduling=false policy. There is no real worker/runtime
+socket, no synthetic Ready or failover claim. It compares:
+- eight ordinary Deployments with eight direct stable ReplicaSets;
+- six identical ordinary GETs during established no-op state, with
+  actual controller success counts/durations and exact sanitized
+  full-range gateway trace. Same wrapper overhead both modes; mixed
+  full-range counts include actual API reads, not pure controller-only;
+- ordinary stock-kubectl scale-up and direct ReplicaSet scale-up;
+- scale-down excess fallback, Recreate and actual Pending-only
+  RollingUpdate fallback, then exact owner deletion/cascade;
+- real owner stable; exact desired relationships, UID retention and
+  actual Pending/unassigned Pod state throughout normal operation.
+
+Terminal fallback is covered by deterministic native tests only in this
+candidate: no runtime is started to fabricate terminal/Ready. Existing
+real runtime regression gates remain separate. Both modes use the same
+new normal-operation convergence deadline and request bounds. Do not
+compare this fixture to the earlier 45-second worker startup gate.
+Report failures, count all acknowledged work, keep source default off
+until native and actual qualification plus meaningful matched service/
+convergence findings support changing it.
