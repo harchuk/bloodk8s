@@ -28,6 +28,7 @@ NS="ordinary-controller"
 FLAG="BLOODK8S_INDEXED_ORDINARY_CONTROLLER"
 DEP_COUNT=8
 DIRECT_COUNT=8
+WORKLOAD="large"
 READ_TIMEOUT=25
 CONVERGENCE_SECONDS=120
 
@@ -44,9 +45,39 @@ def body(name,replicas,strategy="Recreate",image="nginx:latest",kind="Deployment
     return {"apiVersion":"apps/v1","kind":kind,"metadata":metadata,"spec":spec}
 
 
+class ApiFailure(AssertionError):
+    def __init__(self,method,path,code,raw):
+        super().__init__(f"normal API operation returned unexpected HTTP {code}")
+        # Fixed route and response classifications only. Never emit a URL,
+        # response body, dynamic status message, UID, lease identifier or token.
+        route=path.rsplit("/",1)[-1]
+        route=route if route in ("deployments","replicasets","pods","namespaces","metrics") else "other"
+        reason="unclassified";message="unclassified"
+        try:
+            obj=json.loads(raw)
+            if isinstance(obj,dict) and obj.get("kind")=="Status":
+                r=obj.get("reason")
+                if r in ("ServiceUnavailable","Timeout","ServerTimeout","Conflict","Invalid","Forbidden","Unauthorized","NotFound","TooManyRequests"):
+                    reason=r
+                messages={
+                    "Control-plane writer unavailable":"writer-unavailable",
+                    "Cluster state unavailable":"cluster-state-unavailable",
+                    "Transport deadline unavailable":"transport-deadline-unavailable",
+                    "Native API unavailable":"native-api-unavailable",
+                    "Guarded runtime ownership unavailable":"guarded-runtime-unavailable",
+                }
+                m=obj.get("message")
+                if isinstance(m,str):message=messages.get(m,"unclassified")
+        except (ValueError,TypeError,UnicodeError):
+            pass
+        self.evidence={"method":method if method in ("GET","POST","PATCH","DELETE") else "other",
+                       "route_class":route,"http_code":code,
+                       "status_reason":reason,"message_class":message}
+
+
 def api(instance,method,path,obj=None,want=200):
     code,raw=instance.req(method,path,obj,timeout=READ_TIMEOUT)
-    require(code==want,f"normal API operation returned unexpected HTTP {code}")
+    if code!=want:raise ApiFailure(method,path,code,raw)
     return json.loads(raw) if raw else None
 
 
@@ -116,9 +147,9 @@ def await_inventory(instance,expected_deploy,expected_direct):
     raise AssertionError("actual desired inventory did not converge within fixed deadline")
 
 
-def controller_counters(instance):
-    code,raw=instance.req("GET","/metrics",timeout=READ_TIMEOUT)
-    require(code==200,"actual metrics scrape unavailable")
+def controller_counters(instance,timeout=READ_TIMEOUT):
+    code,raw=instance.req("GET","/metrics",timeout=timeout)
+    if code!=200:raise ApiFailure("GET","/metrics",code,raw)
     prefixes={
         'bloodk8s_reconcile_runs_total{component="controller"}':"runs",
         'bloodk8s_reconcile_duration_seconds_count{component="controller",outcome="success"}':"success",
@@ -129,7 +160,7 @@ def controller_counters(instance):
     for line in raw.decode().splitlines():
         for key,field in prefixes.items():
             if line.startswith(key+" "):out[field]=float(line.split()[-1])
-    require(set(out)==set(prefixes.values()),"actual controller metrics absent")
+    require(set(out)==set(prefixes.values()) and all(math.isfinite(x) and x>=0 for x in out.values()),"actual controller metrics absent or invalid")
     return out
 
 
@@ -148,6 +179,11 @@ def idle_profile(instance,trace):
         code,raw=instance.req("GET",f"/apis/apps/v1/namespaces/{NS}/deployments",timeout=READ_TIMEOUT)
         times.append((time.monotonic_ns()-at)/1e6);statuses[str(code)]+=1
         if code==200:require(len(json.loads(raw)["items"])==DEP_COUNT,"idle ordinary Deployment inventory changed")
+        elif WORKLOAD=="small":
+            error=ApiFailure("GET",f"/apis/apps/v1/namespaces/{NS}/deployments",code,raw)
+            error.evidence["idle_completed_read_samples"]=len(times)
+            error.evidence["idle_http_status_counts"]=dict(statuses)
+            raise error
         time.sleep(2)
     end=time.monotonic_ns()
     last=controller_counters(instance)
@@ -163,14 +199,46 @@ def idle_profile(instance,trace):
             "mean_controller_seconds":round(delta["service_seconds"]/delta["success"],6) if delta["success"] else None}
 
 
+def after_failure(primary,cluster,initial_owner):
+    # Bounded observation only *after* the normal profile has stopped. No
+    # mutation, lease renewal request, retry or interpretation as simultaneous.
+    result={"sampled_after_failure":True,"owner":"unavailable"}
+    try:
+        current=owner(cluster) # Existing scoped bounded transport (10s maximum)
+        if current is None:result["owner"]="absent"
+        elif current[1]=="0":result["owner"]="unleased"
+        elif initial_owner is not None and current==initial_owner:result["owner"]="same-leased-owner"
+        else:result["owner"]="other-leased-owner"
+    except Exception:pass
+    for path in ("/leaderz","/livez"):
+        try:
+            code,raw=primary.req("GET",path,authenticated=path=="/leaderz",
+                                 leader_probe=path=="/leaderz",timeout=5)
+            key="leader" if path=="/leaderz" else "live"
+            result[key+"_http_code"]=code
+            if key=="leader":
+                result["leader_outcome"]="active" if code==200 and raw.strip()==b"ok" else (
+                    "not-leader" if code==503 and raw.strip()==b"not leader" else "other")
+        except Exception:
+            result[("leader" if path=="/leaderz" else "live")+"_outcome"]="unavailable"
+    try:
+        result["controller_counters"]=controller_counters(primary,timeout=5)
+    except Exception:
+        result["controller_counters"]="unavailable"
+    return result
+
+
 def case(work,layout,enabled):
-    report={"layout":layout,"profile_enabled":enabled,"actual_three_member_etcd":False,
+    report={"layout":layout,"profile_enabled":enabled,"workload":WORKLOAD,
+            "requested_initial_deployments":DEP_COUNT,"requested_direct_replicasets":DIRECT_COUNT,
+            "actual_three_member_etcd":False,
             "requested_bound_runtime_policy":{"health_bootstrap":False,"remote_scheduling":False},
             "runtime_available":False,"terminal_live_executed":False,"failover_executed":False,
             "qualification_passed":False,"stages":{},
             "trace_overhead":"same additional local trace-wrapper process in both modes"}
     cluster=Cluster(work/"etcd");primary=None;ports=H["E"]["free_ports"](2)
-    stage="setup"
+    stage="setup";initial_owner=None
+    report["seed_acknowledged"]={"deployments":0,"direct_replicasets":0}
     try:
         for i in range(3):cluster.start(i)
         cluster.healthy([0,1,2]);report["actual_three_member_etcd"]=True
@@ -202,7 +270,7 @@ def case(work,layout,enabled):
         primary.start()
         stage="initial-leader-proof"
         H["await_leader"](primary,200);initial_owner=owner(cluster)
-        require(initial_owner is not None,"initial owner missing")
+        require(initial_owner is not None and initial_owner[1]!="0","initial owner missing")
         report["actual_initial_bound_owner"]=True
         api(primary,"POST","/api/v1/namespaces",H["namespace_body"](NS),201)
         stage="initial"
@@ -211,8 +279,10 @@ def case(work,layout,enabled):
         t0=time.monotonic()
         for name in expected:
             api(primary,"POST",f"/apis/apps/v1/namespaces/{NS}/deployments",body(name,1),201)
+            report["seed_acknowledged"]["deployments"]+=1
         for name in direct:
             api(primary,"POST",f"/apis/apps/v1/namespaces/{NS}/replicasets",body(name,0,kind="ReplicaSet"),201)
+            report["seed_acknowledged"]["direct_replicasets"]+=1
         inv,elapsed=await_inventory(primary,expected,direct)
         report["stages"]["initial"]={"deployments":DEP_COUNT,"direct_sets":DIRECT_COUNT,"pods":DEP_COUNT,
                                       "convergence_ms":elapsed,"total_wall_ms":round((time.monotonic()-t0)*1000,3)}
@@ -271,7 +341,41 @@ def case(work,layout,enabled):
     except Exception as exc:
         # Never include raw responses, command details, paths or credentials.
         report["failed_stage"]=stage;report["failure_type"]=type(exc).__name__
-        if isinstance(exc,AssertionError):report["failure"]=str(exc)
+        fixed_failures={
+            'API-only fixture invented actual runtime readiness/placement',
+            'HA instance exited before liveness',
+            'HA instance liveness deadline exceeded',
+            'Pod owner mismatch',
+            'Recreate retained old ReplicaSet/Pod identity',
+            'ReplicaSet owner name mismatch',
+            'actual control-plane owner moved unexpectedly',
+            'actual controller metrics absent or invalid',
+            'actual desired inventory did not converge within fixed deadline',
+            'actual host runtime refused',
+            'actual idle controller/reads not fully qualified',
+            'duplicate actual Pod identity',
+            'duplicate actual identity',
+            'explicit disposable HA fixture required',
+            'final active leader proof unavailable',
+            'idle ordinary Deployment inventory changed',
+            'initial owner missing',
+            'no latency samples',
+            'normal workload profile not qualified',
+            'old Pending rolling set removed prematurely',
+            'owned fixture listener survived',
+            'profile selection marker mismatched',
+            'scale-down unexpectedly recreated retained Pod',
+            'scale-up replaced prior Pod',
+            'unexpected direct Pod in this fixture',
+            'unexpected duplicate controller owner',
+        }
+        if isinstance(exc,ApiFailure):report["failure"]=str(exc)
+        elif isinstance(exc,AssertionError):
+            report["failure"]=str(exc) if str(exc) in fixed_failures else "assertion failed; details withheld"
+        if isinstance(exc,ApiFailure):report["api_failure"]=exc.evidence
+        if isinstance(exc,subprocess.CalledProcessError):report["command_exit_code"]=exc.returncode
+        if primary is not None and initial_owner is not None:
+            report["observed_after_failure"]=after_failure(primary,cluster,initial_owner)
         if stage=="start-active" and primary is not None and primary.process is not None:
             rc=primary.process.poll()
             if rc is not None:
@@ -295,10 +399,15 @@ def case(work,layout,enabled):
 
 
 def main():
+    global WORKLOAD,DEP_COUNT,DIRECT_COUNT
     parser=argparse.ArgumentParser()
     parser.add_argument("--layout",choices=("records-v1","snapshot-v2"),required=True)
     parser.add_argument("--mode",choices=("both","off","on"),default="both")
+    parser.add_argument("--workload",choices=("large","small"),default="large",
+                        help="small is a separate matched 2+2 normal profile, not qualification of large 8+8")
     args=parser.parse_args()
+    WORKLOAD=args.workload
+    DEP_COUNT=DIRECT_COUNT=2 if WORKLOAD=="small" else 8
     require(os.environ.get("BLOODK8S_HA_TEST_DISPOSABLE")=="1","explicit disposable HA fixture required")
     require(not Path("/run/bloodk8s/containerd.sock").exists() and not Path("/run/bloodk8s/containerd.sock").is_symlink(),"actual host runtime refused")
     os.umask(0o077)
