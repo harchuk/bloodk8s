@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+"""Separate real CRI-only diagnostic, not the Bloodk8s host-recovery acceptance."""
+import concurrent.futures
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import signal
+import subprocess
+import tempfile
+
+ROOT=Path(__file__).resolve().parents[2]
+BASE=runpy.run_path(str(ROOT/"tests/e2e/host-power-loss.py"))
+Guest=BASE["Guest"]
+require,run,git,sha,download=(BASE[k] for k in ("require","run","git","sha","download"))
+PINS=BASE["PINS"]
+CID=re.compile(r"^[a-f0-9]{64}$")
+TARGET="bloodk8s-cri-only-test.target"
+RUNTIME_UNITS=("bloodk8s-network.service","bloodk8s-containerd.service")
+
+
+class CriGuest(Guest):
+    def provision(self,artifact,containerd,runc,kubectl,commit):
+        require(self.generation==1,"never reinstall after actual power loss")
+        files=((artifact,"guest.tar.gz"),(containerd,"containerd.tar.gz"),(runc,"runc"),(kubectl,"kubectl"))
+        for local,remote in files:self.upload(local,"/tmp/"+remote)
+        self.ssh("sha256sum -c -",data="".join(f"{sha(local)}  /tmp/{remote}\n" for local,remote in files).encode())
+        rel="/opt/bloodk8s/releases/"+commit
+        command=f"""set -eu
+for path in /opt/bloodk8s /var/lib/bloodk8s /run/bloodk8s /usr/local/lib/bloodk8s /var/log/bloodk8s; do test ! -e "$path" && test ! -L "$path"; done
+for unit in {' '.join(RUNTIME_UNITS)} {TARGET} bloodk8s-api.service bloodk8s-dns.service bloodk8s.target; do
+  test ! -e /etc/systemd/system/"$unit" && test ! -L /etc/systemd/system/"$unit"
+done
+install -d -m 0755 {rel} /usr/local/bin
+tar --no-same-owner -xzf /tmp/guest.tar.gz -C {rel}
+cd {rel}
+sha256sum -c VM-SHA256SUMS
+test ! -e bin && test ! -e packaging/systemd/bloodk8s-api.service && test ! -e packaging/systemd/bloodk8s-dns.service
+tar --no-same-owner -xzf /tmp/containerd.tar.gz -C /usr/local bin/containerd bin/containerd-shim-runc-v2
+install -o root -g root -m 0755 /tmp/runc /usr/local/bin/runc
+install -o root -g root -m 0755 /tmp/kubectl /usr/local/bin/kubectl
+/usr/local/bin/containerd --version | grep -F v2.4.2
+/usr/local/bin/runc --version | grep -F 'runc version 1.3.4'
+/usr/local/bin/kubectl version --client -o json | grep -F v1.30.0
+ln -s {rel} /opt/bloodk8s/current
+BLOODK8S_GUARDED_RUNTIME=1 bash scripts/guarded-mode.sh enable
+bash scripts/setup-runtime.sh install
+umask 077
+printf 'bloodk8s-cri-only-power-loss-v1\\n' >/var/lib/bloodk8s/cri-only-power-loss-fixture
+for unit in {' '.join(RUNTIME_UNITS)}; do install -m 0644 packaging/systemd/"$unit" /etc/systemd/system/"$unit"; done
+cat >/etc/systemd/system/{TARGET} <<'TARGET_EOF'
+[Unit]
+Description=Disposable CRI-only KVM power-loss diagnostic
+Requires=bloodk8s-network.service bloodk8s-containerd.service
+After=bloodk8s-network.service bloodk8s-containerd.service
+[Install]
+WantedBy=multi-user.target
+TARGET_EOF
+chmod 0644 /etc/systemd/system/{TARGET}
+systemd-analyze verify --man=no {' '.join('/etc/systemd/system/'+u for u in RUNTIME_UNITS)} /etc/systemd/system/{TARGET}
+systemctl daemon-reload
+systemctl enable --now {TARGET}
+# Commit only initial fixture installation. No sync after real RunPodSandbox
+# or before the actual abrupt QEMU kill.
+sync
+"""
+        self.ssh("sudo bash -se",data=command.encode(),timeout=600)
+
+    def direct_phase(self,phase):
+        require(phase in ("before-cut","after-cut"),"invalid direct phase")
+        command="sudo env BLOODK8S_CRI_ONLY_POWER_LOSS_GUEST=1 python3 /opt/bloodk8s/current/tests/e2e/cri-only-power-loss-guest.py "+phase
+        result=subprocess.run(["ssh","-p",str(self.port),*[str(x) for x in self.ssh_args()],
+                               "ubuntu@127.0.0.1",command],stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=240)
+        if result.returncode:
+            # Only fixed error categories; no raw guest stderr or identifiers.
+            stderr=result.stderr.decode(errors="replace")
+            print(json.dumps({"directPhase":phase,"exitCode":result.returncode,
+                              "assertion":"AssertionError" in stderr,"runError":"CalledProcessError" in stderr,
+                              "osError":"OSError" in stderr,"valueError":"ValueError" in stderr,
+                              "timeout":"TimeoutExpired" in stderr},sort_keys=True),flush=True)
+            raise AssertionError("direct CRI diagnostic phase failed: "+phase)
+        return json.loads(result.stdout)
+
+    def direct_evidence(self,sid=None):
+        result={}
+        try:
+            raw=self.ssh("sudo journalctl --no-pager -b -n 3000 -o json "
+                         "--output-fields=MESSAGE,__MONOTONIC_TIMESTAMP -u bloodk8s-containerd.service",timeout=45).decode(errors="replace")
+            result["allSandboxExitSequence"]=BASE["sandbox_exit_sequence"](raw)
+            if sid is not None:
+                require(CID.fullmatch(sid),"invalid private diagnostic sandbox identity")
+                result["newSandboxExitSequence"]=BASE["sandbox_exit_sequence"](raw,only_id=sid)
+            # No raw line/ID/path is retained. These exact source-related
+            # messages distinguish a failed Wait vs shim disconnect.
+            phrases=("failed to get task exit status","failed to get sandbox status",
+                "cleaning up after shim disconnected","shim disconnected","failed to clean up after shim disconnected",
+                "ttrpc: closed","rpc error: code = unavailable","rpc error: code = notfound",
+                "rpc error: code = canceled","transport is closing","connection reset by peer",
+                "context canceled","context deadline exceeded","failed to wait sandbox",
+                "failed to load task","failed to handle sandbox","failed to load shim",
+                "failed to cleanup bundle","failed to delete bundle","failed to create shim task",
+                "failed to create containerd task","failed to create sandbox","failed to start sandbox",
+                "failed to setup network","failed to destroy network","returns sandbox id",
+                "received sandbox exit event","received sandbox container exit event")
+            lines=raw.lower().splitlines()
+            result["runtimeFixedCounts"]={p:sum(p in line for line in lines) for p in phrases}
+            if sid:
+                filtered=[line for line in lines if sid in line]
+                result["newSandboxFixedCounts"]={p:sum(p in line for line in filtered) for p in phrases}
+        except (OSError,subprocess.SubprocessError) as exc:
+            result["containerdJournalUnavailable"]=type(exc).__name__
+        try:
+            kernel=self.ssh("sudo journalctl --no-pager -b -k -n 1000 -o cat",timeout=30).decode(errors="replace").lower()
+            flags=("out of memory","oom-kill","oom_reaper","killed process","segfault at",
+                   "trap invalid opcode","general protection fault","i/o error","ext4-fs error")
+            result["kernelFixedFailureCounts"]={flag:kernel.count(flag) for flag in flags}
+        except (OSError,subprocess.SubprocessError) as exc:
+            result["kernelDiagnosticUnavailable"]=type(exc).__name__
+        return result
+
+
+def classify_direct(observed,sequence):
+    # Only explicit, complete evidence for the newly created private sandbox.
+    # A prior explicit Stop/Remove excludes the reproduction class.
+    ordering=sequence.get("monotonicEventOrderCounts",{})
+    no_prior_stop=sum(ordering.get(k,0) for k in (
+        "exitAfterObservedRunReturnNoPriorStopObserved","exitAtObservedRunReturnNoPriorStopObserved",
+        "exitBeforeObservedRunReturnNoPriorStopObserved"))
+    if (observed["allObservationsReady"] is False and observed["finalReady"] is False
+            and observed["actualExactGuardIpam"] is True
+            and sequence.get("uniqueSandboxExitCodes")=={"255":1}
+            and sequence.get("pairedSandboxExitEventTypes")==1 and no_prior_stop==1
+            and ordering.get("stopOrRemoveObservedBeforeOrAtFirstExit",0)==0):
+        return "direct-cri-reproduces-new-sandbox-exit255"
+    if (observed["allObservationsReady"] is True and observed["finalReady"] is True
+            and observed["actualFinalProcess"] is True and observed["actualExactGuardIpam"] is True
+            and observed["samples"]>=8 and sequence.get("uniqueSandboxExitCodes")=={}
+            and sequence.get("runReturnWithoutObservedExit")==1):
+        return "direct-cri-new-sandbox-remains-ready-30s"
+    return "inconclusive"
+
+
+def main():
+    require(os.geteuid()==0 and os.uname().sysname=="Linux" and os.uname().machine=="x86_64"
+            and os.environ.get("BLOODK8S_CRI_ONLY_POWER_LOSS_DISPOSABLE")=="1"
+            and os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted",
+            "requires explicit fresh rootful GitHub-hosted Linux amd64 runner")
+    require(Path("/dev/kvm").is_char_device() and os.access("/dev/kvm",os.R_OK|os.W_OK)
+            and hasattr(os,"pidfd_open") and hasattr(signal,"pidfd_send_signal") and len(PINS)==6,
+            "actual KVM and pinned dependencies required")
+    commit=git("rev-parse","HEAD").decode().strip()
+    require(re.fullmatch(r"[a-f0-9]{40}",commit),"invalid exact source commit")
+    artifacts=Path(os.environ["BLOODK8S_CRI_ONLY_POWER_LOSS_EVIDENCE"]).resolve()
+    require(artifacts.is_dir() and not any(artifacts.iterdir()),"fresh evidence directory required")
+    report={"schema":"bloodk8s-cri-only-kvm-pause-reboot-diagnostic-v1","sourceCommit":commit,
+            "classification":"inconclusive","wholeBloodk8sRecoveryVerified":False,
+            "physicalHostPowerLossVerified":False,"multiHostRuntimeHaVerified":False,
+            "stage":"initial-downloads"}
+    guest=None
+    after_id=None
+    with tempfile.TemporaryDirectory(prefix="bloodk8s-cri-only-cut-") as tmp:
+        work=Path(tmp)
+        try:
+            image,containerd,runc=(work/n for n in ("ubuntu.qcow2","containerd.tgz","runc"))
+            with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+                pending=[pool.submit(download,PINS[prefix+"_URL"],PINS[prefix+"_SHA"],path)
+                         for prefix,path in (("IMAGE",image),("CONTAINERD",containerd),("RUNC",runc))]
+                for job in pending:job.result()
+            require(json.loads(run("qemu-img","info","--output=json",image))["format"]=="qcow2","unexpected pinned image format")
+            kubectl=Path("/usr/local/bin/kubectl")
+            require(sha(kubectl)==BASE["KUBECTL_SHA"],"unexpected pinned kubectl")
+            archive=BASE["exact_artifact"](work,runtime_only=True)
+            guest=CriGuest(work,image)
+            report["stage"]="initial-cri-only-boot"
+            guest.start()
+            boot1=guest.await_boot()
+            guest.provision(archive,containerd,runc,kubectl,commit)
+            initial=guest.direct_phase("before-cut")
+            require(initial["boot"]["bootID"]==boot1 and initial["nativeApiNeverInstalledAndAbsent"] is True
+                    and initial["observed"]["allObservationsReady"] is True and initial["observed"]["samples"]>=5
+                    and initial["observed"]["actualExactGuardIpam"] is True,
+                    "real stable initial direct sandbox not verified")
+            report["initialDirectSandbox"]=initial["observed"]
+            report["initialNativeApiAbsent"]=True
+            report["stage"]="actual-cri-only-guest-sigkill"
+            guest.power_cut()
+            report["actualCut"]={"actualKvm":True,"exactQemuPidfdSigkill":True,"samePersistentQcow2Inode":True,"freshKernelBoot":False}
+            guest.start()
+            boot2=guest.await_boot()
+            require(boot2!=boot1,"actual guest kernel did not reboot")
+            report["actualCut"]["freshKernelBoot"]=True
+            report["stage"]="direct-new-sandbox-after-cut"
+            after=guest.direct_phase("after-cut")
+            after_id=after["sandboxId"]
+            require(after["boot"]["bootID"]==boot2 and after["nativeApiNeverInstalledAndAbsent"] is True
+                    and after_id!=initial["sandboxId"] and CID.fullmatch(after_id)
+                    and after["boot"]["rootFilesystemUUID"]==initial["boot"]["rootFilesystemUUID"]
+                    and after["boot"]["machineIdDigest"]==initial["boot"]["machineIdDigest"]
+                    and after["dedicatedRuntimeConfigSha256"]==initial["dedicatedRuntimeConfigSha256"],
+                    "same-disk/new direct sandbox/runtime identity not established")
+            report["newSandboxAfterCut"]=after["observed"]
+            report["actualOldSandboxCountBeforeNewRun"]=after["actualOldSandboxCountBeforeRun"]
+            report["nativeApiAbsentAfterReboot"]=True
+            report["sameRuntimeConfigurationAndFilesystem"]=True
+            evidence=guest.direct_evidence(after_id)
+            report["postCutRuntimeEvidence"]=evidence
+            classification=classify_direct(after["observed"],evidence.get("newSandboxExitSequence",{}))
+            if classification=="inconclusive":
+                raise AssertionError("direct CRI result inconclusive; no whole-recovery claim")
+            report.update(stage="classified",classification=classification)
+            print("DIAGNOSTIC RESULT:",classification,flush=True)
+        finally:
+            try:
+                if guest is not None:
+                    try:
+                        if guest.proc is not None and guest.proc.poll() is None and guest.known_ready and "postCutRuntimeEvidence" not in report:
+                            report["lastAvailableRuntimeEvidence"]=guest.direct_evidence(after_id)
+                    finally:
+                        guest.close()
+            finally:
+                (artifacts/"cri-only-power-loss-result.json").write_text(json.dumps(report,sort_keys=True,indent=2)+"\n")
+
+
+if __name__=="__main__":
+    main()

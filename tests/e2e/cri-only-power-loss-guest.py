@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+"""Read-only observation plus two real direct CRI RunPodSandbox calls in an isolated test VM."""
+import contextlib
+import hashlib
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[2]
+COMMON = runpy.run_path(str(ROOT/"tests/e2e/containerd-sigkill.py"))
+GUEST = runpy.run_path(str(ROOT/"tests/e2e/host-power-loss-guest.py"))
+require,run,document=(COMMON[k] for k in ("require","run","document"))
+RECEIPTS,IPAM,GUARD,ENDPOINT=(COMMON[k] for k in ("RECEIPTS","IPAM","GUARD","ENDPOINT"))
+CID=COMMON["CID"]
+TARGET="bloodk8s-cri-only-test.target"
+MARKER=Path("/var/lib/bloodk8s/cri-only-power-loss-fixture")
+UNITS=("bloodk8s-network.service","bloodk8s-containerd.service",TARGET)
+
+
+def cri(*args):
+    return run("crictl","--timeout","8s","--runtime-endpoint",ENDPOINT,
+               "--image-endpoint",ENDPOINT,*args,timeout=15)
+
+
+def forbidden_absent():
+    # No Blood API/worker/TLS programs or service units are installed in this
+    # diagnostic, and no API ports may listen. Recheck before/after both Run.
+    for name in ("bloodk8s-api.service","bloodk8s-dns.service","bloodk8s-worker.service","bloodk8s.target"):
+        # A not-found unit can return nonzero depending on systemd version;
+        # require the actual LoadState output, never a generic command failure.
+        absent=subprocess.run(["systemctl","show",name,"-p","LoadState","--value"],
+            stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=5)
+        require(not (Path("/etc/systemd/system")/name).exists()
+                and absent.stdout.strip()==b"not-found","unexpected Blood service installed")
+    require(not (ROOT/"bin").exists(),"unexpected native binaries")
+    for path in Path("/proc").iterdir():
+        if not path.name.isdigit():continue
+        try:comm=(path/"comm").read_text().strip()
+        except OSError:continue
+        require(comm not in ("bloodk8s","bloodk8s-worker","blood-cri","blood-tls"),"unexpected native process")
+    lines=run("ss","-H","-ltn",timeout=5).decode().splitlines()
+    for line in lines:
+        fields=line.split()
+        if len(fields)>=4:
+            require(fields[3].rsplit(":",1)[-1] not in ("6443","8080"),"unexpected API port listener")
+    return True
+
+
+def scope():
+    require(os.geteuid()==0 and os.uname().sysname=="Linux" and os.uname().machine=="x86_64"
+            and os.environ.get("BLOODK8S_CRI_ONLY_POWER_LOSS_GUEST")=="1",
+            "refusing non-disposable CRI diagnostic")
+    require(COMMON["private_file"](MARKER)==b"bloodk8s-cri-only-power-loss-v1\n","missing guest fixture marker")
+    require(Path("/proc/1/comm").read_text().strip()=="systemd"
+            and ROOT.is_relative_to(Path("/opt/bloodk8s/releases")),"not dedicated installed guest")
+    require(run("systemctl","is-enabled",TARGET,timeout=5).strip()==b"enabled","fixture target not enabled")
+    require(run("bash",str(ROOT/"scripts/guarded-mode.sh"),"check",timeout=5).strip()==b"guarded","guarded CNI not installed")
+    forbidden_absent()
+    return GUEST["boot_identity"]()
+
+
+def ready_runtime():
+    require(all(run("systemctl","is-active",unit,timeout=8).strip()==b"active" for unit in UNITS),"dedicated CRI units not active")
+    require(run("bash",str(ROOT/"scripts/setup-runtime.sh"),"cri-check",timeout=15)==b"","dedicated CRI readiness unavailable")
+    fd=GUEST["owned_systemd_containerd"]()
+    os.close(fd)
+    version=cri("version").decode()
+    require(re.search(r"(?m)^RuntimeVersion:\s*v?2\.4\.2\s*$",version)
+            and re.search(r"(?m)^RuntimeApiVersion:\s*v1\s*$",version)
+            and re.search(rb"(?m)^runc version 1\.3\.4\s*$",run("/usr/local/bin/runc","--version")),
+            "unexpected pinned runtime version")
+    return hashlib.sha256(COMMON["private_file"](COMMON["CONFIG"])).hexdigest()
+
+
+def wait_runtime():
+    deadline=time.monotonic()+120
+    while time.monotonic()<deadline:
+        try:return ready_runtime()
+        except (AssertionError,OSError,subprocess.SubprocessError):time.sleep(1)
+    raise AssertionError("dedicated CRI units/version not ready")
+
+
+def all_sandboxes():
+    return document(cri("pods","-o","json")).get("items") or []
+
+
+def command_identity(inspected,sid):
+    status=inspected["status"]
+    require(status.get("id")==sid,"unexpected inspect sandbox identity")
+    info=inspected.get("info") or {}
+    if isinstance(info.get("info"),str):info=json.loads(info["info"])
+    elif isinstance(info.get("info"),dict):info=info["info"]
+    spec=info.get("runtimeSpec") or {}
+    require(spec.get("process",{}).get("args")==["/pause"]
+            and info.get("runtimeType")=="io.containerd.runc.v2"
+            and info.get("image")=="registry.k8s.io/pause:3.10","actual CRI pause OCI identity differs")
+    return status,info
+
+
+def new_sandbox(label):
+    require(label in ("before-cut","after-cut"),"unknown diagnostic sandbox")
+    uid="bloodk8s-cri-only-"+label+"-20270102"
+    name="cri-only-"+label
+    # Match the local native sandbox config shape without invoking any native
+    # scheduler/API/controller; labels are explicitly separate from API ownership.
+    config={
+        "metadata":{"name":name,"namespace":"diagnostic","uid":uid,"attempt":0},
+        "hostname":name,
+        "labels":{"bloodk8s.io/runtime-only-repro":"true","io.kubernetes.pod.uid":uid,
+                  "io.kubernetes.pod.name":name,"io.kubernetes.pod.namespace":"diagnostic"},
+        "log_directory":"/var/log/bloodk8s/"+uid,
+        "dns_config":{"servers":["10.244.0.1"],"searches":["diagnostic.svc.cluster.local","svc.cluster.local","cluster.local"],"options":["ndots:5"]},
+        "linux":{"security_context":{"namespace_options":{"network":0,"pid":1,"ipc":0}}},
+    }
+    # CRI enum NamespaceMode POD=0, CONTAINER=1. Actual standard crictl
+    # uses numeric protobuf JSON, no shell execution within the sandbox.
+    Path(config["log_directory"]).mkdir(mode=0o700,parents=True,exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w",prefix="cri-only-config-",dir="/run/bloodk8s") as stream:
+        os.fchmod(stream.fileno(),0o600)
+        json.dump(config,stream);stream.flush()
+        sid=cri("runp",stream.name).decode().strip()
+    require(CID.fullmatch(sid),"invalid actual direct CRI RunPodSandbox response")
+    return sid,uid
+
+
+def probe(sid,uid):
+    status,info=command_identity(document(cri("inspectp",sid)),sid)
+    require(status["metadata"]["uid"]==uid and status["labels"]["io.kubernetes.pod.uid"]==uid,
+            "unexpected direct CRI UID")
+    ip=status.get("network",{}).get("ip","")
+    require(ipaddress.IPv4Address(ip) in ipaddress.IPv4Network("10.244.0.0/24"),"sandbox lacks actual IP")
+    run("python3",str(GUARD),"--verify-receipt",str(RECEIPTS),sid,ip,timeout=15)
+    proof=document(COMMON["private_file"](RECEIPTS/(sid+".json")))
+    require(proof.get("config",{}).get("durableIPAM") is True,"actual durable IPAM guard receipt absent")
+    require(COMMON["private_file"](IPAM/ip)==(sid+"\r\neth0").encode(),"exact IPAM owner absent")
+    ready=status["state"]=="SANDBOX_READY"
+    if ready:
+        proc=COMMON["process_identity"](info.get("pid"),sid)
+        require(proc[0]>1 and proc[1]>0,"missing actual pause task")
+    else:
+        require(status["state"]=="SANDBOX_NOTREADY","unknown actual direct CRI state")
+        proc=None
+    return {"ready":ready,"actualProcess":proc is not None,"namespaceOpen":info.get("netNamespaceClosed") is False,
+            "actualGuardAndIpam":True,"process":proc}
+
+
+def observe(sid,uid,seconds):
+    deadline=time.monotonic()+seconds
+    count=0
+    all_ready=True
+    stable_process=None
+    final=None
+    while time.monotonic()<deadline:
+        proof=probe(sid,uid)
+        if proof["ready"]:
+            if stable_process is None:stable_process=proof["process"]
+            require(proof["process"]==stable_process,"actual pause PID identity changed")
+        else:all_ready=False
+        count+=1;final=proof
+        time.sleep(1)
+    require(count>0 and final is not None,"no actual pause observation")
+    return {"allObservationsReady":all_ready,"samples":count,
+            "finalReady":final["ready"],"actualFinalProcess":final["actualProcess"],
+            "finalNamespaceOpen":final["namespaceOpen"],"actualExactGuardIpam":final["actualGuardAndIpam"]}
+
+
+def main():
+    boot=scope()
+    require(len(sys.argv)==2 and sys.argv[1] in ("before-cut","after-cut"),"invalid direct CRI phase")
+    phase=sys.argv[1]
+    with contextlib.redirect_stdout(sys.stderr):
+        config=wait_runtime()
+        before=all_sandboxes()
+        if phase=="before-cut":
+            require(not before and not COMMON["receipt_rows"]() and not COMMON["bridge_ports"](),"direct runtime not fresh")
+            require(not IPAM.exists() or not COMMON["allocations"](),"initial IPAM not empty")
+        else:
+            # Old metadata/allocations are intentionally not modified. New
+            # actual CRI create uses a unique name and sandbox UID.
+            require(len(before)<=8,"unexpected direct runtime inventory")
+        sid,uid=new_sandbox(phase)
+        observed=observe(sid,uid,15 if phase=="before-cut" else 30)
+        if phase=="before-cut":
+            require(observed["allObservationsReady"] and observed["actualFinalProcess"],"initial direct pause not stable")
+        require(not (document(cri("ps","-a","-o","json")).get("containers") or []),"unexpected application containers")
+        require(forbidden_absent(),"unexpected native API")
+        result={"boot":boot,"dedicatedRuntimeConfigSha256":config,"sandboxId":sid,
+                "observed":observed,"nativeApiNeverInstalledAndAbsent":True,
+                "actualOldSandboxCountBeforeRun":len(before)}
+    print(json.dumps(result,sort_keys=True))
+
+
+if __name__=="__main__":
+    main()

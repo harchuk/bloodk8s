@@ -66,7 +66,7 @@ def download(url, expected, path):
     require(sha(path) == expected, "pinned dependency digest mismatch")
 
 
-def sandbox_exit_sequence(raw):
+def sandbox_exit_sequence(raw, only_id=None):
     """Return fixed counts only, based on exact bounded journal records.
 
     containerd v2.4.2 logs TaskExit in the PodSandbox controller and a
@@ -108,7 +108,8 @@ def sandbox_exit_sequence(raw):
                 item["codes"].append(code if code is not None and code<=4294967295 else None)
     sequence = Counter()
     codes = Counter()
-    for item in observed.values():
+    selected = [item for sid,item in observed.items() if only_id is None or only_id==sid]
+    for item in selected:
         if not item["exit"]:
             continue
         values=set(item["codes"])
@@ -135,8 +136,8 @@ def sandbox_exit_sequence(raw):
             sequence["stopOrRemoveObservedAfterFirstExit"]+=1
     return {"rejectedJournalRecords":rejected,"uniqueSandboxExitCodes":dict(codes),
             "monotonicEventOrderCounts":dict(sequence),
-            "pairedSandboxExitEventTypes":sum(len(x["exit"])>=2 for x in observed.values()),
-            "runReturnWithoutObservedExit":sum(bool(x["run"]) and not x["exit"] for x in observed.values())}
+            "pairedSandboxExitEventTypes":sum(len(x["exit"])>=2 for x in selected),
+            "runReturnWithoutObservedExit":sum(bool(x["run"]) and not x["exit"] for x in selected)}
 
 
 def free_port():
@@ -145,23 +146,28 @@ def free_port():
         return sock.getsockname()[1]
 
 
-def exact_artifact(work):
+def exact_artifact(work, runtime_only=False):
     # Only tracked source files + the exact tested native/adapter binaries
-    # are sent to the guest. No repository state, local credentials, keys,
-    # build caches or private file trees.
+    # are sent to the normal guest. The separate CRI-only diagnostic includes
+    # no native binaries and only its two service units. No private material.
     payload = work / "payload"
     payload.mkdir(mode=0o700)
     selection = ("scripts", "network", "packaging/systemd", "tests/e2e/containerd-sigkill.py",
                  "tests/e2e/host-power-loss-guest.py")
+    if runtime_only:
+        selection = ("scripts", "network", "packaging/systemd/bloodk8s-network.service",
+                     "packaging/systemd/bloodk8s-containerd.service", "tests/e2e/containerd-sigkill.py",
+                     "tests/e2e/host-power-loss-guest.py", "tests/e2e/cri-only-power-loss-guest.py")
     names = git("ls-files", "-z", "--", *selection).decode().split("\0")
     files = [n for n in names if n]
     require(all((ROOT / name).is_file() and not (ROOT / name).is_symlink() for name in files),
             "guest payload contains non-regular source")
     require(git("diff", "--name-only", "HEAD", "--", *selection).strip() == b"",
             "tracked guest payload differs from exact tested commit")
-    binaries = ["bloodk8s", "bloodk8s-worker", "blood-cri", "blood-tls"]
-    run("sha256sum", "-c", "SHA256SUMS", cwd=ROOT / "bin")
-    files += ["bin/" + n for n in binaries]
+    if not runtime_only:
+        binaries = ["bloodk8s", "bloodk8s-worker", "blood-cri", "blood-tls"]
+        run("sha256sum", "-c", "SHA256SUMS", cwd=ROOT / "bin")
+        files += ["bin/" + n for n in binaries]
     checksums = []
     for name in files:
         target = payload / name

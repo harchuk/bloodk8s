@@ -99,6 +99,11 @@ class DiagnosticTests(unittest.TestCase):
               exit_(300,d,1), success(400,e), exit_(410,e,2), exit_(411,e,3,"sandbox container"),
               success(500,f), "malformed " + PRIVATE]
         result=outer["sandbox_exit_sequence"]("\n".join(logs))
+        selected=outer["sandbox_exit_sequence"]("\n".join(logs),only_id=a)
+        self.assertEqual(selected["uniqueSandboxExitCodes"],{"137":1})
+        self.assertEqual(selected["pairedSandboxExitEventTypes"],1)
+        self.assertEqual(selected["monotonicEventOrderCounts"],
+                         {"exitAfterObservedRunReturnNoPriorStopObserved":1,"stopOrRemoveObservedAfterFirstExit":1})
         self.assertEqual(result["uniqueSandboxExitCodes"],
                          {"137":1,"0":1,"fieldOmittedOrUnparsed":1,"1":1,"conflictingOrIncompleteEvents":1})
         self.assertEqual(result["monotonicEventOrderCounts"],
@@ -112,6 +117,25 @@ class DiagnosticTests(unittest.TestCase):
         self.assertEqual(result["rejectedJournalRecords"],1)
         self.assertNotIn(PRIVATE,json.dumps(result))
         for sid in (a,b,c,d,e,f):self.assertNotIn(sid,json.dumps(result))
+
+    def test_direct_runtime_classification_is_diagnostic_not_whole_acceptance(self):
+        direct=runpy.run_path(str(Path(__file__).with_name("cri-only-power-loss.py")))
+        classify=direct["classify_direct"]
+        observed={"allObservationsReady":False,"finalReady":False,"actualFinalProcess":False,
+                  "actualExactGuardIpam":True,"samples":30}
+        seq={"uniqueSandboxExitCodes":{"255":1},"pairedSandboxExitEventTypes":1,
+             "monotonicEventOrderCounts":{"exitAfterObservedRunReturnNoPriorStopObserved":1}}
+        self.assertEqual(classify(observed,seq),"direct-cri-reproduces-new-sandbox-exit255")
+        for changed in (dict(seq,uniqueSandboxExitCodes={"137":1}),
+                        dict(seq,pairedSandboxExitEventTypes=0),
+                        dict(seq,monotonicEventOrderCounts={"stopOrRemoveObservedBeforeOrAtFirstExit":1}),{}):
+            self.assertEqual(classify(observed,changed),"inconclusive")
+        self.assertEqual(classify(dict(observed,actualExactGuardIpam=False),seq),"inconclusive")
+        ready=dict(observed,allObservationsReady=True,finalReady=True,actualFinalProcess=True)
+        no_exit={"uniqueSandboxExitCodes":{},"runReturnWithoutObservedExit":1}
+        self.assertEqual(classify(ready,no_exit),"direct-cri-new-sandbox-remains-ready-30s")
+        self.assertEqual(classify(dict(ready,samples=1),no_exit),"inconclusive")
+        self.assertEqual(classify(ready,seq),"inconclusive")
 
     def test_outer_journal_independent_of_guest_and_other_probe_failures(self):
         outer = runpy.run_path(str(Path(__file__).with_name("host-power-loss.py")))
