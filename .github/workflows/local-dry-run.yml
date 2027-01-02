@@ -84,20 +84,3 @@ jobs:
         run: |
           HELM_TEST_BIN=/usr/local/bin/helm bash tests/integration-api.sh
           bash tests/secret-env-api-live.sh
-  remote-refusal:
-    needs: build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: dry-run-binaries-${{ github.sha }}
-          path: bin/
-      - run: |
-          (cd bin && sha256sum -c SHA256SUMS)
-          chmod 0755 bin/bloodk8s bin/bloodk8s-worker bin/blood-cri bin/blood-tls
-      - uses: ./.github/actions/pinned-kubectl
-      - run: bash scripts/install-etcd-test.sh
-      - name: Actual etcd snapshot-v2 and records-v1 preview refused, normal write works
-        run: python3 tests/dry-run-remote-refusal.py

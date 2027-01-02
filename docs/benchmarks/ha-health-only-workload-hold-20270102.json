@@ -1,0 +1,434 @@
+{
+  "schemaVersion": 1,
+  "kind": "held-health-only-workload-flag-candidate",
+  "qualification": "held",
+  "sourceCommit": "beeb92068001b3cf971a5729127fdce61dbcdad9",
+  "baselineCommit": "8b13b077edb1cbbfb1b76e53e38e1a56e2c366fa",
+  "candidateFullPatchSha256": "3f2f11ad9e6cf9b2bc05943009a4ac14009a0616a967b7cd764607b9de955095",
+  "workflowRunId": 53294492182,
+  "workflowUrl": "https://github.com/harchuk/bloodk8s/actions/runs/53294492182",
+  "buildJobs": [
+    {
+      "variant": "baseline",
+      "id": 165046098055,
+      "conclusion": "success"
+    },
+    {
+      "variant": "candidate",
+      "id": 165046097843,
+      "conclusion": "success"
+    }
+  ],
+  "artifactArchiveDigests": [
+    {
+      "name": "held-health-candidate-records-v1-beeb92068001b3cf971a5729127fdce61dbcdad9",
+      "id": 18464751096,
+      "archiveSha256": "sha256:face651e067801d04624cbbd8d0215728a7748174617d90abbbe762eafb8f515",
+      "sizeBytes": 138
+    },
+    {
+      "name": "held-health-workload-candidate-beeb92068001b3cf971a5729127fdce61dbcdad9",
+      "id": 18464691080,
+      "archiveSha256": "sha256:cf0177452fa732551b4796e9c1f07831c59139f5514f8321a1168db5a99348bb",
+      "sizeBytes": 23363804
+    },
+    {
+      "name": "held-health-baseline-records-v1-beeb92068001b3cf971a5729127fdce61dbcdad9",
+      "id": 18464462214,
+      "archiveSha256": "sha256:fcd734ab9f8be7daaffc4d4c44ed9072f3fd54fc796f2388186f6305673f02c8",
+      "sizeBytes": 138
+    },
+    {
+      "name": "held-health-candidate-snapshot-v2-beeb92068001b3cf971a5729127fdce61dbcdad9",
+      "id": 18464453104,
+      "archiveSha256": "sha256:9db5f128c25f975372d4b0a1a155310f9237da3bdb3412f706ea20709f148b2c",
+      "sizeBytes": 138
+    },
+    {
+      "name": "held-health-workload-baseline-beeb92068001b3cf971a5729127fdce61dbcdad9",
+      "id": 18464191995,
+      "archiveSha256": "sha256:c2e4549413b25c7ec85b27676cf0b2f24d72ab409174884dfde7b449beff1db4",
+      "sizeBytes": 23361763
+    },
+    {
+      "name": "held-health-baseline-snapshot-v2-beeb92068001b3cf971a5729127fdce61dbcdad9",
+      "id": 18463659633,
+      "archiveSha256": "sha256:02a1b7227f6dd320aac2398da2f7c38468802a0d9f4712e5a5f5b5ab1fc003cf",
+      "sizeBytes": 138
+    }
+  ],
+  "actualCases": [
+    {
+      "layout": "records-v1",
+      "variant": "baseline",
+      "id": 165047402154,
+      "line": 256,
+      "category": "real second ACK unavailable: HTTP0 after 5047ms; worker exited",
+      "stages": [
+        {
+          "stage": "initialize-session",
+          "elapsedMs": 1468,
+          "status": 1
+        },
+        {
+          "stage": "actual-runtime-observation",
+          "elapsedMs": 5,
+          "status": 1
+        },
+        {
+          "stage": "heartbeat-http",
+          "elapsedMs": 1257,
+          "status": 200
+        },
+        {
+          "stage": "heartbeat",
+          "elapsedMs": 1257,
+          "status": 1
+        },
+        {
+          "stage": "initialize-session",
+          "elapsedMs": 1313,
+          "status": 1
+        },
+        {
+          "stage": "actual-runtime-observation",
+          "elapsedMs": 5,
+          "status": 1
+        },
+        {
+          "stage": "heartbeat-http",
+          "elapsedMs": 2039,
+          "status": 200
+        },
+        {
+          "stage": "heartbeat",
+          "elapsedMs": 2039,
+          "status": 1
+        },
+        {
+          "stage": "mesh-plan",
+          "elapsedMs": 1165,
+          "status": 200
+        },
+        {
+          "stage": "clock-begin",
+          "elapsedMs": 69,
+          "status": 1
+        },
+        {
+          "stage": "host-apply",
+          "elapsedMs": 355,
+          "status": 1
+        },
+        {
+          "stage": "clock-ack-start",
+          "elapsedMs": 64,
+          "status": 1
+        },
+        {
+          "stage": "mesh-ack",
+          "elapsedMs": 2337,
+          "status": 200
+        },
+        {
+          "stage": "clock-confirm",
+          "elapsedMs": 77,
+          "status": 1
+        },
+        {
+          "stage": "actual-runtime-observation",
+          "elapsedMs": 7,
+          "status": 1
+        },
+        {
+          "stage": "heartbeat-http",
+          "elapsedMs": 2151,
+          "status": 200
+        },
+        {
+          "stage": "heartbeat",
+          "elapsedMs": 2151,
+          "status": 1
+        },
+        {
+          "stage": "mesh-plan",
+          "elapsedMs": 2172,
+          "status": 200
+        },
+        {
+          "stage": "clock-begin",
+          "elapsedMs": 105,
+          "status": 1
+        },
+        {
+          "stage": "host-verify",
+          "elapsedMs": 113,
+          "status": 1
+        },
+        {
+          "stage": "clock-ack-start",
+          "elapsedMs": 68,
+          "status": 1
+        },
+        {
+          "stage": "mesh-ack",
+          "elapsedMs": 5047,
+          "status": 0
+        }
+      ],
+      "qualification": "failed",
+      "validHealthOnlyIntervalEmitted": false,
+      "ordinaryRegressionReached": false,
+      "initialHealthReservationReached": "not established by fixture",
+      "secondGenuineAckKernelGateReached": false
+    },
+    {
+      "layout": "records-v1",
+      "variant": "candidate",
+      "id": 165047402132,
+      "line": 256,
+      "category": "real next mesh plan unavailable: HTTP0 after 5096ms; worker exited",
+      "stages": [
+        {
+          "stage": "initialize-session",
+          "elapsedMs": 2511,
+          "status": 1
+        },
+        {
+          "stage": "actual-runtime-observation",
+          "elapsedMs": 10,
+          "status": 1
+        },
+        {
+          "stage": "heartbeat-http",
+          "elapsedMs": 2052,
+          "status": 200
+        },
+        {
+          "stage": "heartbeat",
+          "elapsedMs": 2052,
+          "status": 1
+        },
+        {
+          "stage": "initialize-session",
+          "elapsedMs": 5005,
+          "status": 1
+        },
+        {
+          "stage": "actual-runtime-observation",
+          "elapsedMs": 11,
+          "status": 1
+        },
+        {
+          "stage": "heartbeat-http",
+          "elapsedMs": 3152,
+          "status": 200
+        },
+        {
+          "stage": "heartbeat",
+          "elapsedMs": 3152,
+          "status": 1
+        },
+        {
+          "stage": "mesh-plan",
+          "elapsedMs": 1496,
+          "status": 200
+        },
+        {
+          "stage": "clock-begin",
+          "elapsedMs": 115,
+          "status": 1
+        },
+        {
+          "stage": "host-apply",
+          "elapsedMs": 582,
+          "status": 1
+        },
+        {
+          "stage": "clock-ack-start",
+          "elapsedMs": 118,
+          "status": 1
+        },
+        {
+          "stage": "mesh-ack",
+          "elapsedMs": 3504,
+          "status": 200
+        },
+        {
+          "stage": "clock-confirm",
+          "elapsedMs": 151,
+          "status": 1
+        },
+        {
+          "stage": "actual-runtime-observation",
+          "elapsedMs": 9,
+          "status": 1
+        },
+        {
+          "stage": "heartbeat-http",
+          "elapsedMs": 2594,
+          "status": 200
+        },
+        {
+          "stage": "heartbeat",
+          "elapsedMs": 2594,
+          "status": 1
+        },
+        {
+          "stage": "mesh-plan",
+          "elapsedMs": 5096,
+          "status": 0
+        }
+      ],
+      "qualification": "failed",
+      "validHealthOnlyIntervalEmitted": false,
+      "ordinaryRegressionReached": false,
+      "initialHealthReservationReached": "not established by fixture",
+      "secondGenuineAckKernelGateReached": false
+    },
+    {
+      "layout": "snapshot-v2",
+      "variant": "baseline",
+      "id": 165047402142,
+      "line": 905,
+      "category": "post-window protected Pod GET/UID/worker-alive composite failed; exact component unavailable, no valid interval emitted",
+      "stages": [
+        {
+          "stage": "initialize-session",
+          "elapsedMs": 1298,
+          "status": 1
+        },
+        {
+          "stage": "actual-runtime-observation",
+          "elapsedMs": 6,
+          "status": 1
+        },
+        {
+          "stage": "heartbeat-http",
+          "elapsedMs": 1070,
+          "status": 200
+        },
+        {
+          "stage": "heartbeat",
+          "elapsedMs": 1070,
+          "status": 1
+        }
+      ],
+      "qualification": "failed",
+      "validHealthOnlyIntervalEmitted": false,
+      "ordinaryRegressionReached": false,
+      "initialHealthReservationReached": "yes, reached post-window composite",
+      "secondGenuineAckKernelGateReached": true
+    },
+    {
+      "layout": "snapshot-v2",
+      "variant": "candidate",
+      "id": 165047402147,
+      "line": 256,
+      "category": "real heartbeat HTTP0 5058ms and recovery HTTP0 5053ms; worker exited",
+      "stages": [
+        {
+          "stage": "initialize-session",
+          "elapsedMs": 1613,
+          "status": 1
+        },
+        {
+          "stage": "actual-runtime-observation",
+          "elapsedMs": 7,
+          "status": 1
+        },
+        {
+          "stage": "heartbeat-http",
+          "elapsedMs": 1370,
+          "status": 200
+        },
+        {
+          "stage": "heartbeat",
+          "elapsedMs": 1370,
+          "status": 1
+        },
+        {
+          "stage": "initialize-session",
+          "elapsedMs": 1425,
+          "status": 1
+        },
+        {
+          "stage": "actual-runtime-observation",
+          "elapsedMs": 7,
+          "status": 1
+        },
+        {
+          "stage": "heartbeat-http",
+          "elapsedMs": 2344,
+          "status": 200
+        },
+        {
+          "stage": "heartbeat",
+          "elapsedMs": 2344,
+          "status": 1
+        },
+        {
+          "stage": "mesh-plan",
+          "elapsedMs": 1936,
+          "status": 200
+        },
+        {
+          "stage": "clock-begin",
+          "elapsedMs": 69,
+          "status": 1
+        },
+        {
+          "stage": "host-apply",
+          "elapsedMs": 356,
+          "status": 1
+        },
+        {
+          "stage": "clock-ack-start",
+          "elapsedMs": 69,
+          "status": 1
+        },
+        {
+          "stage": "mesh-ack",
+          "elapsedMs": 4676,
+          "status": 200
+        },
+        {
+          "stage": "clock-confirm",
+          "elapsedMs": 89,
+          "status": 1
+        },
+        {
+          "stage": "actual-runtime-observation",
+          "elapsedMs": 6,
+          "status": 1
+        },
+        {
+          "stage": "heartbeat-http",
+          "elapsedMs": 5058,
+          "status": 0
+        },
+        {
+          "stage": "heartbeat-recovery-http",
+          "elapsedMs": 5053,
+          "status": 0
+        },
+        {
+          "stage": "heartbeat",
+          "elapsedMs": 10111,
+          "status": 0
+        }
+      ],
+      "qualification": "failed",
+      "validHealthOnlyIntervalEmitted": false,
+      "ordinaryRegressionReached": false,
+      "initialHealthReservationReached": "not established by fixture",
+      "secondGenuineAckKernelGateReached": false
+    }
+  ],
+  "limitations": [
+    "No valid complete health-only window for any variant/layout, no ordinary workload regression reached.",
+    "Independent configured Ubuntu runners are not same-host matched timing.",
+    "Known pre-CRI worker/API serial availability bottleneck; source candidate not activated, no new qualification or performance claim.",
+    "Snapshot baseline line905 composite cannot identify exact failing component; do not infer cause."
+  ]
+}

@@ -69,7 +69,7 @@ nav:
     - Service endpoints: endpoints.md
     - Headless Services: headless-services.md
     - Client-side apply: client-side-apply.md
-    - Local server dry-run: local-dry-run.md
+    - Server dry-run: local-dry-run.md
   - Operator Manual:
     - Overview: operator-manual.md
     - Systemd installation: systemd-operations.md

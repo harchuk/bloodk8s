@@ -1,0 +1,145 @@
+{
+  "date_utc": "2027-01-02",
+  "qualified_commit": "8bd17bbb11fe2632fa2aee41de26bd809d42702e",
+  "candidate_base": "be0216c9a7349c9ee50de4e52f8b7c459c22d399",
+  "integration_base": "44aeba0104fcc92e14a35610d0143ab702457a9c",
+  "candidate_branch": "candidate/remote-dry-run-20270102",
+  "workflow_run": 53295091293,
+  "workflow_url": "https://github.com/harchuk/bloodk8s/actions/runs/53295091293",
+  "result": "8/8 jobs passed",
+  "jobs": [
+    {
+      "id": 165047976985,
+      "name": "build",
+      "result": "success",
+      "native_tests": {
+        "passed": 255,
+        "failed": 0,
+        "skipped": 0,
+        "refused": 0
+      },
+      "schema_tests": 9,
+      "native_entries": "both built",
+      "go_tests_and_vet": "pass",
+      "full_scripts_test": "pass"
+    },
+    {
+      "id": 165049199001,
+      "name": "remote (snapshot-v2, none)",
+      "result": "success",
+      "actual_three_member_etcd": true,
+      "accepted_real_updates_before_proven_capacity_rejection": 5,
+      "capacity_oracle": "actual serialized/encrypted previous snapshot length plus minimum retained event growth > 786432 bytes",
+      "prospective_and_real_capacity_rejection": "503, identical durable key bytes and physical mod revisions, prior object exact, no-op preview still succeeds",
+      "kubectl": "v1.30.0 actual create/apply/diff",
+      "scope": "actual HTTP POST/PUT/merge/strategic/SSA, conflicts and forced transfer, patch-only identity denied create, no UID/RV or child/VIP persistence"
+    },
+    {
+      "id": 165049199034,
+      "name": "remote (snapshot-v2, aead-v1)",
+      "result": "success",
+      "actual_three_member_etcd": true,
+      "accepted_real_updates_before_proven_capacity_rejection": 3,
+      "capacity_oracle": "actual serialized/encrypted previous snapshot length plus minimum retained event growth > 786432 bytes",
+      "prospective_and_real_capacity_rejection": "503, identical durable key bytes and physical mod revisions, prior object exact, no-op preview still succeeds",
+      "kubectl": "v1.30.0 actual create/apply/diff",
+      "scope": "actual HTTP POST/PUT/merge/strategic/SSA, conflicts and forced transfer, patch-only identity denied create, no UID/RV or child/VIP persistence"
+    },
+    {
+      "id": 165049199005,
+      "name": "remote (records-v1, none)",
+      "result": "success",
+      "actual_three_member_etcd": true,
+      "accepted_real_updates_before_proven_capacity_rejection": 0,
+      "capacity_oracle": "double-encoded payload alone > 131072 bytes; actual creation then preview+write of oversized event refused",
+      "prospective_and_real_capacity_rejection": "503, identical durable key bytes and physical mod revisions, prior object exact, no-op preview still succeeds",
+      "kubectl": "v1.30.0 actual create/apply/diff",
+      "scope": "actual HTTP POST/PUT/merge/strategic/SSA, conflicts and forced transfer, patch-only identity denied create, no UID/RV or child/VIP persistence"
+    },
+    {
+      "id": 165049198982,
+      "name": "remote (records-v1, aead-v1)",
+      "result": "success",
+      "actual_three_member_etcd": true,
+      "accepted_real_updates_before_proven_capacity_rejection": 0,
+      "capacity_oracle": "double-encoded payload alone > 131072 bytes; actual creation then preview+write of oversized event refused",
+      "prospective_and_real_capacity_rejection": "503, identical durable key bytes and physical mod revisions, prior object exact, no-op preview still succeeds",
+      "kubectl": "v1.30.0 actual create/apply/diff",
+      "scope": "actual HTTP POST/PUT/merge/strategic/SSA, conflicts and forced transfer, patch-only identity denied create, no UID/RV or child/VIP persistence"
+    },
+    {
+      "id": 165049199010,
+      "name": "bound-ha (snapshot-v2)",
+      "result": "success",
+      "actual_encrypted_authenticated_three_member_etcd": true,
+      "active_preview": "201, bytes/mod revisions unchanged",
+      "standby_preview": "503",
+      "actual_final_proof": "paused exact compare+one nonserializable range, revoked real writer lease, forwarded original read-only transaction to real etcd, actual failed compare, old API no successful projection",
+      "promoted_owner": "actual new lease, preview unchanged bytes, normal write succeeds",
+      "runtime_policy": "health bootstrap off, remote scheduling off"
+    },
+    {
+      "id": 165049199159,
+      "name": "bound-ha (records-v1)",
+      "result": "success",
+      "actual_encrypted_authenticated_three_member_etcd": true,
+      "active_preview": "201, bytes/mod revisions unchanged",
+      "standby_preview": "503",
+      "actual_final_proof": "paused exact compare+one nonserializable range, revoked real writer lease, forwarded original read-only transaction to real etcd, actual failed compare, old API no successful projection",
+      "promoted_owner": "actual new lease, preview unchanged bytes, normal write succeeds",
+      "runtime_policy": "health bootstrap off, remote scheduling off"
+    },
+    {
+      "id": 165049198991,
+      "name": "local-regression",
+      "result": "success",
+      "actual_plaintext_and_encrypted": true,
+      "kubectl": "v1.30.0 actual create/apply/diff",
+      "scope": "existing local exact bytes/RV/UID, supported writes and conflicts, RBAC/immutable/unsupported refusal, no child/VIP reservation"
+    }
+  ],
+  "artifact": {
+    "id": 18465220265,
+    "name": "remote-dry-run-binaries-8bd17bbb11fe2632fa2aee41de26bd809d42702e",
+    "sha256": "ad2fcf32114d29cd601d92a69ee3f5df08eb38c654ebd0b61e4dc04ee05a0d29",
+    "size_bytes": 23378964,
+    "verified_by_each_job": "SHA256SUMS of both native entries and two Go adapters"
+  },
+  "prior_candidate_diagnostics": {
+    "initial_check_1e2efff": {
+      "run": 53293519855,
+      "failure": "Blood get effect handling; corrected exact native check/ownership clones, no relaxed semantics"
+    },
+    "5a569b7": {
+      "run": 53294261743,
+      "results": "build, both bound HA and local regression passed; all four standalone raw previews succeeded before stock managedFields display assertion failed",
+      "correction": "kubectl --show-managed-fields and stronger mathematical capacity boundary oracle only; native source unchanged in final candidate"
+    }
+  },
+  "verified_contract": [
+    "Supported dryRun=All only for ConfigMap/Deployment/Service supported POST/PUT/merge/strategic/SSA writes; all existing admission, ownership and authentication remain enforced.",
+    "Prospective same native snapshot encoded/sealed capacity or exact record/journal plan, never submits prospective writes; compare + bounded nonserializable exact physical anchor range validates actual owner/lease/mode/policy and physical mod, records logical RV separately.",
+    "No durable resource, journal, watch, child, VIP reservation, or pending write from preview. Independent heartbeat/lease activity is not part of preview. Metadata-only attempt audit remains.",
+    "Successful preview is tentative at actual proven state; later operation recomputes and may conflict or fail IO. HA standby refuses; actual expired/revoked writer rejected during final proof."
+  ],
+  "scope_limits": [
+    "No remote runtime, Kubernetes conformance, DELETE/Scale or unrestricted dry-run/SSA claim. No distributed write reservation, no promise about future write success.",
+    "Candidate confirms API-only HA with runtime flags off. Existing owner proof hardening on integration base is independently qualified; both implementations remain separate and unmodified in integration. Combined main CI should reverify."
+  ],
+  "candidate_source_sha256": {
+    "src/api.blood": "777b77d45e37752cf443a94c889047aea5118c5b9b3a9db86dbc7367ce515cf8",
+    "src/store.blood": "8eff1ee8097603d020611a4d524a8bf77fcf0bcd90c62c7c0ec7295dfe41454d",
+    "src/etcd_store.blood": "32a094914fca40aa4fb96c864b32509f83ad6bdc9e2a629831d6eca4e76d2dcb",
+    "src/etcd_records.blood": "adb5c653ce7cab02bec7dd679755f85db192fc012ddbb242eed6dd5c60212e0f",
+    "src/openapi.blood": "0bd8ab45b7d348a3d4d9d5680761e5cc6e6146cc025480a0c2fbab7b15d86476",
+    "src/openapi_v3.blood": "8c9ce307d0d0e072069d8e8efa02be988a187fb90e1e20d13541c427fb7ed2d4",
+    "scripts/generate-openapi.py": "27dba38e8cbd7365b89db310d10ff23b7f5c969f39b05f4fb5dcf879524c2159",
+    "tests/test_openapi_gates.py": "354934749ba9ec54bbd147480f5161c6b8664150458e5b19cfd4f710f8cba4a9",
+    "tests/dry-run-remote-live.py": "2ba1896a7f5c0f13037a2ed911eedcd6f751180a744cb03ac7a9098c5d97c61d",
+    "tests/dry-run-ha-live.py": "4030b254f5d493193a4e5ff2c2ef0657924013d77951d4a24329e25178d2c3b1",
+    "tests/dry-run-focused.sh": "df48b19aa3ff28596663105d395c50c356df9b0ab454c087983b7347257283d2",
+    "tests/dry-run-live.py": "401ba5e537535ae217fd258db8e74a962d29c71e21c3c07cd02b30ce1e0e5dfc",
+    ".github/workflows/remote-dry-run.yml": "004a3abb2b7f0da1cbf9c53e32ef78bf61c7ecf61da6bafd4d58408bc1655ee2",
+    ".github/workflows/local-dry-run.yml": "c4454c54c398c8f1a56897b05cc78d16cd747abd786f6a964be65a47fb658eac"
+  }
+}

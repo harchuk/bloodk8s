@@ -114,8 +114,12 @@ merely an etcd quorum. Workstreams proceed in parallel with strict gates:
   runtime gate with repeated successful RunPodSandbox and actual
   sandbox exits (114 paired exit255 events, no observed Stop/Remove first,
   expected actual pause OCI configuration and guard/IPAM intact) and no
-  application container starts. Exit255 may be runtime-generated unknown;
-  actual cause and compound fault remain unqualified. Daemon-only SIGKILL and local ADD durability are not host-power-loss
+  application container starts. Exit255 may be runtime-generated unknown.
+  A separate actual direct CRI-only KVM diagnostic reproduces exact new-ID
+  exit255 and shim disconnect after reboot with no Blood API installed, while
+  28/28 real guard/IPAM checks passed; first direct diagnostic was incomplete.
+  The failure is independently reproducible in the pinned runtime path, but
+  the shim-disconnect cause, recovery and compound fault remain unqualified. Daemon-only SIGKILL and local ADD durability are not host-power-loss
   or multi-VM HA qualification.
 - [x] Verify deletion of Deployment-owned real sandboxes, containers, Pods and ReplicaSets; unrelated probe survives.
 - [x] Final CNI allocation leak assertion passed (CI 53132639082); expanded failures remain separate gates.
@@ -183,7 +187,8 @@ this gate passes.
 - [x] ConfigMap-only server-side apply with durable field ownership, conflicts/force, shared ownership and deletion/pruning; actual kubectl 1.30 and 1.38.
 - [x] Bounded Deployment SSA for associative container membership, typed fields, conflicts, force and scale ownership, actual kubectl TLS/restart; rejects unsupported live fields.
 - [x] Bounded Service SSA with atomic selector, associative port/protocol ownership, immutable allocated/headless VIP, exact snapshot admission/RBAC/CAS and restart; actual kubectl v1.30 TLS and checksum-pinned Helm client-template GitOps smoke passed. Actual rootful SSA-driven endpoint and TCP ClusterIP HTTP traffic withdrawal/restoration with unchanged VIP passed CI 53276752677/job 164990856783; full TLS API/restart job 164990856906 passed. Repeated actual Endpoint/EndpointSlice force withdrawal/restore, same VIP and ClusterIP/FQDN HTTP also passed [CI 53277334153/runtime](https://github.com/harchuk/bloodk8s/actions/runs/53277334153/job/164992709337).
-- [x] Local plaintext/encrypted server dry-run for bounded ConfigMap/Deployment/Service write paths: actual kubectl v1.30/v1.38 create/apply/diff, identical snapshot/UID/RV/no child/VIP reservation, full API and encrypted Secret consumer regression. Both actual etcd layouts explicitly refuse dry-run and keep state unchanged ([candidate CI 53291361748](https://github.com/harchuk/bloodk8s/actions/runs/53291361748), [evidence](docs/benchmarks/local-dry-run-20270102.json)). Remote capacity/HA dry-run remains a separate gate.
+- [x] Local plaintext/encrypted server dry-run for bounded ConfigMap/Deployment/Service write paths: actual kubectl v1.30/v1.38 create/apply/diff, identical snapshot/UID/RV/no child/VIP reservation, full API and encrypted Secret consumer regression. That historical local-only candidate explicitly refused both actual etcd layouts and kept state unchanged ([candidate CI 53291361748](https://github.com/harchuk/bloodk8s/actions/runs/53291361748), [evidence](docs/benchmarks/local-dry-run-20270102.json)).
+- [x] Remote bounded server dry-run: exact capacity/compare-only nonserializable proof, actual plaintext/encrypted snapshot-v2 and records-v1, stock kubectl and both bound HA stale-lease fencing/promotion. Local regression intact, 8/8 ([candidate CI 53295091293](https://github.com/harchuk/bloodk8s/actions/runs/53295091293), [evidence](docs/benchmarks/remote-dry-run-20270102.json)). No general HA conformance claim.
 - [ ] Wider server-side apply (remaining workload/list semantics), finalizers/deletion propagation,
   remaining multi-container semantics and termination grace periods.
 - [x] Explicit Deployment RollingUpdate subset (one surge, zero unavailable); native, real API and actual containerd rollout tests passed.

@@ -429,6 +429,76 @@ pub fn entry(response:std.json.Value,key:str)->Option<Entry> fails {std.sys.IoEr
     if lease!="" && lease!="0" && !valid_lease(lease) {fail std.sys.IoError{kind:.Invalid,path:"etcd lease identity"}}
     .Some(Entry{raw:decoded(s(item,"value"))?,mod:mod,created:created,lease:if lease=="" {"0"}else{lease}})
 }
+// Read-only preview proof. Unlike an empty-success compare transaction,
+// an explicit nonserializable range triggers etcd's linearizable read
+// barrier. The range is one exact, bounded, unleased logical storage anchor.
+// Snapshot uses keys-only to avoid a second ciphertext fetch; records uses
+// the actual short logical revision value as well as its physical mod.
+fn preview_range(key:str,keys_only:bool)->std.json.Value {
+    let request=set(set(set(set(obj(),"key",t(b64(key))),"keys_only",.Bool{value:keys_only}),"serializable",.Bool{value:false}),"limit",t("1"))
+    set(obj(),"request_range",request)
+}
+fn preview_positive_meta(v:std.json.Value)->u64 {
+    let raw=v.as_str() ?? ""
+    let n=std.num.parse_u64(raw) ?? 0u64
+    if n==0u64 || n>9223372036854775807u64 || raw!="$n"{return 0u64}
+    n
+}
+fn preview_has(v:std.json.Value,key:str)->bool {(try v.get(key)) is .Ok(_)}
+fn preview_reply(response:std.json.Value,key:str,expected_mod:u64,logical:Option<u64>,cluster_id:str)->bool fails {std.sys.IoError}{
+    let revision=response_revision(response)?
+    let responses=f(response,"responses")
+    if revision>9223372036854775807u64 || s(f(response,"header"),"cluster_id")!=cluster_id{fail std.sys.IoError{kind:.Invalid,path:"etcd preview proof revision"}}
+    // Pinned gateway omits default false and empty repeated fields. Explicit
+    // null/malformed values are not the canonical omitted defaults.
+    let succeeded=false
+    if (try response.get("succeeded")) is .Ok(value){
+        let .Some(actual)=value.as_bool() else{fail std.sys.IoError{kind:.Invalid,path:"etcd preview proof compare"}}
+        succeeded=actual
+    }
+    if !succeeded{
+        if preview_has(response,"responses") && (!responses.is_array() || responses.len()!=0u64){fail std.sys.IoError{kind:.Invalid,path:"etcd preview proof failure shape"}}
+        return false
+    }
+    if !responses.is_array() || responses.len()!=1u64{fail std.sys.IoError{kind:.Invalid,path:"etcd preview proof range"}}
+    let one=responses.at(0u64) catch {_=>fail std.sys.IoError{kind:.Invalid,path:"etcd preview proof range"}}
+    let range=f(one,"response_range")
+    let rows=f(range,"kvs")
+    let more=f(range,"more")
+    let nested=f(range,"header")
+    if preview_has(nested,"cluster_id") && s(nested,"cluster_id")!="0" && s(nested,"cluster_id")!=cluster_id{fail std.sys.IoError{kind:.Invalid,path:"etcd preview nested cluster"}}
+    if one.len()!=1u64 || !range.is_object() || response_revision(range)?!=revision ||
+        f(range,"count").as_str()!=.Some("1") || (preview_has(range,"more") && more.as_bool()!=.Some(false)) ||
+        !rows.is_array() || rows.len()!=1u64{fail std.sys.IoError{kind:.Invalid,path:"etcd preview proof range"}}
+    let row=rows.at(0u64) catch {_=>fail std.sys.IoError{kind:.Invalid,path:"etcd preview proof item"}}
+    let value=f(row,"value");let lease=f(row,"lease")
+    let created=preview_positive_meta(f(row,"create_revision"))
+    let modified=preview_positive_meta(f(row,"mod_revision"))
+    let version=preview_positive_meta(f(row,"version"))
+    if !row.is_object() || s(row,"key")!=b64(key) || created==0u64 || created>modified || modified!=expected_mod || modified>revision || version==0u64 || version>modified ||
+        (preview_has(row,"lease") && lease.as_str()!=.Some("0")){fail std.sys.IoError{kind:.Invalid,path:"etcd preview proof item"}}
+    if logical is .Some(rv){
+        if value.as_str()!=.Some(b64("$rv")){fail std.sys.IoError{kind:.Invalid,path:"etcd preview logical revision"}}
+    }else if preview_has(row,"value") && value.as_str()!=.Some(""){fail std.sys.IoError{kind:.Invalid,path:"etcd preview keys-only value"}}
+    true
+}
+// Callers provide the exact ordinary write-plan compares. Defensively require
+// every current owner, physical anchor and mode/policy comparison before
+// constructing the read-only request. Never send the prospective write ops.
+pub fn preview_matches(c:Config,owner:Owner,key:str,expected_mod:u64,logical:Option<u64>,compares:Vec<std.json.Value>)->bool needs {std.sys.Process} fails {std.sys.IoError,std.json.Bad}{
+    if expected_mod==0u64 || (c.storage_format=="snapshot-v2" && (key!=snapshot_key(c) || logical.is_some())) ||
+        (c.storage_format=="records-v1" && (key!="${records_prefix(c)}revision" || logical.is_none())) ||
+        (c.storage_format!="snapshot-v2" && c.storage_format!="records-v1"){fail std.sys.IoError{kind:.Invalid,path:"etcd preview anchor"}}
+    let required:Vec<std.json.Value>=[mod_eq(key,expected_mod),epoch_eq(epoch_key(c),owner.epoch),lease_eq(c,owner.lease)]
+    for comparison in mode_compares(c){required.push(comparison.clone())}
+    for check in required{
+        let found=false
+        for comparison in compares{if comparison==check{found=true}}
+        if !found{fail std.sys.IoError{kind:.Invalid,path:"etcd preview missing writer comparison"}}
+    }
+    let response=call(c,transaction(compares,[preview_range(key,logical.is_none())]))?
+    preview_reply(response,key,expected_mod,logical,c.etcd_cluster_id)?
+}
 pub fn inspect(c:Config)->View needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     inspect_policy_binding(c,false)?
 }
@@ -840,15 +910,32 @@ pub fn read(c:Config)->Entry needs {std.sys.Fs,std.sys.Process} fails {std.sys.I
     }
     snapshot
 }
-pub fn commit(c:Config,observed_mod:u64,payload:str) needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+fn prepared_snapshot(c:Config,observed_mod:u64,payload:str)->str needs {std.sys.Fs,std.sys.Random} fails {std.sys.IoError}{
     let sealed=seal_value(c,snapshot_key(c),payload)?
     if observed_mod==0u64 || sealed.len()>MAX_ENVELOPE {
         fail std.sys.IoError{kind:.Invalid,path:"etcd capacity or revision"}
     }
-    let owner=active_owner(c)?
-    pending()?
+    sealed
+}
+fn snapshot_write_compares(c:Config,observed_mod:u64,owner:Owner)->Vec<std.json.Value>{
     let compares:Vec<std.json.Value>=[mod_eq(snapshot_key(c),observed_mod),epoch_eq(epoch_key(c),owner.epoch),lease_eq(c,owner.lease)]
     for mode in mode_compares(c){compares.push(mode.clone())}
+    move compares
+}
+// No active_owner, renewal, pending, commit, or storage publication. Use
+// identical encrypted envelope capacity check (random salt stays ephemeral).
+pub fn preview_snapshot(c:Config,observed_mod:u64,payload:str,owner:Owner)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.json.Bad}{
+    let _=prepared_snapshot(c,observed_mod,payload)?
+    preview_snapshot_current(c,observed_mod,owner)?
+}
+pub fn preview_snapshot_current(c:Config,observed_mod:u64,owner:Owner)->bool needs {std.sys.Process} fails {std.sys.IoError,std.json.Bad}{
+    preview_matches(c,owner,snapshot_key(c),observed_mod,.None,snapshot_write_compares(c,observed_mod,owner))?
+}
+pub fn commit(c:Config,observed_mod:u64,payload:str) needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    let sealed=prepared_snapshot(c,observed_mod,payload)?
+    let owner=active_owner(c)?
+    pending()?
+    let compares=snapshot_write_compares(c,observed_mod,owner)
     let ok=committed(call(c,transaction(compares,
                                       [put_op(snapshot_key(c),sealed)]))?,1u64)?
     // A transport/parse/identity failure leaves pending durable, blocking the
@@ -953,4 +1040,54 @@ test "bounded owner proof requires exact nonserializable keys-only root response
         let failed:Option<u64>=try root_proof_revision(cfg,set(response,"succeeded",.Bool{value:false}))
         assert failed.is_none()
     }
+}
+
+test "dry-run etcd proof exact anchor metadata and linearizable range" {
+    let key="revision"
+    let range=preview_range(key,false)
+    let r=f(range,"request_range")
+    assert s(r,"key")==b64(key) && s(r,"limit")=="1"
+    assert f(r,"serializable")==.Bool{value:false} && f(r,"keys_only")==.Bool{value:false}
+    let keyonly=f(preview_range("snapshot",true),"request_range")
+    assert f(keyonly,"keys_only")==.Bool{value:true}
+    let row=std.json.Value.parse(r#"{"key":"cmV2aXNpb24=","create_revision":"2","mod_revision":"19","version":"8","value":"MTI="}"#)?
+    let range_response=set(std.json.Value.parse(r#"{"header":{"revision":"20","cluster_id":"1"},"count":"1"}"#)?,"kvs",bloodk8s.json.array([row.clone()]))
+    let response=set(std.json.Value.parse(r#"{"header":{"revision":"20","cluster_id":"1"},"succeeded":true}"#)?,"responses",bloodk8s.json.array([set(obj(),"response_range",range_response)]))
+    assert preview_reply(response,key,19u64,.Some(12u64),"1")?
+    let stale:Option<bool>=try preview_reply(response,key,18u64,.Some(12u64),"1")
+    assert stale.is_none()
+    let bad_value:Option<bool>=try preview_reply(response,key,19u64,.Some(11u64),"1")
+    assert bad_value.is_none()
+    let wrong_anchor:Option<bool>=try preview_reply(response,"other",19u64,.Some(12u64),"1")
+    assert wrong_anchor.is_none()
+    let leaked:Option<bool>=try preview_reply(response,key,19u64,.None,"1")
+    assert leaked.is_none()
+    let empty=std.json.Value.parse(r#"{"header":{"revision":"20","cluster_id":"1"},"succeeded":true}"#)?
+    let no_range:Option<bool>=try preview_reply(empty,key,19u64,.Some(12u64),"1")
+    assert no_range.is_none()
+    assert !preview_reply(std.json.Value.parse(r#"{"header":{"revision":"20","cluster_id":"1"}}"#)?,key,19u64,.Some(12u64),"1")?
+    let null_default:Option<bool>=try preview_reply(std.json.Value.parse(r#"{"header":{"revision":"20","cluster_id":"1"},"succeeded":null}"#)?,key,19u64,.Some(12u64),"1")
+    assert null_default.is_none()
+    let absent_responses:Option<bool>=try preview_reply(std.json.Value.parse(r#"{"header":{"revision":"20","cluster_id":"1"},"responses":null}"#)?,key,19u64,.Some(12u64),"1")
+    assert absent_responses.is_none()
+    let nested_wrong=set(range_response,"header",std.json.Value.parse(r#"{"revision":"20","cluster_id":"9"}"#)?)
+    let wrong=set(response,"responses",bloodk8s.json.array([set(obj(),"response_range",nested_wrong)]))
+    let wrong_cluster:Option<bool>=try preview_reply(wrong,key,19u64,.Some(12u64),"1")
+    assert wrong_cluster.is_none()
+    let null_more=set(range_response,"more",.Null)
+    let malformed=set(response,"responses",bloodk8s.json.array([set(obj(),"response_range",null_more)]))
+    let bad_more:Option<bool>=try preview_reply(malformed,key,19u64,.Some(12u64),"1")
+    assert bad_more.is_none()
+    for invalid in [set(row,"lease",.Null),set(row,"version",t("20")),set(row,"mod_revision",t("019")),set(row,"value",.Null)]{
+        let wrong=set(range_response,"kvs",bloodk8s.json.array([invalid.clone()]))
+        let malformed=set(response,"responses",bloodk8s.json.array([set(obj(),"response_range",wrong)]))
+        let bad:Option<bool>=try preview_reply(malformed,key,19u64,.Some(12u64),"1")
+        assert bad.is_none()
+    }
+    let keys=bloodk8s.json.unset(row,"value")
+    let key_only=set(range_response,"kvs",bloodk8s.json.array([keys]))
+    let key_response=set(response,"responses",bloodk8s.json.array([set(obj(),"response_range",key_only)]))
+    assert preview_reply(key_response,key,19u64,.None,"1")?
+
+    assert !preview_reply(std.json.Value.parse(r#"{"header":{"revision":"20","cluster_id":"1"},"succeeded":false}"#)?,key,19u64,.Some(12u64),"1")?
 }

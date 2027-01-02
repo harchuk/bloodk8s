@@ -24,8 +24,7 @@ operations. In particular, the generator does not advertise
 `fieldValidation` as a general server-side capability. The ConfigMap, Deployment and Service item
 patches advertise the bounded server-side apply media type and fieldManager/force
 options; other resources do not advertise Apply. Only those three resource
-POST/PUT/PATCH routes describe `dryRun=All`, explicitly limited to [local
-storage preview](local-dry-run.md); remote backends return 400. Unsupported
+POST/PUT/PATCH routes describe `dryRun=All`, limited to [the bounded server preview](local-dry-run.md). Unsupported
 resource APIs are not advertised. Ordinary
 kubectl client-side manifest validation continues to use the supported
 schema, and real server-side admission independently rejects unsupported
