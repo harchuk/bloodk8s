@@ -190,6 +190,19 @@ class DiagnosticTests(unittest.TestCase):
         with patch.dict(ns,{"untouched_inventory_counts":lambda:{"sandboxCount":0}}):
             with self.assertRaises(AssertionError):empty()
 
+    def test_outer_accepts_exact_guest_empty_inventory_wire(self):
+        outer=runpy.run_path(str(Path(__file__).with_name("cri-only-power-loss.py")))
+        validate=outer["exact_post_cut_empty_inventory"]
+        counts={"sandboxCount":0,"receiptCount":0,"vethCount":0,"ipamOwnerCount":0}
+        after={"actualOldSandboxCountBeforeRun":0,"actualPostCutEmptyInventoryBeforeRun":counts}
+        self.assertEqual(validate(after),counts)
+        for key in counts:
+            with self.assertRaises(AssertionError):
+                validate(dict(after,actualPostCutEmptyInventoryBeforeRun=dict(counts,**{key:1})))
+        with self.assertRaises(AssertionError):validate({"actualOldSandboxCountBeforeNewRun":0})
+        with self.assertRaises(AssertionError):validate({"actualOldSandboxCountBeforeRun":0})
+        with self.assertRaises(AssertionError):validate(dict(after,actualOldSandboxCountBeforeRun=1))
+
     def test_outer_journal_independent_of_guest_and_other_probe_failures(self):
         outer = runpy.run_path(str(Path(__file__).with_name("host-power-loss.py")))
         class Process:

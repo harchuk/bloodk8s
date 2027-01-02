@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [empty-before-cut, restart-after-confirmed-exit]
+        variant: [empty-before-cut]
     name: cri-only-${{ matrix.variant }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45

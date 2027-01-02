@@ -151,6 +151,15 @@ def classify_direct(observed,sequence):
     return "inconclusive"
 
 
+def exact_post_cut_empty_inventory(after):
+    counts=after.get("actualPostCutEmptyInventoryBeforeRun")
+    require(after.get("actualOldSandboxCountBeforeRun")==0 and isinstance(counts,dict)
+            and set(counts)=={"sandboxCount","receiptCount","vethCount","ipamOwnerCount"}
+            and all(type(value) is int and value==0 for value in counts.values()),
+            "postcut empty inventory before direct Run not exact")
+    return counts
+
+
 def main():
     require(os.geteuid()==0 and os.uname().sysname=="Linux" and os.uname().machine=="x86_64"
             and os.environ.get("BLOODK8S_CRI_ONLY_POWER_LOSS_DISPOSABLE")=="1"
@@ -222,7 +231,7 @@ def main():
             report["actualNewDirectRunpReturnedPrivateExactId"]=True
             report["actualOldSandboxCountBeforeNewRun"]=after["actualOldSandboxCountBeforeRun"]
             if variant=="empty-before-cut":
-                require(after["actualOldSandboxCountBeforeNewRun"]==0,"unexpected prior sandbox in empty-runtime trial")
+                report["actualPostCutEmptyInventoryBeforeRun"]=exact_post_cut_empty_inventory(after)
             report["postCutRuntimeContext"]=after["runtimeContext"]
             report["initialAndPostCutFixedEnvironmentEqual"]=initial["runtimeContext"]["fixedEnvironmentDigest"]==after["runtimeContext"]["fixedEnvironmentDigest"]
             report["nativeApiAbsentAfterReboot"]=True
