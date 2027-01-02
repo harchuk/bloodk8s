@@ -89,6 +89,20 @@ def capacity(api, req, layout):
         code,projected=req("PATCH",CM+"/"+name+DRY,update,media="application/merge-patch+json")
         same(api,before)
         if code==503:
+            # Prove this is an actual bounded plan overflow, not merely two
+            # generic transient 503s. Snapshot histories here are below the
+            # retention threshold; each event adds old+new 60k ASCII data.
+            # AEAD increases that retained payload by at least base64 4/3.
+            if layout=="snapshot-v2":
+                assert accepted>0 and len(before)==1
+                prior_wire=len(next(iter(before.values()))[0])
+                minimum_growth=160000 if api.config["storage_encryption"]=="aead-v1" else 120000
+                assert prior_wire+minimum_growth>786432, ("503 before proven snapshot envelope overflow",prior_wire,accepted)
+            else:
+                # A record is JSON, then encoded again as envelope payload.
+                # Backslashes escape at both layers, already exceeding 128KiB
+                # without metadata, previous event body, or AEAD overhead.
+                assert len(json.dumps(json.dumps(update)))>131072
             actual,_=req("PATCH",CM+"/"+name,update,503,media="application/merge-patch+json")
             assert actual==503
             same(api,before)
@@ -125,7 +139,7 @@ def exercise(api, layout, encrypted):
     assert value["data"]=={"x":"y"}
     manifest=api.work/"sample.json"
     manifest.write_text(json.dumps(cm("stock-apply")))
-    value=json.loads(api.kc("apply","--server-side","--dry-run=server","--field-manager=gitops","-f",str(manifest),"-o","json"))
+    value=json.loads(api.kc("apply","--server-side","--dry-run=server","--field-manager=gitops","--show-managed-fields","-f",str(manifest),"-o","json"))
     assert value["metadata"]["managedFields"]
     diff=subprocess.run([os.environ.get("KUBECTL","kubectl"),"--request-timeout=35s","diff","--server-side","--field-manager=gitops","-f",str(manifest)],
                         env=api.env,capture_output=True,timeout=60)
