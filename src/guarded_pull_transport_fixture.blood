@@ -1,0 +1,321 @@
+// Isolated transport experiment. No product API route, real cluster state,
+// credentials, etcd access or runtime authority. Its fixture-only "owner"
+// and "credential" generations exercise publication timing, not HA security.
+namespace bloodk8s.guarded_pull_transport_fixture
+
+const MAX_TICKETS:u64=2u64
+const MAX_BYTES:u64=1024u64
+const MAX_NS:u64=5000000000u64
+const READ_ROUTE:u32=2u32
+const ERROR_BODY:str="{\"kind\":\"Status\",\"code\":503,\"message\":\"fixture gate closed\"}"
+struct Ticket {
+    id:u64,
+    conn:u64,
+    slot:u32,
+    gen:u32,
+    owner:u64,
+    credential:u64,
+    release:u64,
+    deadline:u64,
+    payload:str="",
+    ready:bool=false,
+    gated:bool=false,
+    granted:bool=false,
+}
+struct FixtureState {
+    tickets:Vec<Ticket>=[],
+    owner:u64=1u64,
+    credential:u64=1u64,
+    release:u64=0u64,
+    owner_live:bool=true,
+    credential_live:bool=true,
+    fence_after_head:bool=false,
+    prepared:u64=0u64,
+    grants:u64=0u64,
+    denied:u64=0u64,
+    emitted:u64=0u64,
+    aborted:u64=0u64,
+    canceled:u64=0u64,
+    rejected:u64=0u64,
+}
+@derive(std.Json)
+struct TicketStatus {id:u64,conn:u64,slot:u32,gen:u32,ready:bool}
+@derive(std.Json)
+struct PublicStatus {
+    tickets:Vec<TicketStatus>,
+    prepared:u64,
+    grants:u64,
+    denied:u64,
+    emitted:u64,
+    aborted:u64,
+    canceled:u64,
+    rejected:u64,
+}
+fn same(t:Ticket,conn:u64,id:u64)->bool{t.conn==conn && t.id==id}
+fn current(t:Ticket,s:FixtureState,now:u64)->bool {
+    t.deadline>now && s.owner_live && s.credential_live && t.owner==s.owner && t.credential==s.credential
+}
+fn expire(mut s:FixtureState,now:u64){
+    let i=0u64
+    while i<s.tickets.len(){
+        if s.tickets[i].deadline<=now{s.tickets.remove(i) catch{std.NotFound{}=>return};s.canceled+=1u64}
+        else{i+=1u64}
+    }
+}
+pub shareable service Gate {
+    fn reserve(meta:http.RequestMeta,now:u64)->bool;
+    fn prepare(meta:http.RequestMeta,now:u64)->Option<u64>;
+    fn released(mark:u64)->bool;
+    fn approve(meta:http.RequestMeta,now:u64)->bool;
+    fn consume(meta:http.RequestMeta,flight:u64,now:u64)->Option<str>;
+    fn cancel(meta:http.RequestMeta);
+    fn control(action:u32);
+    fn status(now:u64)->str;
+}
+pub layer Memory:Gate{
+    let state:std.sync.Mutex<FixtureState>=std.sync.Mutex.new<FixtureState>(FixtureState{})
+    fn reserve(meta:http.RequestMeta,now:u64)->bool{
+        std.sync.Mutex.with<FixtureState,bool>(state,|mut s:FixtureState|{
+            expire(mut s,now)
+            if meta.request_id==0u64 || !s.owner_live || !s.credential_live || s.tickets.len()>=MAX_TICKETS{
+                s.rejected+=1u64;return false
+            }
+            for row in s.tickets{if row.id==meta.request_id || row.conn==meta.conn_id.raw(){return false}}
+            s.tickets.push(Ticket{id:meta.request_id,conn:meta.conn_id.raw(),slot:meta.conn_id.slot,gen:meta.conn_id.gen,
+                owner:s.owner,credential:s.credential,release:s.release,deadline:std.u64.saturating_add(now,MAX_NS)})
+            true
+        })
+    }
+    fn prepare(meta:http.RequestMeta,now:u64)->Option<u64>{
+        std.sync.Mutex.with<FixtureState,Option<u64>>(state,|mut s:FixtureState|{
+            expire(mut s,now)
+            for i in 0u64..s.tickets.len(){
+                let t=s.tickets[i].clone()
+                if same(t,meta.conn_id.raw(),meta.request_id) && !t.ready && current(t,s,now){
+                    // Distinct synthetic body per exact generational request.
+                    // It is deliberately not returned in any Outcome.
+                    t.payload="{\"protected\":\"fixture-data-${t.id}-${t.gen}\"}"
+                    if t.payload.len()>MAX_BYTES{return .None}
+                    t.ready=true
+                    let mark=t.release
+                    s.tickets.replace(i,t) catch{std.NotFound{}=>return .None}
+                    s.prepared+=1u64
+                    return .Some(mark)
+                }
+            }
+            .None
+        })
+    }
+    fn released(mark:u64)->bool{
+        std.sync.Mutex.with<FixtureState,bool>(state,|mut s:FixtureState|{s.release!=mark})
+    }
+    fn approve(meta:http.RequestMeta,now:u64)->bool{
+        std.sync.Mutex.with<FixtureState,bool>(state,|mut s:FixtureState|{
+            expire(mut s,now)
+            for i in 0u64..s.tickets.len(){
+                let t=s.tickets[i].clone()
+                if same(t,meta.conn_id.raw(),meta.request_id) && t.ready && !t.gated{
+                    let allowed=current(t,s,now)
+                    t.gated=true;t.granted=allowed
+                    if !allowed{t.payload="";s.denied+=1u64}
+                    else{s.grants+=1u64}
+                    s.tickets.replace(i,t) catch{std.NotFound{}=>return false}
+                    // Fixture-only deterministic race after head approval,
+                    // before the actual reactor emits its first body chunk.
+                    if allowed && s.fence_after_head{
+                        s.fence_after_head=false;s.owner_live=false;s.owner+=1u64
+                    }
+                    return allowed
+                }
+            }
+            s.denied+=1u64
+            false
+        })
+    }
+    fn consume(meta:http.RequestMeta,flight:u64,now:u64)->Option<str>{
+        std.sync.Mutex.with<FixtureState,Option<str>>(state,|mut s:FixtureState|{
+            expire(mut s,now)
+            for i in 0u64..s.tickets.len(){
+                let t=s.tickets[i].clone()
+                if same(t,meta.conn_id.raw(),meta.request_id) && flight==t.id{
+                    s.tickets.remove(i) catch{std.NotFound{}=>return .None}
+                    if !t.gated{s.aborted+=1u64;return .None}
+                    if !t.granted{return .Some(ERROR_BODY)}
+                    if !current(t,s,now) || t.payload.len()==0u64 || t.payload.len()>MAX_BYTES{
+                        s.aborted+=1u64;return .None
+                    }
+                    // This is the one-use pre-send consume linearization point,
+                    // not protection against revocation after kernel publication.
+                    s.emitted+=1u64
+                    return .Some(t.payload.clone())
+                }
+            }
+            s.aborted+=1u64
+            .None
+        })
+    }
+    fn cancel(meta:http.RequestMeta){
+        let _=std.sync.Mutex.with<FixtureState,bool>(state,|mut s:FixtureState|{
+            for i in 0u64..s.tickets.len(){
+                if same(s.tickets[i],meta.conn_id.raw(),meta.request_id){
+                    s.tickets.remove(i) catch{std.NotFound{}=>return false}
+                    s.canceled+=1u64
+                    return true
+                }
+            }
+            false
+        })
+    }
+    fn control(action:u32){
+        std.sync.Mutex.with<FixtureState,()>(state,|mut s:FixtureState|{
+            match action {
+                4u32=>{s.release+=1u64},
+                5u32=>{s.owner+=1u64;s.owner_live=false},
+                6u32=>{s.credential+=1u64;s.credential_live=false},
+                7u32=>{s.owner+=1u64;s.credential+=1u64;s.owner_live=true;s.credential_live=true},
+                8u32=>{s.fence_after_head=true},
+                _=>(),
+            }
+            ()
+        })
+    }
+    fn status(now:u64)->str{
+        std.sync.Mutex.with<FixtureState,str>(state,|mut s:FixtureState|{
+            expire(mut s,now)
+            let tickets:Vec<TicketStatus>=[]
+            for t in s.tickets{tickets.push(TicketStatus{id:t.id,conn:t.conn,slot:t.slot,gen:t.gen,ready:t.ready})}
+            std.json.encode(PublicStatus{tickets:move tickets,prepared:s.prepared,grants:s.grants,
+                denied:s.denied,emitted:s.emitted,aborted:s.aborted,canceled:s.canceled,rejected:s.rejected})
+        })
+    }
+}
+fn error()->http.Outcome{.Reply(http.Response.text(503u16,ERROR_BODY).with_content_type("application/json"))}
+pub layer Worker:http.WorkerHandler needs {Gate,std.sys.Clock}{
+    fn handle(meta:http.RequestMeta,mut _req:http.Request,_body:http.CompletedBody)->http.Outcome{
+        if meta.route_id!=READ_ROUTE{return error()}
+        let now=std.sys.Clock.now()
+        let .Some(mark)=Gate.prepare(meta,now) else{return error()}
+        let deadline=std.u64.saturating_add(now,MAX_NS)
+        // Wait only for fixture control. Never hold the mutex or a socket
+        // reactor turn. Late canceled worker outcome contains no body.
+        let flag=std.sync.WaitFlag.new()
+        while !Gate.released(mark) && std.sys.Clock.now()<deadline{let _=flag.wait_timeout(10000000u64)}
+        if !Gate.released(mark){return error()}
+        let head=http.ResponseHead.new(200u16).with_added_header("Content-Type","application/json") catch{_=>return error()}
+        .Pull{head,flight:http.FlightId.new(meta.request_id)}
+    }
+}
+pub layer Exchange:http.Exchange needs {Gate,std.sys.Clock}{
+    fn routes(mut b:http.RouterBuilder) fails {http.RouteConflict}{
+        b.add(.Get,"/fixture/fast",1u32)?
+        b.add_with_plan(.Get,"/fixture/guard",READ_ROUTE,http.BodyPlan.Worker{max_bytes:.Some(0u64)})?
+        b.add(.Get,"/fixture/status",3u32)?
+        b.add(.Post,"/fixture/release",4u32)?
+        b.add(.Post,"/fixture/fence",5u32)?
+        b.add(.Post,"/fixture/revoke",6u32)?
+        b.add(.Post,"/fixture/restore",7u32)?
+        b.add(.Post,"/fixture/fence-after-head",8u32)?
+    }
+    fn check_head(meta:http.RequestMeta,_req:http.Request)->http.ExchangeHeadVerdict{
+        if meta.route_id==READ_ROUTE && !Gate.reserve(meta,std.sys.Clock.now()){
+            return .Reply(http.Response.text(503u16,ERROR_BODY).with_content_type("application/json"))
+        }
+        .Proceed
+    }
+    fn handle(meta:http.RequestMeta,mut _req:http.Request,_body:http.CompletedBody)->http.Outcome{
+        if meta.route_id==1u32{return .Reply(http.Response.text(200u16,"fast-fixture"))}
+        if meta.route_id==3u32{return .Reply(http.Response.text(200u16,Gate.status(std.sys.Clock.now())).with_content_type("application/json"))}
+        if meta.route_id>=4u32 && meta.route_id<=8u32{
+            Gate.control(meta.route_id)
+            return .Reply(http.Response.text(200u16,"fixture-control"))
+        }
+        error()
+    }
+    fn on_send(meta:http.RequestMeta,mut head:http.ResponseHead){
+        if meta.route_id==READ_ROUTE && head.status==200u16 && !Gate.approve(meta,std.sys.Clock.now()){
+            head.status=503u16
+        }
+    }
+    fn pull(meta:http.RequestMeta,flight:http.FlightId,mut out:std.bytes.Bytes)->http.PullStep{
+        if meta.route_id!=READ_ROUTE{return .Abort}
+        let .Some(payload)=Gate.consume(meta,flight.raw(),std.sys.Clock.now()) else{return .Abort}
+        out.push_str(payload)
+        .Done
+    }
+    fn on_close(meta:http.RequestMeta,_reason:http.StreamCloseReason){
+        if meta.route_id==READ_ROUTE{Gate.cancel(meta)}
+    }
+}
+fn disposable_requested()->bool needs {std.sys.Process}{
+    let cmd=std.sys.command("printenv")
+    std.sys.arg(mut cmd,"BLOODK8S_TRANSPORT_FIXTURE_DISPOSABLE")
+    let .Some(out):Option<std.sys.Output>=try std.sys.Process.run_status(cmd) else{return false}
+    out.status==(.Code{code:0u8}) && out.stdout=="1\n"
+}
+pub fn main() fails {std.sys.IoError,http.RouteConflict}{
+    provide {std.sys.Host,std.tasks.Tasks=std.tasks.PoolTasks,Memory,Worker,Exchange,http.Ticker.None,http.SseHub.None,http.PipeLane.None}{
+        if !disposable_requested(){fail std.sys.IoError{kind:.Invalid,path:"explicit disposable transport fixture required"}}
+        let args=std.os.args()
+        if args.len()!=2u64{fail std.sys.IoError{kind:.Invalid,path:"fixture port and max connections required"}}
+        let port=std.num.parse_u64(args.get(0u64) ?? "") ?? 0u64
+        let count=std.num.parse_u64(args.get(1u64) ?? "") ?? 0u64
+        if port==0u64 || port>65535u64 || (count!=2u64 && count!=4u64){
+            fail std.sys.IoError{kind:.Invalid,path:"fixture listener limits"}
+        }
+        let pool=http.WorkerPool.new(http.WorkerConfig{workers:1u64,
+            offload:http.OffloadOptions{max_in_flight:2u64,retry_after_secs:.Some(1u64)},max_response_bytes:8192u64}) catch{_=>fail std.sys.IoError{kind:.Invalid,path:"fixture worker pool"}}
+        defer pool.release()
+        scope{
+            let task=fork{pool.run()}
+            defer pool.close()
+            let (server,handle)=http.BoundServer.bind(http.ServerConfig{addr:0x7f00_0001u32,port:port.to_u16(),max_conns:count,drain_ms:1000u64})?
+            defer handle.release()
+            try {provide {http.WorkerLane.FromPool(pool)}{server.run()?}} catch{
+                err=>{pool.close();std.tasks.Task.join_ok<()>(move task);fail err}
+            }
+            pool.close();std.tasks.Task.join_ok<()>(move task)
+        }
+    }
+}
+
+test "fixture ticket rejects stale generation, double take, revoke and cap before Pull bytes" {
+    provide {Memory}{
+        let old=http.RequestMeta{request_id:1u64,conn_id:http.ConnId{slot:1u32,gen:1u32},route_id:READ_ROUTE}
+        let new_=http.RequestMeta{request_id:2u64,conn_id:http.ConnId{slot:1u32,gen:2u32},route_id:READ_ROUTE}
+        let other=http.RequestMeta{request_id:3u64,conn_id:http.ConnId{slot:2u32,gen:1u32},route_id:READ_ROUTE}
+        let third=http.RequestMeta{request_id:4u64,conn_id:http.ConnId{slot:3u32,gen:1u32},route_id:READ_ROUTE}
+        assert Gate.reserve(old,1u64)
+        assert Gate.prepare(old,2u64).is_some()
+        Gate.cancel(old)
+        assert Gate.reserve(new_,3u64)
+        assert Gate.reserve(other,3u64)
+        assert !Gate.reserve(third,3u64)
+        assert Gate.prepare(old,4u64).is_none()
+        assert !Gate.approve(old,4u64)
+        assert Gate.consume(old,old.request_id,4u64).is_none()
+        assert Gate.prepare(new_,5u64).is_some()
+        Gate.control(5u32);Gate.control(7u32)
+        assert !Gate.approve(new_,6u64)
+        assert Gate.consume(new_,new_.request_id,6u64)==.Some(ERROR_BODY)
+        assert Gate.consume(new_,new_.request_id,6u64).is_none()
+        Gate.cancel(other)
+        assert Gate.reserve(third,7u64)
+        assert Gate.prepare(third,8u64).is_some()
+        Gate.control(6u32)
+        assert !Gate.approve(third,9u64)
+        assert Gate.consume(third,third.request_id,9u64)==.Some(ERROR_BODY)
+        Gate.control(7u32)
+        let last=http.RequestMeta{request_id:5u64,conn_id:http.ConnId{slot:3u32,gen:2u32},route_id:READ_ROUTE}
+        assert Gate.reserve(last,10u64)
+        assert Gate.prepare(last,11u64).is_some()
+        Gate.control(8u32)
+        assert Gate.approve(last,12u64)
+        assert Gate.consume(last,last.request_id,13u64).is_none()
+        Gate.control(7u32)
+        let expired=http.RequestMeta{request_id:6u64,conn_id:http.ConnId{slot:3u32,gen:3u32},route_id:READ_ROUTE}
+        assert Gate.reserve(expired,14u64)
+        assert Gate.prepare(expired,15u64).is_some()
+        assert !Gate.approve(expired,14u64+MAX_NS)
+        assert Gate.consume(expired,expired.request_id,14u64+MAX_NS).is_none()
+    }
+}

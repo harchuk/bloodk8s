@@ -1,0 +1,44 @@
+name: Guarded Pull transport feasibility
+on:
+  push:
+    branches: [candidate/guarded-pull-transport-20270102]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  actual-loopback:
+    if: github.ref == 'refs/heads/candidate/guarded-pull-transport-20270102'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      BLOOD_TOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm pkg-config libclang-dev jq curl openssl
+          bash scripts/install-blood.sh
+          echo "$PWD/.deps/blood/bin" >> "$GITHUB_PATH"
+      - name: Pinned source and isolated fixture build
+        run: |
+          blood --version | grep -F 'blood 0.0.29'
+          blood pkg fetch --offline || blood pkg fetch
+          blood check
+          blood test
+          mkdir -p bin
+          blood build bloodk8s.guarded_pull_transport_fixture.main -o "$PWD/bin/bloodk8s-guarded-pull-fixture"
+          sha256sum bin/bloodk8s-guarded-pull-fixture
+      - name: Actual guarded Pull transport sockets
+        env:
+          BLOODK8S_TRANSPORT_FIXTURE_DISPOSABLE: "1"
+        run: |
+          set -o pipefail
+          mkdir -p build/guarded-pull-evidence
+          python3 tests/guarded-pull-transport-live.py --binary bin/bloodk8s-guarded-pull-fixture | tee build/guarded-pull-evidence/summary.jsonl
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: guarded-pull-transport-${{ github.sha }}
+          path: build/guarded-pull-evidence/summary.jsonl
+          if-no-files-found: warn
+          retention-days: 3
