@@ -124,12 +124,40 @@ if [[ $slot == 0 ]];then
   done
   request | grep -Fx 'guard real IPv4 HTTP'
 fi
-# Tampered host peer identity must fail before touching either veth.
-jq --arg wrong "$server_veth" '(.prevResult.interfaces[]|select((.sandbox//"")=="" and .name!="blood0")|.name)=$wrong' \
+# Reproduce the actual observed host-only divergence between pinned bridge
+# CNI ADD result and guard ADD, with a legitimate kernel MAC change on this
+# exact owned host endpoint. This does not assert who caused the CI race.
+host_mac() { ip -j -d link show dev "$1" | jq -er '.[0].address'; }
+expected_client_host=$(jq -r '.interfaces[]|select((.sandbox//"")=="" and .name!="blood0")|.mac' "$tmp/$client-result.json")
+expected_server_host=$(jq -r '.interfaces[]|select((.sandbox//"")=="" and .name!="blood0")|.mac' "$tmp/$server-result.json")
+bridge_mac_before=$(host_mac blood0)
+drift=02:fe:ed:cf:ab:19
+[[ $drift != "$expected_client_host" && $drift != "$expected_server_host" && $drift != "$client_mac" && $drift != "$server_mac" && $drift != "$bridge_mac_before" ]]
+ip link set dev "$client_veth" address "$drift"
+[[ $(host_mac "$client_veth") == "$drift" && $(host_mac "$client_veth") != "$expected_client_host" ]]
+# Tampered host peer identity must fail before touching either veth, even
+# when the forgery supplies the other valid actual host MAC.
+server_before=$(host_mac "$server_veth")
+jq --arg wrong "$server_veth" --arg mac "$server_before" '(.prevResult.interfaces[]|select((.sandbox//"")=="" and .name!="blood0"))|= . + {name:$wrong,mac:$mac}' \
   "$tmp/$client-guard.json" > "$tmp/wrong-peer.json"
-if guard_cmd ADD "$client" "$tmp/wrong-peer.json"; then
-  echo 'Accepted wrong veth identity' >&2; exit 1
+if guard_cmd ADD "$client" "$tmp/wrong-peer.json" > "$tmp/wrong-peer-out"; then
+  echo 'Accepted wrong veth identity with matching other MAC' >&2; exit 1
 fi
+grep -Eq 'host-peer-index-mismatch|pod-peer-index-mismatch|host-peer-namespace-id-mismatch' "$tmp/wrong-peer-out"
+[[ $(host_mac "$client_veth") == "$drift" && $(host_mac "$server_veth") == "$server_before" ]]
+# A malformed/multicast prior host MAC or wrong allocated Pod MAC cannot
+# trigger even the ADD-only host pin. The exact legitimate drift remains.
+for bad in invalid 01:fe:ed:cf:ab:19 00:00:00:00:00:00;do
+  jq --arg mac "$bad" '(.prevResult.interfaces[]|select((.sandbox//"")=="" and .name!="blood0")|.mac)=$mac' "$tmp/$client-guard.json" > "$tmp/wrong-mac.json"
+  if guard_cmd ADD "$client" "$tmp/wrong-mac.json" > "$tmp/wrong-mac-out";then echo 'accepted invalid host allocation MAC';exit 1;fi
+  [[ $(host_mac "$client_veth") == "$drift" ]]
+done
+jq --arg mac "$drift" '(.prevResult.interfaces[.prevResult.ips[0].interface].mac)=$mac' "$tmp/$client-guard.json" > "$tmp/wrong-pod-mac.json"
+if guard_cmd ADD "$client" "$tmp/wrong-pod-mac.json" > "$tmp/wrong-pod-mac-out";then echo 'accepted wrong allocated Pod MAC';exit 1;fi
+grep -Fq 'actual MAC differs from CNI allocation' "$tmp/wrong-pod-mac-out"
+[[ $(host_mac "$client_veth") == "$drift" && $(host_mac "$server_veth") == "$server_before" ]]
+client_qdisc=$(tc qdisc show dev "$client_veth");server_qdisc=$(tc qdisc show dev "$server_veth")
+[[ $client_qdisc != *clsact* && $server_qdisc != *clsact* ]]
 if [[ $slot != 0 ]];then
   # A colliding scope/epoch or CIDR from the wrong committed assignment
   # must be rejected before installing guard qdiscs on a valid veth.
@@ -138,11 +166,38 @@ if [[ $slot != 0 ]];then
     if guard_cmd ADD "$client" "$tmp/wrong-scope.json";then echo 'accepted wrong dynamic assignment';exit 1;fi
   done
 fi
-guard_cmd ADD "$server" >/dev/null
-guard_cmd ADD "$client" >/dev/null
+guard_cmd ADD "$server" > "$tmp/$server-guard-result.json"
+guard_cmd ADD "$client" > "$tmp/$client-guard-result.json"
+# Restore the original CNI host MAC, never adopt drift; both normal and
+# repaired ADD explicitly pin NET_ADDR_SET. Bridge and Pod MACs stay intact.
+[[ $(host_mac "$client_veth") == "$expected_client_host" && $(host_mac "$server_veth") == "$expected_server_host" && $(host_mac blood0) == "$bridge_mac_before" ]]
+[[ $(cat /sys/class/net/"$client_veth"/addr_assign_type) == 3 && $(cat /sys/class/net/"$server_veth"/addr_assign_type) == 3 ]]
+[[ $(ip netns exec "$client" ip -j link show dev eth0 | jq -er '.[0].address') == "$client_mac" ]]
+jq -e --arg mac "$expected_client_host" '.interfaces[]|select((.sandbox//"")=="" and .name!="blood0")|.mac==$mac' "$tmp/$client-guard-result.json"
+bridge_check_client() {
+  jq --slurpfile result "$tmp/$client-guard-result.json" '.prevResult=$result[0]' "$tmp/$client-config.json" > "$tmp/$client-bridge-check.json"
+  CNI_COMMAND=CHECK CNI_CONTAINERID="$client" CNI_NETNS="/run/netns/$client" CNI_IFNAME=eth0 CNI_PATH="$tmp/bin" \
+    "$tmp/bin/bridge" < "$tmp/$client-bridge-check.json"
+}
+bridge_check_client
 guard_cmd CHECK "$server"
 guard_cmd CHECK "$client"
 python3 "$REPO/network/bloodk8s-guard" --verify-receipt "$tmp/receipts" "$client" "$client_ip" "${verify_args[@]}"
+# After receipt publication a changed MAC is no longer repairable. Guard
+# CHECK and native receipt proof both refuse; neither changes the interface.
+ip link set dev "$client_veth" address "$drift"
+if guard_cmd CHECK "$client" > "$tmp/post-drift-check";then echo 'CHECK accepted later host MAC drift';exit 1;fi
+grep -Fq 'host-mac-mismatch' "$tmp/post-drift-check"
+if python3 "$REPO/network/bloodk8s-guard" --verify-receipt "$tmp/receipts" "$client" "$client_ip" "${verify_args[@]}" > "$tmp/post-drift-receipt";then echo 'receipt accepted later host MAC drift';exit 1;fi
+grep -Fq 'host-mac-mismatch' "$tmp/post-drift-receipt"
+[[ $(host_mac "$client_veth") == "$drift" ]]
+tc qdisc show dev "$client_veth" | grep -q clsact
+# Explicit test-owner restoration (not guard CHECK) permits exact proof again.
+ip link set dev "$client_veth" address "$expected_client_host"
+bridge_check_client
+guard_cmd CHECK "$client"
+python3 "$REPO/network/bloodk8s-guard" --verify-receipt "$tmp/receipts" "$client" "$client_ip" "${verify_args[@]}"
+echo 'PASS: real owned veth ADD restores original CNI host MAC, exact NET_ADDR_SET, upstream CHECK; cross-veth/malformed/Pod MAC denial and later CHECK/receipt drift refusal'
 if python3 "$REPO/network/bloodk8s-guard" --verify-receipt "$tmp/receipts" "$client" "$server_ip" "${verify_args[@]}"; then
   echo "Accepted wrong receipt IP" >&2; exit 1
 fi
@@ -257,11 +312,23 @@ with socket.socket(socket.AF_PACKET,socket.SOCK_RAW) as s:
 PY
 assert_increased "$before" egress
 guard_cmd CHECK "$client"
+# DEL still withdraws receipt after a later legitimate host-only change; it
+# must not repair the MAC nor remove restrictive kernel filters.
+ip link set dev "$client_veth" address "$drift"
+if guard_cmd CHECK "$client" > "$tmp/del-drift-check";then echo 'CHECK accepted drift before DEL';exit 1;fi
+grep -Fq 'host-mac-mismatch' "$tmp/del-drift-check"
 guard_cmd DEL "$client"
+[[ $(host_mac "$client_veth") == "$drift" && ! -e "$tmp/receipts/$client.json" ]]
 # DEL withdraws the receipt immediately but not kernel guard rules.
 if python3 "$REPO/network/bloodk8s-guard" --verify-receipt "$tmp/receipts" "$client" "$client_ip" "${verify_args[@]}"; then
   echo "Deleting sandbox retained an admission receipt" >&2; exit 1
 fi
 before=$(counter ingress); send_raw arp; assert_increased "$before" ingress
 request | grep -Fx 'guard real IPv4 HTTP'
-echo 'PASS: real CNI veth source IPv4/MAC/ARP guard and IPv6 drop, including CHECK/DEL'
+[[ -f "$tmp/ipam/bloodk8s/$client_ip" ]]
+CNI_COMMAND=DEL CNI_CONTAINERID="$client" CNI_NETNS="/run/netns/$client" CNI_IFNAME=eth0 CNI_PATH="$tmp/bin" \
+  "$tmp/bin/bridge" < "$tmp/$client-config.json"
+ip -j link show | jq -e --arg name "$client_veth" 'all(.[]; .ifname!=$name)'
+ip netns exec "$client" ip -j link show | jq -e 'all(.[]; .ifname!="eth0")'
+[[ ! -e "$tmp/ipam/bloodk8s/$client_ip" ]]
+echo 'PASS: real CNI veth source IPv4/MAC/ARP guard and IPv6 drop, including CHECK/DEL after drift and actual bridge/IPAM cleanup'

@@ -4,6 +4,7 @@ import importlib.util
 import struct
 import sys
 import unittest
+from unittest import mock
 from pathlib import Path
 
 loader = importlib.machinery.SourceFileLoader("guard", str(Path(__file__).with_name("bloodk8s-guard")))
@@ -86,6 +87,66 @@ class GuardTest(unittest.TestCase):
         self.assertEqual(check(host, {"link":"private-peer-name"}), ["pod-peer-index-missing-name-present"])
         self.assertEqual(check({"link":"private-host-name"}, {}), ["bridge-master-missing", "host-peer-index-missing-name-present", "pod-peer-index-missing", "host-peer-namespace-id-missing", "host-mac-missing"])
         self.assertNotIn("private", ",".join(check({"link":"private-host-name"}, {"link":"private-peer-name"})))
+
+    def test_only_add_pre_pin_canonical_host_mac_drift_is_repairable(self):
+        expected="02:aa:bb:cc:dd:01"
+        host={"master":"blood0","link_index":2,"link_netnsid":0,"address":"02:aa:bb:cc:dd:09"}
+        pod={"link_index":10}
+        check=lambda h,p,allow:guard.binding_mismatches(h,p,10,2,0,expected,allow)
+        self.assertEqual(check(host,pod,False),["host-mac-mismatch"])
+        self.assertEqual(check(host,pod,True),[])
+        for field,value,reason in (("master","foreign","bridge-master-mismatch"),("link_index",3,"host-peer-index-mismatch"),("link_netnsid",1,"host-peer-namespace-id-mismatch")):
+            self.assertEqual(check(dict(host,**{field:value}),pod,True),[reason])
+        self.assertEqual(check(host,{"link_index":11},True),["pod-peer-index-mismatch"])
+        for mac in ("malformed","01:aa:bb:cc:dd:01","00:00:00:00:00:00",None):
+            self.assertEqual(check(dict(host,address=mac),pod,True),["host-mac-invalid"])
+        missing=dict(host);del missing['address']
+        self.assertEqual(check(missing,pod,True),["host-mac-missing"])
+
+    def test_netlink_mac_pin_is_exact_index_and_one_address_attribute(self):
+        request=guard.mac_set_request(19,"02:aa:bb:cc:dd:01",7)
+        self.assertEqual(struct.unpack_from("=IHHII",request), (len(request),19,5,7,0))
+        self.assertEqual(struct.unpack_from("=BBHiII",request,16),(0,0,0,19,0,0))
+        self.assertEqual(struct.unpack_from("=HH",request,32),(10,1))
+        self.assertEqual(request[36:],bytes.fromhex("02aabbccdd010000"))
+        good=struct.pack("=IHHIIi",20,2,0,7,0,0)
+        guard.parse_mac_set_ack(good,7)
+        for bad,seq in ((good[:-1],7),(good,8),(struct.pack("=IHHIIi",20,2,0,7,0,-1),7),(struct.pack("=IHHIIi",20,16,0,7,0,0),7)):
+            with self.assertRaises(ValueError):guard.parse_mac_set_ack(bad,seq)
+        for idx in (0,-1,True,"19",1<<31):
+            with self.assertRaises(ValueError):guard.mac_set_request(idx,"02:aa:bb:cc:dd:01")
+        for mac in ("01:aa:bb:cc:dd:01","00:00:00:00:00:00","invalid"):
+            with self.assertRaises(ValueError):guard.mac_set_request(19,mac)
+
+    def test_add_pin_only_after_repeated_same_binding_and_strict_post_proof(self):
+        binding=guard.Binding("veth1",10,"eth0",2,"/run/netns/pod1",4,"10.244.0.2","02:aa:bb:cc:dd:02")
+        swapped=guard.Binding("veth1",11,"eth0",2,"/run/netns/pod1",4,"10.244.0.2","02:aa:bb:cc:dd:02")
+        expected="02:aa:bb:cc:dd:01"
+        previous={"cniVersion":"1.0.0"}
+        with mock.patch.object(guard,'observe_binding',side_effect=[(previous,binding,expected),(previous,binding,expected),(previous,binding,expected)]) as observe, mock.patch.object(guard,'wait_owned_veth_udev') as wait, mock.patch.object(guard,'pin_host_mac') as pin, mock.patch.object(guard,'verify_explicit_host_mac') as verify, mock.patch.object(guard,'verify_namespace_path'):
+            self.assertEqual(guard.prepare_add_binding(config(),binding.netns,binding.container,17),(previous,binding))
+            self.assertTrue(observe.call_args_list[0].kwargs['allow_add_mac_drift'])
+            self.assertTrue(observe.call_args_list[1].kwargs['allow_add_mac_drift'])
+            self.assertFalse(observe.call_args_list[2].kwargs.get('allow_add_mac_drift',False))
+            wait.assert_called_once_with(binding.host);pin.assert_called_once_with(binding.host_index,expected);verify.assert_called_once_with(binding)
+        with mock.patch.object(guard,'observe_binding',side_effect=[(previous,binding,expected),(previous,swapped,expected)]), mock.patch.object(guard,'wait_owned_veth_udev'), mock.patch.object(guard,'pin_host_mac') as pin:
+            with self.assertRaises(ValueError):guard.prepare_add_binding(config(),binding.netns,binding.container,17)
+            pin.assert_not_called()
+        with mock.patch.object(guard,'observe_binding',side_effect=ValueError('wrong Pod MAC')), mock.patch.object(guard,'wait_owned_veth_udev') as wait, mock.patch.object(guard,'pin_host_mac') as pin:
+            with self.assertRaises(ValueError):guard.prepare_add_binding(config(),binding.netns,binding.container,17)
+            wait.assert_not_called();pin.assert_not_called()
+
+    def test_udev_wait_is_exact_device_and_skips_private_netns(self):
+        with mock.patch.object(guard,'namespace_inode',side_effect=[(1,10),(1,20)]), mock.patch.object(guard.subprocess,'run') as call:
+            guard.wait_owned_veth_udev('veth1');call.assert_not_called()
+        with mock.patch.object(guard,'namespace_inode',return_value=(1,10)), mock.patch.object(guard.os.path,'exists',return_value=True), mock.patch.object(guard.shutil,'which',return_value='/usr/bin/udevadm'), mock.patch.object(guard.subprocess,'run',side_effect=[mock.Mock(returncode=0),mock.Mock(returncode=0)]) as call:
+            guard.wait_owned_veth_udev('veth1')
+            self.assertEqual(call.call_args_list[0].args[0],['/usr/bin/udevadm','control','--ping','--timeout=1'])
+            self.assertEqual(call.call_args_list[1].args[0],['/usr/bin/udevadm','wait','--timeout=2','/sys/class/net/veth1'])
+            self.assertEqual(call.call_args_list[1].kwargs['timeout'],3)
+            self.assertNotIn('--settle',call.call_args_list[1].args[0])
+        with mock.patch.object(guard,'namespace_inode',return_value=(1,10)), mock.patch.object(guard.os.path,'exists',return_value=True), mock.patch.object(guard.shutil,'which',return_value='/usr/bin/udevadm'), mock.patch.object(guard.subprocess,'run',side_effect=[mock.Mock(returncode=0),guard.subprocess.TimeoutExpired('fixture',3)]):
+            with self.assertRaisesRegex(ValueError,'device initialization unavailable'):guard.wait_owned_veth_udev('veth1')
 
     def test_netns_reply_validation(self):
         payload=struct.pack("=B3xHHi",0,8,1,7)

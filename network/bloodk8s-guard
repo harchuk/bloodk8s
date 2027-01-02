@@ -14,6 +14,7 @@ import struct
 import stat
 import subprocess
 import secrets
+import shutil
 import sys
 from dataclasses import dataclass, asdict
 
@@ -44,16 +45,41 @@ def run(*args, pass_fds=()):
                           timeout=10, pass_fds=pass_fds).stdout
 
 
-def nsrun(netns, *args):
-    # Pin the exact opened namespace across exec; reject the host namespace
-    # using this FD, not a path that could be swapped after validation.
+def namespace_fd_inode(fd):
+    target = os.fstat(fd)
+    return target.st_dev, target.st_ino
+
+
+def open_namespace(netns):
+    # ADD keeps this one FD across every identity proof and the host-side
+    # mutation. An opened namespace is not replaceable by a swapped path.
+    if not isinstance(netns, str) or not netns.startswith("/"):
+        raise ValueError("missing or host network namespace")
     fd = os.open(netns, os.O_RDONLY | os.O_CLOEXEC)
     try:
-        target = os.fstat(fd)
-        host = os.stat("/proc/self/ns/net")
-        if (target.st_dev, target.st_ino) == (host.st_dev, host.st_ino):
+        if namespace_fd_inode(fd) == namespace_inode("/proc/self/ns/net"):
             raise ValueError("refusing command in host network namespace")
-        return run("nsenter", f"--net=/proc/self/fd/{fd}", "--", *args, pass_fds=(fd,))
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def verify_namespace_path(netns, fd):
+    if namespace_fd_inode(fd) != namespace_inode(netns) or namespace_fd_inode(fd) == namespace_inode("/proc/self/ns/net"):
+        raise ValueError("sandbox namespace identity changed")
+
+
+def nsrun_fd(fd, *args):
+    if namespace_fd_inode(fd) == namespace_inode("/proc/self/ns/net"):
+        raise ValueError("refusing command in host network namespace")
+    return run("nsenter", f"--net=/proc/self/fd/{fd}", "--", *args, pass_fds=(fd,))
+
+
+def nsrun(netns, *args):
+    fd = open_namespace(netns)
+    try:
+        return nsrun_fd(fd, *args)
     finally:
         os.close(fd)
 
@@ -90,24 +116,62 @@ def parse_nsid_reply(raw, seq):
     raise ValueError("kernel did not identify sandbox namespace")
 
 
+def namespace_id_fd(fd):
+    # Read-only RTM_GETNSID using the SAME pinned FD as the peer address dump.
+    # A peer ifindex alone is ambiguous across netns.
+    with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, socket.NETLINK_ROUTE) as sock:
+        sock.settimeout(5)
+        sock.bind((0, 0))
+        seq = 1
+        payload = struct.pack("=B3xHHi", socket.AF_UNSPEC, 8, 3, fd)  # NETNSA_FD
+        request = struct.pack("=IHHII", 16 + len(payload), 90, 1, seq, 0) + payload
+        sock.sendto(request, (0, 0))
+        raw, sender = sock.recvfrom(65536)
+        if sender[0] != 0:
+            raise ValueError("namespace ID reply did not come from kernel")
+        return parse_nsid_reply(raw, seq)
+
+
 def namespace_id(path):
-    # Read-only RTM_GETNSID query by namespace FD. A peer ifindex alone is
-    # ambiguous across netns; match the host veth's actual link_netnsid too.
-    fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+    fd = open_namespace(path)
     try:
-        with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, socket.NETLINK_ROUTE) as sock:
-            sock.settimeout(5)
-            sock.bind((0, 0))
-            seq = 1
-            payload = struct.pack("=B3xHHi", socket.AF_UNSPEC, 8, 3, fd)  # NETNSA_FD
-            request = struct.pack("=IHHII", 16 + len(payload), 90, 1, seq, 0) + payload
-            sock.sendto(request, (0, 0))
-            raw, sender = sock.recvfrom(65536)
-            if sender[0] != 0:
-                raise ValueError("namespace ID reply did not come from kernel")
-            return parse_nsid_reply(raw, seq)
+        return namespace_id_fd(fd)
     finally:
         os.close(fd)
+
+
+def mac_set_request(index, address, seq=1):
+    # RTM_SETLINK with only IFLA_ADDRESS, by exact positive ifindex. No
+    # interface name lookup, rename, netns move, flags, bridge or peer change.
+    if type(index) is not int or not 0 < index <= 0x7fffffff:
+        raise ValueError("invalid host veth index for MAC pin")
+    value = bytes.fromhex(mac_address(address).replace(":", ""))
+    info = struct.pack("=BBHiII", socket.AF_UNSPEC, 0, 0, index, 0, 0)
+    attr = struct.pack("=HH", 4 + len(value), 1) + value + b"\0\0"  # IFLA_ADDRESS
+    return struct.pack("=IHHII", 16 + len(info) + len(attr), 19, 5, seq, 0) + info + attr
+
+
+def parse_mac_set_ack(raw, seq):
+    if len(raw) < 20:
+        raise ValueError("truncated host MAC pin acknowledgement")
+    length, kind, _, actual_seq, _ = struct.unpack_from("=IHHII", raw)
+    if length > len(raw) or length < 20 or kind != 2 or actual_seq != seq:
+        raise ValueError("unexpected host MAC pin acknowledgement")
+    code, = struct.unpack_from("=i", raw, 16)
+    if code != 0:
+        raise ValueError("kernel refused host veth MAC pin")
+
+
+def pin_host_mac(index, expected):
+    with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, socket.NETLINK_ROUTE) as sock:
+        sock.settimeout(5)
+        sock.bind((0, 0))
+        seq = 1
+        sock.sendto(mac_set_request(index, expected, seq), (0, 0))
+        raw, sender = sock.recvfrom(65536)
+        if sender[0] != 0:
+            raise ValueError("host MAC pin reply did not come from kernel")
+        parse_mac_set_ack(raw, seq)
 
 
 def interface_name(value):
@@ -254,9 +318,23 @@ def reciprocal_veth_mismatches(host_link, pod_link, host_index, pod_index, netns
     return errors
 
 
-def checked_binding(config, netns, container):
-    if not isinstance(netns, str) or not netns.startswith("/") or namespace_inode(netns) == namespace_inode("/proc/self/ns/net"):
-        raise ValueError("missing or host network namespace")
+def binding_mismatches(host_link, pod_link, host_index, pod_index, netnsid, expected, allow_add_mac_drift=False):
+    errors = reciprocal_veth_mismatches(host_link, pod_link, host_index, pod_index, netnsid, expected)
+    # The only exception is ADD's pre-mutation observation of a canonical
+    # unicast host MAC. Every reciprocal/ns/bridge predicate still applies.
+    # CHECK, receipt verification and final ADD recheck never use this mode.
+    if allow_add_mac_drift and "host-mac-mismatch" in errors:
+        try:
+            mac_address(host_link.get("address"))
+        except ValueError:
+            errors[errors.index("host-mac-mismatch")] = "host-mac-invalid"
+        else:
+            errors.remove("host-mac-mismatch")
+    return errors
+
+
+def observe_binding(config, netns, container, fd, *, allow_add_mac_drift=False):
+    verify_namespace_path(netns, fd)
     network,assignment=verified_scope(config)
     previous, host, host_mac, ip, mac = parse_previous(config, netns, container)
     bridge = one_json(run("ip", "-j", "-d", "addr", "show", "dev", BRIDGE))
@@ -265,22 +343,91 @@ def checked_binding(config, netns, container):
         if len(actual)!=1 or actual[0].get("local")!=str(network.network_address+1) or actual[0].get("prefixlen")!=24:
             raise ValueError("actual dynamic bridge differs from committed gateway")
     host_link = one_json(run("ip", "-j", "-d", "link", "show", "dev", host))
-    pod_link = one_json(nsrun(netns, "ip", "-j", "-d", "addr", "show", "dev", container))
+    pod_link = one_json(nsrun_fd(fd, "ip", "-j", "-d", "addr", "show", "dev", container))
     if link_kind(bridge) != "bridge" or link_kind(host_link) != "veth" or link_kind(pod_link) != "veth":
         raise ValueError("not a dedicated bridge/veth pair")
     h, c = host_link.get("ifindex"), pod_link.get("ifindex")
-    if type(h) is not int or type(c) is not int or h <= 0 or c <= 0:
+    if type(h) is not int or type(c) is not int or not 0 < h <= 0x7fffffff or not 0 < c <= 0x7fffffff:
         raise ValueError("invalid veth ifindex")
-    netnsid = namespace_id(netns)
-    mismatches = reciprocal_veth_mismatches(host_link, pod_link, h, c, netnsid, host_mac)
+    netnsid = namespace_id_fd(fd)
+    mismatches = binding_mismatches(host_link, pod_link, h, c, netnsid, host_mac, allow_add_mac_drift)
     if mismatches:
         raise ValueError("reciprocal veth identity, namespace or bridge membership mismatch: " + ",".join(mismatches))
+    # Unlike the ADD-only pre-pin host observation, the Pod MAC/IP allocation
+    # is always exact; it is the source authority used by every tc filter.
     if pod_link.get("address") != mac:
         raise ValueError("actual MAC differs from CNI allocation")
     actual = [a for a in pod_link.get("addr_info", []) if a.get("family") == "inet"]
     if len(actual) != 1 or actual[0].get("local") != ip or actual[0].get("prefixlen") != 24:
         raise ValueError("actual IPv4 differs from CNI allocation")
-    return previous, Binding(host, h, container, c, netns, netnsid, ip, mac)
+    verify_namespace_path(netns, fd)
+    return previous, Binding(host, h, container, c, netns, netnsid, ip, mac), host_mac
+
+
+def checked_binding(config, netns, container):
+    fd = open_namespace(netns)
+    try:
+        previous, binding, _ = observe_binding(config, netns, container, fd)
+        return previous, binding
+    finally:
+        os.close(fd)
+
+
+def wait_owned_veth_udev(host):
+    # udev's host .link persistent-MAC policy can act after CNI creates and
+    # reports a veth. Wait only for this proven device, not the global queue.
+    # A disposable private host netns is not managed by the initial host udev.
+    if namespace_inode("/proc/self/ns/net") != namespace_inode("/proc/1/ns/net") or not os.path.exists("/run/udev/control"):
+        return
+    udevadm=shutil.which("udevadm")
+    if udevadm is None:
+        raise ValueError("host udev device initialization helper unavailable")
+    try:
+        active=subprocess.run([udevadm,"control","--ping","--timeout=1"],check=False,capture_output=True,timeout=3)
+        if active.returncode==0:
+            subprocess.run([udevadm,"wait","--timeout=2",f"/sys/class/net/{interface_name(host)}"],check=True,capture_output=True,timeout=3)
+    except (OSError,subprocess.SubprocessError):
+        raise ValueError("host veth device initialization unavailable") from None
+
+
+def verify_explicit_host_mac(binding):
+    # Linux NET_ADDR_SET (3) causes udev persistent policy to respect an
+    # explicitly chosen MAC, including an explicit same-value assignment.
+    # sysfs reads are scoped to this host netns and the exact proved device.
+    base=f"/sys/class/net/{interface_name(binding.host)}"
+    try:
+        with open(base+"/ifindex",encoding="ascii") as source:
+            index=source.read(32).strip()
+        with open(base+"/addr_assign_type",encoding="ascii") as source:
+            kind=source.read(32).strip()
+        with open(base+"/ifindex",encoding="ascii") as source:
+            after=source.read(32).strip()
+    except (OSError,UnicodeError):
+        raise ValueError("host veth MAC assignment proof unavailable") from None
+    if index!=str(binding.host_index) or after!=index or kind!="3":
+        raise ValueError("host veth MAC is not explicitly pinned")
+
+
+def prepare_add_binding(config, netns, container, fd):
+    # Only ADD may restore the ORIGINAL canonical CNI host MAC, never adopt
+    # a changed MAC. The host endpoint is independently proved by reciprocal
+    # kernel peer indices, exact namespace FD/ID, bridge and Pod MAC/IP.
+    # No host-wide udev configuration or bridge mutation. The host root
+    # namespace is trusted; another privileged actor can already mutate tc.
+    previous, initial, expected=observe_binding(config,netns,container,fd,allow_add_mac_drift=True)
+    wait_owned_veth_udev(initial.host)
+    _, current, wanted=observe_binding(config,netns,container,fd,allow_add_mac_drift=True)
+    if current!=initial or wanted!=expected:
+        raise ValueError("sandbox veth changed before host MAC pin")
+    # Last observation was exact immutable identity on the same FD. A
+    # same-value set is intentional: mark NET_ADDR_SET before tc/receipt.
+    pin_host_mac(current.host_index,expected)
+    _, final, wanted=observe_binding(config,netns,container,fd)
+    if final!=current or wanted!=expected:
+        raise ValueError("sandbox veth changed during host MAC pin")
+    verify_explicit_host_mac(final)
+    verify_namespace_path(netns,fd)
+    return previous,final
 
 
 def filter_specs(binding):
@@ -312,20 +459,20 @@ def tc_install(binding):
                 "skip_hw", *keys, "action", action)
 
 
-def ipv6_disabled(binding):
+def ipv6_disabled(binding,fd):
     for name in ("all", "default", binding.container):
-        if nsrun(binding.netns, "sysctl", "-n", f"net.ipv6.conf.{name}.disable_ipv6").strip() != "1":
+        if nsrun_fd(fd, "sysctl", "-n", f"net.ipv6.conf.{name}.disable_ipv6").strip() != "1":
             raise ValueError("IPv6 is not disabled for the Pod namespace")
-    link = one_json(nsrun(binding.netns, "ip", "-j", "addr", "show", "dev", binding.container))
+    link = one_json(nsrun_fd(fd, "ip", "-j", "addr", "show", "dev", binding.container))
     if any(a.get("family") == "inet6" for a in link.get("addr_info", [])):
         raise ValueError("Pod interface still has an IPv6 address")
 
 
-def disable_ipv6(binding):
+def disable_ipv6(binding,fd):
     # Namespaced sysctls only: no host sysctl or shared bridge changes.
     for name in ("all", "default", binding.container):
-        nsrun(binding.netns, "sysctl", "-qw", f"net.ipv6.conf.{name}.disable_ipv6=1")
-    ipv6_disabled(binding)
+        nsrun_fd(fd, "sysctl", "-qw", f"net.ipv6.conf.{name}.disable_ipv6=1")
+    ipv6_disabled(binding,fd)
 
 
 def tc_check(binding):
@@ -385,19 +532,20 @@ def open_state(path):
     return fd
 
 
-def write_receipt(path, container_id, config, binding):
+def write_receipt(path, container_id, config, binding, fd):
     name = receipt_filename(container_id)
     directory = open_state(path)
     temp = ".guard-" + secrets.token_hex(16)
     try:
+        verify_namespace_path(binding.netns,fd)
         record = {"version":1,"containerID":container_id,"config":config,
-                  "binding":asdict(binding),"namespaceInode":list(namespace_inode(binding.netns))}
+                  "binding":asdict(binding),"namespaceInode":list(namespace_fd_inode(fd))}
         raw = json.dumps(record, sort_keys=True).encode()
         if len(raw)>MAX_INPUT:
             raise ValueError("guard receipt too large")
-        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+        receipt_fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                      0o600, dir_fd=directory)
-        with os.fdopen(fd,"wb") as out:
+        with os.fdopen(receipt_fd,"wb") as out:
             out.write(raw); out.flush(); os.fsync(out.fileno())
         # Refuse overwriting a prior ID; CNI ADD must not duplicate an
         # existing sandbox identity. Link atomically installs a new name.
@@ -432,19 +580,26 @@ def verify_receipt(path, container_id, ip, expected_scope=(str(NETWORK),None)):
     if record.get("version")!=1 or record.get("containerID")!=container_id:
         raise ValueError("guard receipt container identity mismatch")
     expected=record["binding"]
-    if expected.get("ip")!=ip or namespace_inode(expected["netns"])!=tuple(record["namespaceInode"]):
+    if expected.get("ip")!=ip:
         raise ValueError("guard receipt address or namespace identity mismatch")
     config=record["config"]
     if config.get("stateDir")!=path:
         raise ValueError("guard receipt state directory mismatch")
     if scope_identity(config_scope(config))!=expected_scope:
         raise ValueError("guard receipt expected node/CIDR identity mismatch")
-    _, binding=checked_binding(config,expected["netns"],expected["container"])
-    if asdict(binding)!=expected:
-        raise ValueError("observed veth differs from guard receipt")
-    ipv6_disabled(binding)
-    tc_check(binding)
-    return binding
+    fd=open_namespace(expected["netns"])
+    try:
+        if namespace_fd_inode(fd)!=tuple(record["namespaceInode"]):
+            raise ValueError("guard receipt address or namespace identity mismatch")
+        _, binding, _=observe_binding(config,expected["netns"],expected["container"],fd)
+        if asdict(binding)!=expected:
+            raise ValueError("observed veth differs from guard receipt")
+        ipv6_disabled(binding,fd)
+        tc_check(binding)
+        verify_namespace_path(binding.netns,fd)
+        return binding
+    finally:
+        os.close(fd)
 
 
 def delete_receipt(path, container_id):
@@ -494,24 +649,35 @@ def main():
         fd=open_state(state);os.close(fd)
     netns = os.environ.get("CNI_NETNS", "")
     container = interface_name(os.environ.get("CNI_IFNAME", ""))
-    previous, binding = checked_binding(config, netns, container)
-    if command == "ADD":
-        tc_install(binding)
-        disable_ipv6(binding)
-    ipv6_disabled(binding)
-    tc_check(binding)
-    # Revalidate reciprocal identity after all side effects.
-    _, after = checked_binding(config, netns, container)
-    if after != binding:
-        raise ValueError("sandbox veth changed during guard setup")
-    if state is not None:
-        if command=="ADD":
-            write_receipt(state,container_id,config,binding)
+    fd=open_namespace(netns)
+    try:
+        if command == "ADD":
+            previous, binding = prepare_add_binding(config,netns,container,fd)
+            tc_install(binding)
+            disable_ipv6(binding,fd)
         else:
-            verify_receipt(state,container_id,binding.ip,scope_identity(config_scope(config)))
-    if command == "ADD":
-        previous["cniVersion"] = VERSION
-        print(json.dumps(previous))
+            previous,binding,_=observe_binding(config,netns,container,fd)
+        ipv6_disabled(binding,fd)
+        tc_check(binding)
+        # Strict exact CNI host MAC is rechecked after all side effects;
+        # neither CHECK nor the receipt verifier may repair or adopt drift.
+        _,after,_=observe_binding(config,netns,container,fd)
+        if after!=binding:
+            raise ValueError("sandbox veth changed during guard setup")
+        if command=="ADD":
+            verify_explicit_host_mac(after)
+        if state is not None:
+            if command=="ADD":
+                write_receipt(state,container_id,config,binding,fd)
+            else:
+                verify_receipt(state,container_id,binding.ip,scope_identity(config_scope(config)))
+        if command=="ADD":
+            verify_namespace_path(netns,fd)
+            previous["cniVersion"] = VERSION
+            print(json.dumps(previous))
+    finally:
+        os.close(fd)
+
 
 
 if __name__ == "__main__":
