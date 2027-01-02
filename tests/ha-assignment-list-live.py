@@ -11,6 +11,7 @@ import base64
 import http.client
 import json
 import os
+import re
 from pathlib import Path
 import runpy
 import secrets
@@ -50,7 +51,7 @@ def case(work,cluster,layout,legacy):
             raw=wrapper.read_text()
             needle='sys.stdout.buffer.write(result.stdout);sys.stderr.buffer.write(result.stderr);sys.exit(result.returncode)'
             require(raw.count(needle)==1,'gateway wrapper insertion changed')
-            fault=f"""
+            fault=rf"""
 from pathlib import Path
 arm=Path({str(arm)!r});receipt=Path({str(receipt)!r})
 if arm.exists() and result.returncode==0 and op=='txn':
@@ -60,7 +61,11 @@ if arm.exists() and result.returncode==0 and op=='txn':
                 and x['range_ops']==x['success_ops']==control['ranges']
                 and not x['compare'] and not x['put_ops'] and not x['delete_ops'])
     recent=[json.loads(line) for line in Path({str(trace)!r}).read_bytes().splitlines()[-2:]]
-    if len(recent)==2 and recent[0]['start_ns']>=control['arm_ns'] and all(full(x) for x in recent) and json.loads(result.stdout).get('succeeded') is True:
+    import re
+    log=Path({str(primary.work/'server.log')!r}).read_text(errors='replace')
+    active=re.findall(r'Assignment LIST fixture (begin|end) id=(\d+) atNs=(\d+)',log)
+    current_begin=int(active[-1][2]) if active and active[-1][0]=='begin' else 0
+    if len(recent)==2 and current_begin>=control['arm_ns'] and recent[0]['start_ns']>=current_begin and all(full(x) for x in recent) and json.loads(result.stdout).get('succeeded') is True:
         before=time.time();target=control['expiry']+.1
         if 0<target-before<=3.0 and before<control['expiry']:
             arm.unlink();time.sleep(max(0,target-time.time()))
@@ -75,7 +80,7 @@ if arm.exists() and result.returncode==0 and op=='txn':
             # already returned; hold the next read before executing it.
             before_call='result=subprocess.run('
             require(raw.count(before_call)==1,'gateway pre-read insertion changed')
-            race=f"""
+            race=rf"""
 from pathlib import Path
 race_arm=Path({str(race_arm)!r});race_gate=Path({str(race_gate)!r});race_release=Path({str(race_release)!r});race_call=Path({str(race_call)!r})
 if race_arm.exists() and op=='txn':
@@ -84,10 +89,14 @@ if race_arm.exists() and op=='txn':
     is_full=(len(ops_now)==control['ranges'] and all('request_range' in x for x in ops_now) and not request.get('compare'))
     history_path=Path({str(trace)!r})
     history=[json.loads(x) for x in history_path.read_bytes().splitlines()[-1:]] if history_path.exists() else []
+    import re
+    log=Path({str(primary.work/'server.log')!r}).read_text(errors='replace')
+    active=re.findall(r'Assignment LIST fixture (begin|end) id=(\d+) atNs=(\d+)',log)
+    current_begin=int(active[-1][2]) if active and active[-1][0]=='begin' else 0
     if is_full and history:
         prior=history[0]
         prior_full=(prior['gateway_rc']==0 and prior['operation']=='txn' and prior['range_ops']==prior['success_ops']==control['ranges'] and not prior['compare'] and not prior['put_ops'] and not prior['delete_ops'])
-        if prior_full and control['arm_ns']<=prior['start_ns']<=prior['end_ns']<=start:
+        if prior_full and control['arm_ns']<=current_begin<=prior['start_ns']<=prior['end_ns']<=start:
             race_arm.unlink()
             def publish(path,value):
                 tmp=path.with_suffix('.tmp')
@@ -198,19 +207,40 @@ if race_arm.exists() and op=='txn':
                     row['containers']==[{'name':'main'}] and row['desiredState']=='Assigned' and
                     row['runtimeSpecAvailable'] is True and row['reportSequence']==0 and
                     'spec' not in row and 'status' not in row and 'annotations' not in row)
+        def native_interval(client_start,client_end,status):
+            log=(primary.work/'server.log').read_text(errors='replace')
+            starts=[(int(i),int(at)) for i,at in re.findall(r'Assignment LIST fixture begin id=(\d+) atNs=(\d+)',log)
+                    if client_start<=int(at)<=client_end]
+            ends=[(int(i),int(at),int(code)) for i,at,code in re.findall(r'Assignment LIST fixture end id=(\d+) atNs=(\d+) status=(\d+)',log)
+                  if client_start<=int(at)<=client_end]
+            if len(starts)!=1 or len(ends)!=1:return None
+            ident,begin=starts[0];end_id,end,code=ends[0]
+            if ident!=end_id or code!=status or not client_start<=begin<=end<=client_end:return None
+            return begin,end
+        def traced_interval(client_start,client_end,status):
+            interval=native_interval(client_start,client_end,status)
+            if interval is None:return None,[]
+            begin,end=interval
+            rows=[x for x in P['P']['rows'](trace) if begin<=x['start_ns'] and x['end_ns']<=end]
+            # A partial overlapping operation would contradict the serial
+            # marker boundary. Never count or qualify an ambiguous read.
+            overlap=[x for x in P['P']['rows'](trace) if x['start_ns']<end and x['end_ns']>begin]
+            if rows!=overlap:return None,[]
+            return interval,rows
         def measure(kind,target,shape,check):
             for _ in range(16):
                 if time.monotonic()-last>10:fresh_beat()
                 before=H['prefix_read'](cluster,prefix);owner=H['owner'](cluster)
                 t0=time.monotonic_ns();status,value=request('GET',target);t1=time.monotonic_ns()
-                traced=[x for x in P['P']['rows'](trace) if t0<=x['start_ns'] and x['end_ns']<=t1]
+                interval,traced=traced_interval(t0,t1,status)
                 order=[P['classify'](x,layout,True) for x in traced]
                 after=H['prefix_read'](cluster,prefix);owner_after=H['owner'](cluster)
                 ok=check(status,value)
                 unchanged=before==after and owner==owner_after==original_owner
-                exact=ok and unchanged and order==shape
+                exact=ok and unchanged and interval is not None and order==shape
                 samples.append({'kind':kind,'status':status,'elapsedMs':round((t1-t0)/1e6,3),'gatewayOrder':order,
-                                'exactResponse':ok,'noDurableMutationOrOwnerChange':unchanged,'exactOrderedShape':exact})
+                                'exactResponse':ok,'noDurableMutationOrOwnerChange':unchanged,'exactOrderedShape':exact,
+                                'nativeMarkerUniqueAndContained':interval is not None,'nativeHandlerMs':round((interval[1]-interval[0])/1e6,3) if interval else None})
                 if exact:return value
                 require(status in (0,200,403,503),'unexpected actual LIST status')
                 if status==200:require(ok,'actual LIST projection leaked or changed')
@@ -232,8 +262,13 @@ if race_arm.exists() and op=='txn':
         exact_denial(path,who='wrong')
         exact_denial(path,who='admin')
         exact_denial(path.replace('/worker-a/','/worker-other/'))
-        expect((400,),'GET',path+'?extra=1')
-        expect((400,),'GET',path,{'unused':True})
+        # Exact private auth may refuse a query before the handler sees
+        # it (actual baseline403), or the handler can return400. Require
+        # explicit denial and never accept a projection with malformed input.
+        for badpath,body in ((path+'?extra=1',None),(path,{'unused':True})):
+            code,value=request('GET',badpath,body)
+            require(code in (400,403) and (not isinstance(value,dict) or 'items' not in value),
+                    'malformed assignment LIST did not fail closed')
         # This is still a desired-only reservation; no actual ACK was sent.
         meta=probe['metadata']
         runtime=f"{path}/kube-system/{meta['name']}/runtime-spec/{meta['uid']}/{meta['resourceVersion']}"
@@ -251,9 +286,11 @@ if race_arm.exists() and op=='txn':
                 before=time.monotonic_ns();code,value=request('GET',path);after=time.monotonic_ns()
                 arm.unlink(missing_ok=True)
                 actual=json.loads(receipt.read_bytes()) if receipt.exists() else {}
-                exact=(code==403 and isinstance(value,dict) and 'items' not in value and
+                interval,traced=traced_interval(before,after,code)
+                exact=(code==403 and isinstance(value,dict) and 'items' not in value and interval is not None and
+                       [P['classify'](x,layout,True) for x in traced]==['full_reads','full_reads'] and
                        actual.get('actualFinalFullReadSucceeded') and actual.get('proofBeforeExpiry') and actual.get('returnedAfterExpiry') and
-                       before<=actual.get('firstNs',0)<=actual.get('finalNs',0)<=actual.get('returnNs',0)<=after)
+                       interval[0]<=actual.get('firstNs',0)<=actual.get('finalNs',0)<=actual.get('returnNs',0)<=interval[1])
                 expiry_evidence={'attempt':attempt+1,'httpStatus':code,'proof':actual,'qualified':bool(exact)}
                 require(not(code==200 and actual.get('returnedAfterExpiry')),'stale assignment LIST returned after real heartbeat expiry')
                 if exact:qualified=True;break
@@ -328,10 +365,10 @@ if race_arm.exists() and op=='txn':
                 thread.join(timeout=8)
             require(not thread.is_alive(),'actual in-flight LIST did not complete')
             status=race_result.get('status');value=race_result.get('value')
-            traces=[x for x in P['P']['rows'](trace) if race_result['startNs']<=x['start_ns'] and x['end_ns']<=race_result['endNs']]
+            interval,traces=traced_interval(race_result['startNs'],race_result['endNs'],status)
             order=[P['classify'](x,layout,True) for x in traces]
             call=json.loads(race_call.read_bytes()) if race_call.exists() else {}
-            exact=(len(traces)==2 and order==['full_reads','full_reads'] and
+            exact=(interval is not None and len(traces)==2 and order==['full_reads','full_reads'] and
                    traces[0]['start_ns']==gate['outerStartNs'] and traces[0]['end_ns']==gate['outerEndNs'] and
                    traces[1]['start_ns']==gate['handlerStartNs'] and call.get('released') is True and
                    gate['outerEndNs']<=gate['handlerStartNs']<=revoked_at<=call.get('actualCallStartNs',0)<=traces[1]['end_ns'])
@@ -344,7 +381,7 @@ if race_arm.exists() and op=='txn':
             owner_loss_evidence={'qualified':True,'actualLeaseRevoked':True,'actualOuterReadSucceeded':True,
                 'leaseRevokedBeforeHandlerReadExecuted':True,'httpStatus':status,'gatewayOrder':order}
         print(json.dumps({'layout':layout,'variant':'baseline' if legacy else 'candidate','actualBoundHA':True,'runtimeAttestation':False,
-                          'actualACK':False,'expectedPositiveFullReads':len(expected),'exactEmptyAndNonempty':True,
+                          'actualACK':False,'fixtureOnlyNativeRequestMarkers':True,'expectedPositiveFullReads':len(expected),'exactEmptyAndNonempty':True,
                           'realWrongIdentityEpochAndRevokeDenials':True,'freshnessRecovery':True,
                           'idempotentDenialReadTimeouts':read_timeouts,'expiryProof':expiry_evidence,'ownerLossProof':owner_loss_evidence,'samples':samples},sort_keys=True),flush=True)
     except BaseException:

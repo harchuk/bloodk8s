@@ -1,0 +1,25 @@
+--- a/src/watch.blood
++++ b/src/watch.blood
+@@ -325,10 +325,21 @@
+         let path=std.bytes.to_str(req.path()) ?? ""
+         let method=req.method()
+         let watching=requested_watch(req)
++        // Fixture-only exact request boundary: no payload, path,
++        // principal, identity or authorization inputs are logged.
++        // Applied to both measured builds, never shipping source.
++        let list_probe=if bloodk8s.node_workloads.route(path,method) is .Some(route_){route_.action=="list"}else{false}
++        let fixture_id=meta.request_id
++        if list_probe{std.sys.Stdio.eprintln("Assignment LIST fixture begin id=$fixture_id atNs=$start")}
+         let outcome=dispatch(meta,mut req,states)
++        let code=outcome_status(outcome)
++        if list_probe{
++            let end=std.sys.Clock.now()
++            std.sys.Stdio.eprintln("Assignment LIST fixture end id=$fixture_id atNs=$end status=$code")
++        }
+         // Do not measure scrapes, which otherwise create self-induced GETs.
+         if path!="/metrics" && path!="/metrics/ha" {
+-            bloodk8s.reconcile_metrics.Stats.record_api(method,watching,outcome_status(outcome),start,std.sys.Clock.now())
++            bloodk8s.reconcile_metrics.Stats.record_api(method,watching,code,start,std.sys.Clock.now())
+         }
+         move outcome
+     }

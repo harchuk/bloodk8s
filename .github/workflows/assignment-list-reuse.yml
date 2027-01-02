@@ -28,6 +28,17 @@ jobs:
         run: |
           git show dcbbbbfc0e585966118b5e48dfd290552c0ac509:src/node_workloads.blood > src/node_workloads.blood
           test "$(git diff --name-only)" = src/node_workloads.blood
+      - name: Fixture-only native assignment LIST boundary
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          git apply --check tests/assignment-list-request-boundary.patch
+          git apply tests/assignment-list-request-boundary.patch
+          if [[ "$VARIANT" == baseline ]]; then
+            test "$(git diff --name-only)" = "$(printf 'src/node_workloads.blood\nsrc/watch.blood')"
+          else
+            test "$(git diff --name-only)" = src/watch.blood
+          fi
       - name: Install compiler prerequisites
         run: |
           sudo apt-get update
