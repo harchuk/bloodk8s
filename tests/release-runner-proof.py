@@ -109,9 +109,23 @@ def main():
         fd=os.open(args.proof,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_CLOEXEC,0o600)
         with os.fdopen(fd,'w') as out:json.dump(now,out,sort_keys=True);out.write('\n');out.flush();os.fsync(out.fileno())
     else:
-        distinct(read_proof(args.firstProof),now)
-        print('PASS: distinct disposable runner machine and boot fingerprints, exact same source/run/attempt',flush=True)
+        # Diagnostic-only: do not relax the strict independent-runner proof.
+        # Report safe equality booleans and compare the bytes even on proof
+        # refusal, preserving the failure and never labeling it qualified.
+        proof_ok=False
+        try:
+            previous=read_proof(args.firstProof)
+            print(json.dumps({'sameSaltedMachineFingerprint':previous['saltedMachineIdSha256']==now['saltedMachineIdSha256'],
+                              'sameSaltedBootFingerprint':previous['saltedBootIdSha256']==now['saltedBootIdSha256'],
+                              'sameSourceRunAttempt':all(previous[k]==now[k] for k in ('sourceCommit','runId','runAttempt','runnerEnvironment'))},sort_keys=True),flush=True)
+            proof_ok=distinct(previous,now)
+            print('PASS: distinct disposable runner machine and boot fingerprints, exact same source/run/attempt',flush=True)
+        except Refused as exc:
+            print('Observed runner identity refusal (not qualified): '+str(exc),flush=True)
+        except (ValueError,OSError,TypeError):
+            print('Observed invalid runner identity proof (not qualified)',flush=True)
         compare(args.firstArtifacts,args.secondArtifacts,now['sourceCommit'])
+        require(proof_ok,'independent runner identity not qualified despite exact artifact bytes')
         print('PASS: independent fresh hosted runner reproduced complete archive and all sidecars byte-for-byte',flush=True)
 
 
