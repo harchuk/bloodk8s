@@ -2,6 +2,7 @@
 """Actual native worker mTLS mesh ACK and lease withdrawal on a fresh VM."""
 import base64
 import copy
+import contextlib
 import fcntl
 import hashlib
 import http.client
@@ -49,6 +50,8 @@ def main():
     assert os.geteuid()==0 and os.environ.get("BLOODK8S_E2E_DISPOSABLE")=="1"
     execute=os.environ.get("BLOODK8S_WORKER_EXECUTE")=="1"
     health=os.environ.get("BLOODK8S_WORKER_HEALTH")=="1"
+    bound_expiry=os.environ.get("BLOODK8S_BOUND_EXPIRY_LAYOUT","")
+    assert not bound_expiry or (health and bound_expiry in ("records-v1","snapshot-v2")), "bound expiry requires actual protected health workload"
     scheduling=os.environ.get("BLOODK8S_WORKER_SCHEDULER")=="1"
     recovery=os.environ.get("BLOODK8S_WORKER_RECOVERY")=="1"
     terminal=os.environ.get("BLOODK8S_WORKER_TERMINAL")=="1"
@@ -73,8 +76,29 @@ def main():
     assert not workerstate.exists()
     for port in (8080,6443):
         with socket.socket() as s:s.settimeout(.2);assert s.connect_ex(("127.0.0.1",port))!=0
-    with tempfile.TemporaryDirectory(prefix="worker-mesh-live-") as temp:
-        work=Path(temp);state=work/"state";state.mkdir(mode=0o700);fakebin=work/"control-bin";fakebin.mkdir()
+    with tempfile.TemporaryDirectory(prefix="worker-mesh-live-") as temp, contextlib.ExitStack() as owned:
+        work=Path(temp);ha_primary=ha_peer=ha_cluster=None
+        if bound_expiry:
+            # Existing real pinned etcd fixture and native bound API entrypoint.
+            # Dedicated rootful runtime belongs only to this existing health
+            # E2E; no state seeding, no synthetic CRI observations.
+            ha=runpy.run_path(str(ROOT/"tests/ha-api-failover-live.py"))
+            etcd_dir=work/"etcd";etcd_dir.mkdir(mode=0o700)
+            ha_cluster=ha["Cluster"](etcd_dir);owned.callback(ha_cluster.cleanup)
+            for i in range(3):ha_cluster.start(i)
+            ha_cluster.healthy([0,1,2]);ha["rbac"]["gateway_client_certificate"](ha_cluster)
+            ha_cluster.accounts=ha["rbac"]["provision"](ha_cluster,{name:ha["PREFIX"] for name in ("native-writer","ha-primary","ha-standby")})
+            policy={"health_bootstrap":True,"remote_scheduling":False}
+            peer_ports=ha["E"]["free_ports"](2)
+            assert not any(p in (8080,6443) for p in peer_ports)
+            ha_primary=ha["Instance"](work/"primary",ha_cluster,(8080,6443),initialize=True,layout=bound_expiry,endpoint=ha_cluster.endpoints[0],account="ha-primary",runtime_policy=policy)
+            owned.callback(ha_primary.stop)
+            ha_peer=ha["Instance"](work/"standby",ha_cluster,peer_ports,initialize=False,layout=bound_expiry,endpoint=ha_cluster.endpoints[0],account="ha-standby",keyring=(ha_primary.state/"storage.keys").read_bytes(),auth_source=ha_primary.state,runtime_policy=policy)
+            owned.callback(ha_peer.stop)
+            state=ha_primary.state
+        else:
+            state=work/"state";state.mkdir(mode=0o700)
+        fakebin=work/"control-bin";fakebin.mkdir()
         wrapper=fakebin/"blood-cri"
         wrapper.write_text(f'#!/bin/sh\nexec "{ROOT}/bin/blood-cri" --endpoint "unix://{work}/missing.sock" "$@"\n');wrapper.chmod(0o700)
         env=dict(os.environ,BLOODK8S_STATE_DIR=str(state),PATH=f'{fakebin}:{os.environ["PATH"]}')
@@ -84,6 +108,8 @@ def main():
         run("bash",ROOT/"scripts/api-tls.sh",env=env);ca=work/"ca";make_ca(ca)
         client=cert(ca,work,"worker-live","worker-live")
         run("python3",ROOT/"scripts/node-transport.py","--state-dir",state,"--ca",ca.with_suffix(".crt"),env=env)
+        if bound_expiry:
+            run("python3",ROOT/"scripts/node-transport.py","--state-dir",ha_peer.state,"--ca",ca.with_suffix(".crt"),env=ha_peer.env)
         admin=(state/"auth.token").read_text().strip()
         ctx=ssl.create_default_context(cafile=str(state/"api.crt"))
         workerctx=ssl.create_default_context(cafile=str(state/"api.crt"));workerctx.load_cert_chain(str(client[0]),str(client[1]))
@@ -102,6 +128,11 @@ def main():
                 res=conn.getresponse();raw=res.read();return res.status,json.loads(raw) if raw.startswith(b"{") else raw
             finally:conn.close()
         def start():
+            if bound_expiry:
+                ha_primary.start();ha["await_leader"](ha_primary,200)
+                ha_peer.start();ha["await_leader"](ha_peer,503)
+                assert ha["owner"](ha_cluster) is not None
+                return ha_primary.process
             with open(work/"server.log","ab") as out:
                 p=subprocess.Popen(["flock","-w","10","-F",str(state/"cluster.lock"),"bash",str(ROOT/"scripts/serve-api.sh"),str(ROOT/"bin/bloodk8s"),str(ROOT/"bin/blood-tls")],cwd=state,env=env,stdout=out,stderr=out)
             for _ in range(150):
@@ -872,15 +903,30 @@ def main():
                 assert request("GET",probe)[1]["metadata"]["uid"]==uid
                 # Keep the actual API alive and stop the real worker, prove
                 # capability and materialized Ready gate expire without it.
+                if bound_expiry:
+                    code,prior=request("GET",probe)
+                    assert code==200 and prior["metadata"]["uid"]==uid and prior["status"]["phase"]=="Running"
+                    assert prior["status"].get("podIP")==ip and "bloodk8s.io/node-sandbox-proof" in prior["metadata"].get("annotations",{})
+                    prior_rv=int(prior["metadata"]["resourceVersion"]);old_owner=ha["owner"](ha_cluster)
                 worker.terminate();assert worker.wait(timeout=45)!=0
                 for _ in range(100):
                     ccode,cap=request("GET",capability,who="worker")
                     ncode,node=request("GET","/api/v1/nodes/worker-live")
-                    if ncode==200 and not any(c.get("type")=="Bloodk8sExecutionCapability" and c.get("status")=="True" for c in node["status"]["conditions"]) and (ccode==403 or (ccode==200 and cap.get("active") is False)):break
+                    expired=True
+                    if bound_expiry:
+                        pcode,current=request("GET",probe)
+                        expired=(pcode==200 and current["metadata"]["uid"]==uid and int(current["metadata"]["resourceVersion"])>prior_rv and
+                                 current["status"]["phase"]=="Unknown" and not current["status"].get("podIP") and
+                                 "bloodk8s.io/node-sandbox-proof" not in current["metadata"].get("annotations",{}))
+                    if expired and ncode==200 and not any(c.get("type")=="Bloodk8sExecutionCapability" and c.get("status")=="True" for c in node["status"]["conditions"]) and (ccode==403 or (ccode==200 and cap.get("active") is False)):break
                     time.sleep(.2)
-                else:raise AssertionError("stopped worker capability remained active")
+                else:raise AssertionError("stopped worker capability or actual observed Pod remained active")
                 assert node["metadata"]["uid"]==node_uid
                 assert request("GET",probe)[1]["metadata"]["uid"]==uid
+                if bound_expiry:
+                    ha["await_leader"](ha_primary,200);ha["await_leader"](ha_peer,503)
+                    assert ha["owner"](ha_cluster)==old_owner and old_owner is not None
+                    print("PASS: actual bound "+bound_expiry+" Running CRI health Pod expired to Unknown with same UID, higher RV, sandbox proof/IP withdrawn after real worker stop; actual owner stable",flush=True)
                 print("PASS: automatic protected real health sandbox and Running application, actual CNI receipt and excluded Service endpoints, current execution capability then real loss expiry, no forged Node Ready")
                 stop(p);p=None
             else:

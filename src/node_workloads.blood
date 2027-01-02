@@ -911,10 +911,31 @@ fn expire_value(p:std.json.Value)->std.json.Value{
     if attempt_floors(p) is .Some(floors){annotations=set(annotations,bloodk8s.node_scope.CONTAINER_ATTEMPTS,t(attempt_wire(floors).encode()))}
     set(set(p,"status",status),"metadata",set(meta,"annotations",annotations))
 }
-fn stale_observed(snapshot:bloodk8s.store.Snapshot,p:std.json.Value,now:u64)->bool{
+// Static eligibility only. No local timestamp, authority or cached
+// runtime proof is substituted for the actual expiry observation.
+fn remotely_observed(p:std.json.Value)->bool{
     let node=s(f(p,"spec"),"nodeName");let phase=s(f(p,"status"),"phase")
     node!="" && node!=bloodk8s.node_scope.LOCAL && phase!="Succeeded" && phase!="Failed" &&
-      (phase=="Running" || !sandbox_proof(p).is_null()) && !observation_current(snapshot,p,now)
+      (phase=="Running" || !sandbox_proof(p).is_null())
+}
+// HA work-family selection already holds a fully validated snapshot.
+// Skip only structurally known Pods for which the exact static predicate
+// makes stale_observed impossible. Unknown/malformed shape is conservative.
+pub fn may_expire_observation(p:std.json.Value)->bool{
+    let spec=f(p,"spec");let status=f(p,"status");let meta=f(p,"metadata")
+    if !p.is_object() || !spec.is_object() || !status.is_object() || !meta.is_object(){return true}
+    let phase=s(status,"phase")
+    if phase!="Pending" && phase!="Running" && phase!="Unknown" && phase!="Succeeded" && phase!="Failed"{return true}
+    let node=f(spec,"nodeName")
+    if !node.is_null() && node.as_str().is_none(){return true}
+    let annotations=f(meta,"annotations")
+    if !annotations.is_null() && !annotations.is_object(){return true}
+    let proof=f(annotations,bloodk8s.node_scope.SANDBOX_PROOF)
+    if !proof.is_null() && (proof.as_str().is_none() || sandbox_proof(p).is_null()){return true}
+    remotely_observed(p)
+}
+fn stale_observed(snapshot:bloodk8s.store.Snapshot,p:std.json.Value,now:u64)->bool{
+    remotely_observed(p) && !observation_current(snapshot,p,now)
 }
 pub fn expire_observations()->bool needs {std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
     let .Some(now)=now_seconds() else{return false}

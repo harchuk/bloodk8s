@@ -19,7 +19,7 @@ pub fn work(snapshot:bloodk8s.store.Snapshot)->Work {
             // These resource types alone have no controller-owned workloads,
             // runtime observations, remote nodes or scheduled Job accounts.
             "namespaces"|"configmaps"|"secrets"|"roles"|"rolebindings"|"clusterroles"|"clusterrolebindings"|"storageclasses"=>(),
-            "pods"=>{flags.expire=true;flags.workload=true},
+            "pods"=>{if bloodk8s.node_workloads.may_expire_observation(record.value){flags.expire=true};flags.workload=true},
             "services"|"endpoints"|"endpointslices"=>{flags.endpoints=true},
             "nodes"|"nodeagents"|"nodeenrollments"|"meshledgers"|"meshacks"|"nodecapabilities"=>{flags.remote=true},
             "jobs"|"cronjobs"|"cronaccounts"=>{flags.cron=true;flags.workload=true},
@@ -59,4 +59,26 @@ test "HA work flags avoid only provably empty independent controller families" {
     assert work(fixture(["future-resource"]))==Work{expire:true,remote:true,cron:true,workload:true,endpoints:true}
     assert work(fixture(["services","endpoints","endpointslices"]))==Work{endpoints:true}
     assert work(fixture(["pods","nodeagents","cronjobs"]))==Work{expire:true,remote:true,cron:true,workload:true}
+}
+
+fn work_for(value:std.json.Value)->Work {
+    work(bloodk8s.store.Snapshot{records:[bloodk8s.store.Record{kind:"pods",namespace_:"default",name:"fixture",value:value}]})
+}
+test "HA expiry work flag skips known pre-observation Pods but retains fresh expiry and unknowns" {
+    let pending=std.json.Value.parse(r#"{"metadata":{"name":"fixture"},"spec":{"nodeName":"worker-a"},"status":{"phase":"Pending"}}"#)?
+    let unbound=std.json.Value.parse(r#"{"metadata":{"name":"fixture"},"spec":{},"status":{"phase":"Pending"}}"#)?
+    let observed=std.json.Value.parse(r#"{"metadata":{"name":"fixture","annotations":{"bloodk8s.io/node-sandbox-proof":"{}"}},"spec":{"nodeName":"worker-a"},"status":{"phase":"Pending"}}"#)?
+    let running=std.json.Value.parse(r#"{"metadata":{"name":"fixture"},"spec":{"nodeName":"worker-a"},"status":{"phase":"Running"}}"#)?
+    let local=std.json.Value.parse(r#"{"metadata":{"name":"fixture"},"spec":{"nodeName":"bloodk8s"},"status":{"phase":"Running"}}"#)?
+    let terminal=std.json.Value.parse(r#"{"metadata":{"name":"fixture","annotations":{"bloodk8s.io/node-sandbox-proof":"{}"}},"spec":{"nodeName":"worker-a"},"status":{"phase":"Succeeded"}}"#)?
+    let unknown=std.json.Value.parse(r#"{"metadata":{"name":"fixture"},"spec":{"nodeName":"worker-a"},"status":{"phase":"Future"}}"#)?
+    let malformed=std.json.Value.parse(r#"{"metadata":{"name":"fixture","annotations":{"bloodk8s.io/node-sandbox-proof":"malformed"}},"spec":{"nodeName":"worker-a"},"status":{"phase":"Pending"}}"#)?
+    assert work_for(pending)==Work{workload:true}
+    assert work_for(unbound)==Work{workload:true}
+    assert work_for(observed)==Work{expire:true,workload:true}
+    assert work_for(running)==Work{expire:true,workload:true}
+    assert work_for(local)==Work{workload:true}
+    assert work_for(terminal)==Work{workload:true}
+    assert work_for(unknown)==Work{expire:true,workload:true}
+    assert work_for(malformed)==Work{expire:true,workload:true}
 }
