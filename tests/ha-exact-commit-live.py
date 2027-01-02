@@ -34,7 +34,8 @@ def watch_events(instance,anchor):
 def trace_rows(work):
     return [json.loads(x) for x in (work/"trace.jsonl").read_text().splitlines()]
 def case(work,layout,fault):
-    work.mkdir(mode=0o700);c=Cluster(work/"etcd");a=b=None;ports=E["free_ports"](4)
+    work.mkdir(mode=0o700);(work/"etcd").mkdir(mode=0o700)
+    c=Cluster(work/"etcd");a=b=None;ports=E["free_ports"](4)
     target_name="exact-commit-target";anchor_name="exact-commit-anchor";follow_name="exact-commit-after-"+fault
     root=PREFIX+(b"snapshot" if layout=="snapshot-v2" else b"records-v1/format")
     target=root if layout=="snapshot-v2" else RECORDS+b"objects/"+component(b"namespaces")+b"//"+component(target_name.encode())
