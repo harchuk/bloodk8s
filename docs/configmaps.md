@@ -95,9 +95,13 @@ Limits: 32 manager/operation pairs, 1,024 total managed field claims and
 ASCII bytes. Empty maps do not themselves acquire ownership, explicit null
 and unsupported fields are rejected. Raw Apply requests accept JSON bodies
 (the representation kubectl sends) under `application/apply-patch+yaml`;
-native YAML-wire decoding, dry-run, CSA ownership migration/reset and
+native YAML-wire decoding, CSA ownership migration/reset and
 schema-driven associative list ownership are not implemented. Deployment and
 Service have their own [bounded Apply contracts](client-side-apply.md);
 remaining kinds reject server-side apply. Client-side apply continues to work.
 
 Reference: [Kubernetes Server-Side Apply](https://kubernetes.io/docs/reference/using-api/server-side-apply/).
+
+Bounded [local server dry-run](local-dry-run.md) previews the same ConfigMap
+admission and managed fields without a resource or journal write. Remote
+etcd dry-run is not supported.

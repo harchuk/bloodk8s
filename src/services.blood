@@ -85,6 +85,16 @@ fn used(ip:str, existing:Vec<std.json.Value>)->bool {
 // Only single-stack ClusterIP is implemented. The API serializes allocation and
 // storage under its request lock; duplicate user-requested addresses fail closed.
 pub fn allocate(spec:std.json.Value)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    allocate_existing(spec,bloodk8s.store.list("services","")?)
+}
+// Preview computes the same address and defaults from its exact snapshot,
+// but does not reserve an address, write rules, or reconcile endpoints.
+pub fn allocate_preview(spec:std.json.Value,snapshot:bloodk8s.store.Snapshot)->Option<std.json.Value>{
+    let existing:Vec<std.json.Value>=[]
+    for record in snapshot.records{if record.kind=="services"{existing.push(record.value.clone())}}
+    allocate_existing(spec,existing)
+}
+fn allocate_existing(spec:std.json.Value,existing:Vec<std.json.Value>)->Option<std.json.Value>{
     let kind=s(spec,"type")
     if kind!="" && kind!="ClusterIP" {return .None}
     let selector=f(spec,"selector")
@@ -94,7 +104,6 @@ pub fn allocate(spec:std.json.Value)->Option<std.json.Value> needs {std.sys.Fs,s
             if values.get(i).as_str().is_none() {return .None}
         }
     }
-    let existing=bloodk8s.store.list("services","")?
     let ip=s(spec,"clusterIP")
     let headless=ip=="None"
     if headless {

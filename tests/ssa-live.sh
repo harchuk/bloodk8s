@@ -68,7 +68,7 @@ apply gitops-b "$work/ssa-empty.json"
 get | python3 -c 'import json,sys; x=json.load(sys.stdin); assert x["data"]=={"b":"operator"}; e=x["metadata"]["managedFields"]; assert len(e)==1 and e[0]["operation"]=="Update" and e[0]["manager"]=="operator" and e[0]["fieldsV1"]=={"f:data":{"f:b":{}}}'
 # Forging ownership or selecting unsupported paths never mutates live data.
 get >"$work/ssa-before"
-for query in '' 'fieldManager=one&force=broken' 'fieldManager=one&fieldManager=two' 'fieldManager=one&dryRun=All'; do
+for query in '' 'fieldManager=one&force=broken' 'fieldManager=one&fieldManager=two' 'fieldManager=one&dryRun=Invalid' 'fieldManager=one&dryRun=&dryRun=All'; do
     [[ "$(code -X PATCH -H 'Content-Type: application/apply-patch+yaml' --data-binary @"$work/ssa-first.json" "$item?$query")" == 400 ]]
 done
 for body in '{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"settings","managedFields":[]}}' '{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"settings"},"binaryData":{"x":"YQ=="}}' '{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"settings"},"data":null}' '{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"settings"},"data":{"x":"1","x":"2"}}'; do

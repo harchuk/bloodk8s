@@ -116,6 +116,20 @@ kc create rolebinding secret-granted --role=secret-get --user=writer-granted
 reject client writer-no-get create -f "$work/pod.yaml"
 reject client writer-no-get create -f "$work/deployment.yaml"
 reject client writer-granted -n consumer-other create -f "$work/pod.yaml"
+# The same Secret authorization must apply to a dry-run Deployment. Preview
+# never persists provenance or ciphertext, creates Pods, or returns Secret
+# bytes. A granted writer receives the same stamped candidate as real create.
+cp "$state/cluster.json" "$work/dry-before"
+reject client writer-no-get create -f "$work/deployment.yaml" --dry-run=server
+client writer-granted create -f "$work/deployment.yaml" --dry-run=server -o json >"$work/dry-consumer.json"
+python3 - "$work/dry-consumer.json" <<'PY_DRY_SECRET'
+import json,sys
+value=json.load(open(sys.argv[1]))
+assert value["spec"]["template"]["metadata"]["annotations"]["bloodk8s.io/secret-consumer"]=="v1:default:rbac:writer-granted"
+assert "synthetic-env-private" not in json.dumps(value) and "synthetic-other-private" not in json.dumps(value)
+PY_DRY_SECRET
+cmp "$work/dry-before" "$state/cluster.json"
+reject kc get deployment consumer-deployment
 # Reserved marker cannot be supplied even by a writer already granted get.
 python3 - "$work/forged.json" <<'PY'
 import json,sys

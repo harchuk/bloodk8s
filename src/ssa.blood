@@ -50,8 +50,8 @@ pub fn options(q:Vec<(str,str)>,applying:bool)->Options{
         }else if applying && key=="fieldValidation"{
             if found_validation || (value!="Strict" && value!=""){return Options{message:"Only strict Apply field validation is supported"}}
             found_validation=true
-        }else if applying && key=="dryRun"{
-            if found_dryrun || value!=""{return Options{message:"Dry run unsupported"}}
+        }else if key=="dryRun"{
+            if found_dryrun || value!="All"{return Options{message:"dryRun must be a single All"}}
             found_dryrun=true
         }
     }

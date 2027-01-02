@@ -170,6 +170,7 @@ this gate passes.
 - [x] ConfigMap-only server-side apply with durable field ownership, conflicts/force, shared ownership and deletion/pruning; actual kubectl 1.30 and 1.38.
 - [x] Bounded Deployment SSA for associative container membership, typed fields, conflicts, force and scale ownership, actual kubectl TLS/restart; rejects unsupported live fields.
 - [x] Bounded Service SSA with atomic selector, associative port/protocol ownership, immutable allocated/headless VIP, exact snapshot admission/RBAC/CAS and restart; actual kubectl v1.30 TLS and checksum-pinned Helm client-template GitOps smoke passed. Actual rootful SSA-driven endpoint and TCP ClusterIP HTTP traffic withdrawal/restoration with unchanged VIP passed CI 53276752677/job 164990856783; full TLS API/restart job 164990856906 passed. Repeated actual Endpoint/EndpointSlice force withdrawal/restore, same VIP and ClusterIP/FQDN HTTP also passed [CI 53277334153/runtime](https://github.com/harchuk/bloodk8s/actions/runs/53277334153/job/164992709337).
+- [ ] Local plaintext/encrypted server dry-run for bounded ConfigMap/Deployment/Service write paths; real kubectl diff and no durable or runtime changes. Remote dry-run remains a separate storage/HA gate.
 - [ ] Wider server-side apply (remaining workload/list semantics), finalizers/deletion propagation,
   remaining multi-container semantics and termination grace periods.
 - [x] Explicit Deployment RollingUpdate subset (one surge, zero unavailable); native, real API and actual containerd rollout tests passed.
