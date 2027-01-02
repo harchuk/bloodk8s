@@ -157,3 +157,7 @@ Secret consumer authorization. Actual remote snapshot-v2 and records-v1 etcd
 explicitly refused unsupported preview without changing resource state;
 normal writes succeeded. See [exact evidence](benchmarks/local-dry-run-20270102.json).
 No remote or HA dry-run or rootful CNI execution is claimed.
+
+### Explicit linearizable owner proof
+
+Exact [b6c9d4 CI](https://github.com/harchuk/bloodk8s/actions/runs/53294142820) passed pinned native 253/253 and all three actual backend/bound jobs. No-auth quorum loss rejects the intrinsic bounded keys-only proof; native legacy snapshot/records renewal and expiry, HA metrics ACK-loss fencing, both bound policy/leased-root cases, active/passive partition (nine acknowledged writes per layout, zero lost/duplicate), and actual mesh final expiry refusal passed. [Proof semantics](ha-owner-proof-design.md) · [sanitized job and artifact evidence](benchmarks/ha-linearizable-owner-proof-20270102.json). Scope is control-plane authority only, not runtime HA or SLA.

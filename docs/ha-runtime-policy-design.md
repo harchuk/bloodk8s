@@ -110,7 +110,9 @@ Extend existing mode_compares(c) at every write/claim/prove/owner refresh:
   permit one bounded renewal, not zero by construction. Failure leaves
   durable pending/fence and releases only the exact still-owned old epoch/
   lease where possible; no repeated renewal or mutation. All commits retain
-  exact compares. Direct leader health stays compare-only without renewal.
+  exact compares. Direct leader health uses the exact authority compares and
+  a bounded nonserializable keys-only root range without lease renewal.
+  See [linearizable owner proof](ha-owner-proof-design.md).
 * Bound immutable mode/runtime/auth create and mod revisions are pinned to the
   actual initial storage root creation revision (format key in records-v1,
   snapshot root in snapshot-v2). Each actual full read verifies all anchors.

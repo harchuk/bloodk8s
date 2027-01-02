@@ -103,13 +103,15 @@ leader-probe credential provisioned above.
 The probe credential cannot access Kubernetes resources or make writes.
 Only HTTP 200 means the candidate established the actual writer epoch,
 lease, durable HA mode and bound API policy in one bounded linearizable
-compare-only transaction. The probe does not renew a lease or decode the
+transaction, with an exact keys-only nonserializable storage-root range in
+its success branch. The probe does not renew a lease or decode the
 full resource snapshot; ordinary resource reads and writes still validate
 actual encrypted data and journal, and typed reconciliation failures
 permanently fence a former active. This is ownership health, not general
 data or workload health. HTTP 503 means
 do not send resource traffic to this instance. `/livez` measures process
 liveness, not leadership; `/readyz` is not the API HA load-balancer gate.
+See [explicit ownership proof and actual qualification](ha-owner-proof-design.md).
 
 A fresh standby periodically checks the actual etcd epoch and may claim
 only when it is absent, atomically with storage identity/format and the
