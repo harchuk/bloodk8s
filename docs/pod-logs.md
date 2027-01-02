@@ -38,3 +38,36 @@ and [tail semantics](https://github.com/kubernetes/kubernetes/blob/v1.30.0/pkg/u
 `tests/log-options-live.sh` verifies native query admission and OpenAPI;
 `tests/e2e/log-options.sh` compares standard kubectl results against
 actual CRI records on a dedicated rootful Linux runner.
+
+## Authenticated remote worker logs
+
+The explicitly enabled supervised worker (`BLOODK8S_REMOTE_LOGS=1`) can
+serve the same non-streaming current-container options for an exactly
+assigned running remote Pod. The public request requires `pods/log`
+authorization independently of ordinary Pod reads. The server and worker
+bind a bounded ephemeral single-use request to the current enrolled mTLS
+identity, Pod UID, node UID/session epoch, container ID and attempt.
+The worker rechecks the real CRI identity, exact local private log path,
+guarded CNI and current lease before and after reading. Response text is
+bounded to 64 KiB; no log payload is persisted to cluster state or emitted
+in audit/diagnostic records. Unavailable or stale identity/proof returns
+an error, never a successful empty substitute. A short retry may be
+necessary while a live worker's lease or observation is being updated.
+
+In the actual dedicated rootful Linux acceptance at commit
+[`6d8729d`](https://github.com/harchuk/bloodk8s/commit/6d8729d1613ed4cb3dedcca22f67477c23f46b8d),
+[CI job 164980300670](https://github.com/harchuk/bloodk8s/actions/runs/53273524672/job/164980300670),
+standard kubectl full, tail=1, timestamped tail=1 and tail=0 responses
+matched stable actual CRI-file records. The exact random process marker
+was not in the desired spec. Full, timestamps and empty required no
+retry; tail required one bounded retry (the run did not distinguish
+explicit transient unavailability from a changing source file).
+Unsupported previous was rejected. The actual runtime and Service
+HTTP/DNS/cleanup and loss-quarantine checks passed in the same job.
+See [recorded evidence](benchmarks/reverse-log-authorization-20270102.json).
+
+This qualifies a controlled single Running remote container only.
+It does not qualify terminal retained logs, previous-container or follow
+streaming semantics, workload HA, high concurrency, or a latency SLA.
+The independent TLS/RBAC/nonce/audit tests use explicitly synthetic log
+reply bytes and are recorded separately from real CRI evidence.

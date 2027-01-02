@@ -52,13 +52,67 @@
     "pythonWorkerTestsPassed": 25
   },
   "realRuntimeQualification": {
+    "date": "2027-01-02",
+    "commit": "6d8729d1613ed4cb3dedcca22f67477c23f46b8d",
+    "runId": 53273524672,
+    "jobId": 164980300670,
     "job": "worker-remote-logs",
-    "state": "failed at tail assertion after actual standard kubectl full read",
-    "gate": "actual dedicated containerd/CNI worker, supervised opt-in, standard kubectl actual random CRI log marker, tail/timestamps/empty, no payload persistence",
-    "commit": "0437230",
-    "jobId": 164977895606,
-    "runId": 53272674599,
-    "scope": "Real supervised worker with containerd/CNI and Running/Ready Pod. Full log contained actual random CRI marker. Initial tail assertion gave no exit/status distinction; immutable source evidence is incomplete. Exact actual CRI frame oracle added for rerun; timestamps, empty and privacy checks not yet reached."
+    "url": "https://github.com/harchuk/bloodk8s/actions/runs/53273524672/job/164980300670",
+    "state": "passed",
+    "scope": "Real supervised dedicated Linux worker, actual containerd/CRI+CNI guard, pinned standard kubectl, exact stable actual CRI file records. Controlled existing assignment; not workload HA, scheduler, or terminal retention acceptance.",
+    "verifiedBinaryBuild": {
+      "jobId": 164979509100,
+      "nativeUnitPassed": 223,
+      "nativeUnitFailed": 0,
+      "nativeUnitRefused": 0,
+      "artifactDigestsVerifiedByJob": true
+    },
+    "logOperations": [
+      {
+        "operation": "full",
+        "exactActualCRI": true,
+        "transientRetries": 0,
+        "observedAt": "2027-01-02T08:43:56.6338492Z"
+      },
+      {
+        "operation": "tail=1",
+        "exactActualCRI": true,
+        "transientRetries": 1,
+        "observedAt": "2027-01-02T08:44:06.5053345Z"
+      },
+      {
+        "operation": "tail=1,timestamps",
+        "exactActualCRI": true,
+        "transientRetries": 0,
+        "observedAt": "2027-01-02T08:44:12.3878097Z"
+      },
+      {
+        "operation": "tail=0",
+        "exactActualCRI": true,
+        "transientRetries": 0,
+        "observedAt": "2027-01-02T08:44:15.7705554Z"
+      }
+    ],
+    "checked": [
+      "Actual Pod Running/Ready with exact CRI container and guarded CNI receipt/host veth hairpin; random log marker generated in the real process, not desired spec",
+      "Standard kubectl full, tail, timestamps and genuine zero-tail content matched stable exact local CRI frame bytes",
+      "Unsupported previous request refused; random plaintext/base64 interior absent from cluster snapshot, audit and diagnostics",
+      "Actual Pod IP, direct ClusterIP and Service FQDN HTTP, API deletion and exact CRI/IPAM cleanup; mesh ACK renewal and control-plane-loss quarantine"
+    ],
+    "limits": [
+      "One successful tail operation required one bounded retry because the fixture observed either explicit ServiceUnavailable with no payload or an actual source-file change; logs did not distinguish the two retry causes in this run",
+      "Single controlled Running container, non-streaming current text only; 64 KiB remote response bound",
+      "No previous-container/follow/since/byte-limit, retained terminal logs, multi-worker availability or stable latency guarantee"
+    ],
+    "previousAttempt": {
+      "job": "worker-remote-logs",
+      "state": "failed at tail assertion after actual standard kubectl full read",
+      "gate": "actual dedicated containerd/CNI worker, supervised opt-in, standard kubectl actual random CRI log marker, tail/timestamps/empty, no payload persistence",
+      "commit": "0437230",
+      "jobId": 164977895606,
+      "runId": 53272674599,
+      "scope": "Real supervised worker with containerd/CNI and Running/Ready Pod. Full log contained actual random CRI marker. Initial tail assertion gave no exit/status distinction; immutable source evidence is incomplete. Exact actual CRI frame oracle added for rerun; timestamps, empty and privacy checks not yet reached."
+    }
   },
   "mergedStandaloneVerification": {
     "commit": "0437230",
