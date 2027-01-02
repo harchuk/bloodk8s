@@ -167,3 +167,12 @@ The prior integrated main release run
 [53289791102](https://github.com/harchuk/bloodk8s/actions/runs/53289791102)
 passed all five jobs including its actual attestation and independent
 verification before this pin hardening; do not conflate the two artifacts.
+
+The optional immutable standalone root profile also runs in its own clean
+trusted main-branch package acceptance job, separate from the ordinary
+root runtime and the dedicated non-root HA API-only profile. The signing job
+requires all three actual install gates. The profile's exact candidate
+[source qualification](benchmarks/root-immutable-systemd-20270102.json)
+proved pre-launch trust refusal and real local runtime lifecycle; it does
+not enable the profile or claim it is an existing-install migration or
+worker/HA runtime qualification.

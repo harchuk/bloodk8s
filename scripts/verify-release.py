@@ -23,7 +23,7 @@ REQUIRED = {
     "LICENSE", "README.md", "ARCHITECTURE.md", "ROADMAP.md", "SECURITY.md", "CONTRIBUTING.md",
     "package.blood", "package.lock", "adapter/cri/go.mod", "adapter/cri/go.sum",
     "adapter/etcd/gateway.py", "adapter/etcd/README.md",
-    "scripts/run.sh", "scripts/run-ha-api.sh", "scripts/ha-service-preflight.py", "scripts/ha-auth-provision.py", "scripts/ha-auth-rotate.py", "scripts/ha-lb-config.py", "scripts/run-worker.sh", "scripts/worker-transport.py", "scripts/serve-api.sh", "scripts/setup-runtime.sh", "scripts/setup-worker-runtime.sh", "scripts/worker-network.py", "scripts/worker-network-services.py", "scripts/worker-retained-logs.py", "scripts/worker-lease.py", "scripts/systemd-health.sh",
+    "scripts/run.sh", "scripts/run-ha-api.sh", "scripts/ha-service-preflight.py", "scripts/root-release-preflight.py", "scripts/ha-auth-provision.py", "scripts/ha-auth-rotate.py", "scripts/ha-lb-config.py", "scripts/run-worker.sh", "scripts/worker-transport.py", "scripts/serve-api.sh", "scripts/setup-runtime.sh", "scripts/setup-worker-runtime.sh", "scripts/worker-network.py", "scripts/worker-network-services.py", "scripts/worker-retained-logs.py", "scripts/worker-lease.py", "scripts/systemd-health.sh",
     "scripts/api-tls.sh", "scripts/auth-token.sh", "scripts/auth-readers.sh", "scripts/kubeconfig.sh",
     "scripts/state-backup.py", "scripts/remote-backup.py", "scripts/api-tls-rotate.py", "scripts/auth-admin-rotate.py", "scripts/storage-keys.py", "scripts/runtime-guard.py", "scripts/node-transport.py", "scripts/local-volume.py", "scripts/guarded-mode.sh", "network/service-sync.py", "network/mesh-sync.py", "network/mesh-lease-kernel.py", "network/mesh-service-sync.py", "network/bloodk8s-guard", "network/10-bloodk8s.conflist",
     "network/Corefile", "network/README.md", "monitoring/README.md",
@@ -39,6 +39,7 @@ REQUIRED = {
     "docs/worker-heartbeat.md", "docs/systemd-operations.md", "docs/release-packaging.md", "docs/etcd-snapshot-store.md",
     "sbom.cdx.json", "build-info.json", "MANIFEST.sha256",
     *[f"bin/{name}" for name in BINARIES],
+    "packaging/systemd/root-immutable/bloodk8s.target", "packaging/systemd/root-immutable/bloodk8s-network.service", "packaging/systemd/root-immutable/bloodk8s-containerd.service", "packaging/systemd/root-immutable/bloodk8s-dns.service", "packaging/systemd/root-immutable/bloodk8s-api.service",
 }
 
 

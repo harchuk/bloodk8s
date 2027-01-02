@@ -39,6 +39,7 @@ jobs:
         run: |
           bash tests/systemd-units.sh
           python3 -m unittest discover -s tests -p test_ha_service_preflight.py
+          python3 -m unittest discover -s tests -p test_root_release_preflight.py
       - name: Rebuild candidate from the exact committed source twice
         run: |
           python3 scripts/package-release.py --output-dir build/candidate-a
@@ -127,6 +128,50 @@ jobs:
             GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" GITHUB_SHA="$GITHUB_SHA" \
             python3 tests/ha-systemd-api-live.py "$RUNNER_TEMP"/bloodk8s-ha-unit-candidate/*.tar.gz
 
+  root-immutable-acceptance:
+    # Optional root package-origin profile on a separate clean runner, not
+    # enabled in existing deployments or mixed with the normal profile.
+    if: >-
+      github.repository == 'harchuk/bloodk8s' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # exact qualified v4 revision
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: bloodk8s-linux-amd64-candidate-${{ github.sha }}
+          path: ${{ runner.temp }}/bloodk8s-root-immutable-candidate
+      - name: Install validation prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y jq curl ca-certificates openssl iproute2
+      - name: Actual immutable root package denial and real standalone systemd runtime
+        run: |
+          set -euo pipefail
+          diag="$RUNNER_TEMP/bloodk8s-root-immutable-diagnostics"
+          mkdir -m 0755 "$diag"
+          sudo env BLOODK8S_SYSTEMD_DISPOSABLE=1 BLOODK8S_SYSTEMD_IMMUTABLE_ROOT=1 \
+            BLOODK8S_SYSTEMD_ARTIFACTS="$diag" \
+            GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" GITHUB_SHA="$GITHUB_SHA" \
+            bash tests/systemd-acceptance.sh "$RUNNER_TEMP"/bloodk8s-root-immutable-candidate/*.tar.gz
+      - name: Bounded failure diagnostics only (no journal or state upload)
+        if: failure()
+        run: |
+          sudo env RUNNER_TEMP="$RUNNER_TEMP" python3 - <<'PYCODE'
+          import os,json
+          from pathlib import Path
+          source=Path(os.environ['RUNNER_TEMP'])/'bloodk8s-root-immutable-diagnostics'/'unit-journal.txt'
+          labels=('ROOT RELEASE preflight refused:', 'independent root checker digest mismatch', 'unsafe root release or trust ancestor', 'host-mac-mismatch','RunPodSandbox','CreateContainer','StartContainer','RemovePodSandbox','API process exited unexpectedly')
+          if source.is_file():
+              raw=source.read_text(errors='replace')
+              print(json.dumps({label:raw.count(label) for label in labels},sort_keys=True))
+          PYCODE
+
   supply-chain:
     needs: package
     runs-on: ubuntu-24.04
@@ -158,14 +203,14 @@ jobs:
 
   attest-candidate:
     # Signing authority only on the canonical public main branch, after
-    # the candidate passed reproducibility, Go scanning and both real install E2E gates.
+    # the candidate passed reproducibility, Go scanning and all three real install E2E gates.
     # No PR/fork code, self-hosted runner, publication or long-lived key.
     if: >-
       github.repository == 'harchuk/bloodk8s' &&
       github.event.repository.private == false &&
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-    needs: [package, supply-chain, systemd-acceptance, ha-api-isolation]
+    needs: [package, supply-chain, systemd-acceptance, ha-api-isolation, root-immutable-acceptance]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
