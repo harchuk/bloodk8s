@@ -1,0 +1,88 @@
+name: Immutable root runtime packaging qualification
+
+on:
+  push:
+    branches: [candidate/root-immutable-systemd-20270102]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    if: github.repository == 'harchuk/bloodk8s' && github.ref == 'refs/heads/candidate/root-immutable-systemd-20270102'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install compiler and validation prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm lld pkg-config libclang-dev binutils python3-venv curl ca-certificates
+          python3 -m venv "$RUNNER_TEMP/sbom-check"
+          "$RUNNER_TEMP/sbom-check/bin/pip" install 'jsonschema==4.26.0'
+      - name: Install checksum-pinned Blood compiler
+        run: |
+          bash scripts/install-blood.sh
+          echo "$PWD/.deps/blood/bin" >> "$GITHUB_PATH"
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version: '1.26.12'
+          cache-dependency-path: adapter/cri/go.sum
+      - name: Verify optional immutable root unit and package support
+        run: |
+          bash tests/systemd-units.sh
+          python3 -m unittest discover -s tests -p test_root_release_preflight.py
+          python3 -m unittest discover -s tests -p test_release_evidence.py
+      - name: Build exact held candidate package and verify provenance
+        run: |
+          python3 scripts/package-release.py --output-dir build/root-immutable-candidate
+          bash scripts/fetch-sbom-schema.sh build/cdx-schema
+          "$RUNNER_TEMP/sbom-check/bin/python" scripts/verify-release.py --schema-dir build/cdx-schema --execute-trusted build/root-immutable-candidate/*.tar.gz
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: bloodk8s-root-immutable-candidate-${{ github.sha }}
+          path: build/root-immutable-candidate/
+          if-no-files-found: error
+          retention-days: 7
+
+  actual-root-immutable:
+    if: github.repository == 'harchuk/bloodk8s' && github.ref == 'refs/heads/candidate/root-immutable-systemd-20270102'
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: bloodk8s-root-immutable-candidate-${{ github.sha }}
+          path: ${{ runner.temp }}/bloodk8s-root-immutable-candidate
+      - name: Install validation prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y jq curl ca-certificates openssl iproute2
+      - name: Actual immutable root package denial and real standalone systemd runtime
+        run: |
+          set -euo pipefail
+          diag="$RUNNER_TEMP/bloodk8s-root-immutable-diagnostics"
+          mkdir -m 0755 "$diag"
+          sudo env BLOODK8S_SYSTEMD_DISPOSABLE=1 BLOODK8S_SYSTEMD_IMMUTABLE_ROOT=1 \
+            BLOODK8S_SYSTEMD_ARTIFACTS="$diag" \
+            GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" GITHUB_SHA="$GITHUB_SHA" \
+            bash tests/systemd-acceptance.sh "$RUNNER_TEMP"/bloodk8s-root-immutable-candidate/*.tar.gz
+      - name: Bounded failure diagnostics only (no journal or state upload)
+        if: failure()
+        run: |
+          sudo env RUNNER_TEMP="$RUNNER_TEMP" python3 - <<'PYCODE'
+          import os,json
+          from pathlib import Path
+          source=Path(os.environ['RUNNER_TEMP'])/'bloodk8s-root-immutable-diagnostics'/'unit-journal.txt'
+          labels=('ROOT RELEASE preflight refused:', 'independent root checker digest mismatch', 'unsafe root release or trust ancestor', 'host-mac-mismatch','RunPodSandbox','CreateContainer','StartContainer','RemovePodSandbox','API process exited unexpectedly')
+          if source.is_file():
+              raw=source.read_text(errors='replace')
+              print(json.dumps({label:raw.count(label) for label in labels},sort_keys=True))
+          PYCODE

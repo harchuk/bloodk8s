@@ -8,6 +8,7 @@ for script in scripts/setup-runtime.sh scripts/systemd-health.sh scripts/run.sh 
     bash -n "$script"
 done
 systemd-analyze verify --man=no packaging/systemd/*.service packaging/systemd/bloodk8s.target
+systemd-analyze verify --man=no packaging/systemd/root-immutable/*.service packaging/systemd/root-immutable/bloodk8s.target
 # The executable scripts must remain packaged; verify critical lifecycle
 # contracts in addition to systemd's parser and dependency-graph checks.
 python3 - <<'PY'
@@ -79,5 +80,24 @@ assert svc["ExecStart"] == prefix+"run-ha-api.sh 8080 6443"
 assert svc["ExecStartPost"] == prefix+"systemd-health.sh wait-live"
 assert svc["EnvironmentFile"] == "/etc/bloodk8s/ha-api.env" and "ExecStop" not in svc
 assert Path("scripts/ha-service-preflight.py").is_file()
-print("PASS: static systemd lifecycle contract and readiness helpers; optional isolated HA API unit")
+# Optional immutable root profile must preserve every legacy lifecycle setting,
+# changing only the fixed package prefix and adding a trusted precondition.
+import hashlib,shlex
+root_profile=base/"root-immutable"
+assert (root_profile/"bloodk8s.target").read_bytes()==(base/"bloodk8s.target").read_bytes()
+checker=Path("scripts/root-release-preflight.py")
+digest=hashlib.sha256(checker.read_bytes()).hexdigest()
+for name in services:
+    unit_name=f"bloodk8s-{name}.service"
+    raw=(root_profile/unit_name).read_text()
+    pre=[line for line in raw.splitlines() if line.startswith("ExecStartPre=")]
+    assert len(pre)==1
+    argv=shlex.split(pre[0].split("=",1)[1])
+    assert argv[:4]==["/usr/bin/python3","-I","-B","-c"] and len(argv)==5
+    assert 'p=Path("/etc/bloodk8s-root-profile/release-preflight.py")' in argv[4]
+    assert 'os.O_NOFOLLOW' in argv[4] and 'hashlib.sha256(d).hexdigest()=="'+digest+'"' in argv[4]
+    assert '/opt/bloodk8s' not in argv[4] and '/var/lib/bloodk8s-root-release' not in argv[4]
+    reconstructed=raw.replace(pre[0]+"\n","").replace("/var/lib/bloodk8s-root-release/current","/opt/bloodk8s/current")
+    assert reconstructed==(base/unit_name).read_text()
+print("PASS: static systemd lifecycle contracts; optional isolated HA and immutable root profiles")
 PY

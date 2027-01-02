@@ -126,6 +126,87 @@ still be reviewed on the dedicated host. It does not pin the distribution's
 containerd package; check the supported runtime version evidence before
 installing or upgrading the host.
 
+## Optional immutable standalone root-runtime package profile
+
+For a newly provisioned dedicated standalone runtime host, the alternate
+unit templates under `packaging/systemd/root-immutable/` use the **same**
+local target and unit names as the ordinary templates, but the fixed
+immutable package prefix `/var/lib/bloodk8s-root-release/current`.
+They do not change the runtime state, CRI socket, CNI, worker, capability,
+network or stop semantics. Select one profile at installation; do not
+co-install or run both, and do not overwrite existing unit files, legacy
+manual runtime state or an active install pointer. Existing deployments
+remain unchanged. This is package-origin hardening for root-executed code,
+not a claim of reducing root runtime capabilities or isolating workers.
+
+Use the complete verified archive. Provision the new root-owned immutable
+revision tree and trusted release pin **before running any installed code**.
+The independent checker lives under the root-trusted
+`/etc/bloodk8s-root-profile`, not the unchecked release prefix. Every
+alternate unit carries a small inline isolated Python bootstrap in the
+root-owned `/etc/systemd/system` unit: it verifies the external checker's
+ancestors, actual nofollow single-link root file and embedded SHA-256 before
+executing its bytes. The checker then verifies every package ancestor,
+exact `current` symlink target, reviewed commit and externally pinned
+manifest hash, every manifest file's root ownership, non-group/world-writable mode and digest, and rejects
+unlisted files/directories. It performs no runtime operation. Unknown or
+changed bytes fail closed. This is not a substitute for verifying the
+archive's provenance or trusting system-provided executables.
+
+For fresh hosts only, after verifying the release archive and extracting
+into a trusted root-owned private staging tree (no user-writable ancestor),
+use the following example (replace placeholders with exact reviewed values;
+first review existing host/runtime state and stop/fence under its original
+policy if this is not a fresh host, rather than running these commands):
+
+```sh
+commit=REVIEWED_COMMIT
+verified_extracted=/ABSOLUTE/PATH/TO/VERIFIED/EXTRACTED_RELEASE
+prefix=/var/lib/bloodk8s-root-release
+trust=/etc/bloodk8s-root-profile
+release="$prefix/releases/$commit"
+for path in "$prefix" "$trust" /opt/bloodk8s /var/lib/bloodk8s /run/bloodk8s; do
+    sudo test ! -e "$path" && sudo test ! -L "$path" || exit 1
+done
+for unit in bloodk8s-network.service bloodk8s-containerd.service bloodk8s-dns.service bloodk8s-api.service bloodk8s.target; do
+    ! systemctl cat "$unit" >/dev/null 2>&1 || exit 1
+    sudo test ! -e "/etc/systemd/system/$unit" && sudo test ! -L "/etc/systemd/system/$unit" || exit 1
+done
+sudo install -d -o root -g root -m 0755 "$prefix/releases" "$trust"
+sudo cp -a --no-preserve=ownership "$verified_extracted" "$release"
+sudo ln -s "$release" "$prefix/current"
+sudo install -o root -g root -m 0644 "$release/scripts/root-release-preflight.py" "$trust/release-preflight.py"
+# Independently compare the reviewed checker's exact digest (as embedded in
+# the verified alternate unit) before *any* direct privileged invocation.
+checker_sha=REVIEWED_CHECKER_SHA256
+printf '%s  %s\n' "$checker_sha" "$trust/release-preflight.py" | sudo sha256sum --check --strict
+# Compute from the already independently verified extracted archive, not from
+# a live unknown package tree. Publish to the fresh trusted directory only.
+manifest=$(sha256sum "$verified_extracted/MANIFEST.sha256" | cut -d' ' -f1)
+jq -n --arg commit "$commit" --arg digest "$manifest" '{commit:$commit,manifestSha256:$digest}' |
+    sudo tee "$trust/release-pin.json" >/dev/null
+sudo chmod 0600 "$trust/release-pin.json"
+sudo /usr/bin/python3 -I -B "$trust/release-preflight.py"
+sudo bash "$release/scripts/setup-runtime.sh" install
+sudo install -o root -g root -m 0644 "$release/packaging/systemd/root-immutable/"*.service "$release/packaging/systemd/root-immutable/bloodk8s.target" /etc/systemd/system/
+sudo systemd-analyze verify /etc/systemd/system/bloodk8s-*.service /etc/systemd/system/bloodk8s.target
+sudo systemctl daemon-reload
+sudo systemctl enable --now bloodk8s.target
+```
+
+The installed root trust directory must itself have trusted root-only
+ancestors; refuse any unsafe existing directory instead of changing host
+permissions. Preserve exact verified archive/units/pin relationships and
+perform trusted operator-controlled version changes only while the prior
+supervisor is appropriately stopped/fenced and workloads have been handled
+under their real runtime policy. There is no automatic migration or upgrade
+of existing deployments. The dedicated candidate test requires actual
+rootful disposable systemd, proves checker refusal of altered pin/listed/unlisted package files and
+prelaunch systemd refusal of tampered checker and a writable fixture-owned package ancestor (without
+executing runtime preparation), then the standard real CRI/CNI/CoreDNS,
+HTTP, API restart and cleanup gates. Until those actual tests pass, keep the
+profile unqualified; no physical/kernel boot or multi-host runtime claim.
+
 ## Optional dedicated HA API-only service identity
 
 The separate packaged `bloodk8s-ha-api.service` is for an explicitly

@@ -1,0 +1,29 @@
+[Unit]
+Description=Bloodk8s native control plane and local HTTPS API
+PartOf=bloodk8s.target
+Requires=bloodk8s-network.service
+Wants=bloodk8s-containerd.service bloodk8s-dns.service
+After=bloodk8s-network.service bloodk8s-containerd.service bloodk8s-dns.service
+StartLimitIntervalSec=300
+StartLimitBurst=6
+
+[Service]
+Type=exec
+User=root
+Group=root
+UMask=0077
+LimitCORE=0
+WorkingDirectory=/var/lib/bloodk8s-root-release/current
+Environment=BLOODK8S_STATE_DIR=/var/lib/bloodk8s/control-plane
+Environment=BLOODK8S_CRI_ENDPOINT=unix:///run/bloodk8s/containerd.sock
+# run.sh retains its exclusive cluster.lock; never launch bloodk8s directly.
+ExecStartPre=/usr/bin/python3 -I -B -c 'import os,stat,hashlib; from pathlib import Path; p=Path("/etc/bloodk8s-root-profile/release-preflight.py"); ok=lambda s: s.st_uid==s.st_gid==0 and not s.st_mode&18; assert os.geteuid()==0 and all(stat.S_ISDIR(x.lstat().st_mode) and ok(x.lstat()) for x in p.parents),"unsafe independent root checker ancestor"; f=os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC); i=os.fstat(f); assert stat.S_ISREG(i.st_mode) and ok(i) and i.st_nlink==1 and 0<i.st_size<=32768,"unsafe independent root checker"; d=os.read(f,32769); os.close(f); assert len(d)==i.st_size and hashlib.sha256(d).hexdigest()=="af7fc278cb97cda94cb53d946a0e8b6556d4bde717879ead62ce4cf2bce1c9e2","independent root checker digest mismatch"; exec(compile(d,str(p),"exec"),{"__name__":"__main__","__file__":str(p)})'
+ExecStart=/bin/bash /var/lib/bloodk8s-root-release/current/scripts/run.sh
+ExecStartPost=/bin/bash /var/lib/bloodk8s-root-release/current/scripts/systemd-health.sh wait-live
+# The supervisor intentionally exits 128+SIGTERM (143) after orderly cleanup.
+SuccessExitStatus=143
+Restart=always
+RestartSec=5
+TimeoutStartSec=300
+TimeoutStopSec=30
+KillMode=mixed

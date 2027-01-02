@@ -25,7 +25,16 @@ artifacts="${BLOODK8S_SYSTEMD_ARTIFACTS:?Set a new diagnostics directory}"
 [[ -d "$artifacts" && ! -L "$artifacts" && -z "$(ls -A "$artifacts")" ]] || die 'Diagnostics directory must exist, be empty and not a symlink'
 artifacts="$(realpath -- "$artifacts")"
 units=(bloodk8s-network.service bloodk8s-containerd.service bloodk8s-dns.service bloodk8s-api.service bloodk8s.target)
-for path in /opt/bloodk8s /var/lib/bloodk8s /run/bloodk8s /usr/local/lib/bloodk8s /var/log/bloodk8s; do
+immutable_profile="${BLOODK8S_SYSTEMD_IMMUTABLE_ROOT:-0}"
+[[ "$immutable_profile" == 0 || "$immutable_profile" == 1 ]] || die 'Invalid explicit profile selector'
+release_parent=/opt/bloodk8s
+unit_subdir=packaging/systemd
+trust_dir=/etc/bloodk8s-root-profile
+if [[ "$immutable_profile" == 1 ]]; then
+    release_parent=/var/lib/bloodk8s-root-release
+    unit_subdir=packaging/systemd/root-immutable
+fi
+for path in /opt/bloodk8s /var/lib/bloodk8s /run/bloodk8s /usr/local/lib/bloodk8s /var/log/bloodk8s /var/lib/bloodk8s-root-release "$trust_dir"; do
     [[ ! -e "$path" && ! -L "$path" ]] || die "Refusing existing dedicated path $path"
 done
 for unit in "${units[@]}"; do
@@ -130,18 +139,71 @@ tar --no-same-owner --same-permissions -xzf "$archive" -C "$work"
 stage="$work/$top"
 jq -e --arg commit "$expected_commit" '.source_commit==$commit and .target=="linux/amd64"' "$stage/build-info.json" >/dev/null || die 'candidate does not match this CI commit'
 (cd "$stage" && sha256sum --check --strict MANIFEST.sha256) > "$artifacts/package-digests.txt"
-install -d -m 0755 /opt/bloodk8s/releases
-release="/opt/bloodk8s/releases/$expected_commit"
+install -d -m 0755 "$release_parent/releases"
+release="$release_parent/releases/$expected_commit"
 mv -T "$stage" "$release"
 [[ -z "$(find "$release" -xdev \( ! -user root -o -perm /022 \) -print -quit)" ]] || die 'release contains non-root-owned or writable files'
-ln -s "$release" /opt/bloodk8s/current
+ln -s "$release" "$release_parent/current"
+if [[ "$immutable_profile" == 1 ]]; then
+    # Provision independently trusted checker and external pin from the
+    # archive already verified above. No legacy /opt unit is installed.
+    install -d -o root -g root -m 0755 "$trust_dir"
+    install -o root -g root -m 0644 "$release/scripts/root-release-preflight.py" "$trust_dir/release-preflight.py"
+    jq -n --arg commit "$expected_commit" --arg digest "$(sha256sum "$release/MANIFEST.sha256" | cut -d' ' -f1)" \
+        '{commit:$commit,manifestSha256:$digest}' > "$trust_dir/release-pin.json"
+    chmod 0600 "$trust_dir/release-pin.json"
+    /usr/bin/python3 -I -B "$trust_dir/release-preflight.py"
+    # Tamper only owned fixture files. The external trust pin cannot be
+    # self-authorized by modifying the package tree or its manifest.
+    cp -p "$trust_dir/release-pin.json" "$work/verified-root-pin.json"
+    jq '.manifestSha256="0000000000000000000000000000000000000000000000000000000000000000"' "$work/verified-root-pin.json" > "$trust_dir/release-pin.json"
+    if /usr/bin/python3 -I -B "$trust_dir/release-preflight.py" >/dev/null 2>&1; then die 'changed external manifest pin accepted'; fi
+    install -o root -g root -m 0600 "$work/verified-root-pin.json" "$trust_dir/release-pin.json"
+    cp -p "$release/README.md" "$work/verified-root-readme"
+    printf '\nfixture-only change\n' >> "$release/README.md"
+    if /usr/bin/python3 -I -B "$trust_dir/release-preflight.py" >/dev/null 2>&1; then die 'changed listed release file accepted'; fi
+    rm -- "$release/README.md"
+    ln -s "$work/verified-root-readme" "$release/README.md"
+    if /usr/bin/python3 -I -B "$trust_dir/release-preflight.py" >/dev/null 2>&1; then die 'linked listed release file accepted'; fi
+    rm -- "$release/README.md"
+    install -o root -g root -m 0644 "$work/verified-root-readme" "$release/README.md"
+    # Extra file is not authorized by an otherwise valid external digest.
+    printf 'fixture-only\n' > "$release/.unlisted-fixture"
+    if /usr/bin/python3 -I -B "$trust_dir/release-preflight.py" >/dev/null 2>&1; then die 'unlisted root release file accepted'; fi
+    rm -- "$release/.unlisted-fixture"
+    /usr/bin/python3 -I -B "$trust_dir/release-preflight.py"
+fi
 for unit in "${units[@]}"; do
-    install -m 0644 "$release/packaging/systemd/$unit" "/etc/systemd/system/$unit"
+    install -m 0644 "$release/$unit_subdir/$unit" "/etc/systemd/system/$unit"
     installed+=("/etc/systemd/system/$unit")
 done
 target_owned=1
 systemd-analyze verify --man=no "${installed[@]}"
 systemctl daemon-reload
+
+if [[ "$immutable_profile" == 1 ]]; then
+    check 'Root immutable profile denies a changed independently trusted checker and unsafe fixture-owned release ancestor before runtime preparation'
+    verify_no_preparation(){
+        if ip link show blood0 >/dev/null 2>&1; then die 'root prelaunch refusal created interface'; fi
+        [[ ! -e /run/bloodk8s && ! -L /run/bloodk8s && ! -e /var/lib/bloodk8s && ! -L /var/lib/bloodk8s ]] || die 'root prelaunch refusal created runtime state'
+        [[ "$(systemctl show bloodk8s-network.service --property=ExecMainPID --value)" == 0 ]] || die 'root prelaunch refusal entered payload'
+    }
+    printf '\n# fixture-only alteration\n' >> "$trust_dir/release-preflight.py"
+    if systemctl start bloodk8s-network.service >/dev/null 2>&1; then die 'changed independent checker executed'; fi
+    journalctl --no-pager -u bloodk8s-network.service -n 30 -o cat | grep -Fq 'independent root checker digest mismatch' || die 'missing exact checker digest refusal'
+    verify_no_preparation
+    install -o root -g root -m 0644 "$release/scripts/root-release-preflight.py" "$trust_dir/release-preflight.py"
+    systemctl reset-failed bloodk8s-network.service
+    # Only the NEW dedicated fixture-owned prefix, never /var/lib or /opt.
+    chmod 0775 "$release_parent"
+    if systemctl start bloodk8s-network.service >/dev/null 2>&1; then die 'unsafe root release ancestor accepted'; fi
+    chmod 0755 "$release_parent"
+    journalctl --no-pager -u bloodk8s-network.service -n 30 -o cat | grep -Fq 'ROOT RELEASE preflight refused: unsafe root release or trust ancestor' || die 'missing exact release ancestor refusal'
+    verify_no_preparation
+    systemctl reset-failed bloodk8s-network.service
+    /usr/bin/python3 -I -B "$trust_dir/release-preflight.py"
+    echo 'PASS: actual trusted unit denied checker tamper and writable fixture-owned root release ancestor without runtime resources'
+fi
 
 # Pin the tested kubectl without replacing any system kubectl. Runtime setup
 # installs only missing distro tools and dedicated CNI/CoreDNS under the
