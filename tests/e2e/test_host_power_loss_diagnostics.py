@@ -203,6 +203,30 @@ class DiagnosticTests(unittest.TestCase):
         with self.assertRaises(AssertionError):validate({"actualOldSandboxCountBeforeRun":0})
         with self.assertRaises(AssertionError):validate(dict(after,actualOldSandboxCountBeforeRun=1))
 
+    def test_exact_cached_pause_image_wire_rejects_missing_or_changed_identity(self):
+        guest=runpy.run_path(str(Path(__file__).with_name("cri-only-power-loss-guest.py")))
+        inspect=guest["exact_cached_pause_image"]
+        ns=inspect.__globals__
+        image="sha256:"+"a"*64;digest="registry.k8s.io/pause@sha256:"+"b"*64
+        status={"id":image,"repoTags":["registry.k8s.io/pause:3.10"],"repoDigests":[digest],"size":"1234"}
+        with patch.dict(ns,{"cri":lambda *args:json.dumps({"status":status}).encode()}):
+            actual=inspect()
+        self.assertEqual(actual,{"imageId":image,"repoDigest":digest,"imageBytes":1234})
+        for altered in (dict(status,repoTags=[]),dict(status,id="unknown"),dict(status,repoDigests=[]),dict(status,size="0"),dict(status,size=1234),dict(status,size="18446744073709551616")):
+            with patch.dict(ns,{"cri":lambda *args:json.dumps({"status":altered}).encode()}):
+                with self.assertRaises(AssertionError):inspect()
+        guest_same=guest["require_same_cached_pause_image"]
+        with patch.dict(ns,{"exact_cached_pause_image":lambda:actual}):
+            self.assertEqual(guest_same(actual),actual)
+            for changed in ({},dict(actual,imageId="sha256:"+"c"*64),dict(actual,imageBytes=True)):
+                with self.assertRaises(AssertionError):guest_same(changed)
+        outer=runpy.run_path(str(Path(__file__).with_name("cri-only-power-loss.py")))
+        same=outer["exact_same_cached_image"]
+        self.assertEqual(same({"actualCachedPauseImage":actual},{"actualCachedPauseImageBeforeRun":actual}),actual)
+        for changed in ({}, {"actualCachedPauseImageBeforeRun":dict(actual,imageId="sha256:"+"c"*64)},
+                        {"actualCachedPauseImageBeforeRun":dict(actual,imageBytes=1235)}):
+            with self.assertRaises(AssertionError):same({"actualCachedPauseImage":actual},changed)
+
     def test_outer_journal_independent_of_guest_and_other_probe_failures(self):
         outer = runpy.run_path(str(Path(__file__).with_name("host-power-loss.py")))
         class Process:

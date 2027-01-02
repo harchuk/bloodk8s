@@ -2,7 +2,7 @@ name: CRI-only boot and dedicated daemon restart comparison
 
 on:
   push:
-    branches: [candidate/cri-boot-restart-comparison-20270102]
+    branches: [candidate/cri-image-only-20270102]
 
 permissions:
   contents: read
@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [empty-before-cut]
+        variant: [image-only-before-cut]
     name: cri-only-${{ matrix.variant }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45

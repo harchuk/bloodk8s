@@ -69,13 +69,13 @@ sync
         self.ssh("sudo bash -se",data=command.encode(),timeout=600)
 
     def direct_phase(self,phase,body=None):
-        require(phase in ("before-cut","before-empty","after-create","after-empty-create","after-observe","restart-runtime","after-restart-create"),"invalid direct phase")
+        require(phase in ("before-cut","before-empty","before-image","after-create","after-empty-create","after-image-create","after-observe","restart-runtime","after-restart-create"),"invalid direct phase")
         command="sudo env BLOODK8S_CRI_ONLY_POWER_LOSS_GUEST=1 python3 /opt/bloodk8s/current/tests/e2e/cri-only-power-loss-guest.py "+phase
         result=subprocess.run(["ssh","-p",str(self.port),*[str(x) for x in self.ssh_args()],
                                "ubuntu@127.0.0.1",command],input=None if body is None else json.dumps(body).encode(),
                                stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=240)
         stderr=result.stderr.decode(errors="replace")
-        stages=("scope","runtime","old-inventory","initial-observe","direct-runp","observe","restart-dedicated-daemon")
+        stages=("scope","runtime","old-inventory","pull-pause-image","initial-observe","direct-runp","observe","restart-dedicated-daemon")
         reached=[stage for stage in stages if "CRI-ONLY STAGE: "+stage in stderr.splitlines()]
         if result.returncode:
             classes=("AssertionError","AttributeError","CalledProcessError","FileNotFoundError","IndexError",
@@ -160,6 +160,17 @@ def exact_post_cut_empty_inventory(after):
     return counts
 
 
+def exact_same_cached_image(initial,after):
+    image=initial.get("actualCachedPauseImage")
+    require(isinstance(image,dict) and set(image)=={"imageId","repoDigest","imageBytes"}
+            and re.fullmatch(r"sha256:[a-f0-9]{64}",image.get("imageId", ""))
+            and re.fullmatch(r"registry\.k8s\.io/pause@sha256:[a-f0-9]{64}",image.get("repoDigest", ""))
+            and type(image.get("imageBytes")) is int and image["imageBytes"]>0
+            and image==after.get("actualCachedPauseImageBeforeRun"),
+            "exact prior cached pause image identity changed before Run")
+    return image
+
+
 def main():
     require(os.geteuid()==0 and os.uname().sysname=="Linux" and os.uname().machine=="x86_64"
             and os.environ.get("BLOODK8S_CRI_ONLY_POWER_LOSS_DISPOSABLE")=="1"
@@ -173,7 +184,7 @@ def main():
     artifacts=Path(os.environ["BLOODK8S_CRI_ONLY_POWER_LOSS_EVIDENCE"]).resolve()
     require(artifacts.is_dir() and not any(artifacts.iterdir()),"fresh evidence directory required")
     variant=os.environ.get("BLOODK8S_CRI_ONLY_VARIANT","reproduce")
-    require(variant in ("reproduce","empty-before-cut","restart-after-confirmed-exit"),"unknown fixed diagnostic variant")
+    require(variant in ("reproduce","empty-before-cut","image-only-before-cut","restart-after-confirmed-exit"),"unknown fixed diagnostic variant")
     report={"schema":"bloodk8s-cri-only-kvm-pause-reboot-diagnostic-v1","sourceCommit":commit,"variant":variant,
             "classification":"inconclusive","wholeBloodk8sRecoveryVerified":False,
             "physicalHostPowerLossVerified":False,"multiHostRuntimeHaVerified":False,
@@ -197,10 +208,10 @@ def main():
             guest.start()
             boot1=guest.await_boot()
             guest.provision(archive,containerd,runc,kubectl,commit)
-            initial=guest.direct_phase("before-empty" if variant=="empty-before-cut" else "before-cut")
+            initial=guest.direct_phase({"empty-before-cut":"before-empty","image-only-before-cut":"before-image"}.get(variant,"before-cut"))
             require(initial["boot"]["bootID"]==boot1 and initial["nativeApiNeverInstalledAndAbsent"] is True,
                     "initial exact runtime boot identity not established")
-            if variant=="empty-before-cut":
+            if variant in ("empty-before-cut","image-only-before-cut"):
                 counts=initial["actualInitialEmptyInventory"]
                 require(set(counts)=={"sandboxCount","receiptCount","vethCount","ipamOwnerCount"}
                         and all(value==0 for value in counts.values()),"empty-runtime baseline not exact")
@@ -219,7 +230,8 @@ def main():
             require(boot2!=boot1,"actual guest kernel did not reboot")
             report["actualCut"]["freshKernelBoot"]=True
             report["stage"]="direct-new-sandbox-after-cut"
-            after=guest.direct_phase("after-empty-create" if variant=="empty-before-cut" else "after-create")
+            phase={"empty-before-cut":"after-empty-create","image-only-before-cut":"after-image-create"}.get(variant,"after-create")
+            after=guest.direct_phase(phase,initial["actualCachedPauseImage"] if variant=="image-only-before-cut" else None)
             after_id=after["sandboxId"]
             require(after["boot"]["bootID"]==boot2 and after["nativeApiNeverInstalledAndAbsent"] is True
                     and after_id!=initial.get("sandboxId") and CID.fullmatch(after_id)
@@ -230,8 +242,10 @@ def main():
                     "same-disk/new direct sandbox/runtime identity not established")
             report["actualNewDirectRunpReturnedPrivateExactId"]=True
             report["actualOldSandboxCountBeforeNewRun"]=after["actualOldSandboxCountBeforeRun"]
-            if variant=="empty-before-cut":
+            if variant in ("empty-before-cut","image-only-before-cut"):
                 report["actualPostCutEmptyInventoryBeforeRun"]=exact_post_cut_empty_inventory(after)
+            if variant=="image-only-before-cut":
+                report["actualSameCachedPauseImageBeforeAfterCut"]=exact_same_cached_image(initial,after)
             report["postCutRuntimeContext"]=after["runtimeContext"]
             report["initialAndPostCutFixedEnvironmentEqual"]=initial["runtimeContext"]["fixedEnvironmentDigest"]==after["runtimeContext"]["fixedEnvironmentDigest"]
             report["nativeApiAbsentAfterReboot"]=True

@@ -22,6 +22,7 @@ GUEST = runpy.run_path(str(ROOT/"tests/e2e/host-power-loss-guest.py"))
 require,run,document=(COMMON[k] for k in ("require","run","document"))
 RECEIPTS,IPAM,GUARD,ENDPOINT=(COMMON[k] for k in ("RECEIPTS","IPAM","GUARD","ENDPOINT"))
 CID=COMMON["CID"]
+PAUSE_IMAGE="registry.k8s.io/pause:3.10"
 TARGET="bloodk8s-cri-only-test.target"
 MARKER=Path("/var/lib/bloodk8s/cri-only-power-loss-fixture")
 UNITS=("bloodk8s-network.service","bloodk8s-containerd.service",TARGET)
@@ -290,6 +291,31 @@ def require_exact_empty_inventory():
     return counts
 
 
+def exact_cached_pause_image():
+    # Read-only CRI image identity; no fallback pull/recreate after the cut.
+    status=document(cri("inspecti",PAUSE_IMAGE))["status"]
+    image_id=status.get("id")
+    tags=status.get("repoTags") or []
+    # Pinned crictl v1.32.0 uses protojson: uint64 is a decimal string.
+    size=status.get("size")
+    require(isinstance(size,str) and re.fullmatch(r"[1-9][0-9]{0,19}",size)
+            and int(size)<2**64,"invalid actual cached-image uint64 size")
+    digests=sorted(d for d in (status.get("repoDigests") or [])
+                   if isinstance(d,str) and re.fullmatch(r"registry\.k8s\.io/pause@sha256:[a-f0-9]{64}",d))
+    require(isinstance(image_id,str) and re.fullmatch(r"sha256:[a-f0-9]{64}",image_id)
+            and PAUSE_IMAGE in tags and len(digests)==1,
+            "exact cached pause image identity unavailable")
+    return {"imageId":image_id,"repoDigest":digests[0],"imageBytes":int(size)}
+
+
+def require_same_cached_pause_image(expected):
+    actual=exact_cached_pause_image()
+    require(isinstance(expected,dict) and set(expected)==set(actual)
+            and type(expected.get("imageBytes")) is int and expected==actual,
+            "exact prior cached pause image identity changed before Run")
+    return actual
+
+
 def restart_exact_runtime(body,boot,config):
     require(isinstance(body,dict) and set(body)=={"sandboxId","uid"} and CID.fullmatch(body["sandboxId"])
             and body["uid"]=="bloodk8s-cri-only-after-cut-20270102","invalid exact failed direct reference")
@@ -323,7 +349,7 @@ def restart_exact_runtime(body,boot,config):
 
 
 def main():
-    require(len(sys.argv)==2 and sys.argv[1] in ("before-cut","before-empty","after-create","after-empty-create","after-observe",
+    require(len(sys.argv)==2 and sys.argv[1] in ("before-cut","before-empty","before-image","after-create","after-empty-create","after-image-create","after-observe",
                                                "restart-runtime","after-restart-create"),"invalid direct CRI phase")
     phase=sys.argv[1]
     print("CRI-ONLY STAGE: scope",file=sys.stderr,flush=True)
@@ -350,10 +376,22 @@ def main():
         else:
             print("CRI-ONLY STAGE: old-inventory",flush=True)
             before=all_sandboxes()
-            if phase=="before-empty":
+            if phase in ("before-empty","before-image"):
                 counts=require_exact_empty_inventory()
+                cached_image=None
+                if phase=="before-image":
+                    # Only the approved public pause image, before fault injection;
+                    # no sandbox or task is created and no explicit fsync after pull.
+                    require(not (document(cri("images","-o","json")).get("images") or []),"unexpected initial image cache")
+                    print("CRI-ONLY STAGE: pull-pause-image",flush=True)
+                    run("crictl","--timeout","90s","--runtime-endpoint",ENDPOINT,"--image-endpoint",ENDPOINT,
+                        "pull",PAUSE_IMAGE,timeout=120)
+                    cached_image=exact_cached_pause_image()
+                    counts=require_exact_empty_inventory()
+                    require(forbidden_absent(),"unexpected native API")
                 result={"boot":boot,"dedicatedRuntimeConfigSha256":config,"nativeApiNeverInstalledAndAbsent":True,
                         "actualInitialEmptyInventory":counts}
+                if cached_image is not None:result["actualCachedPauseImage"]=cached_image
             elif phase=="before-cut":
                 require(not before and not COMMON["receipt_rows"]() and not COMMON["bridge_ports"](),"direct runtime not fresh")
                 require(not IPAM.exists() or not COMMON["allocations"](),"initial IPAM not empty")
@@ -370,12 +408,14 @@ def main():
                 # Do not touch old metadata/IPAM. Return exact new ID
                 # immediately after actual Run; subsequent probe is separate.
                 require(len(before)<=8,"unexpected direct runtime inventory")
-                empty_counts=require_exact_empty_inventory() if phase=="after-empty-create" else None
+                cached_image=require_same_cached_pause_image(json.load(sys.stdin)) if phase=="after-image-create" else None
+                empty_counts=require_exact_empty_inventory() if phase in ("after-empty-create","after-image-create") else None
                 print("CRI-ONLY STAGE: direct-runp",flush=True)
                 sid,uid=new_sandbox("after-restart" if phase=="after-restart-create" else "after-cut")
                 result={"boot":boot,"dedicatedRuntimeConfigSha256":config,"sandboxId":sid,"uid":uid,
                         "nativeApiNeverInstalledAndAbsent":True,"actualOldSandboxCountBeforeRun":len(before)}
                 if empty_counts is not None:result["actualPostCutEmptyInventoryBeforeRun"]=empty_counts
+                if cached_image is not None:result["actualCachedPauseImageBeforeRun"]=cached_image
         result.setdefault("runtimeContext",context)
     print(json.dumps(result,sort_keys=True))
 
