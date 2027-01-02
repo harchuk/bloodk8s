@@ -146,7 +146,14 @@ and host firewall separately. There is deliberately no automatic recursive
 ownership migration or conflict unit that could stop a different service.
 The preflight verifies actual UID/GID/capabilities/NNP, root-owned release,
 private in-state credentials and unavailable dedicated runtime paths;
-native HA independently verifies its durable authority and policy.
+native HA independently verifies its durable authority and policy. On
+systems with a pre-existing directly masked Docker socket, `stat` may see
+systemd's inert inode. Preflight accepts only exact root-owned mode000
+systemd socket-marker identity, a read-only no-exec bind at that fixed
+path, and no effective write permission (not an ordinary visible socket).
+This matches [systemd v255 mask creation](https://github.com/systemd/systemd/blob/v255/src/shared/dev-setup.c)
+and [namespace masking](https://github.com/systemd/systemd/blob/v255/src/core/namespace.c).
+No connection or payload is sent to the host Docker daemon.
 
 Use a **complete verified release archive** (including HA unit, preflight,
 HA provisioning helpers and installed etcd gateway), not the minimal

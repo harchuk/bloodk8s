@@ -142,11 +142,59 @@ def config_paths(state,release,uid):
     # and TLS identity. Preflight does not infer or mutate authority.
 
 
+MASKED_DOCKER = '/run/docker.sock'
+SYSTEMD_SOCKET_MASK = Path('/run/systemd/inaccessible/sock')
+
+
+def socket_mask_mount(mountinfo, path, device):
+    # Only a file bind of the precise systemd socket marker with a read-only,
+    # no-exec mount at the fixed Docker pathname. Both normal /run tmpfs and
+    # /run on root filesystem representations are recognized. No path escapes.
+    matches=[]
+    for line in mountinfo.splitlines():
+        fields=line.split()
+        if len(fields)>=6 and fields[4]==path:
+            matches.append(fields)
+    if len(matches)!=1:return False
+    row=matches[0]
+    return (row[2]==f'{os.major(device)}:{os.minor(device)}' and
+            row[3] in ('/systemd/inaccessible/sock','/run/systemd/inaccessible/sock') and
+            {'ro','noexec'}<=set(row[5].split(',')) and 'rw' not in row[5].split(','))
+
+
+def socket_mask_identity(info, marker):
+    return (stat.S_ISSOCK(info.st_mode) and stat.S_ISSOCK(marker.st_mode) and
+            info.st_uid==marker.st_uid==0 and info.st_gid==marker.st_gid==0 and
+            stat.S_IMODE(info.st_mode)==stat.S_IMODE(marker.st_mode)==0 and
+            info.st_nlink==marker.st_nlink==1 and os.path.samestat(info,marker))
+
+
+def verified_docker_mask(info):
+    # systemd v255 src/shared/dev-setup.c creates this inaccessible socket
+    # inode (mode000); namespace.c and mount-util.c bind it over an exact
+    # InaccessiblePaths socket and remount read-only/noexec. stat may succeed
+    # on that inert marker. Never connect to a real Docker daemon as a probe.
+    try:
+        root_owned_tree(SYSTEMD_SOCKET_MASK.parent)
+        marker=SYSTEMD_SOCKET_MASK.lstat()
+        if not socket_mask_identity(info,marker):return False
+        with open('/proc/self/mountinfo','r',encoding='utf-8') as source:
+            mountinfo=source.read(1024*1024+1)
+        if len(mountinfo)>1024*1024 or not socket_mask_mount(mountinfo,MASKED_DOCKER,info.st_dev):return False
+        if os.access(MASKED_DOCKER,os.W_OK,effective_ids=True,follow_symlinks=False):return False
+        # Re-read exact public marker+target after mount/effective access proof.
+        return socket_mask_identity(os.stat(MASKED_DOCKER,follow_symlinks=False),SYSTEMD_SOCKET_MASK.lstat()) and os.path.samestat(info,os.stat(MASKED_DOCKER,follow_symlinks=False))
+    except (Refused,OSError,ValueError,NotImplementedError):return False
+
+
 def verify_runtime_paths_hidden():
     for i,path in enumerate(RUNTIME_FILES):
         try:
-            os.stat(path,follow_symlinks=False)
+            info=os.stat(path,follow_symlinks=False)
         except (FileNotFoundError,PermissionError):
+            continue
+        if path==MASKED_DOCKER and verified_docker_mask(info):
+            print('PASS: exact systemd inaccessible socket mask and no effective write permission',flush=True)
             continue
         raise Refused('dedicated runtime path is visible to HA API service: '+str(i))
 

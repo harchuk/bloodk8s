@@ -145,6 +145,14 @@ def inspect_service(release,uid,gid,listener):
         if exe in (release/'bin/bloodk8s',release/'bin/blood-tls'):seen.add(exe.name)
         require(exe!=release/'bin/blood-cri','HA service launched local CRI')
     require(seen=={'bloodk8s','blood-tls'},'actual native/TLS children not observed in service cgroup')
+    # If a pre-existing Docker socket is present outside, prove exact inert
+    # marker inside the actual MainPID mount namespace as well (ExecStartPre
+    # has its own setup). Never connect to the actual host Docker socket.
+    if os.path.lexists('/run/docker.sock'):
+        mask_probe="import os,runpy,sys; g=runpy.run_path(sys.argv[1]); p=g['MASKED_DOCKER']; assert g['verified_docker_mask'](os.stat(p,follow_symlinks=False))"
+        run('nsenter','--target',pid,'--mount','--','setpriv','--reuid',uid,'--regid',gid,'--clear-groups',
+            '/usr/bin/python3','-I','-B','-c',mask_probe,release/'scripts/ha-service-preflight.py',timeout=10)
+        print('PASS: actual main service namespace has same verified inaccessible Docker marker; no host daemon contact',flush=True)
     # Positive outside control: same uid owns canary and can connect to the
     # real listening sentinel. No fake CRI protocol/status is ever served.
     args=['setpriv','--reuid',uid,'--regid',gid,'--clear-groups','/usr/bin/python3','-I','-B','-c',PROBE]

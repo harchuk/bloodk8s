@@ -3,6 +3,8 @@ import json
 import os
 from pathlib import Path
 import runpy
+import stat
+from types import SimpleNamespace
 import tempfile
 import unittest
 from unittest import mock
@@ -57,6 +59,22 @@ class PreflightTest(unittest.TestCase):
         with mock.patch.object(os,'stat',side_effect=FileNotFoundError):M['verify_runtime_paths_hidden']()
         with mock.patch.object(os,'stat',return_value=object()):
             with self.assertRaises(ValueError):M['verify_runtime_paths_hidden']()
+
+
+    def test_exact_systemd_socket_mask_identity_and_readonly_mount(self):
+        def info(**changes):
+            base=dict(st_mode=stat.S_IFSOCK,st_uid=0,st_gid=0,st_nlink=1,st_dev=os.makedev(0,24),st_ino=19)
+            return SimpleNamespace(**dict(base,**changes))
+        self.assertTrue(M['socket_mask_identity'](info(),info()))
+        for bad in (info(st_mode=stat.S_IFSOCK|0o600),info(st_mode=stat.S_IFLNK),info(st_uid=1000),info(st_gid=1000),info(st_nlink=2),info(st_dev=os.makedev(0,23)),info(st_ino=20)):
+            self.assertFalse(M['socket_mask_identity'](info(),bad))
+            self.assertFalse(M['socket_mask_identity'](bad,info()))
+        mount='32 21 0:24 /systemd/inaccessible/sock /run/docker.sock ro,nosuid,nodev,noexec - tmpfs tmpfs rw\n'
+        proof=M['socket_mask_mount'];path='/run/docker.sock';dev=os.makedev(0,24)
+        self.assertTrue(proof(mount,path,dev))
+        self.assertTrue(proof(mount.replace('/systemd/inaccessible/','/run/systemd/inaccessible/'),path,dev))
+        for bad in (mount.replace('ro,','rw,'),mount.replace(',noexec',''),mount.replace('0:24','0:23'),mount.replace('/systemd/inaccessible/sock','/ordinary/sock'),mount.replace('/run/docker.sock','/run/other.sock'),mount+mount):
+            self.assertFalse(proof(bad,path,dev))
 
 
 if __name__=='__main__':unittest.main()
