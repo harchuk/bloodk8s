@@ -77,7 +77,7 @@ fn identity_from_enrollment(name:str,fingerprint:str,v:std.json.Value)->Option<I
 // body, method, route, identity and actual certificate DER fingerprint. Native
 // verifies durable enrollment independently; no spoofed forwarded headers or
 // shared admin token is accepted for a node route, even directly on loopback.
-pub fn authenticate(req:http.Request)->Option<Identity> needs {std.sys.Fs,std.sys.Process} {
+fn signed_peer(req:http.Request)->Option<(str,str)> needs {std.sys.Fs} {
     let path=std.bytes.to_str(req.path()) ?? ""
     if req.query().len()!=0u64 || req.header("Authorization").is_some() || req.body_bytes().len()>bloodk8s.node_log_queue.MAX_REPLY_BYTES{return .None}
     let name=""
@@ -111,8 +111,23 @@ pub fn authenticate(req:http.Request)->Option<Identity> needs {std.sys.Fs,std.sy
     if name!=name_header || !hex64(fingerprint) || !hex64(proof){return .None}
     let .Some(key)=bridge_key() else{return .None}
     if !eq(signature(key,method_name(req.method()),path,name,fingerprint,req.body_bytes()),proof){return .None}
+    .Some((name.clone(),fingerprint.clone()))
+}
+// Existing node routes retain the original actual store.get authorization.
+// Only Service-plan requests reuse the authoritative authenticated snapshot.
+pub fn authenticate(req:http.Request)->Option<Identity> needs {std.sys.Fs,std.sys.Process} {
+    let .Some((name,fingerprint))=signed_peer(req) else{return .None}
     let .Some(enrollment):Option<std.json.Value>=(try bloodk8s.store.get("nodeenrollments","",name)).ok() ?? .None else{return .None}
     identity_from_enrollment(name,fingerprint,enrollment)
+}
+// Reuse one fully validated actual linearizable owner/policy/state read for
+// the same signed request only. No new session, cache, or mutations.
+pub fn authenticate_snapshot(req:http.Request)->Option<(Identity,bloodk8s.store.Snapshot)> needs {std.sys.Fs,std.sys.Process} {
+    let .Some((name,fingerprint))=signed_peer(req) else{return .None}
+    let .Some(snapshot)=(try bloodk8s.store.read()).ok() else{return .None}
+    let .Some(enrollment)=lookup(snapshot,"nodeenrollments",name) else{return .None}
+    let .Some(id)=identity_from_enrollment(name,fingerprint,enrollment) else{return .None}
+    .Some((id,snapshot))
 }
 fn observed_valid(v:std.json.Value)->bool {
     if !bloodk8s.admission.only(v,["runtimeReady","networkReady","cpuMilli","memoryBytes","pods"]) || v.len()!=5u64{return false}

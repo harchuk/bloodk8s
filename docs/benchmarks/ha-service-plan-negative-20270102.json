@@ -1,0 +1,102 @@
+{
+  "exactTestedBinariesArtifact": 18461460921,
+  "exactTestedBinariesZipDigest": "sha256:d559f86ada9314419d2529b788034d3749536456297f5f87972ae008daf18a31",
+  "interpretation": "Actual bound HA negative Service response from current authenticated owner/policy snapshot with no reserved runtime sandbox; exact two validated full read intervals, no lease renewal or mutation and unchanged encrypted durable prefix and owner. Unexpected extra background full-read intervals are retained, not qualified as exact. No worker runtime or multi-VM readiness qualification from these negative fixtures.",
+  "nativeBuildQualified": true,
+  "realPositiveAssignedJob": {
+    "actualCRIGCAndIPAMCleanup": true,
+    "actualInPodClusterIPHTTP": true,
+    "actualInPodDNSAndFqdnHTTP": true,
+    "actualLeaseRenewalAndQuarantine": true,
+    "actualRuntime": true,
+    "conclusion": "success",
+    "exactServiceBindingAndReadyEndpoint": true,
+    "jobId": 165019904760,
+    "scope": "controlled single worker, default scheduler cordoned; no separate VM HA qualification"
+  },
+  "results": [
+    {
+      "artifact": 18461330644,
+      "digest": "sha256:bfe343a1715d3baa11185c237049b250fc88d84a05437bf003cee25dfe3a3411",
+      "job": 165019904701,
+      "result": {
+        "actualBoundHA": true,
+        "actualServicePlanNegativeWithUnchangedDurableStateAndNoRenewal": true,
+        "layout": "snapshot-v2",
+        "observedControllerMeshAssignment": true,
+        "revokedEnrollmentDenied": true,
+        "runtimeAttestation": false,
+        "samples": [
+          {
+            "durablePrefixAndOwnerUnchanged": true,
+            "elapsedMs": 310.221,
+            "exactNoRenewNoMutation": true,
+            "explicitNoPlan": true,
+            "gatewayOrder": [
+              "full_reads",
+              "full_reads"
+            ],
+            "status": 503
+          }
+        ],
+        "wrongCredentialNodeEpochDenied": true
+      }
+    },
+    {
+      "artifact": 18460343829,
+      "digest": "sha256:993dfcf351d651634edf8c6be41822d349ca003f37069a03ae4fb61390fc56c3",
+      "job": 165019904782,
+      "result": {
+        "actualBoundHA": true,
+        "actualServicePlanNegativeWithUnchangedDurableStateAndNoRenewal": true,
+        "layout": "records-v1",
+        "observedControllerMeshAssignment": true,
+        "revokedEnrollmentDenied": true,
+        "runtimeAttestation": false,
+        "samples": [
+          {
+            "durablePrefixAndOwnerUnchanged": true,
+            "elapsedMs": 591.18,
+            "exactNoRenewNoMutation": false,
+            "explicitNoPlan": true,
+            "gatewayOrder": [
+              "full_reads",
+              "full_reads",
+              "full_reads"
+            ],
+            "status": 503
+          },
+          {
+            "durablePrefixAndOwnerUnchanged": true,
+            "elapsedMs": 693.802,
+            "exactNoRenewNoMutation": false,
+            "explicitNoPlan": true,
+            "gatewayOrder": [
+              "full_reads",
+              "full_reads",
+              "full_reads",
+              "full_reads"
+            ],
+            "status": 503
+          },
+          {
+            "durablePrefixAndOwnerUnchanged": true,
+            "elapsedMs": 382.932,
+            "exactNoRenewNoMutation": true,
+            "explicitNoPlan": true,
+            "gatewayOrder": [
+              "full_reads",
+              "full_reads"
+            ],
+            "status": 503
+          }
+        ],
+        "wrongCredentialNodeEpochDenied": true
+      }
+    }
+  ],
+  "schema": "bloodk8s-service-negative-bound-ha-v1",
+  "sourceCommit": "ddf993871d370d485d4b1f65c8516369bb32f844",
+  "sourceKind": "isolated service-negative candidate on d0bf2ec",
+  "workflowRun": 53285831118
+}

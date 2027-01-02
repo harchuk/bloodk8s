@@ -179,20 +179,32 @@ fn failure(code:u16,reason:str,message:str)->http.Response{
     let value=set(set(set(set(set(obj(),"kind",t("Status")),"status",t("Failure")),"reason",t(reason)),"message",t(message)),"code",n(code.to_u64()))
     http.Response.text(code,value.encode()).with_content_type("application/json").with_added_header("Cache-Control","no-store")
 }
+fn response_window(observed:u64,after:u64,expires:u64)->bool{observed>0u64 && after>=observed && after<expires}
+test "Service plan final wall check never grants expired or backward-clock plan"{
+    assert response_window(100u64,100u64,110u64)
+    assert response_window(100u64,109u64,110u64)
+    assert !response_window(100u64,110u64,110u64)
+    assert !response_window(100u64,99u64,110u64)
+    assert !response_window(0u64,0u64,110u64)
+}
 pub fn handle(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Process,std.sys.Clock} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
     let path=std.bytes.to_str(req.path()) ?? ""
     let .Some(r)=route(path,req.method()) else{return failure(404u16,"NotFound","Unknown Service plan route")}
     if req.body_bytes().len()!=0u64 || req.query().len()!=0u64{return failure(400u16,"BadRequest","Service plan requires empty GET")}
-    let .Some(id)=bloodk8s.node_agent.authenticate(req) else{return failure(403u16,"Forbidden","Current enrolled session required")}
+    // The bridge-authenticated full snapshot already verifies real owner,
+    // exact durable runtime policy and current enrollment on the linearizable
+    // read. An unavailable entitlement is a denial, not an external grant:
+    // do not renew ownership merely to return a negative Service plan.
+    let .Some((id,snapshot))=bloodk8s.node_agent.authenticate_snapshot(req) else{return failure(403u16,"Forbidden","Current enrolled session required")}
     if id.name!=r.name{return failure(403u16,"Forbidden","Current enrolled session required")}
-    if !owner(){return failure(503u16,"ServiceUnavailable","Current writer unavailable")}
     let .Some(now)=wall_seconds() else{return failure(503u16,"ServiceUnavailable","Clock unavailable")}
-    let snapshot=bloodk8s.store.read()?
     let .Some(prepared)=plan(snapshot,id,r.epoch,now) else{return failure(503u16,"ServiceUnavailable","Current authenticated Service plan unavailable")}
-    // Catch concurrent enrollment/ACK/Pod mutation before returning a plan.
+    // Positive grants retain the real fresh full read, exact global RV and
+    // actual owner renew+post-proof before returning any plan. Never extend
+    // its precomputed mesh/observation/heartbeat constrained expiry.
     if bloodk8s.store.read()?.revision!=snapshot.revision || !owner(){return failure(409u16,"Conflict","Service snapshot changed")}
     let .Some(now_after)=wall_seconds() else{return failure(503u16,"ServiceUnavailable","Clock unavailable")}
-    if now_after>=(f(prepared.transport,"expiresAt").as_u64() ?? 0u64){return failure(503u16,"ServiceUnavailable","Service plan expired")}
+    if !response_window(now,now_after,f(prepared.transport,"expiresAt").as_u64() ?? 0u64){return failure(503u16,"ServiceUnavailable","Service plan expired")}
     let payload=prepared.transport.encode()
     if payload.len()>262144u64{return failure(503u16,"ServiceUnavailable","Service plan exceeds bound")}
     http.Response.text(200,payload).with_content_type("application/json").with_added_header("Cache-Control","no-store")
