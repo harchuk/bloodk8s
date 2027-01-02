@@ -1,0 +1,105 @@
+{
+  "actualTwoVMHAQualified": false,
+  "bothBoundVerified": {
+    "actualACK": false,
+    "actualEncryptedThreeMemberEtcd": true,
+    "actualMTLS": true,
+    "capabilityInactive": true,
+    "completeListVisible": true,
+    "desiredOnlyPreACK": true,
+    "expiryAndRevokeDenied": true,
+    "nodeReady": false,
+    "reportedObservationOnly": true,
+    "runtimeAttestation": false,
+    "runtimeSpecDenied": true,
+    "sameUIDAndRVRetained": true,
+    "serviceDenied": true,
+    "unacknowledgedRuntimeReportDenied": true,
+    "wrongIdentityAndEpochDenied": true
+  },
+  "boundReportedOnly": [
+    {
+      "artifact": 18464026917,
+      "artifactSha256": "191f4bfb35e11944429cdf9fe66045c437a226e202af36b2523dcbd1daa9a2e8",
+      "attempt": 1,
+      "job": 165044647859,
+      "layout": "records-v1"
+    },
+    {
+      "artifact": 18463433728,
+      "artifactSha256": "bf9ec0448a405f32dc8df62207a45061a02eec9bf04d94f9aca4f58dc5aff893",
+      "attempt": 2,
+      "job": 165045490185,
+      "layout": "snapshot-v2"
+    }
+  ],
+  "initialExactRunFailures": [
+    {
+      "job": 165044647839,
+      "result": "curl exit56 connection reset, no actual runtime unit",
+      "stage": "pinned dependency download before runtime preparation"
+    },
+    {
+      "artifact": 18463244036,
+      "artifactSha256": "4798d9c96271104a766e874970e7fbbd28a8609803c44913a7da9832a34b87a7",
+      "job": 165044647906,
+      "result": "HTTP0 5s client transport timeout, no payload or explicit denial; same exact commit retry returned required explicit denial",
+      "stage": "runtime-spec read after successful revoke and prior exact pre-ACK/expiry/recovery checks"
+    }
+  ],
+  "nativeUnitTests": {
+    "job": 165043705187,
+    "passed": 254,
+    "total": 254
+  },
+  "normalAssignedRuntime": {
+    "actualAssignedContainerdCNIServiceLifecycle": true,
+    "attempt": 1,
+    "job": 165044647847,
+    "schedulerCordoned": true
+  },
+  "normalHealthRuntime": {
+    "actualCapabilityAndLossQuarantine": true,
+    "actualRunningHealthAndCNI": true,
+    "attempt": 2,
+    "job": 165045489562,
+    "schedulerCordoned": true
+  },
+  "priorFixtureCorrections": [
+    {
+      "commit": "54c9316",
+      "result": "native fixture duplicated active certificate fingerprint for two workers; production correctly rejected; test-only distinct fingerprint fix",
+      "run": 53292760010
+    },
+    {
+      "commit": "d785719",
+      "result": "native254/254, normal rootful health/assigned passed; missing offline bound policy provision and inverted closed-kernel bool oracle corrected test-only",
+      "run": 53293073107
+    }
+  ],
+  "qualification": "passed 6/6, attempt 2 preserves actual successful jobs from attempt 1",
+  "rootfulPreAckRetry": {
+    "actualCRIEmptyBeforeAck": true,
+    "actualCapabilityAndLossQuarantine": true,
+    "actualFirstAckSameUIDAndResourceVersion": true,
+    "actualHostApply": true,
+    "actualKernelQuarantineBeforeAck": true,
+    "actualNativeHeartbeat": true,
+    "actualRunningHealthApplicationAndCNI": true,
+    "attempt": 1,
+    "firstAckWithheldBeforeSend": true,
+    "historicalPodRetainedRevokedPayloadDenied": true,
+    "job": 165044647804,
+    "pendingNoRuntimeSpecOrServiceLease": true,
+    "protectedDesiredPodBeforeAck": true,
+    "schedulerCordoned": true
+  },
+  "schema": "bloodk8s-early-health-reservation-v1",
+  "scope": "Actual rootful single-worker retry pre-ACK desired identity and genuine CRI/CNI/health/capability, independent bound mTLS/etcd reported-only denied protocol. No clean initial empty-CNI pre-ACK claim; no lease or timeout widened; no quantitative latency gain.",
+  "sourceCommit": "4e9910b93b0560e8bdb162b5b6adce30088cfddb",
+  "testedBinariesArtifact": {
+    "id": 18464551267,
+    "sha256": "5df4a90d546538a42cfc36334fc186856d1db64edf984f19f4822ed818301bf3"
+  },
+  "workflowRun": 53293716952
+}

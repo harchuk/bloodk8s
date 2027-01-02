@@ -88,7 +88,10 @@ for cmp in request.get('compare',[]):
     label=known.get(suffix,'other')+':'+str(cmp.get('target','other')).upper()
     compares.append(label);compare_results.append(label+':'+str(cmp.get('result','other')).upper())
 ops=request.get('success',[])
-row={{'start_ns':start,'end_ns':end,'operation':op,'compare':sorted(compares),'compare_results':sorted(compare_results),
+bounded_root=None
+for label,key in (('snapshot',b'/bloodk8s/api-live/snapshot'),('format',b'/bloodk8s/api-live/records-v1/format')):
+    if ops==[{{'request_range':{{'key':base64.b64encode(key).decode(),'keys_only':True,'serializable':False,'limit':'1'}}}}]:bounded_root=label
+row={{'start_ns':start,'end_ns':end,'operation':op,'compare':sorted(compares),'compare_results':sorted(compare_results),'bounded_root':bounded_root,
       'range_ops':sum('request_range' in x for x in ops),'put_ops':sum('request_put' in x for x in ops),
       'delete_ops':sum('request_delete_range' in x for x in ops),'success_ops':len(ops),'gateway_rc':result.returncode}}
 fd=os.open({str(trace)!r},os.O_WRONLY|os.O_APPEND|os.O_CREAT,0o600)
@@ -107,22 +110,23 @@ def required_authority(layout,bound):
     if layout=='records-v1':extra.add('format:MOD')
     return AUTHORITY|extra
 
-def classify(row,layout,bound=False):
+def classify(row,layout,bound=False,root_proof=False):
     authority=required_authority(layout,bound)
     if row['gateway_rc']!=0:return 'failed_gateway'
     if row['operation']=='lease-keepalive':return 'lease_renewals'
     if row['operation']=='txn':
         expected_ranges=(8 if layout=='records-v1' else 5)+int(bound)
         if row['range_ops']==row['success_ops']==expected_ranges and not row['compare'] and not row['put_ops'] and not row['delete_ops']:return 'full_reads'
-        if row['success_ops']==0 and authority.issubset(row['compare']):
-            root='format' if layout=='records-v1' else 'snapshot'
+        root='format' if layout=='records-v1' else 'snapshot'
+        exact_proof=(row['success_ops']==row['range_ops']==1 and row.get('bounded_root')==root and row['put_ops']==row['delete_ops']==0) if root_proof else row['success_ops']==0
+        if exact_proof and authority.issubset(row['compare']):
             if bound and f'{root}:VERSION:GREATER' in row.get('compare_results',[]):return 'owner_pre_renew'
             return 'owner_compares'
         if row['put_ops']>0 and authority.issubset(row['compare']):return 'mutation_txns'
     return 'other'
 
-def shape_counts(rows,layout,bound=False):
-    counts=collections.Counter(classify(row,layout,bound) for row in rows)
+def shape_counts(rows,layout,bound=False,root_proof=False):
+    counts=collections.Counter(classify(row,layout,bound,root_proof) for row in rows)
     counts['owner_compares']+=counts.pop('owner_pre_renew',0)
     return {key:counts[key] for key in (*KINDS,'failed_gateway','other')}
 

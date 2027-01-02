@@ -117,6 +117,7 @@ successful cluster operation.
 - [Optional etcd per-record storage](docs/etcd-records-store.md)
 - [Lease-backed etcd writer ownership](docs/etcd-writer-lease.md)
 - [Active/passive API-only control plane](docs/control-plane-ha.md)
+- [Optional indexed ordinary HA controller profile (default off; reduced-workload evidence only)](docs/indexed-ordinary-controller-candidate.md)
 - [Independent encrypted etcd recovery](docs/etcd-recovery.md)
 - [Dedicated host runtime ownership](docs/runtime-owner.md)
 - [Network policy planner and transport design](docs/network-policy-design.md)

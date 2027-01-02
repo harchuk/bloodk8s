@@ -85,7 +85,9 @@ if op=='txn' and result.returncode==0 and arm.exists():
     comparisons=req.get('compare',[])
     pre=any(c.get('target','').upper()=='VERSION' and c.get('result','').upper()=='GREATER' for c in comparisons)
     pin=[c for c in comparisons if base64.b64decode(c['key'])==key and c.get('target','').upper()=='MOD']
-    if pre and len(pin)==1 and not req.get('success') and reply.get('succeeded') is True:
+    roots=[c['key'] for c in comparisons if c.get('target','').upper()=='VERSION' and c.get('result','').upper()=='GREATER']
+    root_proof=len(roots)==1 and req.get('success')==[{{'request_range':{{'key':roots[0],'keys_only':True,'serializable':False,'limit':'1'}}}}]
+    if pre and len(pin)==1 and root_proof and reply.get('succeeded') is True:
         actual={{'compare':pin,'success':[{{'request_put':{{'key':base64.b64encode(key).decode(),'value':base64.b64encode(value).decode()}}}}],'failure':[]}}
         changed=subprocess.run(args,input=json.dumps(actual).encode(),capture_output=True)
         assert changed.returncode==0

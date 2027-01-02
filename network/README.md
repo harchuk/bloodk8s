@@ -43,6 +43,25 @@ and outbound network is unrestricted (no NetworkPolicy). The runtime's CRI
 socket must remain private, and CoreDNS is bound only to the bridge address.
 CoreDNS's default forwarding uses the host resolvers.
 
+## Local guarded ADD durability
+
+When the standalone installer configures the guarded profile, it enables
+`durableIPAM: true` in the installed local CNI guard. Pinned host-local
+v1.7.1 writes the owner record and closes it without a durability barrier.
+Before publishing the guard receipt the local ADD path acquires the existing
+host-local flock, verifies the exact owned subnet IP/sandbox ID/interface
+and root-owned allocation record, fsyncs that file and parent directory
+chain, rechecks actual veth/namespace/MAC/IP/filter identity, and publishes
+the durable receipt while still holding the lock. Missing, malformed, foreign,
+changed or inaccessible records fail closed; this never creates, rewrites or
+removes an IPAM allocation. CHECK and DEL do not perform this sync or repair.
+
+This addresses only successful local guarded ADD. A power cut before guard
+completion, old corrupt/empty allocations, orphan reclamation, dynamic worker
+IPAM and whole-host/runtime recovery require separate verification. An actual
+isolated KVM same-disk reboot sampled intact local owner files after this
+change but still failed runtime readiness; see the [validation evidence](../docs/validation.md).
+
 ## CRI integration
 
 The control plane must supply a `PodSandboxConfig.dnsConfig` when using CRI

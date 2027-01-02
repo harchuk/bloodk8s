@@ -1,7 +1,16 @@
-name: Candidate bounded remote server dry-run
+name: Bounded remote server dry-run
 on:
   push:
-    branches: [candidate/remote-dry-run-20270102]
+    branches: [main, candidate/remote-dry-run-20270102]
+    paths:
+      - '.github/workflows/remote-dry-run.yml'
+      - 'src/api.blood'
+      - 'src/store.blood'
+      - 'src/etcd_store.blood'
+      - 'src/etcd_records.blood'
+      - 'src/openapi*.blood'
+      - 'scripts/generate-openapi.py'
+      - 'tests/dry-run*'
   workflow_dispatch:
 permissions:
   contents: read

@@ -12,13 +12,14 @@ amd64 compiler host:
 
 ```sh
 bash scripts/install-blood.sh         # pinned upstream archive and installer checksums
-# Go 1.26.12, Clang 16+, C compiler, linker, binutils, Python 3.12+
+python3 scripts/install-go-release.py  # official Go 1.26.12 linux/amd64 archive SHA-256
+# Clang 16+, C compiler, linker, binutils, Python 3.12+
 python3 scripts/package-release.py --output-dir build/releases
 python3 scripts/verify-release.py build/releases/*.tar.gz
 ```
 
 The package builder refuses dirty tracked/untracked source changes, requires
-the pinned compiler archive marker and exact tool versions, and builds
+the pinned compiler archive markers and exact tool versions, and builds
 fresh from a Git archive of HEAD in a private staging directory. It never
 treats an existing `bin/` directory as a release build. Runtime data,
 credentials, source-checkout secrets, ignored state, and arbitrary untracked
@@ -30,7 +31,9 @@ The output is `bloodk8s-<commit-prefix>-linux-amd64.tar.gz`, a matching
 the archive alongside `MANIFEST.sha256`, which identifies every packaged
 file. The verifier checks archive/member bounds, safe paths, normalized
 metadata, all digests, linked binary identities, SBOM cross-references
-and matching external metadata before extracting anything. It does not
+and matching external metadata before extracting anything. New checksum-pinned builds also identify the
+Go archive and installed compiler executable in build-info and SBOM; use
+the exact source commit verifier for historical candidates. It does not
 execute artifacts unless the caller explicitly opts in:
 
 ```sh
@@ -56,8 +59,9 @@ gzip uses a zero header mtime and no original filename. Metadata is sorted,
 with a deterministic SBOM document UUID based on the source and binary
 digests. A clean rebuild using the same toolchain, dependency locks,
 platform and archive libraries is compared in CI. This provides a
-repeatability check on the actual CI builder, not proof of independent
-cross-host bit-for-bit reproducibility: the native Blood executable and
+repeatability check on the actual CI builder; the separately qualified
+independent hosted VM/job gate below additionally compares exact bytes.
+Neither proves arbitrary cross-host bit-for-bit reproducibility: the native Blood executable and
 CGo adapters depend on the host compiler/linker/glibc, and different zlib
 versions can change compressed bytes.
 
@@ -145,12 +149,14 @@ are separate release CI steps.
 ### Release workflow dependency references
 
 All external actions in `release-candidate.yml` resolve to full commit SHAs,
-not moving major tags. The package and systemd jobs use the revisions
-observed in the successful [qualification run 53289289002](https://github.com/harchuk/bloodk8s/actions/runs/53289289002):
+not moving major tags. The prior SHA-pinned workflow qualification used
+the revisions observed in the successful [qualification run 53289289002](https://github.com/harchuk/bloodk8s/actions/runs/53289289002):
 [checkout](https://github.com/actions/checkout/commit/11d5960a326750d5838078e36cf38b85af677262),
 [setup-go](https://github.com/actions/setup-go/commit/40f1582b2485089dde7abd97c1529aa768e1baff),
 [upload-artifact](https://github.com/actions/upload-artifact/commit/ea165f8d65b6e75b540449e92b4886f43607fa02)
 and [download-artifact](https://github.com/actions/download-artifact/commit/d3f86a106a0bac45b974a628896c90dbdf5c8093).
+The setup-go action is superseded in trusted release jobs by the checksum-
+pinned archive installer below; ordinary development workflows are unchanged.
 Previously pinned scanner/attestation references are unchanged. Checkouts do
 not persist credentials. The static release workflow regression rejects
 mutable external action references and changes to the narrow signing
@@ -176,3 +182,68 @@ requires all three actual install gates. The profile's exact candidate
 proved pre-launch trust refusal and real local runtime lifecycle; it does
 not enable the profile or claim it is an existing-install migration or
 worker/HA runtime qualification.
+
+### Independent fresh hosted VM/job reproduction qualification
+
+In addition to the original two same-runner builds, a separate trusted
+GitHub-hosted Ubuntu job rebuilds the same exact commit with pinned
+Blood/Go and no signing authority, without a restored Go build cache. The
+archive and all three sidecars must match **exact bytes**, with no
+normalization of differences. Extra/missing/linked members fail closed.
+The first and second job identities must be exactly `package` and
+`reproduce-independent` in the same source/run/attempt, with distinct
+salted actual kernel boot fingerprints. Raw disposable machine/boot
+identities are never uploaded; machine-id equality is informative, not a
+physical machine claim. [GitHub documents a fresh hosted VM per standard
+job](https://docs.github.com/en/actions/how-tos/write-workflows/choose-where-workflows-run/choose-the-runner-for-a-job),
+and [systemd's machine-id guidance](https://www.freedesktop.org/software/systemd/man/latest/machine-id.html)
+explains why a cloned image can retain the same identifier. Proof salts are
+identical across both jobs (not job-specific), so the same actual boot
+cannot be accepted merely by changing the job name. Partial job retries
+with a previous-attempt proof fail closed: repeat the entire workflow.
+
+The prior strict machine-id-and-boot predicate refused actual candidate
+ccf5665, then [diagnostic run 53291534230](https://github.com/harchuk/bloodk8s/actions/runs/53291534230/job/165037801948)
+proved equal machine-id fingerprint, distinct boot fingerprint, and exact
+all four archive/sidecar byte matches; the strict identity gate still failed
+as intended. See [measured diagnostic evidence](benchmarks/release-independent-repro-diagnostic-20270102.json).
+The revised distinct hosted VM/job gate passed all six actual candidate
+jobs in [run 53292428893](https://github.com/harchuk/bloodk8s/actions/runs/53292428893),
+including independent reconstruction of the 23,672,392-byte archive and
+all three sidecars. Both builds verified, the distinct boot/job predicate
+passed and the exact bytes matched. The candidate attestation was skipped
+by design. This does not establish a different physical machine,
+reproduction on arbitrary OS/toolchain versions, or signing on a candidate
+branch. No mismatches are normalized away. Canonical integrated commit
+8b13b07 subsequently passed all seven actual jobs in [run 53293025290](https://github.com/harchuk/bloodk8s/actions/runs/53293025290),
+including independent all-four-byte equality and main-only attestation
+and verification.
+
+### Official Go release archive pin
+
+The package, independent reconstruction and candidate scanner jobs install
+[Go 1.26.12 linux/amd64](https://go.dev/dl/) into a new private unprivileged
+`.deps/go-release/go` from the official HTTPS download. The exact archive
+SHA-256 is `625e6b3f7170876645a980a9c5813c1bba8b3182ba2d06f002b8dcbb599b9f1f`.
+The installer checks the pin before bounded safe extraction, validates the
+actual executable version and root, and records its installed executable
+hash. Packaging checks this identity and requires the private pinned install,
+not a system Go version alone. The scanner independently installs the same
+archive and checks the executable hash against the candidate. This does not
+replace the same-runner and independent exact-byte comparisons, source
+review, signed provenance, or OS/compiler trust. The build directory remains
+trusted to its own OS user; a digest marker is not a protection against a
+compromised builder. No system compiler is modified, and ordinary source-only
+Go development/scanning remains on its existing toolchain workflow.
+
+The official Go archive candidate 8a48d7e passed package, scanner, HA
+isolation/rotation, root immutable install and independent exact-byte
+rebuild, but its first [run 53293196595](https://github.com/harchuk/bloodk8s/actions/runs/53293196595)
+failed ordinary standalone installation during the pinned CoreDNS download
+with curl receive reset (before runtime startup). The unchanged full
+[run 53293787973](https://github.com/harchuk/bloodk8s/actions/runs/53293787973)
+then passed all six actual qualification jobs, including both standalone
+profiles, and independently reproduced the exact same 23,687,322-byte
+archive and all three sidecars. The matching candidate SHA-256 and failed
+first attempt are retained in [bounded evidence](benchmarks/release-go-archive-pin-20270102.json).
+A candidate is not signed; canonical main must run every gate again.

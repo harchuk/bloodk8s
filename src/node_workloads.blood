@@ -315,7 +315,19 @@ pub fn handle(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Process
         if req.body_bytes().len()>0u64{return failure(400u16,"BadRequest","GET body unsupported")}
         let meta=f(p,"metadata")
         if route_.uid!=s(meta,"uid") || route_.rv!=s(meta,"resourceVersion"){return conflict()}
+        // An early protected health reservation is desired-only. Keep it
+        // visible in the complete assignment list for inventory/GC, but
+        // executable disclosure requires a genuine current guarded ACK
+        // and exact observed host prerequisites in this same snapshot.
         let .Some(spec)=runtime_payload(p,node,route_.epoch) else{return failure(422u16,"Invalid","Workload outside the executable remote runtime profile")}
+        if bloodk8s.node_scope.health_marked(p){
+            // Re-sample wall time after the authoritative read and payload
+            // construction: do not disclose on an expired ACK or heartbeat
+            // merely because the request began while they were fresh.
+            let .Some(at)=now_seconds() else{return failure(503u16,"ServiceUnavailable","Node workload clock unavailable")}
+            if at<now || !snapshot_identity(snapshot,identity,route_.epoch,at) ||
+               !bloodk8s.node.remote_host_prerequisites(snapshot,node,at){return forbidden()}
+        }
         return reply(200u16,spec)
     }
     let raw=req.body_bytes()

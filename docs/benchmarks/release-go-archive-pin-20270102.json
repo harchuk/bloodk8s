@@ -1,0 +1,68 @@
+{
+  "bothIndependentRunsMatchedSameMembers": [
+    {
+      "bytes": 23687322,
+      "kind": "archive",
+      "sha256": "db41110a801b8ae4f38d937f01fbeeec815ed959d20e0098ec1d8e1ad5b31457"
+    },
+    {
+      "bytes": 107,
+      "kind": "checksum",
+      "sha256": "0b518efc5cee0ce28017b0ba0d7f683eef93027d01779832c758d64d31a8cd2e"
+    },
+    {
+      "bytes": 19568,
+      "kind": "sbom",
+      "sha256": "e4948ac1bc20594467736e84653935bf90b5e74662186b6fe0693c05551f6101"
+    },
+    {
+      "bytes": 2807,
+      "kind": "build-info",
+      "sha256": "38efd5f7987a00e4d431f9f98d63a673c8f447ec09dbba97bb8161967f61a7f3"
+    }
+  ],
+  "candidateCommit": "8a48d7e6aa456f3453aa4547ffbea3c451f8f2f0",
+  "dateUtc": "2027-01-02",
+  "initialCandidate": {
+    "attestationJob": 165043715178,
+    "candidateAttestation": "skipped-main-only",
+    "fivePassed": true,
+    "haIsolationJob": 165042779990,
+    "independentExactAllFourEqual": true,
+    "independentJob": 165042779940,
+    "packageJob": 165042091093,
+    "rootImmutableJob": 165042779946,
+    "run": 53293196595,
+    "scannerJob": 165042779960,
+    "status": "failed-external-prerequisite-download-curl56-before-runtime-start",
+    "systemdJob": 165042779974
+  },
+  "limits": "Initial real package passed and ordinary systemd install failed during CoreDNS prerequisite transport before runtime start. Entire unchanged workflow rerun accepted, not an individual job rerun or a relaxed oracle. No candidate signing, no physical host independence, no arbitrary OS/toolchain byte-equality or compromised-builder guarantee.",
+  "officialArchive": {
+    "name": "go1.26.12.linux-amd64.tar.gz",
+    "sha256": "625e6b3f7170876645a980a9c5813c1bba8b3182ba2d06f002b8dcbb599b9f1f",
+    "source": "https://go.dev/dl/"
+  },
+  "qualifiedFreshWorkflow": {
+    "allThreeOfficialCompilerInstallsVerified": true,
+    "attestationJob": 165045499478,
+    "candidateAttestation": "skipped-main-only",
+    "event": "workflow_dispatch",
+    "exactAllFourArchiveAndSidecarsEqual": true,
+    "exactDistinctJobs": true,
+    "haIsolationJob": 165044882867,
+    "independentJob": 165044882824,
+    "packageJob": 165043930323,
+    "rootImmutableJob": 165044882890,
+    "run": 53293787973,
+    "sameExactCommit": true,
+    "sameSaltedBootFingerprint": false,
+    "sameSaltedMachineFingerprint": true,
+    "sameSourceRunAttempt": true,
+    "scannerJob": 165044882958,
+    "scannerMatchedInstalledCompilerDigest": true,
+    "status": "passed-six-actual-jobs",
+    "systemdJob": 165044882875
+  },
+  "sourceBase": "8b13b077edb1cbbfb1b76e53e38e1a56e2c366fa"
+}

@@ -85,7 +85,9 @@ if result.returncode==0 and trigger.exists() and op=='txn' and prev!='lease-keep
     req=json.loads(raw);response=json.loads(result.stdout)
     keys=sorted((base64.b64decode(c['key']).rsplit(b'/',1)[-1],c['target'].upper()) for c in req.get('compare',[]))
     expected=sorted([(key,target) for key in (b'writer-epoch',b'control-plane-mode',b'control-plane-auth-sha256') for target in ('VALUE','LEASE')]+[(b'control-plane-runtime-policy','VERSION')])
-    if keys==expected and not req.get('success') and response.get('succeeded') is True:
+    root=base64.b64encode(b'/bloodk8s/api-live/records-v1/format').decode()
+    root_proof=req.get('success')==[{{'request_range':{{'key':root,'keys_only':True,'serializable':False,'limit':'1'}}}}]
+    if keys==expected and root_proof and response.get('succeeded') is True:
         pathlib.Path({str(seen)!r}).write_text(str(response['header']['revision']))
         trigger.unlink()
         sys.exit(1)

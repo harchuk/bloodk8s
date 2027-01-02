@@ -252,15 +252,27 @@ def exercise(cluster):
     print("PASS actual leader loss, retained acknowledgement, promoted epoch, stale-writer CAS refusal")
     second = live[0]
     last = live[1]
+    # Exact guarded bounded Range expressly requires its own quorum barrier.
+    # This local disposable fixture has no auth, so no indirect Authenticate
+    # barrier can mask a serializable compare-only request.
+    proof={"compare":[compare(epoch,"VALUE","writer-two")],
+           "success":[{"request_range":{"key":b64(snapshot),"keys_only":True,"serializable":False,"limit":"1"}}],
+           "failure":[]}
+    authoritative=cluster.transport(last,"txn",proof)
+    assert authoritative["succeeded"] and len(authoritative["responses"])==1
+    observed=authoritative["responses"][0]["response_range"]
+    assert observed["kvs"][0]["key"]==b64(snapshot) and observed["kvs"][0].get("value","")=="" and int(observed["count"])==1
+    assert observed["header"]["revision"]==authoritative["header"]["revision"]==new["header"]["revision"]
     cluster.stop(second)
-    # No quorum: linearizable read cannot report stale success.
+    # No quorum: neither linearizable read nor exact bounded proof returns stale success.
     cluster.transport(last, "range", read(snapshot), ok=False, timeout=2)
+    cluster.transport(last, "txn",proof,ok=False,timeout=2)
     cluster.start(leader)
     cluster.start(second)
     cluster.healthy([0, 1, 2])
     for i in range(3):
         assert base64.b64decode(cluster.kv(i, snapshot)["value"]) == b"failover-committed"
-    print("PASS quorum loss fails closed; restarted members retain acknowledged snapshot")
+    print("PASS quorum loss rejects linearizable full read and bounded keys-only proof; restarted members retain acknowledged snapshot")
 
 
 def main():

@@ -1,0 +1,366 @@
+{
+  "schemaVersion": 1,
+  "kind": "actual-etcd-owner-proof-qualification",
+  "scope": "native API/storage authority; no workload runtime HA or performance SLA",
+  "qualification": "passed",
+  "sourceCommit": "b6c9d4ae5c563e44255d8432f27603524a2bea3d",
+  "sourceBase": "2603d8d",
+  "workflowRunId": 53294142820,
+  "workflowUrl": "https://github.com/harchuk/bloodk8s/actions/runs/53294142820",
+  "pinned": {
+    "blood": "0.0.29",
+    "go": "1.26.12",
+    "etcd": "3.6.18"
+  },
+  "testedBinaryArchive": {
+    "artifactId": 18463343861,
+    "sha256": "6bc84dd386360df3247befeb1fa3bfa41d2865f3553b77195fe0656622396ddb",
+    "digestScope": "GitHub Actions uploaded archive; per-file SHA256SUMS verified by each job"
+  },
+  "evidenceArtifacts": {
+    "records": {
+      "artifactId": 18464297478,
+      "sha256": "e09cf059726735cbec081c00f2b3ba4a972c8180567f5088ae342f603b1f3989"
+    },
+    "snapshot": {
+      "artifactId": 18464881314,
+      "sha256": "bd94df7fa996a3ff86a55641d5490ee94ba1606b786d022ff4acda63638d95ad"
+    }
+  },
+  "allFourJobsPassed": true,
+  "results": {
+    "build": {
+      "jobId": 165045051328,
+      "summaryRows": [],
+      "testSummaries": [
+        "Ran 8 tests in 0.102s",
+        "ok listed=0 picked=253 executed=253 passed=253 failed=0 skipped=0 refused=0",
+        "ok  \tgithub.com/harchuk/bloodk8s/adapter/cri\t0.472s",
+        "ok  \tgithub.com/harchuk/bloodk8s/adapter/cri/cmd/tls-proxy\t3.962s",
+        "Ran 36 tests in 0.102s",
+        "Ran 38 tests in 11.054s",
+        "Ran 5 tests in 0.001s",
+        "Ran 7 tests in 4.285s",
+        "Ran 6 tests in 1.138s",
+        "Ran 8 tests in 3.089s",
+        "Ran 2 tests in 0.004s",
+        "Ran 4 tests in 0.003s",
+        "Ran 5 tests in 0.003s",
+        "Ran 3 tests in 0.002s",
+        "Ran 7 tests in 0.002s",
+        "Ran 7 tests in 0.023s",
+        "Ran 8 tests in 0.023s",
+        "Ran 12 tests in 0.016s",
+        "Ran 8 tests in 0.098s",
+        "Ran 4 tests in 0.007s"
+      ]
+    },
+    "backend": {
+      "jobId": 165045730163,
+      "summaryRows": [
+        {
+          "actual_lost_compare_response_counted": true,
+          "actual_transport_fault_completed_proof_failures": 1,
+          "auth_scope_verified": true,
+          "primary_fences": 1,
+          "primary_promotions": 1,
+          "promtool_live_verified": false,
+          "replacement_promotions": 1,
+          "restart_counters_reset": true,
+          "runtime_ha_verified": false,
+          "standby_and_fenced_local_metrics": true,
+          "standby_cluster_metrics_denied": true,
+          "status": "passed",
+          "successful_remote_proof_delta": 1
+        }
+      ],
+      "verifiedAssertions": [
+        "PASS real CAS race, atomic snapshot+journal revision, watch replay and compacted cancellation",
+        "PASS actual leader loss, retained acknowledgement, promoted epoch, stale-writer CAS refusal",
+        "PASS quorum loss rejects linearizable full read and bounded keys-only proof; restarted members retain acknowledged snapshot",
+        "PASS competing real lease CAS, keepalive/TTL, attached epoch, scoped revoke/TTL/renewal denial",
+        "PASS real lease expiry removes epoch only, stale writer fenced, explicit re-acquire/revoke preserves durable data",
+        "PASS competing native control plane refused while real owner lease is live",
+        "PASS actual idle >2 TTLs retained same epoch, no logical writes; reads=207 renewals=6 preproofs=6 postproofs=6 complete=6",
+        "PASS actual lease expiry fences paused native writer; explicit restart preserves resource UID/RV",
+        "PASS graceful native release and same-state legacy unleased upgrade",
+        "PASS competing native control plane refused while real owner lease is live",
+        "PASS actual idle >2 TTLs retained same epoch, no logical writes; reads=207 renewals=6 preproofs=6 postproofs=6 complete=6",
+        "PASS actual lease expiry fences paused native writer; explicit restart preserves resource UID/RV",
+        "PASS graceful native release and same-state legacy unleased upgrade"
+      ]
+    },
+    "records": {
+      "jobId": 165045730159,
+      "summaryRows": [
+        {
+          "actual_bound_transport_enrollment_preserved": true,
+          "actual_old_binary_mode_sentinel_refused": false,
+          "actual_three_member_etcd": true,
+          "atomic_bound_mode_auth_runtime_storage": true,
+          "exact_policy_new_owner_uid_rv_watch": true,
+          "former_active_restart_fenced": true,
+          "fresh_exact_candidate_refuses_immutable_drift": true,
+          "layout": "records-v1",
+          "legacy_and_wrong_policy_no_claim_even_without_owner": true,
+          "local_flag_drift_refused": true,
+          "old_lease_released_or_expired": true,
+          "one_actual_keepalive_then_fenced": true,
+          "runtime_activation_verified": false,
+          "same_value_actual_policy_aba_in_renewal_gap": true,
+          "status": "passed",
+          "unversioned_bound_backup_restore_refused": true
+        },
+        {
+          "actual_same_value_same_create_root_leased": true,
+          "bounded_leader_proof_denied": true,
+          "foreign_lease_not_revoked": true,
+          "fresh_candidate_refused": true,
+          "layout": "records-v1",
+          "owner_fenced_lease_released": true,
+          "runtime_activation_verified": false,
+          "same_state_restart_fenced": true,
+          "scenario": "leased-storage-root",
+          "status": "passed"
+        },
+        {
+          "acknowledged_writes_lost": 0,
+          "acknowledged_writes_verified": 9,
+          "actual_owner_changed": true,
+          "background_read_status_counts": {
+            "postfault_primary:503": 83,
+            "postfault_standby:200": 4,
+            "postfault_standby:503": 46,
+            "primary:200": 3,
+            "primary:503": 83,
+            "standby:200": 4,
+            "standby:503": 68
+          },
+          "distinct_replica_tls_verified": true,
+          "duplicate_ack_events": 0,
+          "durable_unleased_ha_mode_verified": true,
+          "first_acknowledged_new_write_ms": 12479.716,
+          "layout": "records-v1",
+          "leader_observed_ms": 11733.7,
+          "lease_ttl_s": 10,
+          "mode": "transport-partition",
+          "no_synthetic_local_node": true,
+          "pending_policy_entrypoints_refused_and_resumed": true,
+          "post_fault_write_statuses": [
+            201
+          ],
+          "primary_acknowledged_writes": 4,
+          "replacement_acknowledged_writes": 5,
+          "runtime_ha_verified": false,
+          "same_client_policy_verified": true,
+          "single_mode_handoff_refused": true,
+          "stale_healed_write_denied": true,
+          "stale_restarted_write_denied": true,
+          "status": "passed",
+          "uncertain_writes": 0,
+          "uncertain_writes_committed": 0,
+          "unilateral_policy_mutation_refused": true
+        },
+        {
+          "actualBoundHA": true,
+          "actualMeshGetPositiveAndNegativeExactOrderedShapes": true,
+          "finalExpiryProof": {
+            "attempt": 1,
+            "httpStatus": 503,
+            "proof": {
+              "actualFinalCompareSucceeded": true,
+              "delayMs": 2732.379,
+              "finalNs": 175946649726,
+              "firstNs": 175107758291,
+              "proofBeforeExpiry": true,
+              "returnNs": 178683030869,
+              "returnedAfterExpiry": true
+            },
+            "qualified": true
+          },
+          "layout": "records-v1",
+          "legacyShapeOnly": false,
+          "observedControllerMeshAssignment": true,
+          "revokedEnrollmentDenied": true,
+          "runtimeAttestation": false,
+          "samples": [
+            {
+              "durablePrefixAndOwnerUnchanged": true,
+              "elapsedMs": 445.722,
+              "exactOrderedShape": false,
+              "exactResponse": true,
+              "gatewayOrder": [
+                "full_reads",
+                "full_reads",
+                "full_reads"
+              ],
+              "kind": "negative",
+              "status": 403
+            },
+            {
+              "durablePrefixAndOwnerUnchanged": true,
+              "elapsedMs": 319.793,
+              "exactOrderedShape": true,
+              "exactResponse": true,
+              "gatewayOrder": [
+                "full_reads",
+                "full_reads"
+              ],
+              "kind": "negative",
+              "status": 403
+            },
+            {
+              "durablePrefixAndOwnerUnchanged": true,
+              "elapsedMs": 854.499,
+              "exactOrderedShape": true,
+              "exactResponse": true,
+              "gatewayOrder": [
+                "full_reads",
+                "full_reads",
+                "full_reads",
+                "owner_pre_renew",
+                "lease_renewals",
+                "owner_compares"
+              ],
+              "kind": "positive",
+              "status": 200
+            }
+          ],
+          "wrongCredentialNodeEpochDenied": true
+        }
+      ]
+    },
+    "snapshot": {
+      "jobId": 165045730151,
+      "summaryRows": [
+        {
+          "actual_bound_transport_enrollment_preserved": true,
+          "actual_old_binary_mode_sentinel_refused": false,
+          "actual_three_member_etcd": true,
+          "atomic_bound_mode_auth_runtime_storage": true,
+          "exact_policy_new_owner_uid_rv_watch": true,
+          "former_active_restart_fenced": true,
+          "fresh_exact_candidate_refuses_immutable_drift": true,
+          "layout": "snapshot-v2",
+          "legacy_and_wrong_policy_no_claim_even_without_owner": true,
+          "local_flag_drift_refused": true,
+          "old_lease_released_or_expired": true,
+          "one_actual_keepalive_then_fenced": true,
+          "runtime_activation_verified": false,
+          "same_value_actual_policy_aba_in_renewal_gap": true,
+          "status": "passed",
+          "unversioned_bound_backup_restore_refused": true
+        },
+        {
+          "actual_same_value_same_create_root_leased": true,
+          "bounded_leader_proof_denied": true,
+          "foreign_lease_not_revoked": true,
+          "fresh_candidate_refused": true,
+          "layout": "snapshot-v2",
+          "owner_fenced_lease_released": true,
+          "runtime_activation_verified": false,
+          "same_state_restart_fenced": true,
+          "scenario": "leased-storage-root",
+          "status": "passed"
+        },
+        {
+          "acknowledged_writes_lost": 0,
+          "acknowledged_writes_verified": 9,
+          "actual_owner_changed": true,
+          "background_read_status_counts": {
+            "postfault_primary:503": 82,
+            "postfault_standby:200": 4,
+            "postfault_standby:503": 45,
+            "primary:200": 2,
+            "primary:503": 82,
+            "standby:200": 4,
+            "standby:503": 68
+          },
+          "distinct_replica_tls_verified": true,
+          "duplicate_ack_events": 0,
+          "durable_unleased_ha_mode_verified": true,
+          "first_acknowledged_new_write_ms": 12759.291,
+          "layout": "snapshot-v2",
+          "leader_observed_ms": 11922.656,
+          "lease_ttl_s": 10,
+          "mode": "transport-partition",
+          "no_synthetic_local_node": true,
+          "pending_policy_entrypoints_refused_and_resumed": true,
+          "post_fault_write_statuses": [
+            201
+          ],
+          "primary_acknowledged_writes": 4,
+          "replacement_acknowledged_writes": 5,
+          "runtime_ha_verified": false,
+          "same_client_policy_verified": true,
+          "single_mode_handoff_refused": true,
+          "stale_healed_write_denied": true,
+          "stale_restarted_write_denied": true,
+          "status": "passed",
+          "uncertain_writes": 1,
+          "uncertain_writes_committed": 0,
+          "unilateral_policy_mutation_refused": true
+        },
+        {
+          "actualBoundHA": true,
+          "actualMeshGetPositiveAndNegativeExactOrderedShapes": true,
+          "finalExpiryProof": {
+            "attempt": 1,
+            "httpStatus": 503,
+            "proof": {
+              "actualFinalCompareSucceeded": true,
+              "delayMs": 2088.852,
+              "finalNs": 190265402296,
+              "firstNs": 189269047805,
+              "proofBeforeExpiry": true,
+              "returnNs": 192358943320,
+              "returnedAfterExpiry": true
+            },
+            "qualified": true
+          },
+          "layout": "snapshot-v2",
+          "legacyShapeOnly": false,
+          "observedControllerMeshAssignment": true,
+          "revokedEnrollmentDenied": true,
+          "runtimeAttestation": false,
+          "samples": [
+            {
+              "durablePrefixAndOwnerUnchanged": true,
+              "elapsedMs": 348.396,
+              "exactOrderedShape": true,
+              "exactResponse": true,
+              "gatewayOrder": [
+                "full_reads",
+                "full_reads"
+              ],
+              "kind": "negative",
+              "status": 403
+            },
+            {
+              "durablePrefixAndOwnerUnchanged": true,
+              "elapsedMs": 1032.23,
+              "exactOrderedShape": true,
+              "exactResponse": true,
+              "gatewayOrder": [
+                "full_reads",
+                "full_reads",
+                "full_reads",
+                "owner_pre_renew",
+                "lease_renewals",
+                "owner_compares"
+              ],
+              "kind": "positive",
+              "status": 200
+            }
+          ],
+          "wrongCredentialNodeEpochDenied": true
+        }
+      ]
+    }
+  },
+  "limitations": [
+    "No performance comparison or SLA.",
+    "Actual transport and control-plane authority only; runtime HA not verified.",
+    "No demonstrated stale successful proof in previous authenticated HA implementation; this hardening makes quorum barrier intrinsic to proof."
+  ]
+}

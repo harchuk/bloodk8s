@@ -1,0 +1,120 @@
+{
+  "canonicalIntegrated": {
+    "attestationJob": 165043012925,
+    "commit": "8b13b077edb1cbbfb1b76e53e38e1a56e2c366fa",
+    "exactAllFourArchiveAndSidecarsEqual": true,
+    "independentJob": 165042176785,
+    "members": [
+      {
+        "bytes": 23686408,
+        "kind": "archive",
+        "sha256": "1caca0ba22df4555139d75d4f8ed54ffa081042d518a283dfeab4a1a4c2e9bcd"
+      },
+      {
+        "bytes": 107,
+        "kind": "checksum",
+        "sha256": "b6ae4fa3ab78ed2c5b33a7252040cffa2153c6fbf5e168b543559188449270ba"
+      },
+      {
+        "bytes": 19213,
+        "kind": "sbom",
+        "sha256": "ca708bccbd31da76b112b0da8553e5bbc495e54867b3beeff917d1c796f4102c"
+      },
+      {
+        "bytes": 2618,
+        "kind": "build-info",
+        "sha256": "d433b4bc1dcb32bfdbcb280d8c077eabc151a2d317df0afd9f2f1de32c2d90cd"
+      }
+    ],
+    "packageJob": 165041551219,
+    "passedJobs": {
+      "ha-api-isolation": 165042176749,
+      "root-immutable-acceptance": 165042176766,
+      "supply-chain": 165042176789,
+      "systemd-acceptance": 165042176838
+    },
+    "run": 53293025290,
+    "status": "passed-seven-actual-jobs-including-main-actual-attestation"
+  },
+  "dateUtc": "2027-01-02",
+  "diagnosticCandidate": {
+    "commit": "688adc4bd28bf88350456fbec01091c547989b01",
+    "exactAllFourArchiveAndSidecarsEqual": true,
+    "independentJob": 165037801948,
+    "members": [
+      {
+        "bytes": 23661543,
+        "kind": "archive",
+        "sha256": "d2e5e1c0893506a9b88c7bbf27105f06678a47a66e3eddc156b3208aa126201b"
+      },
+      {
+        "bytes": 107,
+        "kind": "checksum",
+        "sha256": "7de3735a61824f3ee4eacf66e0f67cabc18b1b53848e44931ee5fdd685a8e5eb"
+      },
+      {
+        "bytes": 19213,
+        "kind": "sbom",
+        "sha256": "b125058456b3e8ac5fb69332a8e271cb687cf0714870f09850195e00ebce455a"
+      },
+      {
+        "bytes": 2618,
+        "kind": "build-info",
+        "sha256": "f1670b49dd9aa11ee9fa545c2ac98bc52a3401b95880b9f5ba8064edea1c1422"
+      }
+    ],
+    "run": 53291534230,
+    "sameSaltedBootFingerprint": false,
+    "sameSaltedMachineFingerprint": true,
+    "sameSourceRunAttempt": true,
+    "status": "failed-strict-identity-despite-exact-byte-match"
+  },
+  "initialCandidate": {
+    "commit": "ccf566529cac27eb94c632e040a6d92d76c6109e",
+    "independentJob": 165035545264,
+    "run": 53290887624,
+    "status": "failed-strict-identity-before-byte-comparison"
+  },
+  "limits": "Prior strict machine+boot identity proof failed closed; both actual runner builds verified, diagnostic found equal archive and all three sidecars. Same machine-id fingerprint is not evidence of independent physical machines; different actual boot fingerprint observed. No signing on candidate or arbitrary host/toolchain reproducibility claim.",
+  "qualifiedCandidate": {
+    "candidateAttestation": "skipped-main-only",
+    "commit": "3f6f8cbf7e7109d269cbb4df4eea25842243f8ae",
+    "exactAllFourArchiveAndSidecarsEqual": true,
+    "exactDistinctJobs": true,
+    "independentJob": 165040247393,
+    "members": [
+      {
+        "bytes": 23672392,
+        "kind": "archive",
+        "sha256": "3533cb973ed4bce9f28305fbeb72725ad2958090174a86479f063bc2e9782b2e"
+      },
+      {
+        "bytes": 107,
+        "kind": "checksum",
+        "sha256": "91cac400060f08b264088bd27247c2c1646e2ab52028aa187c7ea4cee52e31a9"
+      },
+      {
+        "bytes": 19213,
+        "kind": "sbom",
+        "sha256": "df051d17affaa0c0865bc0d72fea149c595752613de5d1e8cfab95a80e1755dc"
+      },
+      {
+        "bytes": 2618,
+        "kind": "build-info",
+        "sha256": "230cd5faad75aa379cf4a424143ffea2a3ef3aaa53514c3a94bd527a6bb0d0fa"
+      }
+    ],
+    "otherPassedJobs": {
+      "ha-api-isolation": 165040247344,
+      "root-immutable-acceptance": 165040247424,
+      "supply-chain": 165040247411,
+      "systemd-acceptance": 165040247398
+    },
+    "packageJob": 165039675834,
+    "run": 53292428893,
+    "sameSaltedBootFingerprint": false,
+    "sameSaltedMachineFingerprint": true,
+    "sameSourceRunAttempt": true,
+    "status": "passed-six-actual-jobs"
+  }
+}

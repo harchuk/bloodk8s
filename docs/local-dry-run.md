@@ -73,7 +73,10 @@ complete snapshot bytes, including encrypted state, across previews and demonstr
 the later real Service can consume a tentative VIP. See [exact evidence](benchmarks/local-dry-run-20270102.json).
 This was the historical local-only qualification, not evidence of current
 remote support. Reproduce local tests with `bash tests/dry-run-focused.sh`.
-Remote qualification uses the dedicated `remote-dry-run.yml` workflow:
+Exact [remote candidate CI 53295091293](https://github.com/harchuk/bloodk8s/actions/runs/53295091293)
+at `8bd17bb` passed all eight jobs (255 native tests and seven actual
+environment gates). See [sanitized evidence](benchmarks/remote-dry-run-20270102.json).
+Reproduce remote qualification using the dedicated `remote-dry-run.yml` workflow:
 real three-member etcd (both storage formats, plaintext/encrypted), exact
 capacity rejection and unchanged durable bytes/physical revisions, stock
 kubectl preview/diff, and bound encrypted HA active/standby with real

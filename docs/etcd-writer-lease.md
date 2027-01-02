@@ -94,9 +94,13 @@ still require a fresh real keepalive and their existing epoch+lease CAS.
 
 The paced native reactor explicitly renews and verifies its real writer
 ownership independently of reads and no-op puts. At a stage boundary, when
-a monotonic heartbeat is due, it calls the lease service and a linearizable
-compare-only epoch+lease transaction, then allows the API breathing interval
-before the pending stage. The interval is TTL/3 clamped to 1–5 seconds.
+a monotonic heartbeat is due, it performs an exact pre-renew authority proof,
+one actual lease keepalive and an exact post-renew authority proof, then
+allows the API breathing interval
+before the pending stage. Each authority proof uses the exact epoch/lease
+compares and an explicit bounded nonserializable keys-only storage-root
+range; see [proof semantics and qualification](ha-owner-proof-design.md).
+The interval is TTL/3 clamped to 1–5 seconds.
 Heartbeat failure is a typed failed stage/cycle prerequisite: later runtime
 mutations do not run, and neither reads nor heartbeat can acquire a new
 lease or fall back to local storage. Another operator cannot claim while

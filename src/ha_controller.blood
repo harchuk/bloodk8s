@@ -29,7 +29,7 @@ pub fn work(snapshot:bloodk8s.store.Snapshot)->Work {
     }
     flags
 }
-pub fn reconcile()->bool needs {std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+pub fn reconcile(indexed_ordinary:bool)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let flags=work(bloodk8s.store.read()?)
     // These operations may make real writes, each still obtains its own
     // actual observation/global-RV/epoch/lease CAS. No stale snapshot is
@@ -38,7 +38,10 @@ pub fn reconcile()->bool needs {std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys
     if flags.expire && !bloodk8s.node_workloads.expire_observations()?{return false}
     if flags.remote && !bloodk8s.node.reconcile_remote()?{return false}
     if flags.cron {bloodk8s.cronjob.reconcile(std.sys.Clock.wall())?}
-    if flags.workload {bloodk8s.controller.reconcile()?}
+    if flags.workload {
+        if indexed_ordinary{if !bloodk8s.controller.reconcile_ordinary_ha()?{return false}}
+        else{bloodk8s.controller.reconcile()?}
+    }
     if flags.endpoints && !bloodk8s.endpoints.reconcile_remote()?{return false}
     true
 }
