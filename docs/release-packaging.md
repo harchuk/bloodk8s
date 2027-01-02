@@ -176,3 +176,32 @@ requires all three actual install gates. The profile's exact candidate
 proved pre-launch trust refusal and real local runtime lifecycle; it does
 not enable the profile or claim it is an existing-install migration or
 worker/HA runtime qualification.
+
+### Independent fresh hosted VM/job reproduction qualification
+
+In addition to the original two same-runner builds, a separate trusted
+GitHub-hosted Ubuntu job rebuilds the same exact commit with pinned
+Blood/Go and no signing authority, without the setup-go build cache. The
+archive and all three sidecars must match **exact bytes**, with no
+normalization of differences. Extra/missing/linked members fail closed.
+The first and second job identities must be exactly `package` and
+`reproduce-independent` in the same source/run/attempt, with distinct
+salted actual kernel boot fingerprints. Raw disposable machine/boot
+identities are never uploaded; machine-id equality is informative, not a
+physical machine claim. [GitHub documents a fresh hosted VM per standard
+job](https://docs.github.com/en/actions/how-tos/write-workflows/choose-where-workflows-run/choose-the-runner-for-a-job),
+and [systemd's machine-id guidance](https://www.freedesktop.org/software/systemd/man/latest/machine-id.html)
+explains why a cloned image can retain the same identifier. Proof salts are
+identical across both jobs (not job-specific), so the same actual boot
+cannot be accepted merely by changing the job name. Partial job retries
+with a previous-attempt proof fail closed: repeat the entire workflow.
+
+The prior strict machine-id-and-boot predicate refused actual candidate
+ccf5665, then [diagnostic run 53291534230](https://github.com/harchuk/bloodk8s/actions/runs/53291534230/job/165037801948)
+proved equal machine-id fingerprint, distinct boot fingerprint, and exact
+all four archive/sidecar byte matches; the strict identity gate still failed
+as intended. See [measured diagnostic evidence](benchmarks/release-independent-repro-diagnostic-20270102.json).
+The revised distinct hosted VM/job gate requires its own actual full
+qualification. It does not establish a different physical machine,
+reproduction on arbitrary OS/toolchain versions, or signing on a candidate
+branch. No mismatches are normalized away.
