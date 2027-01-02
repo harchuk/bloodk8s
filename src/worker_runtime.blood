@@ -291,6 +291,36 @@ pub fn gc_candidates(list:std.json.Value,session:bloodk8s.worker.Session,node_ui
     .Some(move remove)
 }
 pub struct ReadSet {revision:str,assignments:std.json.Value,specs:Vec<std.json.Value>}
+// Report only fixed operation labels and numeric status from the already
+// sanitized transport envelope. Status 0 includes transport/helper failure;
+// a 200 can still fail the exact workload/identity/payload checks below.
+fn workload_status(v:Option<std.json.Value>)->u64{
+    let .Some(out)=v else{return 0u64}
+    let code=f(out,"status").as_u64() ?? 0u64
+    if code>=100u64 && code<=599u64{code}else{0u64}
+}
+fn workload_stage(op:str)->str{
+    match op{"workloads"=>"assignment-list-http","workload"=>"assignment-get-http","runtime-spec"=>"runtime-spec-http",_=>""}
+}
+fn elapsed_ms(start:u64)->u64 needs {std.sys.Clock}{std.u64.saturating_sub(std.sys.Clock.now(),start)/1000000u64}
+fn traced_workload_request(config:str,op:str,body:std.json.Value)->Option<std.json.Value> needs {std.sys.Process,std.sys.Clock,std.sys.Stdio}{
+    let start=std.sys.Clock.now()
+    let result=bloodk8s.worker.request(config,op,body)
+    let label=workload_stage(op)
+    if label!=""{trace("$label elapsedMs=${elapsed_ms(start)} status=${workload_status(result)}")}
+    result
+}
+test "worker workload diagnostics use only allowlisted labels and bounded numeric statuses"{
+    assert workload_stage("workloads")=="assignment-list-http"
+    assert workload_stage("workload")=="assignment-get-http"
+    assert workload_stage("runtime-spec")=="runtime-spec-http"
+    assert workload_stage("/internal/private/sensitive")==""
+    assert workload_status(.None)==0u64
+    assert workload_status(.Some(parse(r#"{"status":409,"body":{"secret":"never emit"}}"#)))==409u64
+    assert workload_status(.Some(parse(r#"{"status":503}"#)))==503u64
+    assert workload_status(.Some(parse(r#"{"status":1000000000}"#)))==0u64
+    assert workload_status(.Some(parse(r#"{"status":"private"}"#)))==0u64
+}
 fn success(v:Option<std.json.Value>)->Option<std.json.Value>{
     let .Some(out)=v else{return .None}
     if f(out,"status").as_u64()!=.Some(200u64){return .None}
@@ -298,8 +328,8 @@ fn success(v:Option<std.json.Value>)->Option<std.json.Value>{
 }
 // Authenticated read-only diagnostic useful before runtime activation.
 // Invalid/missing/stale results never become an empty desired set.
-fn read_assignments(config:str,session:bloodk8s.worker.Session)->Option<std.json.Value> needs {std.sys.Process}{
-    let .Some(list)=success(bloodk8s.worker.request(config,"workloads",set(obj(),"epoch",t(session.epoch)))) else{return .None}
+fn read_assignments(config:str,session:bloodk8s.worker.Session)->Option<std.json.Value> needs {std.sys.Process,std.sys.Clock,std.sys.Stdio}{
+    let .Some(list)=success(traced_workload_request(config,"workloads",set(obj(),"epoch",t(session.epoch)))) else{return .None}
     if !assignment_list(list,session){return .None}
     .Some(list)
 }
@@ -310,14 +340,14 @@ fn runtime_rows(list:std.json.Value)->Vec<std.json.Value>{
     }
     rows
 }
-fn fetch_runtime(config:str,session:bloodk8s.worker.Session,row:std.json.Value)->Option<std.json.Value> needs {std.sys.Process}{
+fn fetch_runtime(config:str,session:bloodk8s.worker.Session,row:std.json.Value)->Option<std.json.Value> needs {std.sys.Process,std.sys.Clock,std.sys.Stdio}{
     if !assignment_row_valid(row,session) || s(row,"desiredState")!="Assigned" || f(row,"runtimeSpecAvailable").as_bool()!=.Some(true){return .None}
     let path=set(set(set(set(set(obj(),"epoch",t(session.epoch)),"namespace",t(ns(row))),"pod",t(name(row))),"uid",t(uid(row))),"rv",t(rv(row)))
-    let .Some(runtime)=success(bloodk8s.worker.request(config,"runtime-spec",path)) else{return .None}
+    let .Some(runtime)=success(traced_workload_request(config,"runtime-spec",path)) else{return .None}
     if !valid(runtime,row,session){return .None}
     .Some(runtime)
 }
-pub fn inspect(config:str,session:bloodk8s.worker.Session)->Option<ReadSet> needs {std.sys.Process}{
+pub fn inspect(config:str,session:bloodk8s.worker.Session)->Option<ReadSet> needs {std.sys.Process,std.sys.Clock,std.sys.Stdio}{
     // Complete snapshot still required for capability, never substitute partial reads.
     let .Some(list)=read_assignments(config,session) else{return .None}
     let specs:Vec<std.json.Value>=[]
@@ -376,7 +406,7 @@ struct CurrentWork {work:std.json.Value,row:std.json.Value}
 fn same_work_identity(a:std.json.Value,b:std.json.Value)->bool{
     uid(a)==uid(b) && name(a)==name(b) && ns(a)==ns(b) && binding(a)==binding(b)
 }
-fn current_pair(config:str,session:bloodk8s.worker.Session,prior:std.json.Value)->Option<CurrentWork> needs {std.sys.Process}{
+fn current_pair(config:str,session:bloodk8s.worker.Session,prior:std.json.Value)->Option<CurrentWork> needs {std.sys.Process,std.sys.Clock,std.sys.Stdio}{
     // Read the one current scoped assignment, then exact UID/RV payload.
     // This avoids re-reading every unrelated executable spec before each
     // mutation/report; complete LIST remains mandatory for GC/capability.
@@ -384,14 +414,14 @@ fn current_pair(config:str,session:bloodk8s.worker.Session,prior:std.json.Value)
     if !same_work_identity(pair.row,prior) || !same_work_identity(pair.work,prior) || f(pair.work,"spec")!=f(prior,"spec"){return .None}
     .Some(pair)
 }
-fn scoped_work(config:str,session:bloodk8s.worker.Session,namespace_:str,pod:str)->Option<CurrentWork> needs {std.sys.Process}{
+fn scoped_work(config:str,session:bloodk8s.worker.Session,namespace_:str,pod:str)->Option<CurrentWork> needs {std.sys.Process,std.sys.Clock,std.sys.Stdio}{
     let path=set(set(reqid("epoch",session.epoch),"namespace",t(namespace_)),"pod",t(pod))
-    let .Some(row)=success(bloodk8s.worker.request(config,"workload",path)) else{return .None}
+    let .Some(row)=success(traced_workload_request(config,"workload",path)) else{return .None}
     if !assignment_row_valid(row,session) || ns(row)!=namespace_ || name(row)!=pod{return .None}
     let .Some(work)=fetch_runtime(config,session,row) else{return .None}
     .Some(CurrentWork{work:work,row:row})
 }
-fn current_work(config:str,session:bloodk8s.worker.Session,prior:std.json.Value)->Option<std.json.Value> needs {std.sys.Process}{
+fn current_work(config:str,session:bloodk8s.worker.Session,prior:std.json.Value)->Option<std.json.Value> needs {std.sys.Process,std.sys.Clock,std.sys.Stdio}{
     let .Some(pair)=current_pair(config,session,prior) else{return .None}
     .Some(pair.work.clone())
 }
@@ -438,11 +468,11 @@ fn stopped_sandbox(g:Gate,work:std.json.Value,id:str)->Option<std.json.Value> ne
       s(meta(sb),"uid")!=uid(work) || s(meta(sb),"name")!=name(work) || s(meta(sb),"namespace")!=ns(work){return .None}
     .Some(sb)
 }
-fn recovery_current(config:str,session:bloodk8s.worker.Session,prior:Gate,work:std.json.Value,id:str)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
+fn recovery_current(config:str,session:bloodk8s.worker.Session,prior:Gate,work:std.json.Value,id:str)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock}{
     let .Some(g)=current_gate(session,prior) else{return false}
     current_work(config,session,work).is_some() && stopped_sandbox(g,work,id).is_some()
 }
-fn recover_stopped_actual(config:str,session:bloodk8s.worker.Session,prior:Gate,work:std.json.Value,id:str)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
+fn recover_stopped_actual(config:str,session:bloodk8s.worker.Session,prior:Gate,work:std.json.Value,id:str)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock}{
     if !recovery_current(config,session,prior,work,id){return false}
     let .Some(pair)=current_pair(config,session,work) else{return false}
     let .Some(statuses)=actual_containers(work,id) else{return false}
@@ -472,10 +502,14 @@ fn recover_stopped_actual(config:str,session:bloodk8s.worker.Session,prior:Gate,
     if !recovery_current(config,session,prior,work,id){return false}
     guarded_call(session,prior,"remove-sandbox",reqid("podSandboxId",id)).is_some()
 }
-pub fn reserve_actual(config:str,session:bloodk8s.worker.Session,prior:Gate,work:std.json.Value)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
+pub fn reserve_actual(config:str,session:bloodk8s.worker.Session,prior:Gate,work:std.json.Value)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock}{
     let .Some(g)=current_gate(session,prior) else{trace("reserve current mesh unavailable");return .None}
     if !gate_binding(g,work){trace("reserve exact node binding refused");return .None}
-    if current_work(config,session,work).is_none(){trace("reserve current exact workload unavailable");return .None}
+    let reserve_start=std.sys.Clock.now()
+    let current=current_work(config,session,work)
+    let accepted=if current.is_some(){1u64}else{0u64}
+    trace("reserve-authority elapsedMs=${elapsed_ms(reserve_start)} status=$accepted")
+    if current.is_none(){trace("reserve current exact workload unavailable");return .None}
     let .Some(id)=owned_sandbox(work) else{trace("reserve exact owned sandbox inventory unavailable");return .None}
     if id==""{
         trace("reserve new sandbox")
@@ -551,14 +585,14 @@ fn latest_container(work:std.json.Value,c:std.json.Value,statuses:Vec<std.json.V
     }
     .Some(latest.clone())
 }
-fn start_authorized(config:str,session:bloodk8s.worker.Session,prior:Gate,work:std.json.Value,sandbox:std.json.Value)->Option<Gate> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
+fn start_authorized(config:str,session:bloodk8s.worker.Session,prior:Gate,work:std.json.Value,sandbox:std.json.Value)->Option<Gate> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock}{
     let .Some(g)=current_gate(session,prior) else{return .None}
     if current_work(config,session,work).is_none(){return .None}
     let .Some(observed)=sandbox_status(g,work,s(sandbox,"id")) else{return .None}
     if s(f(observed,"network"),"ip")!=s(f(sandbox,"network"),"ip") || !service_allowed(g,work,observed){return .None}
     current_gate(session,g)
 }
-pub fn container_step_actual(config:str,session:bloodk8s.worker.Session,prior:Gate,work:std.json.Value,sandbox:std.json.Value,c:std.json.Value)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
+pub fn container_step_actual(config:str,session:bloodk8s.worker.Session,prior:Gate,work:std.json.Value,sandbox:std.json.Value,c:std.json.Value)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock}{
     let .Some(g)=start_authorized(config,session,prior,work,sandbox) else{return false}
     let id=s(sandbox,"id")
     let .Some(statuses)=actual_containers(work,id) else{return false}
@@ -599,7 +633,7 @@ pub fn container_step_actual(config:str,session:bloodk8s.worker.Session,prior:Ga
     let req=set(set(reqid("podSandboxId",id),"config",cfg),"sandboxConfig",sb_cfg)
     guarded_call(session,current,"create-container",req).is_some()
 }
-pub fn actual_report(config:str,session:bloodk8s.worker.Session,prior:Gate,work:std.json.Value,sandbox:std.json.Value)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
+pub fn actual_report(config:str,session:bloodk8s.worker.Session,prior:Gate,work:std.json.Value,sandbox:std.json.Value)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock}{
     let .Some(g)=current_gate(session,prior) else{return false}
     let .Some(observed)=sandbox_status(g,work,s(sandbox,"id")) else{return false}
     let .Some(statuses)=actual_containers(work,s(observed,"id")) else{trace("report actual container inventory unavailable");return false}
@@ -656,7 +690,7 @@ fn runtime_list()->Option<Vec<std.json.Value>> needs {std.sys.Fs,std.sys.Process
     if !f(out,"items").is_array(){return .None}
     .Some(items(f(out,"items")))
 }
-fn gc_still_current(config:str,session:bloodk8s.worker.Session,prior:Gate,id:str)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
+fn gc_still_current(config:str,session:bloodk8s.worker.Session,prior:Gate,id:str)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock}{
     let .Some(g)=current_gate(session,prior) else{return .None}
     let .Some(list)=read_assignments(config,session) else{return .None}
     let .Some(rows)=runtime_list() else{return .None}
@@ -672,7 +706,7 @@ fn gc_still_current(config:str,session:bloodk8s.worker.Session,prior:Gate,id:str
     }}
     .None
 }
-pub fn gc_actual(config:str,session:bloodk8s.worker.Session,prior:Gate,id:str)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
+pub fn gc_actual(config:str,session:bloodk8s.worker.Session,prior:Gate,id:str)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock}{
     let .Some(sb)=gc_still_current(config,session,prior,id) else{return false}
     let .Some(out)=bloodk8s.kubelet.call("list-containers",set(obj(),"filter",reqid("podSandboxId",id))) else{return false}
     if !f(out,"containers").is_array(){return false}
@@ -716,7 +750,7 @@ pub fn advance_cursor(offset:u64,observe:bool,valid_pass:bool)->u64{
     if !valid_pass{return offset}
     std.u64.saturating_add(if offset<std.u64.MAX-OBSERVE_BATCH{offset}else{0u64},if observe{OBSERVE_BATCH}else{1u64})
 }
-pub fn runtime_tick(config:str,session:bloodk8s.worker.Session,observe:bool,offset:u64,capacity:u64)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
+pub fn runtime_tick(config:str,session:bloodk8s.worker.Session,observe:bool,offset:u64,capacity:u64)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock}{
     let .Some(g)=active_gate(session) else{if !observe{trace("reconcile active mesh gate unavailable")};return false}
     let .Some(list)=read_assignments(config,session) else{if !observe{trace("reconcile complete assignment list unavailable")};return false}
     let rows=runtime_rows(list)
@@ -1006,11 +1040,11 @@ fn terminal_rows(list:std.json.Value,state:str)->Vec<std.json.Value>{
     for row in items(f(list,"items")){if s(row,"desiredState")=="Assigned" && s(terminal_(row),"state")==state{out.push(row.clone())}}
     out
 }
-fn terminal_current(config:str,session:bloodk8s.worker.Session,gate:Gate,prior:std.json.Value,state:str)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process}{
+fn terminal_current(config:str,session:bloodk8s.worker.Session,gate:Gate,prior:std.json.Value,state:str)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Stdio}{
     let .Some(g)=current_gate(session,gate) else{return .None}
     if !bloodk8s.runtime_guard.allowed(){return .None}
     let request=set(set(reqid("epoch",session.epoch),"namespace",t(ns(prior))),"pod",t(name(prior)))
-    let .Some(row)=success(bloodk8s.worker.request(config,"workload",request)) else{return .None}
+    let .Some(row)=success(traced_workload_request(config,"workload",request)) else{return .None}
     if !assignment_row_valid(row,session) || !same_work_identity(row,prior) || s(row,"desiredState")!="Assigned" ||
       s(terminal_(row),"state")!=state || terminal_(row)!=terminal_(prior) || nodeuid(row)!=gate_node(g) || epoch(row)!=gate_epoch(g) || !in_cidr(gate_cidr(g),s(terminal_(row),"podIP")){return .None}
     .Some(row)
@@ -1101,7 +1135,7 @@ fn retained(op:str,row:std.json.Value,c:std.json.Value,expected:std.json.Value)-
     if !log_descriptor_valid(d,c) || (!expected.is_null() && d!=expected){return .None}
     .Some(d)
 }
-fn mark_terminal_complete(config:str,session:bloodk8s.worker.Session,g:Gate,prior:std.json.Value)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
+fn mark_terminal_complete(config:str,session:bloodk8s.worker.Session,g:Gate,prior:std.json.Value)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock}{
     let .Some(row)=terminal_current(config,session,g,prior,"Complete") else{return false}
     let q=terminal_(row);let confirmed=f(q,"retentionConfirmed").as_bool()==.Some(true)
     for c in items(f(q,"containers")){
@@ -1172,7 +1206,7 @@ fn confirmed_mark_row(list:std.json.Value,g:Gate,identity:std.json.Value,d:std.j
     }
     if out.is_null(){.None}else{.Some(out)}
 }
-fn confirm_orphan_marks(config:str,session:bloodk8s.worker.Session,prior:Gate,initial:std.json.Value,offset:u64) needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
+fn confirm_orphan_marks(config:str,session:bloodk8s.worker.Session,prior:Gate,initial:std.json.Value,offset:u64) needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock}{
     // Lost second ACK response plus normal API Pod deletion: the server
     // cannot delete before retentionConfirmed=true. A durable local mark
     // can expire only after this exact authenticated same-epoch complete
@@ -1200,7 +1234,7 @@ fn confirm_orphan_marks(config:str,session:bloodk8s.worker.Session,prior:Gate,in
         let _=bloodk8s.worker.mesh_helper("BLOODK8S_WORKER_RETAINED_LOG_HELPER","confirmed","",item,10000000000u64)
     }
 }
-pub fn cleanup_terminal(config:str,session:bloodk8s.worker.Session,prior_gate:Gate,prior:std.json.Value)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
+pub fn cleanup_terminal(config:str,session:bloodk8s.worker.Session,prior_gate:Gate,prior:std.json.Value)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock}{
     let .Some(g)=current_gate(session,prior_gate) else{return false}
     let .Some(row)=terminal_current(config,session,g,prior,"Pending") else{return false}
     let .Some(initial)=terminal_inventory(g,row) else{return false}
@@ -1287,7 +1321,7 @@ fn log_alive(start_wall:u64,start_mono:u64,until:u64)->bool needs {std.sys.Clock
     delta>1u64 && mono-start_mono<(delta-1u64)*1000000000u64
 }
 struct LogTarget {pair:CurrentWork,sandbox:std.json.Value,container:std.json.Value}
-fn target_log(config:str,session:bloodk8s.worker.Session,g:Gate,request:std.json.Value)->Option<LogTarget> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
+fn target_log(config:str,session:bloodk8s.worker.Session,g:Gate,request:std.json.Value)->Option<LogTarget> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock}{
     if !bloodk8s.runtime_guard.allowed(){return .None}
     let .Some(pair)=scoped_work(config,session,s(request,"namespace"),s(request,"pod")) else{return .None}
     let work=pair.work
@@ -1310,9 +1344,9 @@ fn target_log(config:str,session:bloodk8s.worker.Session,g:Gate,request:std.json
     .Some(LogTarget{pair:pair,sandbox:sb,container:actual})
 }
 struct TerminalLogTarget {row:std.json.Value,container:std.json.Value}
-fn terminal_log_target(config:str,session:bloodk8s.worker.Session,g:Gate,request:std.json.Value)->Option<TerminalLogTarget> needs {std.sys.Fs,std.sys.Process}{
+fn terminal_log_target(config:str,session:bloodk8s.worker.Session,g:Gate,request:std.json.Value)->Option<TerminalLogTarget> needs {std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Stdio}{
     let path=set(set(reqid("epoch",session.epoch),"namespace",f(request,"namespace")),"pod",f(request,"pod"))
-    let .Some(row)=success(bloodk8s.worker.request(config,"workload",path)) else{return .None}
+    let .Some(row)=success(traced_workload_request(config,"workload",path)) else{return .None}
     if !assignment_row_valid(row,session) || uid(row)!=s(request,"podUID") || ns(row)!=s(request,"namespace") || name(row)!=s(request,"pod") ||
       nodeuid(row)!=s(request,"nodeUID") || epoch(row)!=s(request,"epoch") || nodeuid(row)!=gate_node(g) || epoch(row)!=gate_epoch(g) || s(row,"desiredState")!="Assigned"{return .None}
     let q=terminal_(row);let state=s(q,"state")

@@ -285,38 +285,49 @@ pub fn prepare_report(p:std.json.Value,body:std.json.Value)->Prepared{
     let annotations=set(set(bloodk8s.json.unset(f(meta,"annotations"),bloodk8s.node_scope.SANDBOX_PROOF),bloodk8s.node_scope.REPORT_SEQ,t("$seq")),bloodk8s.node_scope.CONTAINER_ATTEMPTS,t(attempt_wire(floors).encode()))
     Prepared{value:set(set(p,"status",status),"metadata",set(meta,"annotations",annotations))}
 }
+// A GET is a point-in-time read, not a new lease or mutation reservation.
+// Refuse a clock regression or heartbeat expiry while deriving the response.
+fn finish_read(snapshot:bloodk8s.store.Snapshot,id:bloodk8s.node_agent.Identity,epoch:str,observed:u64,result:http.Response)->http.Response needs {std.sys.Clock}{
+    let .Some(after)=now_seconds() else{return failure(503u16,"ServiceUnavailable","Node workload clock unavailable")}
+    if !snapshot_read_fresh(snapshot,id,epoch,observed,after){return forbidden()}
+    result
+}
+fn snapshot_read_fresh(snapshot:bloodk8s.store.Snapshot,id:bloodk8s.node_agent.Identity,epoch:str,observed:u64,after:u64)->bool{
+    after>=observed && snapshot_identity(snapshot,id,epoch,after)
+}
 pub fn handle(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
     let path=std.bytes.to_str(req.path()) ?? ""
     let .Some(route_)=route(path,req.method()) else{return not_found()}
     if (std.bytes.to_str(req.query()) ?? "")!=""{return failure(400u16,"BadRequest","Node workload query unsupported")}
-    let .Some(identity)=bloodk8s.node_agent.authenticate(req) else{return forbidden()}
+    // The signed bridge identity and exact session/assignment are derived
+    // from one request-local, authoritative fully validated snapshot. In HA
+    // its linearizable read includes the current leased owner and runtime
+    // policy; no local/process cache or previous request can authorize this.
+    let .Some((identity,snapshot))=bloodk8s.node_agent.authenticate_snapshot(req) else{return forbidden()}
     if identity.name!=route_.name{return forbidden()}
-    let .Some(session)=bloodk8s.node_agent.current_session(identity,route_.epoch) else{return forbidden()}
     let .Some(now)=now_seconds() else{return failure(503u16,"ServiceUnavailable","Node workload clock unavailable")}
-    if !fresh(session,now){return forbidden()}
-    let snapshot=bloodk8s.store.read()?
-    // Every read and write uses the same authenticated enrollment, live
-    // epoch and fresh heartbeat as the snapshot holding the assigned Pod.
-    // Do not expose payload from a post-revocation or replacement snapshot.
+    // Keep the full enrollment and session validation, live epoch, heartbeat
+    // freshness and exact binding within the very snapshot holding the Pod.
     if !snapshot_identity(snapshot,identity,route_.epoch,now){return forbidden()}
     let .Some(node)=node_in(snapshot,route_.name) else{return forbidden()}
     if route_.action=="list"{
         if req.body_bytes().len()>0u64{return failure(400u16,"BadRequest","GET body unsupported")}
-        return list(snapshot,node,route_.epoch)
+        let result=list(snapshot,node,route_.epoch)
+        return finish_read(snapshot,identity,route_.epoch,now,result)
     }
     let .Some(p)=pod_in(snapshot,route_.ns,route_.pod) else{return not_found()}
     if !bloodk8s.node_scope.exact(p,node,route_.epoch){return not_found()}
     if route_.action=="get"{
         if req.body_bytes().len()>0u64{return failure(400u16,"BadRequest","GET body unsupported")}
         let .Some(row)=projected(p,node,route_.epoch) else{return failure(503u16,"ServiceUnavailable","Assigned workload state invalid")}
-        return reply(200u16,row)
+        return finish_read(snapshot,identity,route_.epoch,now,reply(200u16,row))
     }
     if route_.action=="runtime"{
         if req.body_bytes().len()>0u64{return failure(400u16,"BadRequest","GET body unsupported")}
         let meta=f(p,"metadata")
         if route_.uid!=s(meta,"uid") || route_.rv!=s(meta,"resourceVersion"){return conflict()}
         let .Some(spec)=runtime_payload(p,node,route_.epoch) else{return failure(422u16,"Invalid","Workload outside the executable remote runtime profile")}
-        return reply(200u16,spec)
+        return finish_read(snapshot,identity,route_.epoch,now,reply(200u16,spec))
     }
     let raw=req.body_bytes()
     let max=if (route_.action=="runtime-report" || route_.action=="cleanup-ack"){MAX_RUNTIME_REPORT}else{MAX_REPORT}
@@ -1011,6 +1022,11 @@ test "runtime report protocol requires current ledger ACK UID RV CIDR and expire
         let body=set(set(set(set(set(obj(),"uid",f(metadata,"uid")),"resourceVersion",f(metadata,"resourceVersion")),"sequence",num(1u64)),"meshGeneration",num(1u64)),"receiptDigest",t(digest))
         body=set(set(body,"sandbox",parse(r#"{"id":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd","podIP":"10.244.1.2"}"#)),"containers",parse(r#"[{"name":"main","id":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","state":"RUNNING","restartCount":0}]"#))
         assert snapshot_identity(snapshot,id,epoch,100u64)
+        assert snapshot_read_fresh(snapshot,id,epoch,100u64,130u64)
+        assert !snapshot_read_fresh(snapshot,id,epoch,100u64,131u64)
+        assert !snapshot_read_fresh(snapshot,id,epoch,100u64,99u64)
+        assert !snapshot_read_fresh(snapshot,id,cluster,100u64,100u64)
+        assert !snapshot_read_fresh(snapshot,bloodk8s.node_agent.Identity{name:id.name.clone(),fingerprint:id.fingerprint.clone(),generation:2u64,enrollment_uid:id.enrollment_uid.clone()},epoch,100u64,100u64)
         assert prepare_runtime_report(snapshot,p,node,id,epoch,100u64,body).code==403u16
         let spec=set(set(set(set(set(set(set(set(set(set(obj(),"nodeUID",t(nid)),"enrollmentUid",t(eid)),"enrollmentGeneration",num(1u64)),"epoch",t(epoch)),"clusterID",t(cluster)),"meshGeneration",num(1u64)),"receiptDigest",t(digest)),"sequence",num(1u64)),"observedUnixSeconds",num(100u64)),"leaseUntilUnixSeconds",num(130u64))
         let ack=set(set(set(obj(),"kind",t("BloodMeshAck")),"metadata",set(obj(),"name",t("node-a"))),"spec",spec)

@@ -77,7 +77,11 @@ fn identity_from_enrollment(name:str,fingerprint:str,v:std.json.Value)->Option<I
 // body, method, route, identity and actual certificate DER fingerprint. Native
 // verifies durable enrollment independently; no spoofed forwarded headers or
 // shared admin token is accepted for a node route, even directly on loopback.
-pub fn authenticate(req:http.Request)->Option<Identity> needs {std.sys.Fs,std.sys.Process} {
+// A single authoritative, fully validated snapshot binds the signed peer to
+// its current enrolled identity. Callers that already need this exact state
+// may use the returned snapshot for request-local authorization/admission;
+// it is not cached and every mutation still uses fresh global/object CAS.
+pub fn authenticate_snapshot(req:http.Request)->Option<(Identity,bloodk8s.store.Snapshot)> needs {std.sys.Fs,std.sys.Process} {
     let path=std.bytes.to_str(req.path()) ?? ""
     if req.query().len()!=0u64 || req.header("Authorization").is_some() || req.body_bytes().len()>bloodk8s.node_log_queue.MAX_REPLY_BYTES{return .None}
     let name=""
@@ -111,8 +115,17 @@ pub fn authenticate(req:http.Request)->Option<Identity> needs {std.sys.Fs,std.sy
     if name!=name_header || !hex64(fingerprint) || !hex64(proof){return .None}
     let .Some(key)=bridge_key() else{return .None}
     if !eq(signature(key,method_name(req.method()),path,name,fingerprint,req.body_bytes()),proof){return .None}
-    let .Some(enrollment):Option<std.json.Value>=(try bloodk8s.store.get("nodeenrollments","",name)).ok() ?? .None else{return .None}
+    let .Some(snapshot)=(try bloodk8s.store.read()).ok() else{return .None}
+    let .Some(id)=identity_from_snapshot(snapshot,name,fingerprint) else{return .None}
+    .Some((id,snapshot))
+}
+fn identity_from_snapshot(snapshot:bloodk8s.store.Snapshot,name:str,fingerprint:str)->Option<Identity>{
+    let .Some(enrollment)=lookup(snapshot,"nodeenrollments",name) else{return .None}
     identity_from_enrollment(name,fingerprint,enrollment)
+}
+pub fn authenticate(req:http.Request)->Option<Identity> needs {std.sys.Fs,std.sys.Process} {
+    let .Some((id,_))=authenticate_snapshot(req) else{return .None}
+    .Some(id)
 }
 fn observed_valid(v:std.json.Value)->bool {
     if !bloodk8s.admission.only(v,["runtimeReady","networkReady","cpuMilli","memoryBytes","pods"]) || v.len()!=5u64{return false}
@@ -337,8 +350,10 @@ fn enroll(req:http.Request,name:str)->http.Response needs {std.sys.Fs,std.sys.Cl
     let .Some(updated)=persist_identity(snapshot,"nodeenrollments",name,record("BloodNodeEnrollment",name,spec))? else{return conflict()}
     response(if old.is_null(){201u16}else{200u16},updated)
 }
-fn node_request(req:http.Request,id:Identity,action:str)->http.Response needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
-    let snapshot=bloodk8s.store.read()?
+fn node_request(req:http.Request,id:Identity,action:str,snapshot:bloodk8s.store.Snapshot)->http.Response needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    // Enrollment/session and mutation proposal all derive from the same
+    // authenticated observed snapshot; persist_identity freshly observes and
+    // requires its exact global revision, existing UID/RV and transitions.
     let .Some(enrollment)=lookup(snapshot,"nodeenrollments",id.name) else{return forbidden()}
     let .Some(current)=identity_from_enrollment(id.name,id.fingerprint,enrollment) else{return forbidden()}
     if current.generation!=id.generation || current.enrollment_uid!=id.enrollment_uid{return forbidden()}
@@ -384,8 +399,8 @@ pub fn handle(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Process
     let path=std.bytes.to_str(req.path()) ?? ""
     if enrollment_name(path) is .Some(name){return enroll(req,name)?}
     let .Some((_,action))=route(path) else{return invalid()}
-    let .Some(id)=authenticate(req) else{return forbidden()}
-    node_request(req,id,action)?
+    let .Some((id,snapshot))=authenticate_snapshot(req) else{return forbidden()}
+    node_request(req,id,action,snapshot)?
 }
 
 test "node bridge proof binds body method path and actual certificate fingerprint" {
@@ -432,6 +447,10 @@ test "durable enrollment/session CAS rejects stale concurrent heartbeat, revoke 
         let dupe:Option<Option<std.json.Value>>=try persist_identity(observed,"nodeenrollments","worker-b",duplicate)
         assert dupe.is_none()
         let enrollment_uid=s(f(e,"metadata"),"uid")
+        let .Some(authenticated)=identity_from_snapshot(observed,"worker-a",fp) else{assert false;return}
+        assert authenticated.generation==1u64 && authenticated.enrollment_uid==enrollment_uid
+        assert identity_from_snapshot(observed,"worker-b",fp).is_none()
+        assert identity_from_snapshot(observed,"worker-a",nonce).is_none()
         let ss=set(set(set(set(set(obj(),"epoch",t(epoch)),"enrollmentGeneration",n(1u64)),"enrollmentUid",t(enrollment_uid)),"registrationNonce",t(nonce)),"previousEpoch",t(""))
         let session=test_initial_session(record("BloodNodeSession","worker-a",ss))
         let .Some(s0)=persist_identity(observed,"nodeagents","worker-a",session)? else{assert false;return}
@@ -452,12 +471,16 @@ test "durable enrollment/session CAS rejects stale concurrent heartbeat, revoke 
         let .Some(revoked)=persist_identity(latest,"nodeenrollments","worker-a",revoke)? else{assert false;return}
         assert persist_identity(latest,"nodeagents","worker-a",s2)?.is_none()
         let after=bloodk8s.store.read()?
+        assert identity_from_snapshot(after,"worker-a",fp).is_none()
         assert !proposed_valid(after,"nodeagents","worker-a",s2)
         let denied:Option<Option<std.json.Value>>=try persist_identity(after,"nodeagents","worker-a",s2)
         assert denied.is_none()
         let rotated=set(revoked,"spec",set(set(set(es,"generation",n(3u64)),"active",yes(true)),"fingerprint",t("dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd")))
         let .Some(_)=persist_identity(after,"nodeenrollments","worker-a",rotated)? else{assert false;return}
         let current=bloodk8s.store.read()?
+        assert identity_from_snapshot(current,"worker-a",fp).is_none()
+        let .Some(rotated_identity)=identity_from_snapshot(current,"worker-a","dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd") else{assert false;return}
+        assert rotated_identity.generation==3u64 && rotated_identity.enrollment_uid==enrollment_uid
         let old_gen:Option<Option<std.json.Value>>=try persist_identity(current,"nodeagents","worker-a",s2)
         assert old_gen.is_none()
         let new_epoch="eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"

@@ -53,11 +53,23 @@ fn wall_seconds()->Option<u64> needs {std.sys.Clock} {
     let wall=std.sys.Clock.wall().ns
     if wall<=0i64{.None}else{.Some((wall/1000000000i64).to_u64())}
 }
+// The final authority check may block. A response cannot grant or offer a
+// plan derived before an expired heartbeat or a backwards wall observation.
+fn live_response_window(before:u64,after:u64,until:u64)->bool {
+    before>0u64 && after>=before && after<until
+}
 // Every lease or plan read requires the live, linearizable etcd owner proof
 // when remote storage is in use, not merely a stale local process role flag.
-fn owner()->bool needs {std.sys.Fs,std.sys.Process} {
+fn owner(renew:bool)->bool needs {std.sys.Fs,std.sys.Process} {
     let .Some(config):Option<Option<bloodk8s.etcd_store.Config>>=try bloodk8s.etcd_store.config() else{return false}
-    if config is .Some(c){let result:Option<()>=try bloodk8s.etcd_store.assert_current_owner(c);return result.is_some()}
+    if config is .Some(c){
+        // Initial GET proof need only establish exact current authority. The
+        // final plan response still requires real renewal+linearizable proof;
+        // ACK mutation keeps both renewals and the fresh store CAS unchanged.
+        if renew{let result:Option<()>=try bloodk8s.etcd_store.assert_current_owner(c);return result.is_some()}
+        let result:Option<()>=try bloodk8s.etcd_store.prove_current_owner(c)
+        return result.is_some()
+    }
     true
 }
 struct Context {local:bloodk8s.mesh.Attachment,plan:std.json.Value,digest:str,heartbeat_until:u64}
@@ -214,18 +226,28 @@ fn identity_fields(ctx:Context)->std.json.Value {
 pub fn handle(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let path=std.bytes.to_str(req.path()) ?? ""
     let .Some(route_)=route(path,req.method()) else{return denied()}
-    if !owner(){return unavailable()}
-    let .Some(id)=bloodk8s.node_agent.authenticate(req) else{return denied()}
+    // GET still verifies actual authority before deriving a plan and
+    // performs a real final renewal+proof before offering it. An ACK has
+    // no external side effects before its durable mutation: the following
+    // authenticated full observation proves live ownership and policy, and
+    // the conditional store mutation re-observes exact revision/identity.
+    // Its authoritative pre-renew/renew/post-proof and transaction remain
+    // mandatory; extra early renewals are not independent grants.
+    if route_.action=="get" && !owner(false){return unavailable()}
+    let .Some((id,snapshot))=bloodk8s.node_agent.authenticate_snapshot(req) else{return denied()}
     if id.name!=route_.name{return denied()}
+    // Fresh server clock AFTER the actual authoritative observation; no
+    // stale plan or heartbeat remains valid merely because its read was slow.
     let .Some(now)=wall_seconds() else{return unavailable()}
-    let snapshot=bloodk8s.store.read()?
     let .Some(ctx)=authorized_context(snapshot,id,route_.epoch,now) else{return denied()}
     let prior=(lookup(snapshot,RECORD_KIND,id.name)) ?? .Null
     let prev_seq=prior_sequence(prior,ctx)
     if route_.action=="get" {
         // GET is only data; no lease is extended. Check ownership again after
         // deriving the plan; any stale writer must not offer a fresh plan.
-        if !owner(){return unavailable()}
+        if !owner(true){return unavailable()}
+        let .Some(after)=wall_seconds() else{return unavailable()}
+        if !live_response_window(now,after,ctx.heartbeat_until){return failure(503u16,"ServiceUnavailable","Mesh plan freshness unavailable before response")}
         let result=set(set(set(set(identity_fields(ctx),"plan",ctx.plan),"receiptDigest",t(ctx.digest)),"ackSequence",n(prev_seq)),"maxLeaseSeconds",n(LEASE))
         if result.encode().len()>MAX_RESPONSE{return unavailable()}
         return reply(200u16,result)
@@ -238,13 +260,27 @@ pub fn handle(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Process
     // Read server clock again because observation/ownership checks can block.
     // Lease never extends beyond any heartbeat timeout from the exact snapshot.
     let .Some(observed)=wall_seconds() else{return unavailable()}
-    if observed<now || observed>=ctx.heartbeat_until || !owner(){return unavailable()}
+    if !live_response_window(now,observed,ctx.heartbeat_until){return unavailable()}
+    // put_if_*_at_revision freshly validates the same global/object revision and
+    // protected transition. Remote commit performs actual pre-proof, lease
+    // renewal, post-proof and exact owner/policy/object/global CAS; any
+    // failure is propagated. No ACK is returned before it succeeds.
     let spec=set(set(set(set(set(set(identity_fields(ctx),"clusterID",f(ctx.plan,"clusterID")),"meshGeneration",f(ctx.plan,"generation")),"receiptDigest",t(ctx.digest)),"sequence",n(seq)),"observedUnixSeconds",n(observed)),"leaseUntilUnixSeconds",n(ctx.heartbeat_until))
     let record=set(set(set(obj(),"kind",t(OBJECT_KIND)),"metadata",set(obj(),"name",t(id.name))),"spec",spec)
     let .Some(updated)=if prior.is_null(){bloodk8s.store.put_if_absent_at_revision(RECORD_KIND,"",id.name,snapshot.revision,record)?}else{bloodk8s.store.put_if_version_at_revision(RECORD_KIND,"",id.name,s(f(prior,"metadata"),"uid"),s(f(prior,"metadata"),"resourceVersion"),snapshot.revision,record)?} else{return stale()}
     let .Some(after)=wall_seconds() else{return unavailable()}
-    if after<observed || after>=ctx.heartbeat_until{return unavailable()}
+    if !live_response_window(observed,after,ctx.heartbeat_until){return unavailable()}
     reply(200u16,set(f(updated,"spec"),"leaseSeconds",n(ctx.heartbeat_until-after)))
+}
+
+test "mesh plan and ACK response window rejects expiry and backward wall after authority" {
+    assert live_response_window(100u64,100u64,130u64)
+    assert live_response_window(100u64,129u64,130u64)
+    assert !live_response_window(100u64,130u64,130u64)
+    assert !live_response_window(100u64,131u64,130u64)
+    assert !live_response_window(100u64,99u64,130u64)
+    assert !live_response_window(0u64,1u64,30u64)
+    assert !live_response_window(130u64,130u64,130u64)
 }
 
 test "mesh route is exact and does not grant foreign session or data methods" {

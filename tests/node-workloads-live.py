@@ -288,8 +288,13 @@ def main():
             # age out across process restart.
             stop(p);time.sleep(31.2);p=start()
             want(403,"GET",ap,identity="a")
+            want(403,"GET",mine,identity="a")
+            expired_runtime=runtime_url(ap+"/default/runtime-a",current)
+            want(403,"GET",expired_runtime,identity="a")
             want(403,"POST",mine+"/status",{**body,"sequence":3,"resourceVersion":updated["metadata"]["resourceVersion"]},identity="a")
             heartbeat("a")
+            renewed_runtime=want(200,"GET",ap+"/default/runtime-a",identity="a")
+            want(200,"GET",runtime_url(ap+"/default/runtime-a",renewed_runtime),identity="a")
             assert want(200,"GET",mine,identity="a")["reportSequence"]==2
             # Re-registration fences all old assignments. A fresh certificate
             # session does not silently adopt a Pod bound to an older epoch.
