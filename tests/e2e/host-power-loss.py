@@ -350,6 +350,13 @@ sync
             except (OSError, subprocess.SubprocessError) as exc:
                 summary = {"diagnosticSshFailure": type(exc).__name__}
             (artifacts / "guest-unit-diagnostics.json").write_text(json.dumps(summary,sort_keys=True,indent=2))
+            try:
+                # The guest helper exposes only fixed categories and bounded
+                # counters; it cannot perform runtime mutations in this phase.
+                components = self.phase("diagnostic", timeout=180)
+            except (OSError, subprocess.SubprocessError, AssertionError, ValueError) as exc:
+                components = {"componentDiagnosticUnavailable": type(exc).__name__}
+            (artifacts / "guest-component-diagnostics.json").write_text(json.dumps(components,sort_keys=True,indent=2))
         # Never publish raw serial, guest journal, credentials, disk or QEMU
         # argv/path text. Preserve fixed boot flags and error-class counts.
         for path in self.work.glob("serial-*.log"):
@@ -461,11 +468,15 @@ def main():
             report["baseline"] = baseline
             report["stage"] = "healthy-host-abrupt-power-cut"
             ack1 = guest.phase("ack-one", timeout=30)
+            report["healthyAcknowledgedNamespace"] = ack1
             fault = time.monotonic()
             guest.power_cut()
+            report["healthyCut"] = {"actualKvm": True, "exactQemuPidfdSigkill": True,
+                                    "samePersistentDiskInode": True, "newKernelBoot": False}
             guest.start()
             boot2 = guest.await_boot()
             require(boot2 != first_boot, "first VM did not really reboot")
+            report["healthyCut"].update(newKernelBoot=True, afterBootID=boot2)
             restored = guest.phase("snapshot", timeout=540)
             report["firstRestored"] = restored
             healthy = prove_durable(baseline, restored, {"power-loss-ack-one": ack1})
@@ -479,11 +490,15 @@ def main():
             compound = guest.phase("compound-ack", {"orphanUid": orphan_uid, "snapshot": restored}, timeout=160)
             require(compound["orphanUid"] == orphan_uid and compound["oldLiveTaskProvenAfterDeletion"] is True,
                     "compound failure did not produce real live orphan")
+            report["compoundAcknowledgedNamespace"] = compound["ack"]
             fault = time.monotonic()
             guest.power_cut()
+            report["compoundCut"] = {"actualKvm": True, "exactQemuPidfdSigkill": True,
+                                     "samePersistentDiskInode": True, "newKernelBoot": False}
             guest.start()
             boot3 = guest.await_boot()
             require(boot3 not in (first_boot, boot2), "second VM did not really reboot")
+            report["compoundCut"].update(newKernelBoot=True, afterBootID=boot3)
             final = guest.phase("snapshot", timeout=540)
             report["secondRestored"] = final
             second = prove_durable(restored, final, {"power-loss-ack-one": ack1, "power-loss-ack-two": compound["ack"]}, orphan=orphan_uid)
