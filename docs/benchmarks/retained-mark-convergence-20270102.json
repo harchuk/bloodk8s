@@ -1,0 +1,56 @@
+{
+  "actualCases": [
+    {
+      "actualCriCniIpamCleanup": true,
+      "actualKubectlFullTailTimestampEmpty": true,
+      "actualLocalTtlExpiryRefusal": true,
+      "apiDeletionAndQuarantine": true,
+      "case": "normal",
+      "conclusion": "success",
+      "exactConfirmedMarkBeforeUse": true,
+      "job": 165020948970,
+      "originalConfirmationDeadlineSeconds": 20,
+      "persistedTerminalStateAndDescriptorPreserved": true,
+      "rawLogShaAndDescriptorVerified": true
+    },
+    {
+      "actualCriCniIpamCleanup": true,
+      "actualKubectlFullTailTimestampEmpty": true,
+      "actualLocalTtlExpiryRefusal": true,
+      "actualServerRetentionAckResponseWithheldAfterCommit": true,
+      "apiDeletionAndQuarantine": true,
+      "case": "single-committed-response-loss",
+      "conclusion": "success",
+      "exactLocalConfirmationObservedWithinDeadlineFromRelease": true,
+      "job": 165020949053,
+      "observedLocalMarkFalseBeforeRelease": true,
+      "originalConfirmationDeadlineSeconds": 20,
+      "persistedTerminalStateAndDescriptorPreserved": true,
+      "rawLogShaAndDescriptorVerified": true,
+      "realPodRetainedDuringRecovery": true
+    }
+  ],
+  "failedPriorCandidates": [
+    {
+      "failure": "original 20s local terminal confirmation unavailable after actual CRI/IPAM cleanup and durable server confirmation",
+      "job": 165015215033,
+      "source": "e29b0714d08be2e2ec9eb07e53310711fbddbc0a",
+      "workflowRun": 53284466104
+    },
+    {
+      "failure": "same local terminal confirmation gate failure after actual cleanup on independent CNI repair candidate",
+      "job": 165017346808,
+      "source": "bde4334"
+    }
+  ],
+  "interpretation": "Actual isolated normal and single committed retention ACK response-loss cases passed the unchanged 20-second local confirmation gate. The withheld response fixture did not fabricate HTTP200; it intercepted the real authenticated API response at the disposable worker transport boundary. Scope is one actual worker with controlled assignment; no multi-VM HA statement or demonstrated universal latency SLA.",
+  "nativeBuildConclusion": "success",
+  "nativeBuildJob": 165020134269,
+  "schema": "bloodk8s-retained-mark-convergence-v1",
+  "sourceCommit": "dfd075177891f9ca46b4f28e2c04206504c5634b",
+  "sourceKind": "isolated candidate verified before main integration",
+  "sourceParent": "d0bf2ecf25f2b2331a505e3285b8c0125cf53671",
+  "testedBinariesArtifact": 18461151401,
+  "testedBinariesZipDigest": "sha256:dc2946bbab65c6febc4466a546f02a9ff64f1e4ec599306dc0bb364b4a903b66",
+  "workflowRun": 53286205964
+}

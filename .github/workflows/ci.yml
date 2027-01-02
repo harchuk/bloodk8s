@@ -917,6 +917,12 @@ jobs:
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {case: normal, lost_mark_ack: "0"}
+          - {case: lost-confirmation-response, lost_mark_ack: "1"}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -932,15 +938,15 @@ jobs:
         run: |
           sudo env BLOODK8S_WORKER_HOST=1 bash scripts/setup-worker-runtime.sh install
           sudo env BLOODK8S_WORKER_HOST=1 bash scripts/setup-worker-runtime.sh prepare
-          sudo systemd-run --unit=bloodk8s-worker-terminal-logs-ci --property=Type=simple --property=Delegate=yes /bin/bash "$(pwd)/scripts/setup-worker-runtime.sh" foreground
+          sudo systemd-run --unit=bloodk8s-worker-terminal-logs-ci-${{ matrix.case }} --property=Type=simple --property=Delegate=yes /bin/bash "$(pwd)/scripts/setup-worker-runtime.sh" foreground
           sudo bash scripts/setup-worker-runtime.sh ready
-      - name: Actual terminal retained kubectl logs and real TTL expiration
-        run: sudo env PATH="/usr/local/bin:$PATH" BLOODK8S_E2E_DISPOSABLE=1 BLOODK8S_WORKER_TERMINAL=1 BLOODK8S_WORKER_TERMINAL_LOGS=1 python3 tests/e2e/worker-mesh-live.py
+      - name: Actual terminal retained kubectl logs, local confirmation and real TTL expiration
+        run: sudo env PATH="/usr/local/bin:$PATH" BLOODK8S_E2E_DISPOSABLE=1 BLOODK8S_WORKER_TERMINAL=1 BLOODK8S_WORKER_TERMINAL_LOGS=1 BLOODK8S_WORKER_TERMINAL_MARK_ACK_LOSS=${{ matrix.lost_mark_ack }} python3 tests/e2e/worker-mesh-live.py
       - name: Stop dedicated runtime
         if: always()
         run: |
-          sudo journalctl -u bloodk8s-worker-terminal-logs-ci --no-pager -n 300 || true
-          sudo systemctl stop bloodk8s-worker-terminal-logs-ci || true
+          sudo journalctl -u bloodk8s-worker-terminal-logs-ci-${{ matrix.case }} --no-pager -n 300 || true
+          sudo systemctl stop bloodk8s-worker-terminal-logs-ci-${{ matrix.case }} || true
 
   worker-terminal-runtime:
     needs: build

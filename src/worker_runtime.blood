@@ -716,6 +716,18 @@ pub fn advance_cursor(offset:u64,observe:bool,valid_pass:bool)->u64{
     if !valid_pass{return offset}
     std.u64.saturating_add(if offset<std.u64.MAX-OBSERVE_BATCH{offset}else{0u64},if observe{OBSERVE_BATCH}else{1u64})
 }
+// The retained-Pod completion race has an actual Complete row still in
+// the current valid LIST and no active workload/pending cleanup competing.
+// Empty workers, orphan-only scans and busy workers retain the old low rate.
+fn terminal_retry_idle(active:u64,pending:u64,complete:u64)->bool{active==0u64 && pending==0u64 && complete>0u64}
+fn terminal_retry_due(active:u64,pending:u64,complete:u64,offset:u64)->bool{terminal_retry_idle(active,pending,complete) || offset%8u64==0u64}
+fn terminal_retry_index(active:u64,pending:u64,complete:u64,offset:u64)->u64{if terminal_retry_idle(active,pending,complete){offset}else{offset/8u64}}
+test "idle retained Pod marks retry every valid pass; empty and busy workers retain low rate"{
+    assert terminal_retry_due(0u64,0u64,1u64,1u64) && terminal_retry_due(0u64,0u64,1u64,7u64)
+    assert !terminal_retry_due(0u64,0u64,0u64,1u64) && !terminal_retry_due(1u64,0u64,1u64,1u64) && !terminal_retry_due(0u64,1u64,1u64,7u64)
+    assert terminal_retry_due(1u64,0u64,1u64,8u64) && terminal_retry_due(0u64,1u64,1u64,8u64)
+    assert terminal_retry_index(0u64,0u64,1u64,7u64)==7u64 && terminal_retry_index(1u64,0u64,1u64,8u64)==1u64
+}
 pub fn runtime_tick(config:str,session:bloodk8s.worker.Session,observe:bool,offset:u64,capacity:u64)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
     let .Some(g)=active_gate(session) else{if !observe{trace("reconcile active mesh gate unavailable")};return false}
     let .Some(list)=read_assignments(config,session) else{if !observe{trace("reconcile complete assignment list unavailable")};return false}
@@ -756,15 +768,16 @@ pub fn runtime_tick(config:str,session:bloodk8s.worker.Session,observe:bool,offs
             }else{trace("reconcile selected workload mesh binding refused")}
         }else{trace("reconcile selected runtime spec unavailable or invalid")}
     }else{trace("reconcile no selectable workload rows=${rows.len()} count=$count capacity=$capacity")}
-    // Lost ACK/restart: remember completed descriptors as immutable retained
-    // snapshots. Low-rate retry, no runtime mutation or blocking scheduling.
-    if offset%8u64==0u64{
+    // One server-unconfirmed row and at most four root-private unresolved
+    // marks per eligible pass. Invalid gates/lists cannot advance the cursor.
+    if terminal_retry_due(rows.len(),pending.len(),complete.len(),offset){
         let unconfirmed:Vec<std.json.Value>=[]
         for row in complete{if f(terminal_(row),"retentionConfirmed").as_bool()==.Some(false){unconfirmed.push(row.clone())}}
-        if unconfirmed.len()>0u64{let _=mark_terminal_complete(config,session,g,unconfirmed[(offset/8u64)%unconfirmed.len()])}
-        // Only unresolved local marks are scanned. Already confirmed and
-        // expired snapshots need no retry and do not gate capability.
-        confirm_orphan_marks(config,session,g,list,offset/8u64*4u64)
+        let index=terminal_retry_index(rows.len(),pending.len(),complete.len(),offset)
+        if unconfirmed.len()>0u64{let _=mark_terminal_complete(config,session,g,unconfirmed[index%unconfirmed.len()])}
+        // Helper has a 2048 mark cap, at most four per request; bound the
+        // cyclic offset before multiplying.
+        confirm_orphan_marks(config,session,g,list,index%512u64*4u64)
     }
     if runtime_list() is .Some(actual){
         if gc_candidates(list,session,gate_node(g),actual) is .Some(ids){
@@ -1124,14 +1137,25 @@ fn mark_terminal_complete(config:str,session:bloodk8s.worker.Session,g:Gate,prio
     let digest=std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(f(q,"logs").encode())))
     let report=set(set(set(set(set(set(set(obj(),"uid",t(uid(latest))),"resourceVersion",t(rv(latest))),"terminalReportSequence",f(q,"terminalReportSequence")),"meshGeneration",f(now_gate.ack,"meshGeneration")),"receiptDigest",f(now_gate.ack,"receiptDigest")),"logDescriptorDigest",t(digest)),"retentionConfirmed",.Bool{value:true})
     let path=set(set(set(reqid("epoch",session.epoch),"namespace",t(ns(latest))),"pod",t(name(latest))),"report",report)
-    let .Some(done)=success(bloodk8s.worker.request(config,"retention-ack",path)) else{return false}
-    if !assignment_row_valid(done,session) || !same_work_identity(done,latest) || terminal_(done)!=set(q,"retentionConfirmed",.Bool{value:true}){return false}
-    // Authenticated exact successful second ACK is sufficient to mark the
-    // small local receipt confirmed even if the public Pod is now deleted.
-    if current_gate(session,now_gate).is_some() && bloodk8s.runtime_guard.allowed(){
-        for c in items(f(q,"containers")){for d in items(f(q,"logs")){if s(d,"name")==s(c,"name"){let _=retained("confirmed",done,c,d)}}}
-    }
-    true
+    let outcome=bloodk8s.worker.request(config,"retention-ack",path)
+    let status=if outcome is .Some(v){f(v,"status").as_u64() ?? 0u64}else{0u64}
+    // The transport drops all non-200 bodies. Clamp numeric status; never
+    // include any retained log content, identity, descriptor or path.
+    let code=if status>=100u64 && status<=599u64{status}else{0u64}
+    trace("terminal-retention-ack-http status=$code")
+    let .Some(done)=success(outcome) else{return false}
+    if !assignment_row_valid(done,session) || !same_work_identity(done,latest) || terminal_(done)!=set(q,"retentionConfirmed",.Bool{value:true}){trace("terminal-retention-ack response identity refused");return false}
+    // A successful exact server ACK permits confirmation only with the same
+    // current mesh gate and runtime owner; otherwise leave a pending mark
+    // for exact authenticated current-list/inventory/descriptor retry.
+    if current_gate(session,now_gate).is_none(){trace("terminal-mark immediate mesh gate unavailable");return false}
+    if !bloodk8s.runtime_guard.allowed(){trace("terminal-mark immediate runtime owner unavailable");return false}
+    let marked=true
+    for c in items(f(q,"containers")){for d in items(f(q,"logs")){if s(d,"name")==s(c,"name"){
+        if retained("confirmed",done,c,d).is_none(){trace("terminal-mark immediate helper refused");marked=false}
+    }}}
+    if marked{trace("terminal-mark immediate confirmed")}
+    marked
 }
 fn inventory_uid_absent(g:Gate,id:str)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
     if !uid_valid(id) || !bloodk8s.runtime_guard.allowed(){return false}
@@ -1178,10 +1202,10 @@ fn confirm_orphan_marks(config:str,session:bloodk8s.worker.Session,prior:Gate,in
     // can expire only after this exact authenticated same-epoch complete
     // assignment absence and actual CRI inventory absence. Old epoch or
     // incomplete/failed LIST never authorizes local confirmation.
-    let .Some(g)=current_gate(session,prior) else{return}
-    if !bloodk8s.runtime_guard.allowed(){return}
+    let .Some(g)=current_gate(session,prior) else{trace("terminal-mark retry mesh gate unavailable");return}
+    if !bloodk8s.runtime_guard.allowed(){trace("terminal-mark retry runtime owner unavailable");return}
     let query=set(set(reqid("nodeUID",gate_node(g)),"epoch",t(gate_epoch(g))),"offset",n(offset))
-    let .Some(reply)=bloodk8s.worker.mesh_helper("BLOODK8S_WORKER_RETAINED_LOG_HELPER","pending-marks","",query,10000000000u64) else{return}
+    let .Some(reply)=bloodk8s.worker.mesh_helper("BLOODK8S_WORKER_RETAINED_LOG_HELPER","pending-marks","",query,10000000000u64) else{trace("terminal-mark retry pending helper unavailable");return}
     let total=f(reply,"total").as_u64() ?? 2049u64
     let rows=f(reply,"items")
     if !only(reply,["items","total"]) || total>2048u64 || !rows.is_array() || rows.len()>4u64 || rows.len()>total{return}
@@ -1190,14 +1214,16 @@ fn confirm_orphan_marks(config:str,session:bloodk8s.worker.Session,prior:Gate,in
         if !only(item,["identity","descriptor"]) || !only(identity,["nodeUID","epoch","podUID","name","containerId","attempt"]) || identity.len()!=6u64 ||
           s(identity,"nodeUID")!=gate_node(g) || s(identity,"epoch")!=gate_epoch(g) || !uid_valid(id) || !bloodk8s.admission.resource_name("namespaces",s(identity,"name")) ||
           !bloodk8s.etcd_store.valid_epoch(s(identity,"containerId")) || (f(identity,"attempt").as_u64() ?? 1000001u64)>1000000u64 || !log_descriptor_valid(d,identity){continue}
-        if (!list_uid_absent(initial,g,id) && confirmed_mark_row(initial,g,identity,d).is_none()) || !inventory_uid_absent(g,id){continue}
-        let .Some(fresh)=read_assignments(config,session) else{return}
+        if !list_uid_absent(initial,g,id) && confirmed_mark_row(initial,g,identity,d).is_none(){trace("terminal-mark retry initial assignment proof unavailable");continue}
+        if !inventory_uid_absent(g,id){trace("terminal-mark retry actual inventory not absent");continue}
+        let .Some(fresh)=read_assignments(config,session) else{trace("terminal-mark retry fresh assignment list unavailable");return}
         if !list_uid_absent(fresh,g,id){
-            let .Some(confirmed)=confirmed_mark_row(fresh,g,identity,d) else{continue}
-            if terminal_current(config,session,g,confirmed,"Complete").is_none(){continue}
+            let .Some(confirmed)=confirmed_mark_row(fresh,g,identity,d) else{trace("terminal-mark retry descriptor proof unavailable");continue}
+            if terminal_current(config,session,g,confirmed,"Complete").is_none(){trace("terminal-mark retry exact final assignment unavailable");continue}
         }
-        if current_gate(session,g).is_none() || !bloodk8s.runtime_guard.allowed(){continue}
-        let _=bloodk8s.worker.mesh_helper("BLOODK8S_WORKER_RETAINED_LOG_HELPER","confirmed","",item,10000000000u64)
+        if current_gate(session,g).is_none(){trace("terminal-mark retry final mesh gate unavailable");continue}
+        if !bloodk8s.runtime_guard.allowed(){trace("terminal-mark retry final runtime owner unavailable");continue}
+        if bloodk8s.worker.mesh_helper("BLOODK8S_WORKER_RETAINED_LOG_HELPER","confirmed","",item,10000000000u64).is_none(){trace("terminal-mark retry final helper refused")}else{trace("terminal-mark retry confirmed")}
     }
 }
 pub fn cleanup_terminal(config:str,session:bloodk8s.worker.Session,prior_gate:Gate,prior:std.json.Value)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
