@@ -1,0 +1,347 @@
+{
+  "schema": "bloodk8s-bound-ha-expiry-work-flag-candidate-v1",
+  "source_baseline": "2f3a5bd3b5ee5d81c8fbc9ca39071f6a993be3d8",
+  "candidate_commit": "9025091abd05cdafbbbe119fedc617db66221995",
+  "source_diff_sha256": "27f05e4cea13358bbd7341f59009c935f46615463ae155582f016b5151a8e941",
+  "workflow_run_id": 53290332535,
+  "build": {
+    "job_id": 165033070285,
+    "conclusion": "success",
+    "native_tests_passed": 253,
+    "full_pinned_build_and_scripts_test": "success"
+  },
+  "actual_jobs": [
+    {
+      "job_id": 165035946621,
+      "layout": "records-v1",
+      "conclusion": "failure",
+      "failure_stage": "rootful actual worker health startup before observed Running CRI sandbox or explicit worker-stop expiry",
+      "diagnostic_excerpt_not_complete_trace": true,
+      "events": [
+        {
+          "logged_at": "2027-01-02T11:32:00.1203535Z",
+          "message": "Worker lease stage: initialize-session elapsedMs=1413 status=1"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:00.1257938Z",
+          "message": "Worker lease stage: actual-runtime-observation elapsedMs=5 status=1"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:01.1889228Z",
+          "message": "Worker lease stage: heartbeat-http elapsedMs=1063 status=200"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:01.1890295Z",
+          "message": "Worker lease stage: heartbeat elapsedMs=1063 status=1"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:01.1912150Z",
+          "message": "Worker heartbeat acknowledged"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:30.7854192Z",
+          "message": "Worker lease stage: initialize-session elapsedMs=1066 status=1"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:30.7854705Z",
+          "message": "Worker lease stage: actual-runtime-observation elapsedMs=5 status=1"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:30.7855092Z",
+          "message": "Worker lease stage: heartbeat-http elapsedMs=1679 status=200"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:30.7855453Z",
+          "message": "Worker lease stage: heartbeat elapsedMs=1679 status=1"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:30.7855797Z",
+          "message": "Worker heartbeat acknowledged"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:30.7856138Z",
+          "message": "Worker lease stage: mesh-plan elapsedMs=938 status=200"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:30.7856477Z",
+          "message": "Worker lease stage: clock-begin elapsedMs=74 status=1"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:30.7856809Z",
+          "message": "Worker lease stage: host-apply elapsedMs=279 status=1"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:30.7857155Z",
+          "message": "Worker lease stage: clock-ack-start elapsedMs=65 status=1"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:30.7857570Z",
+          "message": "Worker lease stage: mesh-ack elapsedMs=1926 status=200"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:30.7857905Z",
+          "message": "Worker lease stage: server-lease ttlSeconds=26"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:30.7858260Z",
+          "message": "Worker lease supervisor: watcher-started phase=active remainingMs=21995"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:30.7858893Z",
+          "message": "Worker lease stage: clock-confirm elapsedMs=77 status=1"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:30.7859427Z",
+          "message": "Worker verified actual mesh receipt and renewed bounded ACK; no workload mutations"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:30.7859914Z",
+          "message": "Worker lease supervisor: watcher-identity-verified phase=active remainingMs=21894"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:30.7860406Z",
+          "message": "Worker runtime diagnostic: reconcile no selectable workload rows=0 count=0 capacity=20"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:30.7860822Z",
+          "message": "Worker runtime diagnostic: Service plan HTTP 503"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:30.7861190Z",
+          "message": "Worker lease stage: actual-runtime-observation elapsedMs=5 status=1"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:30.7861632Z",
+          "message": "Worker runtime diagnostic: reconcile no selectable workload rows=0 count=0 capacity=20"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:30.7862007Z",
+          "message": "Worker runtime diagnostic: Service plan HTTP 503"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:30.7862398Z",
+          "message": "Worker lease stage: heartbeat-http elapsedMs=4339 status=200"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:30.7862752Z",
+          "message": "Worker lease stage: heartbeat elapsedMs=4339 status=1"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:30.7863059Z",
+          "message": "Worker heartbeat acknowledged"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:30.7863368Z",
+          "message": "Worker lease stage: mesh-plan elapsedMs=2661 status=200"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:30.7863796Z",
+          "message": "Worker runtime diagnostic: reconcile assignment rows=1 count=1 capacity=20 selected=0"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:30.7864203Z",
+          "message": "Worker runtime diagnostic: Service plan HTTP 503"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:30.7864824Z",
+          "message": "Worker lease stage: clock-begin elapsedMs=108 status=1"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:30.7865567Z",
+          "message": "Worker lease stage: host-verify elapsedMs=99 status=1"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:30.7865966Z",
+          "message": "Worker lease stage: clock-ack-start elapsedMs=73 status=1"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:30.7866474Z",
+          "message": "Worker runtime diagnostic: reconcile selected runtime spec unavailable or invalid"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:30.7866951Z",
+          "message": "Worker lease stage: mesh-ack elapsedMs=5057 status=0"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:30.7867279Z",
+          "message": "blood failure: std.sys.IoError"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:30.7867689Z",
+          "message": "Worker lease supervisor: mesh-child-exited returnCode=1"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:30.7868129Z",
+          "message": "{\"quarantined\":true}"
+        }
+      ]
+    },
+    {
+      "job_id": 165035946629,
+      "layout": "snapshot-v2",
+      "conclusion": "failure",
+      "failure_stage": "rootful actual worker health startup before observed Running CRI sandbox or explicit worker-stop expiry",
+      "diagnostic_excerpt_not_complete_trace": true,
+      "events": [
+        {
+          "logged_at": "2027-01-02T11:31:45.0180328Z",
+          "message": "Worker lease stage: initialize-session elapsedMs=1514 status=1"
+        },
+        {
+          "logged_at": "2027-01-02T11:31:45.0249664Z",
+          "message": "Worker lease stage: actual-runtime-observation elapsedMs=6 status=1"
+        },
+        {
+          "logged_at": "2027-01-02T11:31:46.2883306Z",
+          "message": "Worker lease stage: heartbeat-http elapsedMs=1263 status=200"
+        },
+        {
+          "logged_at": "2027-01-02T11:31:46.2883746Z",
+          "message": "Worker lease stage: heartbeat elapsedMs=1263 status=1"
+        },
+        {
+          "logged_at": "2027-01-02T11:31:46.2892968Z",
+          "message": "Worker heartbeat acknowledged"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:32.5461131Z",
+          "message": "Worker lease stage: clock-confirm elapsedMs=90 status=1"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:32.5462480Z",
+          "message": "Worker verified actual mesh receipt and renewed bounded ACK; no workload mutations"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:32.5463835Z",
+          "message": "Worker lease supervisor: watcher-started phase=active remainingMs=21627"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:32.5465553Z",
+          "message": "Worker lease supervisor: watcher-identity-verified phase=active remainingMs=21527"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:32.5466647Z",
+          "message": "Worker runtime diagnostic: Service plan HTTP 503"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:32.5467383Z",
+          "message": "Worker runtime diagnostic: reconcile no selectable workload rows=0 count=0 capacity=20"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:32.5468327Z",
+          "message": "Worker runtime diagnostic: reconcile no selectable workload rows=0 count=0 capacity=20"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:32.5469116Z",
+          "message": "Worker lease stage: actual-runtime-observation elapsedMs=7 status=1"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:32.5469779Z",
+          "message": "Worker lease stage: heartbeat-http elapsedMs=1711 status=200"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:32.5470351Z",
+          "message": "Worker lease stage: heartbeat elapsedMs=1711 status=1"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:32.5470915Z",
+          "message": "Worker runtime diagnostic: Service plan HTTP 503"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:32.5471387Z",
+          "message": "Worker heartbeat acknowledged"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:32.5471862Z",
+          "message": "Worker lease stage: mesh-plan elapsedMs=2504 status=200"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:32.5472560Z",
+          "message": "Worker runtime diagnostic: reconcile no selectable workload rows=0 count=0 capacity=20"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:32.5473315Z",
+          "message": "Worker lease stage: clock-begin elapsedMs=117 status=1"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:32.5473859Z",
+          "message": "Worker lease stage: host-verify elapsedMs=124 status=1"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:32.5474683Z",
+          "message": "Worker lease stage: clock-ack-start elapsedMs=74 status=1"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:32.5475333Z",
+          "message": "Worker runtime diagnostic: reconcile active mesh gate unavailable"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:32.5475979Z",
+          "message": "Worker runtime diagnostic: reconcile active mesh gate unavailable"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:32.5476561Z",
+          "message": "Worker runtime diagnostic: Service plan HTTP 0"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:32.5477077Z",
+          "message": "Worker lease stage: mesh-ack elapsedMs=4867 status=200"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:32.5477626Z",
+          "message": "Worker lease stage: server-lease ttlSeconds=21"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:32.5478174Z",
+          "message": "Worker lease stage: clock-confirm elapsedMs=150 status=1"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:32.5478843Z",
+          "message": "Worker verified actual mesh receipt and renewed bounded ACK; no workload mutations"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:32.5479738Z",
+          "message": "Worker runtime diagnostic: reconcile assignment rows=1 count=1 capacity=20 selected=0"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:32.5480898Z",
+          "message": "Worker lease stage: actual-runtime-observation elapsedMs=7 status=1"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:32.5481611Z",
+          "message": "Worker runtime diagnostic: Service plan HTTP 503"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:32.5482232Z",
+          "message": "Worker lease stage: heartbeat-http elapsedMs=5062 status=0"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:32.5482966Z",
+          "message": "Worker runtime diagnostic: reserve current exact workload unavailable"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:32.5483645Z",
+          "message": "Worker runtime diagnostic: Service plan HTTP 503"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:32.5484661Z",
+          "message": "Worker lease supervisor: lease-expired phase=active remainingMs=0"
+        },
+        {
+          "logged_at": "2027-01-02T11:32:32.5485294Z",
+          "message": "{\"quarantined\":true}"
+        }
+      ]
+    }
+  ],
+  "initial_failed_compile": {
+    "candidate": "70c757e1a36e4df8fb5849437652687ee668fd4d",
+    "run_id": 53289939287,
+    "build_job": 165031860002,
+    "error": "test-only read parameter moved into owned fixture record",
+    "correction": "clone test value; product predicate unchanged",
+    "actual_jobs": "skipped"
+  },
+  "disposition": "HOLD_UNMERGED",
+  "scope": "no Running or eligible observation expiry qualification; actual pre-CRI worker lease/authority failure, no baseline paired latency claim"
+}

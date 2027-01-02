@@ -339,6 +339,50 @@ authenticated `/leaderz` for routing, not systemd `active` or liveness. An
 eligible standby can restart; a former active remains fenced. Do not erase
 owner/role files or infer automatic failback.
 
+### Rotate the dedicated eligible standby's direct loopback TLS leaf
+
+For the packaged non-root API service's direct loopback self-signed leaf,
+perform rotation as the actual service account, not root. Stop **only the
+eligible standby**, keep the incumbent active and independently check its
+owner/policy and acknowledged resource state. Do not apply this sequence to
+a former-active fenced replica to force a takeover. The live supervisor's
+cluster flock refuses rotation while it is running. Use the exact installed
+root-owned release path and dedicated private state:
+
+```sh
+sudo systemctl stop bloodk8s-ha-api.service
+sudo -u bloodk8s-ha -g bloodk8s-ha /usr/bin/python3 -I -B \
+    /var/lib/bloodk8s-ha-release/current/scripts/api-tls-rotate.py \
+    --state /var/lib/bloodk8s-ha rotate
+sudo -u bloodk8s-ha -g bloodk8s-ha /usr/bin/python3 -I -B \
+    /var/lib/bloodk8s-ha-release/current/scripts/api-tls-rotate.py \
+    --state /var/lib/bloodk8s-ha status --min-days 30
+# Refresh client pin in a private destination; umask 077 before redirection.
+(umask 077; set -o noclobber; \
+    sudo -u bloodk8s-ha -g bloodk8s-ha env PATH=/usr/bin:/bin BLOODK8S_STATE_DIR=/var/lib/bloodk8s-ha \
+    bash /var/lib/bloodk8s-ha-release/current/scripts/kubeconfig.sh > "$HOME/bloodk8s-ha-rotated.kubeconfig")
+sudo systemctl start bloodk8s-ha-api.service
+```
+
+Old leaf-pinned TLS verification must fail; fresh pinned liveness may
+succeed while resource requests remain fenced on the standby. Preserve the
+shared bearer policy, etcd client credentials and storage keyring. If a
+candidate has additional HAProxy health/stable API SANs, use the separately
+verified [HAProxy overlap-trust rotation procedure](ha-load-balancer.md)
+with `prepare-ha`/`resume`, not this direct-loopback `rotate` command. Do not
+modify shared API credentials or HAProxy trust as part of this sequence.
+
+The exact packaged standby leaf lifecycle passed
+[CI 53291814763](https://github.com/harchuk/bloodk8s/actions/runs/53291814763/job/165038264056):
+actual live-lock refusal unchanged, dedicated non-root offline fresh
+leaf/key, private mode/owner and no pending staging, old pinned TLS
+certificate verification failure, new pinned live/fenced standby, unchanged
+incumbent/policy/acknowledged identity and preserved auth/etcd/keyring files;
+subsequent real promotion, stock kubectl and former-active fencing passed.
+See [scope and evidence](benchmarks/ha-nonroot-tls-rotation-20270102.json).
+The trusted release job now runs this variant in its disposable fixture;
+production services are never automatically rotated by this test.
+
 The dedicated package fixture requires disposable real systemd CI, verifies
 actual native/TLS child UID, zero capabilities and NNP, and proves that the
 same service uid can access an outside-state canary and UNIX sentinel socket

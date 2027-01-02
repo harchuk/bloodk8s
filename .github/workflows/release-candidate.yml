@@ -122,7 +122,7 @@ jobs:
           chmod 0755 "$RUNNER_TEMP/bloodk8s-ha-unit-kubectl"
       - name: Actual non-root HA API-only systemd isolation and failover
         run: |
-          sudo env BLOODK8S_HA_SYSTEMD_DISPOSABLE=1 \
+          sudo env BLOODK8S_HA_SYSTEMD_DISPOSABLE=1 BLOODK8S_HA_SYSTEMD_TLS_ROTATION=1 \
             BLOODK8S_ETCD_TEST_DIR="$RUNNER_TEMP/bloodk8s-ha-unit-etcd" \
             KUBECTL="$RUNNER_TEMP/bloodk8s-ha-unit-kubectl" \
             GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" GITHUB_SHA="$GITHUB_SHA" \

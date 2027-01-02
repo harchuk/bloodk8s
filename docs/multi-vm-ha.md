@@ -248,3 +248,8 @@ renewal-continuity change, broad optimization or runtime HA. No lease,
 request deadline or ownership fence was relaxed. Another exact VM run
 requires an independently qualified reduction of the measured control
 plane bottleneck, not an unchanged retry or a wider timeout.
+
+The separate held [HA expiry work-flag candidate](benchmarks/ha-expiry-work-flag-20270102.md)
+passed native build/tests but both actual single-worker bound rootful
+health gates failed before eligible Running/observation expiry,
+with real mesh ACK/heartbeat timeouts. It remains unmerged.

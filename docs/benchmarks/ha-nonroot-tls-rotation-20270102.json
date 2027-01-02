@@ -1,0 +1,19 @@
+{
+  "actualNonRootPackagedStandbyLiveLockRefusal": true,
+  "actualOfflineRotationDedicatedUidNoCapsNnp": true,
+  "actualPromotionAndStockKubectlAfterRotation": true,
+  "actualSystemdJob": 165038264056,
+  "allSharedAuthEtcdAndStorageKeyringFilesUnchanged": true,
+  "candidateCommit": "86e335e34348d0266b794407422eceab2793df7b",
+  "dateUtc": "2027-01-02",
+  "formerActiveFencedAndFreshReplacementRetainsData": true,
+  "freshLeafAndKeyMode0600OwnedNoPending": true,
+  "incumbentOwnerPolicyAndAcknowledgedUidRvUnchanged": true,
+  "newPinnedActualStandbyLiveAndResourceFenced": true,
+  "oldPinnedTlsSpecificCertificateVerificationFailure": true,
+  "packageJob": 165037741942,
+  "run": 53291814763,
+  "scope": "Direct loopback leaf of one eligible packaged standby in actual encrypted etcd HA; no shared auth rotation, external HAProxy/SAN trust rotation or runtime HA claim.",
+  "status": "passed",
+  "unchangedLeafKeyOnLiveRefusal": true
+}
