@@ -291,6 +291,53 @@ class DiagnosticTests(unittest.TestCase):
         with patch.dict(ns,{"require_same_cached_pause_image":lambda value:value}), patch.dict(ns["INTEGRITY"],{"verify_pause":lambda value:{"verified":True,"fixtureHash":"changed"}}):
             self.assertFalse(post(body)[1]["verified"])
 
+    def test_syncfs_fixture_adds_only_one_supported_setting(self):
+        import tomllib
+        sync=runpy.run_path(str(Path(__file__).with_name("cri-syncfs-fixture.py")))
+        raw=b'''version = 4
+root = "/var/lib/bloodk8s/containerd"
+state = "/run/bloodk8s/containerd-state"
+imports = []
+[plugins."io.containerd.server.v1.grpc"]
+  address = "/run/bloodk8s/containerd.sock"
+  uid = 0
+  gid = 0
+[plugins."io.containerd.cri.v1.images".pinned_images]
+  sandbox = "registry.k8s.io/pause:3.10"
+[plugins."io.containerd.cri.v1.runtime"]
+  drain_exec_sync_io_timeout = "1s"
+'''
+        added=sync["exact_add_setting"](raw)
+        doc=tomllib.loads(added.decode());images=doc["plugins"]["io.containerd.cri.v1.images"]
+        self.assertIs(images.pop("image_pull_with_sync_fs"),True);self.assertEqual(doc,tomllib.loads(raw.decode()))
+        for wrong in (added,raw.replace(b"/var/lib/bloodk8s/containerd",b"/var/lib/containerd"),
+                      raw.replace(b"pause:3.10",b"other:1"),raw.replace(sync["PINNED"],sync["SETTING"].replace(b"image_pull_with_sync_fs",b"use_local_image_pull")+sync["PINNED"])):
+            with self.assertRaises(AssertionError):sync["exact_add_setting"](wrong)
+        absent=sync["require_daemon_not_started"]
+        ns=absent.__globals__
+        with tempfile.TemporaryDirectory() as directory:
+            socket_path=Path(directory)/"socket"
+            inactive=lambda *args,**kwargs:b"MainPID=0\nActiveState=inactive\n"
+            with patch.dict(ns,{"run":inactive,"SOCKET":socket_path}):absent()
+            for incorrect in (b"MainPID=42\nActiveState=active\n",b"MainPID=0\nActiveState=activating\n",b"MainPID=42\nActiveState=inactive\n"):
+                with patch.dict(ns,{"run":lambda *a,**k:incorrect,"SOCKET":socket_path}):
+                    with self.assertRaises(AssertionError):absent()
+            socket_path.symlink_to("absent-target")
+            with patch.dict(ns,{"run":inactive,"SOCKET":socket_path}):
+                with self.assertRaises(AssertionError):absent()
+        fallback=sync["FALLBACK"]
+        def journal(pid,msg):return json.dumps({"_PID":str(pid),"MESSAGE":msg}).encode()+b"\n"
+        self.assertTrue(sync["observed_fallback"](journal(42,fallback),42))
+        self.assertFalse(sync["observed_fallback"](journal(43,fallback),42))
+        self.assertFalse(sync["observed_fallback"](journal(42,"ImagePullWithSyncFs"),42))
+        self.assertFalse(sync["observed_fallback"](journal(42,[fallback]),42))
+        outer=runpy.run_path(str(Path(__file__).with_name("cri-only-power-loss.py")))
+        verify=outer["exact_syncfs_config_proof"]
+        good={"imagePullWithSyncFsConfigured":True,"pinnedContainerdConfigDumpRetainsSetting":True,
+              "actualCurrentDaemonLocalPullFallbackObserved":True,"actualDedicatedCriReady":True}
+        self.assertTrue(verify(good))
+        for k in good:self.assertFalse(verify(dict(good,**{k:False})))
+
     def test_outer_journal_independent_of_guest_and_other_probe_failures(self):
         outer = runpy.run_path(str(Path(__file__).with_name("host-power-loss.py")))
         class Process:

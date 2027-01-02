@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 COMMON = runpy.run_path(str(ROOT/"tests/e2e/containerd-sigkill.py"))
 GUEST = runpy.run_path(str(ROOT/"tests/e2e/host-power-loss-guest.py"))
 INTEGRITY = runpy.run_path(str(ROOT/"tests/e2e/cri-image-integrity.py"))
+SYNCFS = runpy.run_path(str(ROOT/"tests/e2e/cri-syncfs-fixture.py"))
 require,run,document=(COMMON[k] for k in ("require","run","document"))
 RECEIPTS,IPAM,GUARD,ENDPOINT=(COMMON[k] for k in ("RECEIPTS","IPAM","GUARD","ENDPOINT"))
 CID=COMMON["CID"]
@@ -370,6 +371,7 @@ def main():
         print("CRI-ONLY STAGE: runtime",flush=True)
         config=wait_runtime()
         context=runtime_context()
+        syncfs=SYNCFS["actual_syncfs_proof"]() if SYNCFS["SYNC_MARKER"].exists() else None
         if phase=="restart-runtime":
             result={"boot":boot,"dedicatedRuntimeConfigSha256":config,
                     "runtimeContext":context,"nativeApiNeverInstalledAndAbsent":True,
@@ -443,6 +445,7 @@ def main():
                 if empty_counts is not None:result["actualPostCutEmptyInventoryBeforeRun"]=empty_counts
                 if cached_image is not None:result["actualCachedPauseImageBeforeRun"]=cached_image
         result.setdefault("runtimeContext",context)
+        if syncfs is not None:result["actualSyncfsConfigProof"]=syncfs
     print(json.dumps(result,sort_keys=True))
 
 

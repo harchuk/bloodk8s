@@ -22,12 +22,22 @@ RUNTIME_UNITS=("bloodk8s-network.service","bloodk8s-containerd.service")
 
 
 class CriGuest(Guest):
-    def provision(self,artifact,containerd,runc,kubectl,commit):
+    def provision(self,artifact,containerd,runc,kubectl,commit,image_syncfs=False):
         require(self.generation==1,"never reinstall after actual power loss")
         files=((artifact,"guest.tar.gz"),(containerd,"containerd.tar.gz"),(runc,"runc"),(kubectl,"kubectl"))
         for local,remote in files:self.upload(local,"/tmp/"+remote)
         self.ssh("sha256sum -c -",data="".join(f"{sha(local)}  /tmp/{remote}\n" for local,remote in files).encode())
         rel="/opt/bloodk8s/releases/"+commit
+        sync_fixture="""
+printf 'bloodk8s-cri-only-image-syncfs-v1\\n' >/var/lib/bloodk8s/cri-only-syncfs-fixture
+test ! -e /etc/systemd/system/bloodk8s-network.service.d && test ! -L /etc/systemd/system/bloodk8s-network.service.d
+install -d -m 0755 /etc/systemd/system/bloodk8s-network.service.d
+cat >/etc/systemd/system/bloodk8s-network.service.d/90-cri-syncfs-fixture.conf <<'SYNCFS_EOF'
+[Service]
+ExecStartPost=/usr/bin/python3 /opt/bloodk8s/current/tests/e2e/cri-syncfs-fixture.py prepare
+SYNCFS_EOF
+chmod 0644 /etc/systemd/system/bloodk8s-network.service.d/90-cri-syncfs-fixture.conf
+""" if image_syncfs else ""
         command=f"""set -eu
 for path in /opt/bloodk8s /var/lib/bloodk8s /run/bloodk8s /usr/local/lib/bloodk8s /var/log/bloodk8s; do test ! -e "$path" && test ! -L "$path"; done
 for unit in {' '.join(RUNTIME_UNITS)} {TARGET} bloodk8s-api.service bloodk8s-dns.service bloodk8s.target; do
@@ -51,6 +61,7 @@ bash scripts/setup-runtime.sh install
 umask 077
 printf 'bloodk8s-cri-only-power-loss-v1\\n' >/var/lib/bloodk8s/cri-only-power-loss-fixture
 for unit in {' '.join(RUNTIME_UNITS)}; do install -m 0644 packaging/systemd/"$unit" /etc/systemd/system/"$unit"; done
+{sync_fixture}
 cat >/etc/systemd/system/{TARGET} <<'TARGET_EOF'
 [Unit]
 Description=Disposable CRI-only KVM power-loss diagnostic
@@ -172,6 +183,11 @@ def exact_same_cached_image(initial,after):
     return image
 
 
+def exact_syncfs_config_proof(proof):
+    return proof=={"imagePullWithSyncFsConfigured":True,"pinnedContainerdConfigDumpRetainsSetting":True,
+                   "actualCurrentDaemonLocalPullFallbackObserved":True,"actualDedicatedCriReady":True}
+
+
 def main():
     require(os.geteuid()==0 and os.uname().sysname=="Linux" and os.uname().machine=="x86_64"
             and os.environ.get("BLOODK8S_CRI_ONLY_POWER_LOSS_DISPOSABLE")=="1"
@@ -185,7 +201,7 @@ def main():
     artifacts=Path(os.environ["BLOODK8S_CRI_ONLY_POWER_LOSS_EVIDENCE"]).resolve()
     require(artifacts.is_dir() and not any(artifacts.iterdir()),"fresh evidence directory required")
     variant=os.environ.get("BLOODK8S_CRI_ONLY_VARIANT","reproduce")
-    require(variant in ("reproduce","empty-before-cut","image-only-before-cut","image-integrity-before-cut","restart-after-confirmed-exit"),"unknown fixed diagnostic variant")
+    require(variant in ("reproduce","empty-before-cut","image-only-before-cut","image-integrity-before-cut","image-integrity-syncfs","restart-after-confirmed-exit"),"unknown fixed diagnostic variant")
     report={"schema":"bloodk8s-cri-only-kvm-pause-reboot-diagnostic-v1","sourceCommit":commit,"variant":variant,
             "classification":"inconclusive","wholeBloodk8sRecoveryVerified":False,
             "physicalHostPowerLossVerified":False,"multiHostRuntimeHaVerified":False,
@@ -208,11 +224,11 @@ def main():
             report["stage"]="initial-cri-only-boot"
             guest.start()
             boot1=guest.await_boot()
-            guest.provision(archive,containerd,runc,kubectl,commit)
-            initial=guest.direct_phase({"empty-before-cut":"before-empty","image-only-before-cut":"before-image","image-integrity-before-cut":"before-integrity"}.get(variant,"before-cut"))
+            guest.provision(archive,containerd,runc,kubectl,commit,image_syncfs=variant=="image-integrity-syncfs")
+            initial=guest.direct_phase({"empty-before-cut":"before-empty","image-only-before-cut":"before-image","image-integrity-before-cut":"before-integrity","image-integrity-syncfs":"before-integrity"}.get(variant,"before-cut"))
             require(initial["boot"]["bootID"]==boot1 and initial["nativeApiNeverInstalledAndAbsent"] is True,
                     "initial exact runtime boot identity not established")
-            if variant in ("empty-before-cut","image-only-before-cut","image-integrity-before-cut"):
+            if variant in ("empty-before-cut","image-only-before-cut","image-integrity-before-cut","image-integrity-syncfs"):
                 counts=initial["actualInitialEmptyInventory"]
                 require(set(counts)=={"sandboxCount","receiptCount","vethCount","ipamOwnerCount"}
                         and all(value==0 for value in counts.values()),"empty-runtime baseline not exact")
@@ -221,10 +237,13 @@ def main():
                 require(initial["observed"]["allObservationsReady"] is True and initial["observed"]["samples"]>=5
                         and initial["observed"]["actualExactGuardIpam"] is True,"initial stable real direct sandbox not verified")
                 report["initialDirectSandbox"]=initial["observed"]
-            if variant=="image-integrity-before-cut":
+            if variant in ("image-integrity-before-cut","image-integrity-syncfs"):
                 proof=initial["actualPreCutImageIntegrity"]
                 report["actualPreCutImageIntegrity"]=proof
                 require(proof.get("verified") is True,"initial OCI/overlay proof unavailable")
+            if variant=="image-integrity-syncfs":
+                report["actualPreCutSyncfsConfigProof"]=initial["actualSyncfsConfigProof"]
+                require(exact_syncfs_config_proof(report["actualPreCutSyncfsConfigProof"]),"pre-cut effective syncfs proof missing")
             report["initialNativeApiAbsent"]=True
             report["initialRuntimeContext"]=initial["runtimeContext"]
             report["stage"]="actual-cri-only-guest-sigkill"
@@ -235,10 +254,10 @@ def main():
             require(boot2!=boot1,"actual guest kernel did not reboot")
             report["actualCut"]["freshKernelBoot"]=True
             report["stage"]="direct-new-sandbox-after-cut"
-            phase={"empty-before-cut":"after-empty-create","image-only-before-cut":"after-image-create","image-integrity-before-cut":"after-integrity-create"}.get(variant,"after-create")
+            phase={"empty-before-cut":"after-empty-create","image-only-before-cut":"after-image-create","image-integrity-before-cut":"after-integrity-create","image-integrity-syncfs":"after-integrity-create"}.get(variant,"after-create")
             body=None
             if variant=="image-only-before-cut":body=initial["actualCachedPauseImage"]
-            elif variant=="image-integrity-before-cut":body={"image":initial["actualCachedPauseImage"],"preCutIntegrity":initial["actualPreCutImageIntegrity"]}
+            elif variant in ("image-integrity-before-cut","image-integrity-syncfs"):body={"image":initial["actualCachedPauseImage"],"preCutIntegrity":initial["actualPreCutImageIntegrity"]}
             after=guest.direct_phase(phase,body)
             require(after["boot"]["bootID"]==boot2 and after["nativeApiNeverInstalledAndAbsent"] is True
                     and after["boot"]["rootFilesystemUUID"]==initial["boot"]["rootFilesystemUUID"]
@@ -246,15 +265,18 @@ def main():
                     and after["dedicatedRuntimeConfigSha256"]==initial["dedicatedRuntimeConfigSha256"],
                     "same-disk/new direct sandbox/runtime identity not established")
             report["actualOldSandboxCountBeforeNewRun"]=after["actualOldSandboxCountBeforeRun"]
-            if variant in ("empty-before-cut","image-only-before-cut","image-integrity-before-cut"):
+            if variant in ("empty-before-cut","image-only-before-cut","image-integrity-before-cut","image-integrity-syncfs"):
                 report["actualPostCutEmptyInventoryBeforeRun"]=exact_post_cut_empty_inventory(after)
-            if variant in ("image-only-before-cut","image-integrity-before-cut"):
+            if variant in ("image-only-before-cut","image-integrity-before-cut","image-integrity-syncfs"):
                 report["actualSameCachedPauseImageBeforeAfterCut"]=exact_same_cached_image(initial,after)
             report["postCutRuntimeContext"]=after["runtimeContext"]
             report["initialAndPostCutFixedEnvironmentEqual"]=initial["runtimeContext"]["fixedEnvironmentDigest"]==after["runtimeContext"]["fixedEnvironmentDigest"]
             report["nativeApiAbsentAfterReboot"]=True
             report["sameRuntimeConfigurationAndFilesystem"]=True
-            if variant=="image-integrity-before-cut":
+            if variant=="image-integrity-syncfs":
+                report["actualPostCutSyncfsConfigProof"]=after["actualSyncfsConfigProof"]
+                require(exact_syncfs_config_proof(report["actualPostCutSyncfsConfigProof"]),"post-cut effective syncfs proof missing")
+            if variant in ("image-integrity-before-cut","image-integrity-syncfs"):
                 post=after["actualPostCutImageIntegrity"]
                 report["actualPostCutImageIntegrity"]=post
                 if post.get("verified") is not True:
@@ -265,6 +287,7 @@ def main():
                             "OCI/overlay integrity unavailable, no mismatch classified")
                     report.update(stage="classified",classification="cached-pause-observed-integrity-mismatch-before-run")
                     print("DIAGNOSTIC RESULT:",variant,report["classification"],flush=True)
+                    require(variant!="image-integrity-syncfs","syncfs mitigation did not preserve actual image integrity")
                     return
                 require(post==report["actualPreCutImageIntegrity"],"verified pre/post image proof differs")
             after_id=after["sandboxId"]
@@ -278,6 +301,9 @@ def main():
                     and observed["dedicatedRuntimeConfigSha256"]==after["dedicatedRuntimeConfigSha256"]
                     and observed["nativeApiNeverInstalledAndAbsent"] is True,
                     "direct observation identity changed")
+            if variant=="image-integrity-syncfs":
+                require(exact_syncfs_config_proof(observed.get("actualSyncfsConfigProof")),"post-observation effective syncfs proof missing")
+                report["actualAfterObservationSyncfsConfigProof"]=observed["actualSyncfsConfigProof"]
             report["newSandboxAfterCut"]=observed["observed"]
             evidence=guest.direct_evidence(after_id)
             report["postCutRuntimeEvidence"]=evidence
@@ -325,6 +351,9 @@ def main():
                 classification="dedicated-restart-"+outcome
             report.update(stage="classified",classification=classification)
             print("DIAGNOSTIC RESULT:",variant,classification,flush=True)
+            if variant=="image-integrity-syncfs":
+                require(classification=="direct-cri-new-sandbox-remains-ready-30s","syncfs mitigation failed actual direct runtime readiness")
+                report["actualSyncfsFreshImageDurabilityGatePassed"]=True
         finally:
             try:
                 if guest is not None:

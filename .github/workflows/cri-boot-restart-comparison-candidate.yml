@@ -2,7 +2,7 @@ name: CRI-only boot and dedicated daemon restart comparison
 
 on:
   push:
-    branches: [candidate/cri-image-integrity-20270102]
+    branches: [candidate/cri-image-syncfs-20270102]
 
 permissions:
   contents: read
@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [image-integrity-before-cut]
+        variant: [image-integrity-syncfs]
     name: cri-only-${{ matrix.variant }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
