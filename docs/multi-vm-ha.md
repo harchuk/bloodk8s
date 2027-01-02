@@ -253,3 +253,49 @@ The separate held [HA expiry work-flag candidate](benchmarks/ha-expiry-work-flag
 passed native build/tests but both actual single-worker bound rootful
 health gates failed before eligible Running/observation expiry,
 with real mesh ACK/heartbeat timeouts. It remains unmerged.
+
+## Integrated early health and observer qualification: remaining pre-CRI bottleneck
+
+[Exact real VM workflow run 53296574597](https://github.com/harchuk/bloodk8s/actions/runs/53296574597)
+uses trigger-only branch commit `7a33843c8960751f520feac48c67a962ab11ac2b`,
+with identical product source to main `8740ea084f66c1c06145fa89de088843e80877e5`.
+It includes the independently qualified early protected desired reservation,
+strict linear owner proof and empty-inventory observer skip. Optional ordinary
+controller acceleration was not enabled. The exact build, real QMP KVM, both
+independent Linux guests (SSH A 20 s, B 19 s), pinned runtimes and initial
+active-only LB passed. Initial two-Ready still failed at 300 s (32 attempts);
+no ordinary placement, cross-VM Service/DNS or control-plane failover ran.
+A's protected health Pod was observed Pending at 36 s; both were observed
+Pending without IP or actual proof at 168, 199 and 233 s. Final Pod read
+was unavailable; final Nodes both had zero allocatable Pods, were cordoned
+and lacked current mesh lease or execution capability.
+
+[Sanitized full serial-log stage evidence](benchmarks/two-linux-vm-integrated-8740ea0-20270102.json)
+records fourteen mesh-plan HTTP0 (A six/B eight, 5078–5114 ms), seven
+HTTP200 and six HTTP503; twenty-six heartbeat200 and three heartbeat
+HTTP0. Three actual ACK200 remain, but only two locally confirmed watcher
+grants, both on A. B's HTTP200 took 4965 ms and failed its native ACK
+validation before TTL/clock-confirm; its later ACK attempts were two HTTP0
+and one HTTP503. The exact validation reason was not recorded. A's first
+15 s server TTL yielded 10.707 s initial local grant; first mutation LIST
+had zero selectable rows, then assignment LIST unavailable and Service503/0.
+There was a real pending-phase lease expiry. A's second 21 s TTL yielded
+15.437 s initial local grant; actual heartbeat503 and recovery503 caused
+its supervisor to exit after about five seconds, before the prior deadline.
+No newer grant or continued fresh authority was established.
+
+The observer genuinely skipped six empty sandbox inventory passes (three
+in each active window on A), removing those assignment reads without
+changing runtime authority. But no actual selected workload or
+`RunPodSandbox` was observed, and there was no CNI host-MAC rejection.
+The early reservation and empty observer changes therefore did not qualify
+the complete HA runtime path. The LB logged fourteen health-down and
+fifteen health-up events (down checks 5002–5004 ms). Node list probes:
+22 HTTP200 (mean 4155.6 ms, max 7917 ms), five fallback503, and five
+approximately eight-second timeouts. Compared with `d9ef7c2`, fourteen
+mesh-plan timeouts versus eleven, three ACK200 and two actual grants
+unchanged, despite individual scope optimizations. These are independent
+actual attempts, not matched performance attribution. No request deadline,
+ownership proof or lease duration was widened. Further measured changes
+to the authenticated request/queue path are needed before repeating full
+VM qualification.

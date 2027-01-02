@@ -18,6 +18,8 @@ BASE = "/api/v1/namespaces/default/"
 CM = BASE + "configmaps"
 DEP = "/apis/apps/v1/namespaces/default/deployments"
 SVC = BASE + "services"
+ENDPOINTS = BASE + "endpoints"
+SLICES = "/apis/discovery.k8s.io/v1/namespaces/default/endpointslices"
 DRY = "?dryRun=All"
 
 
@@ -33,21 +35,131 @@ def dep(name, replicas=2):
     return {"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":name},"spec":{"replicas":replicas,"selector":{"matchLabels":{"app":name}},"template":{"metadata":{"labels":{"app":name}},"spec":{"containers":[{"name":"app","image":"busybox"}]}}}}
 
 
+def capture(api):
+    """Establish one exact durable baseline with an associated logical RV.
+
+    Only baseline establishment may wait for independent controller activity.
+    Every subsequent preview equality check is still strict, without retries.
+    """
+    req=client(api)
+    for _ in range(5):
+        before=E["durable"](api)
+        rv=req("GET",CM,expected=200)[1]["metadata"]["resourceVersion"]
+        if E["durable"](api)==before:
+            api.dry_run_baseline_rv=int(rv)
+            return before
+    raise AssertionError("could not capture stable remote bytes and logical RV")
+
+
 def settled(api):
     before=E["durable"](api)
     for _ in range(10):
         time.sleep(2.2)
         after=E["durable"](api)
         if after==before:
-            return after
+            return capture(api)
         before=after
     raise AssertionError("initial remote resource state never settled")
 
 
+def diagnose(api,before,after,*,projected=None,actual=None):
+    """Only publish identities, event types and revisions, never payloads."""
+    print("DURABLE DIFF",json.dumps({
+        "beforePhysicalMods":sorted(v[1] for v in before.values()),
+        "afterPhysicalMods":sorted(v[1] for v in after.values()),
+        "changedMemberCount":sum(before.get(k)!=after.get(k) for k in before.keys()|after.keys()),
+        "projectedResourceVersion":projected,
+        "actualResourceVersion":actual,
+    },sort_keys=True),flush=True)
+    since=getattr(api,"dry_run_baseline_rv",None)
+    if since is None:
+        return
+    # Best-effort exact API watch diagnostics for the observed interval. This
+    # is not a replacement for byte equality; observation may include later
+    # background writes, so it is explicitly a post-failure interval.
+    try:
+        until=int(client(api)("GET",CM,expected=200)[1]["metadata"]["resourceVersion"])
+        context=ssl.create_default_context(cafile=str(api.state/"api.crt"))
+        token=(api.state/"auth.token").read_text().strip()
+        events=[]
+        routes=(CM,SVC,DEP,BASE+"pods",BASE+"replicasets",ENDPOINTS,SLICES,
+                "/api/v1/nodes","/api/v1/namespaces",
+                "/apis/rbac.authorization.k8s.io/v1/namespaces/default/roles",
+                "/apis/rbac.authorization.k8s.io/v1/namespaces/default/rolebindings")
+        # ReplicaSets belong to apps/v1.
+        routes=tuple("/apis/apps/v1/namespaces/default/replicasets" if x==BASE+"replicasets" else x for x in routes)
+        for route in routes:
+            conn=http.client.HTTPSConnection("127.0.0.1",6443,context=context,timeout=8)
+            try:
+                conn.request("GET",route+"?watch=true&resourceVersion="+str(since)+"&timeoutSeconds=1",
+                             headers={"Authorization":"Bearer "+token})
+                response=conn.getresponse()
+                raw=response.read(1024*1024+1)
+                if response.status!=200 or len(raw)>1024*1024:
+                    events.append({"route":route,"watchStatus":response.status,"bounded":len(raw)<=1024*1024})
+                    continue
+                for line in raw.splitlines():
+                    event=json.loads(line)
+                    obj=event.get("object",{})
+                    meta=obj.get("metadata",{})
+                    rv=meta.get("resourceVersion","")
+                    if isinstance(rv,str) and rv.isdigit() and since<int(rv)<=until:
+                        events.append({"type":event.get("type"),"kind":obj.get("kind"),
+                                       "namespace":meta.get("namespace"),"name":meta.get("name"),
+                                       "resourceVersion":rv})
+            except (OSError,http.client.HTTPException,ValueError):
+                events.append({"route":route,"watchDiagnostic":"unavailable"})
+            finally:
+                conn.close()
+        print("POST-FAILURE API WATCH INTERVAL",json.dumps({"afterExclusive":since,
+              "untilObserved":until,"events":events[:128],"truncated":len(events)>128},
+              sort_keys=True),flush=True)
+    except Exception as exc:
+        print("POST-FAILURE API WATCH DIAGNOSTIC unavailable",type(exc).__name__,flush=True)
+
+
 def same(api, before):
-    assert E["durable"](api)==before, "preview changed durable bytes or physical revision"
+    after=E["durable"](api)
+    if after!=before:
+        diagnose(api,before,after)
+        raise AssertionError("preview changed durable bytes or physical revision")
     api.assert_no_local()
     assert not (api.state/"etcd.pending").exists(), "preview left a pending write marker"
+
+
+def await_service_children(req,service,*,present):
+    """Wait for actual exact Service-owned derived state, not a fixed sleep."""
+    name=service["metadata"]["name"]
+    uid=service["metadata"]["uid"]
+    deadline=time.monotonic()+90
+    while time.monotonic()<deadline:
+        endpoints=req("GET",ENDPOINTS,expected=200)[1].get("items",[])
+        slices=req("GET",SLICES,expected=200)[1].get("items",[])
+        e=[x for x in endpoints if x["metadata"]["name"]==name or
+           any(o.get("uid")==uid for o in x["metadata"].get("ownerReferences",[]))]
+        sl=[x for x in slices if x["metadata"].get("labels",{}).get("kubernetes.io/service-name")==name or
+            any(o.get("uid")==uid for o in x["metadata"].get("ownerReferences",[]))]
+        def exact(x):
+            owners=x["metadata"].get("ownerReferences",[])
+            return len(owners)==1 and owners[0].get("uid")==uid and owners[0].get("kind")=="Service" and owners[0].get("name")==name and owners[0].get("controller") is True
+        if present and len(e)==1 and len(sl)==1 and exact(e[0]) and exact(sl[0]):
+            assert not e[0].get("subsets") and not sl[0].get("endpoints")
+            print("PASS actual Service derived Endpoint and EndpointSlice convergence",flush=True)
+            return
+        if not present and not e and not sl:
+            print("PASS actual deleted Service dependent Endpoint and EndpointSlice cleanup",flush=True)
+            return
+        time.sleep(.2)
+    raise AssertionError("actual exact Service-owned endpoint convergence/cleanup timed out")
+
+
+def equivalent_actual(api,before,projected,actual):
+    good_data=actual["data"]==projected["data"]
+    expected_rv=projected["metadata"]["resourceVersion"]
+    actual_rv=actual["metadata"]["resourceVersion"]
+    if not good_data or expected_rv!=actual_rv:
+        diagnose(api,before,E["durable"](api),projected=expected_rv,actual=actual_rv)
+        raise AssertionError("actual write differs from exact preview: data match="+str(good_data))
 
 
 def client(api):
@@ -83,7 +195,7 @@ def capacity(api, req, layout):
         values=[chr(98+i)*60000 for i in range(15)]
     accepted=0
     for value in values:
-        before=E["durable"](api)
+        before=capture(api)
         prior=req("GET",CM+"/"+name,expected=200)[1]
         update={"data":{"x":value}}
         code,projected=req("PATCH",CM+"/"+name+DRY,update,media="application/merge-patch+json")
@@ -114,7 +226,7 @@ def capacity(api, req, layout):
             return
         assert code==200 and projected["data"]["x"]==value, ("unexpected preview",code)
         live=req("PATCH",CM+"/"+name,update,200,media="application/merge-patch+json")[1]
-        assert live["data"]==projected["data"] and live["metadata"]["resourceVersion"]==projected["metadata"]["resourceVersion"]
+        equivalent_actual(api,before,projected,live)
         accepted+=1
     raise AssertionError("actual storage capacity boundary not reached")
 
@@ -151,13 +263,18 @@ def exercise(api, layout, encrypted):
     # Actual write takes one projected VIP, next preview chooses another.
     _,block=req("POST",SVC,svc("vip-blocker"),201)
     assert block["spec"]["clusterIP"]==results["preview-svc"]["spec"]["clusterIP"]
+    await_service_children(req,block,present=True)
     before=settled(api)
     _,next_svc=req("POST",SVC+DRY,svc("preview-svc"),201)
     assert next_svc["spec"]["clusterIP"]!=block["spec"]["clusterIP"]
     same(api,before)
+    req("GET",SVC+"/preview-svc",expected=404)
+    req("DELETE",SVC+"/vip-blocker",expected=200)
+    await_service_children(req,block,present=False)
+    req("GET",SVC+"/vip-blocker",expected=404)
     # Exact existing ownership, conflict and prospective force.
     _,live=req("PATCH",CM+"/preview-cm?fieldManager=gitops",cm("preview-cm"),201,media="application/apply-patch+yaml")
-    before=E["durable"](api)
+    before=capture(api)
     _,noop=req("PATCH",CM+"/preview-cm?fieldManager=gitops&dryRun=All",cm("preview-cm"),200,media="application/apply-patch+yaml")
     assert noop==live
     req("PATCH",CM+"/preview-cm?fieldManager=other&dryRun=All",cm("preview-cm","two"),409,media="application/apply-patch+yaml")
@@ -165,8 +282,8 @@ def exercise(api, layout, encrypted):
     assert forced["data"]["x"]=="two"
     same(api,before)
     _,actual=req("PATCH",CM+"/preview-cm?fieldManager=other&force=true",cm("preview-cm","two"),200,media="application/apply-patch+yaml")
-    assert actual["data"]==forced["data"] and actual["metadata"]["resourceVersion"]==forced["metadata"]["resourceVersion"]
-    before=E["durable"](api)
+    equivalent_actual(api,before,forced,actual)
+    before=capture(api)
     # Existing real resource PUT, merge, strategic: no resourceVersion advance.
     replaced=dict(actual,data={"x":"three"})
     req("PUT",CM+"/preview-cm?fieldManager=operator&dryRun=All",replaced,200)

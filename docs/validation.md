@@ -167,6 +167,14 @@ byte/physical/logical revision invariance, stock kubectl create/apply/diff
 and RBAC/ownership, both bound encrypted HA active/standby and real final
 proof lease-revocation/promotion gates, and local plaintext/encrypted
 regression. [Server dry-run contract](local-dry-run.md) · [sanitized evidence](benchmarks/remote-dry-run-20270102.json).
+The first combined canonical main run at `8740ea0` passed 6/8; its two
+snapshot standalone strict comparison failures did not establish a cause.
+After a fixture-only real derived Endpoint/EndpointSlice convergence and
+cleanup barrier, exact main product `aa2e7f2` passed all 8 jobs at `b4b4530a`
+([run 53297274071](https://github.com/harchuk/bloodk8s/actions/runs/53297274071),
+[full convergence evidence including initial failures](benchmarks/remote-dry-run-convergence-20270102.json)).
+The assertions remain strict; no product change or retrospective causal
+claim is implied.
 This is API preview only, not rootful execution or general HA conformance.
 
 ### Explicit linearizable owner proof

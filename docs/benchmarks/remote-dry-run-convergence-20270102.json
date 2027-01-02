@@ -1,0 +1,174 @@
+{
+  "date_utc": "2027-01-02",
+  "qualified_candidate": "b4b4530aafbbfaf35e9aadee4eb2d875341bea8a",
+  "exact_main_product_base": "aa2e7f2227bd4b54e84a62362b08f58a30c2f86f",
+  "candidate_tree": "e615baee18cdc85864443bb176b6a49b3def732c",
+  "main_product_base_tree": "59555442120c122d083fbe38edf629ac33087144",
+  "candidate_parent_previous": "8bd17bbb11fe2632fa2aee41de26bd809d42702e",
+  "comparison_to_main_product_base": {
+    "modified_paths": [
+      "tests/dry-run-remote-live.py"
+    ],
+    "added_lines": 124,
+    "removed_lines": 7,
+    "product_source_delta": "none",
+    "indexed_ordinary_reconciler": "default off; fixture did not set opt-in flag",
+    "fixture_blob": "290f0d80f4170d98f5c663ef4e76b5b40dbf44f5",
+    "fixture_sha256": "2be0b5bc74039b70ee892eead3b804b19da11f73f115262e155671beeea7af71"
+  },
+  "workflow_run": 53297274071,
+  "workflow_url": "https://github.com/harchuk/bloodk8s/actions/runs/53297274071",
+  "result": "8/8 jobs passed",
+  "jobs": [
+    {
+      "id": 165054864392,
+      "name": "build",
+      "result": "success",
+      "native_tests": {
+        "passed": 265,
+        "failed": 0,
+        "skipped": 0,
+        "refused": 0
+      },
+      "schema_tests": 9,
+      "go_tests_and_vet": "pass",
+      "full_scripts_test": "pass"
+    },
+    {
+      "id": 165055925439,
+      "name": "remote (snapshot-v2, none)",
+      "result": "success",
+      "actual_three_member_etcd": true,
+      "actual_owned_service_endpoint_and_endpointslice_convergence": true,
+      "actual_deleted_service_dependent_cleanup": true,
+      "strict_durable_bytes_and_physical_revision_equality": true,
+      "strict_projected_vs_real_resourceVersion_and_data": true,
+      "capacity_boundary_accepted_updates": 5,
+      "proven_capacity_rejection_both_preview_and_actual": true,
+      "stock_kubectl_create_apply_diff": "pass",
+      "RBAC_ownership_no_op_and_unsupported_refusal": "pass"
+    },
+    {
+      "id": 165055925433,
+      "name": "remote (snapshot-v2, aead-v1)",
+      "result": "success",
+      "actual_three_member_etcd": true,
+      "actual_owned_service_endpoint_and_endpointslice_convergence": true,
+      "actual_deleted_service_dependent_cleanup": true,
+      "strict_durable_bytes_and_physical_revision_equality": true,
+      "strict_projected_vs_real_resourceVersion_and_data": true,
+      "capacity_boundary_accepted_updates": 3,
+      "proven_capacity_rejection_both_preview_and_actual": true,
+      "stock_kubectl_create_apply_diff": "pass",
+      "RBAC_ownership_no_op_and_unsupported_refusal": "pass"
+    },
+    {
+      "id": 165055925531,
+      "name": "remote (records-v1, none)",
+      "result": "success",
+      "actual_three_member_etcd": true,
+      "actual_owned_service_endpoint_and_endpointslice_convergence": true,
+      "actual_deleted_service_dependent_cleanup": true,
+      "strict_durable_bytes_and_physical_revision_equality": true,
+      "strict_projected_vs_real_resourceVersion_and_data": true,
+      "capacity_boundary_accepted_updates": 0,
+      "proven_capacity_rejection_both_preview_and_actual": true,
+      "stock_kubectl_create_apply_diff": "pass",
+      "RBAC_ownership_no_op_and_unsupported_refusal": "pass"
+    },
+    {
+      "id": 165055925480,
+      "name": "remote (records-v1, aead-v1)",
+      "result": "success",
+      "actual_three_member_etcd": true,
+      "actual_owned_service_endpoint_and_endpointslice_convergence": true,
+      "actual_deleted_service_dependent_cleanup": true,
+      "strict_durable_bytes_and_physical_revision_equality": true,
+      "strict_projected_vs_real_resourceVersion_and_data": true,
+      "capacity_boundary_accepted_updates": 0,
+      "proven_capacity_rejection_both_preview_and_actual": true,
+      "stock_kubectl_create_apply_diff": "pass",
+      "RBAC_ownership_no_op_and_unsupported_refusal": "pass"
+    },
+    {
+      "id": 165055925396,
+      "name": "bound-ha (snapshot-v2)",
+      "result": "success",
+      "actual_encrypted_authenticated_etcd": true,
+      "old_owner_final_compare_after_real_lease_revoke": "rejected",
+      "standby_preview": "refused",
+      "promoted_owner_preview_and_real_write": "pass",
+      "durable_resource_state_unchanged_by_preview": true
+    },
+    {
+      "id": 165055925382,
+      "name": "bound-ha (records-v1)",
+      "result": "success",
+      "actual_encrypted_authenticated_etcd": true,
+      "old_owner_final_compare_after_real_lease_revoke": "rejected",
+      "standby_preview": "refused",
+      "promoted_owner_preview_and_real_write": "pass",
+      "durable_resource_state_unchanged_by_preview": true
+    },
+    {
+      "id": 165055925338,
+      "name": "local-regression",
+      "result": "success",
+      "actual_plaintext_and_encrypted": "pass",
+      "stock_kubectl_and_existing_strict_no_write_contract": "pass"
+    }
+  ],
+  "artifact": {
+    "id": 18464674429,
+    "name": "remote-dry-run-binaries-b4b4530aafbbfaf35e9aadee4eb2d875341bea8a",
+    "sha256": "a8470f94da0dec09343fed51bc20110ccc6f8ab0856c25ae402c01b6821e26eb",
+    "size_bytes": 23402235,
+    "verification": "per-job SHA256SUMS"
+  },
+  "earlier_candidate": {
+    "commit": "8bd17bbb11fe2632fa2aee41de26bd809d42702e",
+    "workflow_run": 53295091293,
+    "result": "8/8 independently qualified"
+  },
+  "initial_combined_canonical_main": {
+    "commit": "8740ea084f66c1c06145fa89de088843e80877e5",
+    "workflow_run": 53296495449,
+    "workflow_url": "https://github.com/harchuk/bloodk8s/actions/runs/53296495449",
+    "result": "6/8 jobs passed",
+    "successful_jobs": [
+      165052420160,
+      165053497477,
+      165053497522,
+      165053497530,
+      165053497571,
+      165053497600
+    ],
+    "native_tests": "259/259",
+    "failed_jobs": [
+      {
+        "id": 165053497617,
+        "name": "remote (snapshot-v2, aead-v1)",
+        "line": 157,
+        "failure": "durable bytes or physical revision mismatch after real VIP-blocker creation, in next preview check"
+      },
+      {
+        "id": 165053497518,
+        "name": "remote (snapshot-v2, none)",
+        "line": 168,
+        "failure": "combined assertion projected-versus-real data/resourceVersion mismatch after real Service creation"
+      }
+    ],
+    "observed_cause": "not determined; initial logs lack durable event identities and individual comparison details",
+    "hypothesis": "independent Endpoint/EndpointSlice reconciliation may have raced the fixture baseline; not proven by initial logs"
+  },
+  "fixture_correction": [
+    "Explicitly wait for actual empty Endpoint/EndpointSlice with exact real Service owner reference UID; establish stable bytes+logical revision; no retry/tolerance for subsequent equality assertions.",
+    "After demonstrating real VIP consumption and exact next preview, delete actual blocker and wait until both dependent kinds are absent before comparing prospective ownership and real writes.",
+    "Any mismatch retains hard test failure and adds bounded sanitized post-failure API watch interval (kind/name/ns, event type, RV) plus physical revisions and counts only. No raw bodies or storage keys output.",
+    "No failure diagnostics occurred in successful rerun; cannot retrospectively establish cause of original two failed assertions."
+  ],
+  "scope_limits": [
+    "API dry-run only. No claim of general HA or rootful runtime/conformance.",
+    "No product change in rerun. Actual 8/8 applies exact main product base aa2e7f2 and sole fixture correction, not subsequent changes."
+  ]
+}
