@@ -117,8 +117,25 @@ layer Reconcile: http.Ticker needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std
     }
 }
 
+// The pinned Blood worker lane sends a buffered result only after the
+// offloaded handler completes; the single reactor keeps serving mTLS
+// worker polls/replies and controller/resource traffic concurrently.
+fn serve_with_logs(port:u16,options:http.ServeOptions) needs {http.Exchange,http.Ticker,http.SseHub,http.PipeLane,http.WorkerHandler,std.tasks.Tasks,std.sys.Net,std.sys.Poll,std.sys.Clock} fails {std.sys.IoError,http.RouteConflict}{
+    let pool=http.WorkerPool.new(http.WorkerConfig{workers:std.num.min<u64>(2u64,http.WorkerPool.max_workers()),offload:http.OffloadOptions{max_in_flight:4u64,retry_after_secs:.Some(1u64)},max_response_bytes:9437184u64}) catch {_=>fail std.sys.IoError{kind:.Invalid,path:"Log worker pool"}}
+    defer pool.release()
+    scope{
+        let task=fork {pool.run()}
+        defer pool.close()
+        try {provide {http.WorkerLane.FromPool(pool)}{http.serve_exchange(port,options)?}} catch {
+            err=>{pool.close();std.tasks.Task.join_ok<()>(move task);fail err}
+        }
+        pool.close()
+        std.tasks.Task.join_ok<()>(move task)
+    }
+}
+
 pub fn main() fails {std.sys.IoError,std.Malformed,std.json.Bad,http.RouteConflict} {
-    provide {std.sys.Host,bloodk8s.reconcile_metrics.Memory,bloodk8s.ha_metrics.Memory,bloodk8s.runtime_retry.Memory,bloodk8s.probe.Memory,bloodk8s.services.SyncMemory,bloodk8s.api.Api,bloodk8s.watch.Watch,Reconcile,http.SseHub.None,http.WorkerLane.None,http.PipeLane.None} {
+    provide {std.sys.Host,std.tasks.Tasks=std.tasks.PoolTasks,bloodk8s.node_log_queue.Memory,bloodk8s.node_log.Worker,bloodk8s.reconcile_metrics.Memory,bloodk8s.ha_metrics.Memory,bloodk8s.runtime_retry.Memory,bloodk8s.probe.Memory,bloodk8s.services.SyncMemory,bloodk8s.api.Api,bloodk8s.watch.Watch,Reconcile,http.SseHub.None,http.PipeLane.None} {
         let args=std.os.args()
         if args.len()==1u64 && (args.get(0u64) ?? "")=="--release-etcd-writer" {
             if bloodk8s.etcd_store.config()? is .Some(c) {bloodk8s.etcd_store.release_owned(c)?}
@@ -183,7 +200,7 @@ pub fn main() fails {std.sys.IoError,std.Malformed,std.json.Bad,http.RouteConfli
             bloodk8s.auth.require_config()?
             ha.prepare()?
             std.sys.Stdio.eprintln("HA API-only process listening on loopback:${port}")
-            http.serve_exchange(port.to_u16(),http.ServeOptions {
+            serve_with_logs(port.to_u16(),http.ServeOptions {
                 tick_ms:.Some(100u64),max_conns:64u64,
                 config:http.Config{max_body:1048576u64,max_chunked_wire:2162688u64,max_head:8192u64,max_headers:32u64,
                     idle_ms:30000u64,read_progress_ms:5000u64,write_ms:30000u64,linger_max_bytes:65536u64,max_requests:1000u64}
@@ -207,7 +224,7 @@ pub fn main() fails {std.sys.IoError,std.Malformed,std.json.Bad,http.RouteConfli
         node.bootstrap()?
         let _=services.resync()?
         std.sys.Stdio.eprintln("bloodk8s API listening on 127.0.0.1:8080")
-        http.serve_exchange(8080,http.ServeOptions {
+        serve_with_logs(8080,http.ServeOptions {
             tick_ms:.Some(100u64),max_conns:64u64,
             config:http.Config{max_body:1048576u64,max_chunked_wire:2162688u64,max_head:8192u64,max_headers:32u64,
                 idle_ms:30000u64,read_progress_ms:5000u64,write_ms:30000u64,linger_max_bytes:65536u64,max_requests:1000u64}

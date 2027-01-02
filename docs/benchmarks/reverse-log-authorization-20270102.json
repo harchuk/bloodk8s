@@ -1,0 +1,59 @@
+{
+  "dates": [
+    "2027-01-01",
+    "2027-01-02"
+  ],
+  "scope": "actual compiled native Blood API and TLS/mTLS on isolated loopback; real enrollment, mesh plan and ACK API. Assigned workload and CRI observation are explicit synthetic protocol fixtures, not real runtime or actual log collection evidence.",
+  "artifactsSha256": {
+    "bloodk8s": "a20f34d71672acd849956673fa762b58b0279a99f5eafa178237faeaf48f697f",
+    "blood-tls": "8faddd66decaa6736d5047c2acabab5710af24945fa3e63e8c9fb01bd82cced1",
+    "blood-cri": "88dabcb5254739cc5f22e1745bbe103921ce046e22f6763fc01295ed7a05d7ed",
+    "bloodk8s-worker": "f24e072d600d3a379eca5357aa4633e4c53a79f0419c2fe97a356dfb9f651506"
+  },
+  "fixture": {
+    "path": "tests/reverse-log-authorization-live.py",
+    "sha256": "0116c54d9503d1cc3a67b04776579043f4681479cea8b3f901a4f998e7d8aeb5",
+    "nativePort": 18089,
+    "tlsPort": 16449,
+    "actualRepeatedExitCodes": [
+      0,
+      0
+    ],
+    "checked": [
+      "pods/get permission does not authorize pods/log; pods/log does not authorize ordinary Pod read",
+      "node certificate and bearer identities constrained to respective public/private routes",
+      "real OS-held exclusive audit lock and insecure audit segment mode fail closed before queue/disclosure",
+      "exact scoped current request Pod UID, node UID, epoch, container ID, attempt and options",
+      "wrong node, foreign nonce, wrong IDs/attempt, malformed and oversized base64 rejected",
+      "actual deferred user HTTP response delivers exact synthetic log bytes, no-store, nosniff, text/plain",
+      "single-use result replay refused; genuine empty success distinguished from unavailable503",
+      "four concurrent named ConfigMap PATCH operations raced with asynchronous log disclosure; at least one accepted mutation, each accepted mutation's exact request audit retained, and actual changes read back",
+      "RoleBinding revoked during pending request: worker poll empty, stale result rejected, original caller denied",
+      "node enrollment revoked during pending request: old-certificate response denied, original caller receives unavailable, no payload",
+      "successful/prepared log disclosures have durable paired request audit; no raw payload, bearer, private reverse nonce or query material in audit; payload absent from cluster snapshot and server log"
+    ]
+  },
+  "limits": [
+    "no rootful containerd or real remote worker execution",
+    "synthetic log reply bytes only; this is not real CRI reading or terminal log retention acceptance",
+    "not a workload HA availability benchmark"
+  ],
+  "nativeAndAdapterBuild": {
+    "baseCommit": "1ffbf02",
+    "nativeUnitPassed": 222,
+    "nativeUnitFailed": 0,
+    "nativeUnitRefused": 0,
+    "nativeServerBuild": "pass",
+    "nativeWorkerBuild": "pass",
+    "goAllTests": "pass",
+    "goVet": "pass",
+    "goCRIBuild": "pass",
+    "goTLSBuild": "pass",
+    "pythonWorkerTestsPassed": 25
+  },
+  "realRuntimeQualification": {
+    "job": "worker-remote-logs",
+    "state": "pending",
+    "gate": "actual dedicated containerd/CNI worker, supervised opt-in, standard kubectl actual random CRI log marker, tail/timestamps/empty, no payload persistence"
+  }
+}

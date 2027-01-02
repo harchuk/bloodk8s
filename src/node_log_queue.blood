@@ -1,0 +1,140 @@
+namespace bloodk8s.node_log_queue
+
+// Ephemeral bounded reverse request broker. No persistent store, bearer,
+// arbitrary path, content logging, or response on the worker GET path.
+pub const MAX_LOG_BYTES:u64=65536u64
+pub const MAX_REPLY_BYTES:u64=98304u64
+pub const MAX_PENDING:u64=4u64
+const MAX_LEASE_NS:u64=20000000000u64
+pub struct Result{available:bool,text:str=""}
+pub struct Entry{
+    flight:u64,
+    actor:str,
+    credential:bloodk8s.auth.Access,
+    node:str,
+    epoch:str,
+    owner:str,
+    deadline:u64,
+    request:std.json.Value,
+    result:Option<Result>=.None,
+}
+fn f(v:std.json.Value,k:str)->std.json.Value{bloodk8s.json.field(v,k)}
+fn s(v:std.json.Value,k:str)->str{bloodk8s.json.string(v,k)}
+fn hex64(v:str)->bool{v.len()==64u64 && std.enc.is_lower_hex(v)}
+fn id(e:Entry)->str{s(e.request,"requestId")}
+fn valid(e:Entry,now:u64)->bool{
+    e.flight!=0u64 && bloodk8s.node_agent.node_name(e.node) && hex64(e.epoch) && e.owner!="" &&
+    e.actor!="" && e.credential.actor==e.actor && e.credential.decision==.Allow && hex64(e.credential.proof) && e.deadline>now && e.deadline-now<=MAX_LEASE_NS &&
+    e.request.is_object() && bloodk8s.ssa.duplicate_free(e.request) &&
+    hex64(id(e)) && s(e.request,"epoch")==e.epoch && e.result.is_none() && e.request.encode().len()<=4096u64
+}
+fn expire(mut rows:Vec<Entry>,now:u64){
+    let i=0u64
+    while i<rows.len(){
+        if rows[i].deadline<=now{rows.remove(i) catch{std.NotFound{}=>return}}
+        else{i+=1u64}
+    }
+}
+pub shareable service Queue {
+    fn enqueue(e:Entry,now:u64)->bool;
+    fn pending(node:str,epoch:str,owner:str,now:u64)->Option<Entry>;
+    fn submit(request_id:str,node:str,epoch:str,owner:str,result:Result,now:u64)->bool;
+    fn take(request_id:str,flight:u64,owner:str,now:u64)->Option<Result>;
+    fn cancel(flight:u64);
+}
+pub layer Memory:Queue{
+    let state:std.sync.Mutex<Vec<Entry>>=std.sync.Mutex.new<Vec<Entry>>([])
+    fn enqueue(e:Entry,now:u64)->bool{
+        if !valid(e,now){return false}
+        std.sync.Mutex.with<Vec<Entry>,bool>(state,|mut rows:Vec<Entry>|{
+            expire(mut rows,now)
+            if rows.len()>=MAX_PENDING{return false}
+            let per_node=0u64
+            for r in rows{
+                if id(r)==id(e) || r.flight==e.flight || r.actor==e.actor{return false}
+                if r.node==e.node{per_node+=1u64}
+            }
+            if per_node>=2u64{return false}
+            rows.push(e.clone())
+            true
+        })
+    }
+    fn pending(node:str,epoch:str,owner:str,now:u64)->Option<Entry>{
+        std.sync.Mutex.with<Vec<Entry>,Option<Entry>>(state,|mut rows:Vec<Entry>|{
+            expire(mut rows,now)
+            for r in rows{
+                if r.node==node && r.epoch==epoch && r.owner==owner && r.result.is_none(){return .Some(r.clone())}
+            }
+            .None
+        })
+    }
+    fn submit(request_id:str,node:str,epoch:str,owner:str,result:Result,now:u64)->bool{
+        if !hex64(request_id) || result.text.len()>MAX_LOG_BYTES || (!result.available && result.text!=""){return false}
+        std.sync.Mutex.with<Vec<Entry>,bool>(state,|mut rows:Vec<Entry>|{
+            expire(mut rows,now)
+            for i in 0u64..rows.len(){
+                let r=rows[i]
+                if id(r)==request_id && r.node==node && r.epoch==epoch && r.owner==owner && r.result.is_none(){
+                    let done=r.clone();done.result=.Some(result.clone())
+                    rows.replace(i,done) catch{std.NotFound{}=>return false}
+                    return true
+                }
+            }
+            false
+        })
+    }
+    fn take(request_id:str,flight:u64,owner:str,now:u64)->Option<Result>{
+        std.sync.Mutex.with<Vec<Entry>,Option<Result>>(state,|mut rows:Vec<Entry>|{
+            expire(mut rows,now)
+            for i in 0u64..rows.len(){
+                let r=rows[i]
+                if id(r)==request_id && r.flight==flight && r.owner==owner{
+                    let .Some(result)=r.result.clone() else{return .None}
+                    rows.remove(i) catch{std.NotFound{}=>return .None}
+                    return .Some(result)
+                }
+            }
+            .None
+        })
+    }
+    fn cancel(flight:u64){
+        let _=std.sync.Mutex.with<Vec<Entry>,bool>(state,|mut rows:Vec<Entry>|{
+            for i in 0u64..rows.len(){
+                if rows[i].flight==flight{
+                    rows.remove(i) catch{std.NotFound{}=>return false}
+                    return true
+                }
+            }
+            false
+        })
+    }
+}
+test "reverse log broker has bounded scope, expiry, cancellation and single delivery"{
+    let id="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let epoch="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    let request=std.json.Value.parse(r#"{"requestId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","epoch":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}"#)?
+    let row=Entry{flight:1u64,actor:"reader-a",credential:bloodk8s.auth.Access{decision:.Allow,actor:"reader-a",mode:"rbac",proof:id.clone(),scope:"-"},node:"worker-a",epoch:epoch.clone(),owner:"writer-a",deadline:20u64,request:request.clone()}
+    provide{Memory}{
+        assert Queue.enqueue(row,1u64)
+        assert !Queue.enqueue(row,1u64)
+        assert Queue.pending("worker-b",epoch,"writer-a",1u64).is_none()
+        assert Queue.pending("worker-a",epoch,"writer-b",1u64).is_none()
+        assert Queue.pending("worker-a",epoch,"writer-a",1u64).is_some()
+        assert !Queue.submit(id,"worker-b",epoch,"writer-a",Result{available:true,text:"x"},2u64)
+        assert !Queue.submit(id,"worker-a",epoch,"writer-b",Result{available:true,text:"x"},2u64)
+        assert !Queue.submit(id,"worker-a",epoch,"writer-a",Result{available:false,text:"forbidden"},2u64)
+        assert Queue.submit(id,"worker-a",epoch,"writer-a",Result{available:true,text:""},2u64)
+        assert !Queue.submit(id,"worker-a",epoch,"writer-a",Result{available:true,text:"duplicate"},2u64)
+        assert Queue.pending("worker-a",epoch,"writer-a",2u64).is_none()
+        assert Queue.take(id,2u64,"writer-a",3u64).is_none()
+        let .Some(result)=Queue.take(id,1u64,"writer-a",3u64) else{assert false;return}
+        assert result.available && result.text==""
+        assert Queue.take(id,1u64,"writer-a",3u64).is_none()
+        assert Queue.enqueue(row,3u64)
+        Queue.cancel(1u64)
+        assert !Queue.submit(id,"worker-a",epoch,"writer-a",Result{available:true},4u64)
+        assert Queue.enqueue(row,4u64)
+        assert !Queue.submit(id,"worker-a",epoch,"writer-a",Result{available:true},20u64)
+        assert Queue.take(id,1u64,"writer-a",20u64).is_none()
+    }
+}

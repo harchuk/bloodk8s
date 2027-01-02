@@ -6,6 +6,12 @@ from unittest import mock
 spec=importlib.util.spec_from_file_location("worker_lease",Path(__file__).parents[1]/"scripts/worker-lease.py")
 m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
 class LeaseTest(unittest.TestCase):
+    def test_remote_log_lane_requires_exact_opt_in_and_assigned_execution(self):
+        base=("--runtime-reconcile","--runtime-observe","--runtime-network")
+        self.assertEqual(m.runtime_flags(False,"1"),())
+        for flag in ("","0","true","yes"):
+            self.assertEqual(m.runtime_flags(True,flag),base)
+        self.assertEqual(m.runtime_flags(True,"1"),base+("--runtime-logs",))
     def test_ack_roundtrip_is_subtracted_from_monotonic_expiry(self):
         at=100*m.SECOND
         v={"token":"a"*64,"deadline":at+30*m.SECOND,"start":at,"phase":"startup","digest":"","sequence":0}

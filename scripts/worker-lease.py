@@ -103,6 +103,13 @@ def watcher_started(path,pid,group,expected,owner=0):
         require(record["start"]==start and argv==expected and os.getpgid(pid)==group)
         return True
     except (OSError,ValueError,TypeError,KeyError,IndexError):return False
+def runtime_flags(execute,logs_flag):
+    # Remote logs are a separate bounded read-only lane. Never start any
+    # workload lane in mesh-only mode, and require explicit opt-in for logs.
+    if not execute:return ()
+    base=("--runtime-reconcile","--runtime-observe","--runtime-network")
+    return base+("--runtime-logs",) if logs_flag=="1" else base
+
 def supervise(argv):
     guard();require(len(argv)>=2)
     token=secrets.token_hex(32)
@@ -139,7 +146,10 @@ def supervise(argv):
                 watcher=Path("/var/lib/bloodk8s/network/mesh-services/watcher.json")
                 if now()>=watcher_deadline:break
                 if watcher_started(watcher,siblings[0].pid,child.pid,watcher_argv):
-                    for flag in ("--runtime-reconcile","--runtime-observe","--runtime-network"):
+                    for flag in runtime_flags(execute,env.get("BLOODK8S_REMOTE_LOGS","")):
+                        # Same process group and fail-closed supervision as
+                        # every native runtime lane; no independent child
+                        # can outlive lease loss or owner quarantine.
                         siblings.append(subprocess.Popen([argv[0],argv[1],flag],env=env,process_group=child.pid))
             time.sleep(.1)
         if child.poll() is not None and not execute:status=child.returncode

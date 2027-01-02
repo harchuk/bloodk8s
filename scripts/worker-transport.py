@@ -14,11 +14,14 @@ MAX_CONFIG = 16384
 MAX_BODY = 4096
 MAX_REPLY = 131072
 NODE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
-OPERATIONS = {"session": "GET", "register": "POST", "heartbeat": "POST", "workloads": "GET", "workload": "GET", "runtime-spec": "GET", "mesh-plan":"GET", "mesh-ack":"POST", "service-plan":"GET", "capability-get":"GET", "capability-report":"POST", "runtime-status":"POST", "waiting-status":"POST","cleanup-ack":"POST","retention-ack":"POST"}
+OPERATIONS = {"session": "GET", "register": "POST", "heartbeat": "POST", "workloads": "GET", "workload": "GET", "runtime-spec": "GET", "mesh-plan":"GET", "mesh-ack":"POST", "service-plan":"GET", "capability-get":"GET", "capability-report":"POST", "runtime-status":"POST", "waiting-status":"POST","cleanup-ack":"POST","retention-ack":"POST","log-requests":"GET","log-result":"POST"}
 EPOCH = re.compile(r"[0-9a-f]{64}")
 SUBDOMAIN = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*")
 UID = re.compile(r"bloodk8s-[1-9][0-9]{0,19}")
 RV = re.compile(r"[1-9][0-9]{0,19}")
+
+def input_limit(op):
+    return 98304 if op=="log-result" else (17408 if op in ("runtime-status","cleanup-ack") else MAX_BODY)
 
 def path_for(name,op,body):
     base=f"/internal/v1/nodes/{name}"
@@ -29,6 +32,13 @@ def path_for(name,op,body):
         require(set(body)=={"epoch"} if op=="capability-get" else set(body)=={"epoch","report"})
         if op=="capability-report":require(isinstance(body["report"],dict))
         return f"{base}/session/{body['epoch']}/execution-capability"
+    if op in ("log-requests","log-result"):
+        suffix=f"{base}/session/{body['epoch']}/log-requests"
+        if op=="log-requests":
+            require(set(body)=={"epoch"})
+            return suffix
+        require(set(body)=={"epoch","requestId","response"} and isinstance(body["requestId"],str) and EPOCH.fullmatch(body["requestId"]) and isinstance(body["response"],dict))
+        return suffix+"/"+body["requestId"]
     if op=="service-plan":
         require(set(body)=={"epoch"})
         return f"{base}/session/{body['epoch']}/service-plan"
@@ -118,11 +128,15 @@ def request(config,op,raw):
         body=None
         headers={}
     else:
-        require(0<len(raw)<=(17408 if op in ("runtime-status","cleanup-ack") else MAX_BODY))
+        require(0<len(raw)<=input_limit(op))
         parsed=json.loads(raw,object_pairs_hook=unique)
         require(isinstance(parsed,dict))
-        params=parsed if op in ("mesh-ack","runtime-status","waiting-status","capability-report","cleanup-ack","retention-ack") else {}
-        if op in ("runtime-status","waiting-status","capability-report","cleanup-ack","retention-ack"):
+        params=parsed if op in ("mesh-ack","runtime-status","waiting-status","capability-report","cleanup-ack","retention-ack","log-result") else {}
+        if op=="log-result":
+            require(isinstance(parsed.get("response"),dict))
+            body=json.dumps(parsed["response"],separators=(",",":")).encode()
+            require(len(body)<=98304)
+        elif op in ("runtime-status","waiting-status","capability-report","cleanup-ack","retention-ack"):
             require(isinstance(parsed.get("report"),dict))
             body=json.dumps(parsed["report"],separators=(",",":")).encode()
             require(len(body)<=(16384 if op in ("runtime-status","cleanup-ack") else MAX_BODY))
@@ -135,7 +149,7 @@ def request(config,op,raw):
     try:
         conn.request(method,path,body=body,headers=headers)
         reply=conn.getresponse()
-        limit=262144 if op in ("mesh-plan","service-plan") else (MAX_REPLY if op=="workloads" else (65536 if op=="runtime-spec" else (16384 if op in ("workload","runtime-status","waiting-status","cleanup-ack","retention-ack") else 4096)))
+        limit=262144 if op in ("mesh-plan","service-plan") else (MAX_REPLY if op=="workloads" else (65536 if op=="runtime-spec" else (16384 if op in ("workload","runtime-status","waiting-status","cleanup-ack","retention-ack","log-requests") else 4096)))
         data=reply.read(limit+1)
         require(len(data)<=limit)
         # Raw error bodies/credentials never cross into worker logs/state.
@@ -148,7 +162,7 @@ def request(config,op,raw):
 if __name__=="__main__":
     try:
         require(len(sys.argv)==3)
-        body=sys.stdin.buffer.read(17409 if sys.argv[2] in ("runtime-status","cleanup-ack") else MAX_BODY+1)
+        body=sys.stdin.buffer.read(input_limit(sys.argv[2])+1)
         envelope=json.dumps(request(sys.argv[1],sys.argv[2],body),separators=(",",":"),ensure_ascii=False)
         require(len(envelope.encode("utf-8"))<=270336)
         print(envelope)

@@ -380,11 +380,15 @@ fn current_pair(config:str,session:bloodk8s.worker.Session,prior:std.json.Value)
     // Read the one current scoped assignment, then exact UID/RV payload.
     // This avoids re-reading every unrelated executable spec before each
     // mutation/report; complete LIST remains mandatory for GC/capability.
-    let path=set(set(reqid("epoch",session.epoch),"namespace",t(ns(prior))),"pod",t(name(prior)))
+    let .Some(pair)=scoped_work(config,session,ns(prior),name(prior)) else{return .None}
+    if !same_work_identity(pair.row,prior) || !same_work_identity(pair.work,prior) || f(pair.work,"spec")!=f(prior,"spec"){return .None}
+    .Some(pair)
+}
+fn scoped_work(config:str,session:bloodk8s.worker.Session,namespace_:str,pod:str)->Option<CurrentWork> needs {std.sys.Process}{
+    let path=set(set(reqid("epoch",session.epoch),"namespace",t(namespace_)),"pod",t(pod))
     let .Some(row)=success(bloodk8s.worker.request(config,"workload",path)) else{return .None}
-    if !assignment_row_valid(row,session) || !same_work_identity(row,prior){return .None}
+    if !assignment_row_valid(row,session) || ns(row)!=namespace_ || name(row)!=pod{return .None}
     let .Some(work)=fetch_runtime(config,session,row) else{return .None}
-    if !same_work_identity(work,prior) || f(work,"spec")!=f(prior,"spec"){return .None}
     .Some(CurrentWork{work:work,row:row})
 }
 fn current_work(config:str,session:bloodk8s.worker.Session,prior:std.json.Value)->Option<std.json.Value> needs {std.sys.Process}{
@@ -1258,4 +1262,97 @@ test "terminal cleanup projection exact final attempts and explicit truncated re
     let complete=set(set(set(set(q,"state",t("Complete")),"cleanupObservedUnixSeconds",n(100u64)),"logs",arr([log.clone()])),"retentionConfirmed",.Bool{value:false})
     assert terminal_projection_valid(set(row,"terminalCleanup",complete))
     assert !terminal_projection_valid(set(row,"terminalCleanup",set(complete,"logs",arr([set(log,"truncated",.Bool{value:true})]))))
+}
+
+
+// Non-follow, current-attempt log requests use a separate supervised lane.
+// Only a current scoped assignment and actual same-epoch CRI/guard inventory
+// can authorize reading a runtime log. Payload never enters durable state.
+pub fn log_request_valid(v:std.json.Value,session:bloodk8s.worker.Session,g:Gate,now:u64)->bool{
+    if !only(v,["requestId","nodeUID","epoch","podUID","namespace","pod","container","containerID","attempt","tailLines","timestamps","expiresAt"]) || v.len()!=12u64{return false}
+    let until=f(v,"expiresAt").as_u64() ?? 0u64
+    let attempt=f(v,"attempt").as_u64() ?? 1000001u64
+    let tail=f(v,"tailLines")
+    if now==0u64 || until<=now || until-now>20u64 || attempt>1000000u64 || !f(v,"timestamps").as_bool().is_some(){return false}
+    if !tail.is_null(){let .Some(n)=tail.as_u64() else{return false};if n>9223372036854775807u64{return false}}
+    bloodk8s.etcd_store.valid_epoch(s(v,"requestId")) && s(v,"nodeUID")==gate_node(g) && s(v,"epoch")==session.epoch &&
+      s(v,"epoch")==gate_epoch(g) && uid_valid(s(v,"podUID")) && bloodk8s.etcd_store.valid_epoch(s(v,"containerID")) &&
+      bloodk8s.admission.resource_name("namespaces",s(v,"namespace")) && bloodk8s.admission.resource_name("pods",s(v,"pod")) &&
+      bloodk8s.admission.resource_name("namespaces",s(v,"container"))
+}
+fn log_alive(start_wall:u64,start_mono:u64,until:u64)->bool needs {std.sys.Clock}{
+    let now=capability_wall();let mono=std.sys.Clock.now()
+    if now<start_wall || mono<start_mono || now>=until || until<=start_wall || until-start_wall>20u64{return false}
+    let delta=until-start_wall
+    delta>1u64 && mono-start_mono<(delta-1u64)*1000000000u64
+}
+struct LogTarget {pair:CurrentWork,sandbox:std.json.Value,container:std.json.Value}
+fn target_log(config:str,session:bloodk8s.worker.Session,g:Gate,request:std.json.Value)->Option<LogTarget> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
+    if !bloodk8s.runtime_guard.allowed(){return .None}
+    let .Some(pair)=scoped_work(config,session,s(request,"namespace"),s(request,"pod")) else{return .None}
+    let work=pair.work
+    if uid(work)!=s(request,"podUID") || !gate_binding(g,work) || nodeuid(work)!=s(request,"nodeUID") || epoch(work)!=s(request,"epoch"){return .None}
+    let cname=s(request,"container")
+    let .Some(floor)=attempt_floor(pair.row,cname) else{return .None}
+    let attempt=f(request,"attempt").as_u64() ?? 1000001u64
+    if !floor.observed || floor.count!=attempt || floor.lastID!=s(request,"containerID"){return .None}
+    let selected:std.json.Value=.Null
+    for c in items(f(f(work,"spec"),"containers")){if s(c,"name")==cname{selected=c.clone()}}
+    if selected.is_null(){return .None}
+    let .Some(sid)=owned_sandbox(work) else{return .None}
+    if sid==""{return .None}
+    let .Some(sb)=sandbox_status(g,work,sid) else{return .None}
+    let .Some(statuses)=actual_containers(work,sid) else{return .None}
+    let .Some(actual)=latest_container(work,selected,statuses) else{return .None}
+    let expected_path="/var/log/bloodk8s/worker/${uid(work)}/$cname-$attempt.log"
+    if actual.is_null() || s(actual,"id")!=s(request,"containerID") || s(actual,"logPath")!=expected_path || f(meta(actual),"attempt").as_u64()!=.Some(attempt) ||
+      !actual_matches_floor(actual,floor) || (s(actual,"state")!="CONTAINER_RUNNING" && s(actual,"state")!="CONTAINER_EXITED"){return .None}
+    .Some(LogTarget{pair:pair,sandbox:sb,container:actual})
+}
+fn collect_log(config:str,session:bloodk8s.worker.Session,prior:Gate,request:std.json.Value,start_wall:u64,start_mono:u64)->Option<str> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock}{
+    let until=f(request,"expiresAt").as_u64() ?? 0u64
+    if !log_alive(start_wall,start_mono,until){return .None}
+    let .Some(g)=current_gate(session,prior) else{return .None}
+    let .Some(before)=target_log(config,session,g,request) else{return .None}
+    let .Some(log)=bloodk8s.kubelet.remote_log_bytes(s(request,"containerID"),s(request,"podUID"),s(request,"container"),f(request,"attempt").as_u64() ?? 1000001u64,f(request,"tailLines").as_u64(),f(request,"timestamps").as_bool() ?? false) else{return .None}
+    if !log_alive(start_wall,start_mono,until){return .None}
+    let .Some(next)=current_gate(session,g) else{return .None}
+    let .Some(after)=target_log(config,session,next,request) else{return .None}
+    if !same_work_identity(before.pair.work,after.pair.work) || f(before.pair.work,"spec")!=f(after.pair.work,"spec") ||
+      s(before.sandbox,"id")!=s(after.sandbox,"id") || f(before.sandbox,"network")!=f(after.sandbox,"network") ||
+      s(before.container,"id")!=s(after.container,"id") || f(meta(before.container),"attempt")!=f(meta(after.container),"attempt") ||
+      current_gate(session,next).is_none() || !bloodk8s.runtime_guard.allowed() || !log_alive(start_wall,start_mono,until){return .None}
+    .Some(log)
+}
+pub fn log_tick(config:str,session:bloodk8s.worker.Session) needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock}{
+    let .Some(g)=active_gate(session) else{return}
+    if !bloodk8s.runtime_guard.allowed(){return}
+    let .Some(list)=success(bloodk8s.worker.request(config,"log-requests",reqid("epoch",session.epoch))) else{return}
+    if !only(list,["apiVersion","kind","items"]) || s(list,"apiVersion")!="internal.bloodk8s.io/v1" || s(list,"kind")!="LogRequestList"{return}
+    let rows=f(list,"items")
+    if !rows.is_array() || rows.len()!=1u64{return}
+    let req=items(rows)[0u64]
+    let start_wall=capability_wall();let start_mono=std.sys.Clock.now()
+    if !log_request_valid(req,session,g,start_wall){return}
+    let log=collect_log(config,session,g,req,start_wall,start_mono)
+    if current_gate(session,g).is_none() || !bloodk8s.runtime_guard.allowed() || !log_alive(start_wall,start_mono,f(req,"expiresAt").as_u64() ?? 0u64){return}
+    let data=if log is .Some(raw){std.enc.base64_str(std.bytes.of_str(raw),.Standard)}else{""}
+    let reply=set(set(set(set(set(set(set(obj(),"nodeUID",f(req,"nodeUID")),"epoch",f(req,"epoch")),"podUID",f(req,"podUID")),"containerID",f(req,"containerID")),"attempt",f(req,"attempt")),"result",t(if log.is_some(){"ok"}else{"unavailable"})),"logBase64",t(data))
+    let body=set(set(reqid("epoch",session.epoch),"requestId",f(req,"requestId")),"response",reply)
+    let _=bloodk8s.worker.request(config,"log-result",body)
+}
+
+test "reverse log request exact identity and bounded deadline reject foreign or malformed scope"{
+    let hex="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let session=bloodk8s.worker.Session{node:"worker-a",uid:"bloodk8s-1",generation:1u64,epoch:hex.clone(),seq:1u64}
+    let gate=Gate{plan:obj(),ack:set(set(obj(),"nodeUID",t("bloodk8s-2")),"epoch",t(hex))}
+    let good=parse(r#"{"requestId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","nodeUID":"bloodk8s-2","epoch":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","podUID":"bloodk8s-3","namespace":"default","pod":"app","container":"main","containerID":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","attempt":1,"tailLines":null,"timestamps":true,"expiresAt":120}"#)
+    assert log_request_valid(good,session,gate,101u64)
+    assert !log_request_valid(good,session,gate,99u64)
+    assert !log_request_valid(good,session,gate,120u64)
+    assert !log_request_valid(set(good,"nodeUID",t("bloodk8s-4")),session,gate,101u64)
+    assert !log_request_valid(set(good,"containerID",t("../other")),session,gate,101u64)
+    assert !log_request_valid(set(good,"pod",t("../secret")),session,gate,101u64)
+    assert !log_request_valid(set(good,"tailLines",t("10")),session,gate,101u64)
+    assert !log_request_valid(set(good,"previous",.Bool{value:true}),session,gate,101u64)
 }

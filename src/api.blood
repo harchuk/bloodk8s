@@ -537,8 +537,9 @@ fn scale(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->http.Respo
     }
     json(200,scale_view(bloodk8s.store.put(kind,ns,name,changed)?))
 }
-fn dispatch(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio,bloodk8s.reconcile_metrics.Stats,bloodk8s.services.SyncClock,std.sys.Net,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+fn dispatch(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio,bloodk8s.reconcile_metrics.Stats,bloodk8s.services.SyncClock,std.sys.Net,std.sys.Random,bloodk8s.node_log_queue.Queue} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     let path=std.bytes.to_str(req.path()) ?? ""
+    if bloodk8s.node_log.route(path,req.method()).is_some(){return bloodk8s.node_log.handle(req)}
     if bloodk8s.node_workloads.route(path,req.method()).is_some(){return bloodk8s.node_workloads.handle(req)?}
     if bloodk8s.mesh_protocol.route(path,req.method()).is_some(){return bloodk8s.mesh_protocol.handle(req)?}
     if bloodk8s.mesh_service_protocol.route(path,req.method()).is_some(){return bloodk8s.mesh_service_protocol.handle(req)?}
@@ -644,7 +645,7 @@ fn dispatch(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Clock,std
     }
     resource_write(req,kind,ns,name,q)?
 }
-pub layer Api: http.App needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio,bloodk8s.reconcile_metrics.Stats,bloodk8s.services.SyncClock,std.sys.Net,std.sys.Random} {
+pub layer Api: http.App needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio,bloodk8s.reconcile_metrics.Stats,bloodk8s.services.SyncClock,std.sys.Net,std.sys.Random,bloodk8s.node_log_queue.Queue} {
     fn routes(mut b:http.RouterBuilder) fails {http.RouteConflict} {
         let id=1u32
         b.add(.Get,"/internal/v1/nodes/{name}/session/{epoch}/mesh-plan",id)?;id+=1
@@ -654,6 +655,8 @@ pub layer Api: http.App needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.
         b.add(.Post,"/internal/v1/nodes/{name}/session/{epoch}/mesh-plan/ack",id)?;id+=1
         for (method,path) in [(http.Method.Get,"/internal/v1/nodes/{name}/session"),(http.Method.Post,"/internal/v1/nodes/{name}/register"),(http.Method.Post,"/internal/v1/nodes/{name}/heartbeat")]{b.add(method,path,id)?;id+=1}
         for (method,path) in [(http.Method.Get,"/internal/v1/nodes/{name}/session/{epoch}/workloads"),(http.Method.Get,"/internal/v1/nodes/{name}/session/{epoch}/workloads/{ns}/{pod}"),(http.Method.Post,"/internal/v1/nodes/{name}/session/{epoch}/workloads/{ns}/{pod}/status"),(http.Method.Post,"/internal/v1/nodes/{name}/session/{epoch}/workloads/{ns}/{pod}/runtime-status"),(http.Method.Post,"/internal/v1/nodes/{name}/session/{epoch}/workloads/{ns}/{pod}/cleanup-ack"),(http.Method.Post,"/internal/v1/nodes/{name}/session/{epoch}/workloads/{ns}/{pod}/retention-ack"), (http.Method.Get,"/internal/v1/nodes/{name}/session/{epoch}/workloads/{ns}/{pod}/runtime-spec/{uid}/{rv}")]{b.add(method,path,id)?;id+=1}
+        b.add(.Get,"/internal/v1/nodes/{name}/session/{epoch}/log-requests",id)?;id+=1
+        b.add(.Post,"/internal/v1/nodes/{name}/session/{epoch}/log-requests/{requestId}",id)?;id+=1
         for method in [http.Method.Get,.Post,.Delete]{b.add(method,"/internal/v1/node-enrollments/{name}",id)?;id+=1}
         for path in ["/version","/api","/apis","/apis/apps","/apis/batch","/apis/batch/v1","/apis/storage.k8s.io","/apis/storage.k8s.io/v1","/api/v1","/apis/apps/v1","/apis/rbac.authorization.k8s.io","/apis/rbac.authorization.k8s.io/v1","/apis/discovery.k8s.io","/apis/discovery.k8s.io/v1","/apis/networking.k8s.io","/apis/networking.k8s.io/v1","/openapi/v2","/openapi/v3","/openapi/v3/api/v1","/openapi/v3/apis/apps/v1","/openapi/v3/apis/rbac.authorization.k8s.io/v1","/openapi/v3/apis/discovery.k8s.io/v1","/openapi/v3/apis/batch/v1","/openapi/v3/apis/networking.k8s.io/v1","/openapi/v3/apis/storage.k8s.io/v1","/healthz","/livez","/leaderz","/readyz","/metrics","/metrics/ha"]{b.add(.Get,path,id)?;id+=1}
         for kind in ["nodes","namespaces","persistentvolumes","storageclasses"] {
@@ -678,7 +681,7 @@ pub layer Api: http.App needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.
                 b.add(.Post,coll,id)?;id+=1
                 for method in [http.Method.Put,.Patch,.Delete]{b.add(method,item,id)?;id+=1}
             }
-            if kind=="pods"{let p=item.clone();p.push("/log");b.add(.Get,p,id)?;id+=1}
+            if kind=="pods"{let p=item.clone();p.push("/log");b.add_with_plan(.Get,p,id,http.BodyPlan.Worker{max_bytes:.Some(0u64)})?;id+=1}
             if kind=="deployments" || kind=="replicasets" || kind=="statefulsets"{for method in [http.Method.Get,.Put,.Patch]{let p=item.clone();p.push("/scale");b.add(method,p,id)?;id+=1}}
         }
     }

@@ -83,7 +83,7 @@ pub fn request(config:str,op:str,body:std.json.Value)->Option<std.json.Value> ne
     std.sys.arg(mut cmd,op)
     std.sys.timeout(mut cmd,9000000000u64)
     let raw=if op=="session"{""}else{body.encode()}
-    if raw.len()>(if op=="runtime-status" || op=="cleanup-ack"{17408u64}else{4096u64}){return .None}
+    if raw.len()>(if op=="log-result"{98304u64}else if op=="runtime-status" || op=="cleanup-ack"{17408u64}else{4096u64}){return .None}
     let .Some(out):Option<std.sys.Output>=try invoke(cmd,raw) else{return .None}
     if out.status!=(.Code{code:0u8}) || out.stdout.len()>270336u64{return .None}
     let .Some(envelope):Option<std.json.Value>=try std.json.Value.parse(out.stdout) else{return .None}
@@ -259,14 +259,15 @@ pub fn main() fails {std.sys.IoError,std.Malformed,std.json.Bad}{
         let count=f(cfg,"maxPods").as_u64() ?? 0u64
         if !bloodk8s.admission.resource_name("namespaces",name) || name=="bloodk8s" || count==0u64 || count>250u64{fail bad("invalid worker identity or pod capacity")}
         let once=false;let replace=false;let inspect=false;let mesh_mode=false;let runtime_mode="";
-        for i in 1u64..args.len(){match args[i]{"--once"=>once=true,"--replace-session"=>replace=true,"--inspect-assignments"=>inspect=true,"--mesh"=>mesh_mode=true,"--runtime-reconcile"=>runtime_mode="reconcile","--runtime-observe"=>runtime_mode="observe","--runtime-network"=>runtime_mode="network",_=>fail bad("unknown worker option")}}
+        for i in 1u64..args.len(){match args[i]{"--once"=>once=true,"--replace-session"=>replace=true,"--inspect-assignments"=>inspect=true,"--mesh"=>mesh_mode=true,"--runtime-reconcile"=>runtime_mode="reconcile","--runtime-observe"=>runtime_mode="observe","--runtime-network"=>runtime_mode="network","--runtime-logs"=>runtime_mode="logs",_=>fail bad("unknown worker option")}}
         if runtime_mode!=""{
             if mesh_mode || once || inspect || replace || env("BLOODK8S_WORKER_SUPERVISOR_TOKEN")==""{fail bad("runtime mode requires independent worker supervisor")}
+            if runtime_mode=="logs" && env("BLOODK8S_REMOTE_LOGS")!="1"{fail bad("remote logs require explicit operator activation")}
             let offset=0u64
             while true{
                 if load()? is .Some(session){
                     if session.node!=name || session.nonce!=""{fail bad("runtime session is not established")}
-                    if runtime_mode=="network"{if !bloodk8s.worker_runtime.service_tick(config,session){fail bad("actual Service/DNS withdrawal not confirmed")}}else{
+                    if runtime_mode=="network"{if !bloodk8s.worker_runtime.service_tick(config,session){fail bad("actual Service/DNS withdrawal not confirmed")}}else if runtime_mode=="logs"{bloodk8s.worker_runtime.log_tick(config,session)}else{
                         let observe=runtime_mode=="observe"
                         let valid_pass=bloodk8s.worker_runtime.runtime_tick(config,session,observe,offset,count)
                         offset=bloodk8s.worker_runtime.advance_cursor(offset,observe,valid_pass)

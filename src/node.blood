@@ -744,7 +744,7 @@ fn capability_result(sequence:u64,until:u64,active:bool)->std.json.Value{
 // before and after the linearizable compare. Standalone mode is protected
 // by its process/state owner lock. A different epoch cannot acknowledge a
 // previous owner's in-flight capability result.
-fn capability_owner_proof()->Option<str> needs {std.sys.Fs,std.sys.Process}{
+pub fn capability_owner_proof()->Option<str> needs {std.sys.Fs,std.sys.Process}{
     let .Some(config):Option<Option<bloodk8s.etcd_store.Config>>=try bloodk8s.etcd_store.config() else{return .None}
     if config is .Some(c){
         let .Some(before):Option<bloodk8s.etcd_store.Owner>=try bloodk8s.etcd_store.owner_identity(c) else{return .None}

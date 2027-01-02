@@ -35,6 +35,7 @@ pub fn target(path:str,details:bool)->Target {
         if workload.action=="runtime-report"{return Target{group:"node-protocol",resource:"runtime-status",ns:if details{workload.ns.clone()}else{""},name:if details{workload.pod.clone()}else{""}}}
     }
     if bloodk8s.node.capability_route(path,.Get) is .Some(capability){return Target{group:"node-protocol",resource:"execution-capability",name:if details{capability.name.clone()}else{""}}}
+    if bloodk8s.node_log.route(path,.Get).is_some() || bloodk8s.node_log.route(path,.Post).is_some(){return Target{group:"node-protocol",resource:"log-requests"}}
     if bloodk8s.node_agent.is_private_route(path){
         let parts=std.text.split(path,"/")
         let resource=if path.starts_with("/internal/v1/nodes/"){"nodeagents"}else{"nodeenrollments"}
@@ -71,7 +72,8 @@ pub fn target(path:str,details:bool)->Target {
     // mutation names are bounded DNS segments only; create targets a collection.
     if !details || !bloodk8s.admission.resource_name("namespaces",ns){ns=""}
     if !details || !bloodk8s.admission.resource_name(kind,name){name=""}
-    Target{group:group.clone(),resource:kind.clone(),ns:ns.clone(),name:name.clone()}
+    let resource=if group=="core" && kind=="pods" && parts.len()==base+5u64 && (parts.get(base+4u64) ?? "")=="log"{"pods/log"}else{kind.clone()}
+    Target{group:group.clone(),resource,ns:ns.clone(),name:name.clone()}
 }
 pub fn mutation(method:http.Method)->bool {
     method==.Post || method==.Put || method==.Patch || method==.Delete
@@ -133,8 +135,15 @@ fn append(line:str,limit:u64) needs {std.sys.Fs} fails {std.sys.IoError,std.Malf
 }
 pub fn record(id:u64,actor:str,mode:str,method:http.Method,t:Target,stage:str,code:u16)->bool needs {std.sys.Fs,std.sys.Clock} {
     let line=event(id,actor,mode,method,t,stage,code,std.time.format_rfc3339(std.sys.Clock.wall()))
-    let result:Option<()>=try append(line,MAX_SEGMENT)
-    result.is_some()
+    // The future offloaded log lane and reactor share this one writer
+    // lock. Exclusive nonblocking acquisition fails closed under contention
+    // rather than losing a concurrent append/rotation or stalling the reactor.
+    try {
+        std.sys.Fs.with_lock("audit.lock",.ExclusiveNonBlocking,|| -> bool {
+            let appended:Option<()>=try append(line,MAX_SEGMENT)
+            appended.is_some()
+        })?
+    } catch {_=>false}
 }
 pub fn unavailable()->http.Response {
     http.Response.text(503u16,r#"{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"ServiceUnavailable","message":"Audit journal unavailable; mutation not attempted","code":503}"#)
@@ -169,5 +178,18 @@ test "audit rejects incomplete or oversized segments rather than truncating evid
         let bad:Option<()>=try append("{}\n",16u64)
         assert bad.is_none()
         assert std.sys.Fs.read_text(CURRENT)?=="truncated"
+    }
+}
+
+
+test "audit writer lock fails closed on contention and permits subsequent append" {
+    provide {std.sys.MemFs,std.sys.Clock.Fixed} {
+        let denied=std.sys.Fs.with_lock("audit.lock",.Exclusive,|| -> bool {
+            !record(1u64,"local","admin",.Get,Target{group:"",resource:"pods/log",ns:"default",name:"p"},"request",0u16)
+        })?
+        assert denied
+        assert record(2u64,"local","admin",.Get,Target{group:"",resource:"pods/log",ns:"default",name:"p"},"request",0u16)
+        let raw=std.sys.Fs.read_text("audit.jsonl")?
+        assert raw.contains(r#""requestId":2"#) && !raw.contains(r#""requestId":1"#)
     }
 }

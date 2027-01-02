@@ -99,3 +99,65 @@ func TestLogFlagsRealCRIStatusWire(t *testing.T) {
 		}
 	}
 }
+
+func TestRemoteWorkerLogExactPathAndPrivateInodes(t *testing.T) {
+	root := t.TempDir()
+	pod := filepath.Join(root, "worker", "bloodk8s-9")
+	if err := os.MkdirAll(pod, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(pod, "main-2.log")
+	raw := "2027-01-01T00:00:00Z stdout F actual line\n"
+	if err := os.WriteFile(path, []byte(raw), 0644); err != nil {
+		t.Fatal(err)
+	}
+	read := func(p string) (string, error) {
+		return readWorkerLogOptions(root, p, "bloodk8s-9", "main", "2", logOptions{tail: -1})
+	}
+	if got, err := read(path); err != nil || got != "actual line\n" {
+		t.Fatalf("exact private log: %q %v", got, err)
+	}
+	if _, err := read(filepath.Join(pod, "main-3.log")); err == nil {
+		t.Fatal("wrong attempt path accepted")
+	}
+	alias := filepath.Join(pod, "other.log")
+	if err := os.Link(path, alias); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := read(path); err == nil {
+		t.Fatal("hardlink accepted")
+	}
+	if err := os.Remove(alias); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path, alias); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(alias, path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := read(path); err == nil {
+		t.Fatal("symlink accepted")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(alias, path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(pod, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := read(path); err == nil {
+		t.Fatal("nonprivate Pod directory accepted")
+	}
+	if err := os.Chmod(pod, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("2027-01-01T00:00:00Z stdout F "+strings.Repeat("x", 65537)+"\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := read(path); err == nil {
+		t.Fatal("oversized remote log accepted")
+	}
+}

@@ -79,7 +79,43 @@ conservative monotonic lease deadline, and current actual CNI/Service proofs.
 A slow image pull does not block heartbeat/lease renewal. Expiry or child
 failure stops the process group and quarantines the data path.
 
-This path is not enabled by default and does not create scheduling-ready
-nodes. End-to-end actual authenticated assignment, sandbox report, Service
-plan and DNS, container start/logs and cleanup must pass before enabling
-ordinary scheduling of workloads on remote nodes.
+This path is not enabled by default and does not by itself create
+scheduling-ready nodes. The independent [guarded placement](node-placement.md)
+opt-in also requires a current actual protected health sandbox, mesh and
+Service/DNS proofs, complete assignment inventory and conservative lease
+margin.
+
+## Current remote container logs
+
+An explicitly executing worker may additionally set
+`BLOODK8S_REMOTE_LOGS=1` before starting the supervised
+`--mesh --execute-assigned` path. Only that combination starts the separate
+log-read child; the same host owner and watchdog fence it on failure.
+
+The standard namespaced `pods/log` subresource accepts `get` permission
+separately from `pods/get`. Existing ordinary Pod readers do not receive log
+access. A Role may grant the exact resource and verb:
+
+```yaml
+apiGroups: [""]
+resources: ["pods/log"]
+verbs: ["get"]
+```
+
+Use ordinary `kubectl logs`, container selection, `--tail` and
+`--timestamps`. Remote reads are bounded to 64 KiB of valid UTF-8 for the
+exact current actual container attempt; oversized/unavailable reads fail
+explicitly rather than silently truncate or return a fake empty success.
+Follow, previous and retained terminal reads are not part of this profile.
+
+The native API keeps at most four ephemeral reverse requests (two per node,
+one per actor), each with a 20-second deadline. Its bounded WorkerLane
+defers the HTTP response until the actual result or explicit failure, while
+the reactor continues serving authenticated node polls and other requests.
+Both sides recheck the exact Pod UID, container identity/attempt, node
+epoch, current mesh lease and authority; the worker also checks its local
+execution guard, and the API rechecks
+the requesting credential and namespace RBAC before handing off bytes.
+No log content enters server storage or the metadata-only serialized audit
+journal. A leader change can fail an in-flight read; retry against the new
+leader. This bounded protocol is not a log aggregation or streaming API.

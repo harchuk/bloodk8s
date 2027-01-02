@@ -6,6 +6,7 @@ import hashlib
 import http.client
 import json
 import os
+import re
 import runpy
 import secrets
 import shutil
@@ -52,7 +53,9 @@ def main():
     terminal=os.environ.get("BLOODK8S_WORKER_TERMINAL")=="1"
     terminal_exit=int(os.environ.get("BLOODK8S_WORKER_TERMINAL_EXIT","0"))
     lost_ack=os.environ.get("BLOODK8S_WORKER_TERMINAL_LOST_ACK")=="1"
+    logs_mode=os.environ.get("BLOODK8S_WORKER_LOGS")=="1"
     assert sum((execute,health,scheduling,terminal))<=1 and (not recovery or execute) and (not lost_ack or terminal) and terminal_exit in (0,1), "separate controlled assigned, health, terminal and real scheduler modes"
+    assert not logs_mode or (execute and not recovery), "remote logs require separate actual assigned runtime mode"
     runtime=Path("/var/lib/bloodk8s/network")
     assert (runtime/"worker-runtime").read_text()=="bloodk8s-dedicated-worker-v1\n"
     dns_binary=Path("/usr/local/lib/bloodk8s/bin/coredns")
@@ -106,6 +109,8 @@ def main():
         def stop(p):
             if p is not None and p.poll() is None:p.terminate();p.wait(timeout=30)
         launch_env={**os.environ,"BLOODK8S_WORKER_DIAGNOSTICS":"1","BLOODK8S_WORKER_STATE_DIR":str(workerstate),"BLOODK8S_WORKER_WIREGUARD_KEY":str(key),"BLOODK8S_CRI_ENDPOINT":"unix:///run/bloodk8s/containerd.sock"}
+        launch_env.pop("BLOODK8S_REMOTE_LOGS",None)
+        if logs_mode:launch_env["BLOODK8S_REMOTE_LOGS"]="1"
         cfg=work/"worker.json"
         cfg.write_text(json.dumps({"endpoint":"https://127.0.0.1:6443","nodeName":"worker-live","caFile":str(state/"api.crt"),"certFile":str(client[0]),"keyFile":str(client[1]),"maxPods":4 if scheduling else 20}));cfg.chmod(0o600)
         p=start();worker=None
@@ -151,6 +156,10 @@ def main():
                     rev=snapshot["revision"]
                     pod_uid="bloodk8s-"+str(rev)
                     pod=dict(apiVersion="v1",kind="Pod",metadata={"name":"worker-web","namespace":"default","uid":pod_uid,"resourceVersion":str(rev),"labels":{"app":"worker-web"},"annotations":{"bloodk8s.io/binding-node-uid":node_uid,"bloodk8s.io/binding-node-epoch":epoch}},spec={"nodeName":"worker-live","restartPolicy":"Always","containers":[{"name":"web","image":"docker.io/library/busybox:1.36.1","imagePullPolicy":"IfNotPresent","command":["sh","-c","mkdir -p /www; echo blood-worker-actual-http >/www/index.html; echo blood-worker-actual-log; exec httpd -f -p 8080 -h /www"],"ports":[{"name":"http","containerPort":8080}]}]},status={"phase":"Pending"})
+                    if logs_mode:
+                        # Actual random output, not a marker embedded in desired state.
+                        cmd=pod["spec"]["containers"][0]["command"]
+                        cmd[-1]=cmd[-1].replace("echo blood-worker-actual-log;",'echo blood-worker-actual-log; printf "blood-worker-private-%s\n" "$(cat /proc/sys/kernel/random/uuid)";')
                     if terminal:
                         # Fixed actual process exits with an independent random
                         # marker generated inside the real container. Sleep
@@ -336,6 +345,28 @@ def main():
                     time.sleep(.5)
                 else:raise AssertionError("real application log marker unavailable\n"+(work/"worker.log").read_text()[-4000:])
                 print("Actual assigned worker container and log marker verified",flush=True)
+                if logs_mode:
+                    # Invoke the real standard kubectl, not a synthetic
+                    # log route or direct CRI result. Compare actual random
+                    # container output without echoing it in CI diagnostics.
+                    kube=work/"logs.kubeconfig"
+                    kube.write_text(json.dumps({"apiVersion":"v1","kind":"Config","clusters":[{"name":"cluster","cluster":{"server":"https://127.0.0.1:6443","certificate-authority":str(state/"api.crt")}}],"users":[{"name":"admin","user":{"token":admin}}],"contexts":[{"name":"ctx","context":{"cluster":"cluster","user":"admin","namespace":"default"}}],"current-context":"ctx"}));kube.chmod(0o600)
+                    marker=next((line for line in cli("logs",cid).splitlines() if re.fullmatch(r"blood-worker-private-[0-9a-f-]{36}",line)),None)
+                    assert marker is not None,"actual random CRI log marker missing"
+                    def logs(*args):
+                        return subprocess.run(["kubectl","--kubeconfig",str(kube),"logs","worker-web","-c","web",*args],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,timeout=30,check=False)
+                    full=logs();assert full.returncode==0 and marker in full.stdout,"standard kubectl remote logs missing actual marker"
+                    tail=logs("--tail=1");assert tail.returncode==0 and tail.stdout.splitlines()==[marker],"remote tail did not return exact actual final record"
+                    stamped=logs("--tail=1","--timestamps=true");assert stamped.returncode==0 and re.fullmatch(r"\d{4}-\d{2}-\d{2}T[^ ]+ "+re.escape(marker)+r"\n?",stamped.stdout),"actual remote CRI timestamp missing"
+                    empty=logs("--tail=0");assert empty.returncode==0 and empty.stdout=="","genuine empty current log response failed"
+                    previous=logs("--previous=true");assert previous.returncode!=0,"unsupported previous log unexpectedly succeeded"
+                    raw=marker.encode()
+                    # Check ordinary plaintext and canonical base64 interior
+                    # alignment without printing or reading credentials.
+                    forbidden=[raw]+[base64.b64encode(raw[i:len(raw)-(len(raw)-i)%3]) for i in range(3)]
+                    for path in (state/"cluster.json",state/"audit.jsonl",state/"audit.previous.jsonl",work/"worker.log",work/"server.log"):
+                        if path.exists():assert not any(blob in path.read_bytes() for blob in forbidden),"actual remote log bytes persisted or emitted to diagnostics"
+                    print("PASS: standard kubectl real remote logs, exact tail/timestamps/empty, unsupported previous rejected, payload absent from cluster records/audit/diagnostics",flush=True)
                 # Current server-issued lease must include the exact actual
                 # containerd sandbox/IP, not a fabricated workload status.
                 for _ in range(50):

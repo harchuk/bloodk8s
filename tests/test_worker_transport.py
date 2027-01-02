@@ -50,6 +50,19 @@ class WorkerTransportTest(unittest.TestCase):
         with self.assertRaises(ValueError):m.path_for("worker-a","mesh-plan",{"epoch":"../other"})
         with self.assertRaises(ValueError):m.path_for("worker-a","mesh-ack",{**ack,"path":"/api/v1/secrets"})
 
+    def test_reverse_log_paths_only_current_epoch_and_exact_nonce(self):
+        epoch="a"*64;nonce="b"*64
+        self.assertGreaterEqual(m.input_limit("log-result"), 4*((65536+2)//3)+1024)
+        self.assertEqual(m.input_limit("workload"),4096)
+        self.assertEqual(m.input_limit("runtime-status"),17408)
+        base=f"/internal/v1/nodes/worker-a/session/{epoch}/log-requests"
+        self.assertEqual(m.path_for("worker-a","log-requests",{"epoch":epoch}),base)
+        body={"epoch":epoch,"requestId":nonce,"response":{}}
+        self.assertEqual(m.path_for("worker-a","log-result",body),base+"/"+nonce)
+        with self.assertRaises(ValueError):m.path_for("worker-a","log-result",{**body,"requestId":"../other"})
+        with self.assertRaises(ValueError):m.path_for("worker-a","log-result",{**body,"response":"bad"})
+        with self.assertRaises(ValueError):m.path_for("worker-a","log-requests",{"epoch":epoch,"path":"/api/v1/secrets"})
+
     def test_untrusted_urls_and_operations_are_rejected_before_io(self):
         with tempfile.TemporaryDirectory() as td:
             p=Path(td)/"worker.json"

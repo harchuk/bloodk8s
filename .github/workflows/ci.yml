@@ -83,6 +83,7 @@ jobs:
           python3 tests/terminal-privacy-live.py
           python3 tests/terminal-retention-ack-live.py
           python3 tests/terminal-backup-live.py
+          python3 tests/reverse-log-authorization-live.py
           python3 tests/worker-heartbeat-live.py
           python3 tests/worker-credential-live.py
 
@@ -574,6 +575,35 @@ jobs:
         run: |
           sudo journalctl -u bloodk8s-worker-assigned-ci --no-pager -n 300 || true
           sudo systemctl stop bloodk8s-worker-assigned-ci || true
+
+  worker-remote-logs:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bloodk8s-tested-binaries-${{ github.sha }}
+          path: bin/
+      - name: Verify tested binary digests and permissions
+        run: |
+          (cd bin && sha256sum -c SHA256SUMS)
+          chmod 0755 bin/bloodk8s bin/bloodk8s-worker bin/blood-cri bin/blood-tls
+      - uses: ./.github/actions/pinned-kubectl
+      - name: Prepare isolated dedicated worker runtime
+        run: |
+          sudo env BLOODK8S_WORKER_HOST=1 bash scripts/setup-worker-runtime.sh install
+          sudo env BLOODK8S_WORKER_HOST=1 bash scripts/setup-worker-runtime.sh prepare
+          sudo systemd-run --unit=bloodk8s-worker-logs-ci --property=Type=simple --property=Delegate=yes /bin/bash "$(pwd)/scripts/setup-worker-runtime.sh" foreground
+          sudo bash scripts/setup-worker-runtime.sh ready
+      - name: Actual standard kubectl remote CRI log read and Service lifecycle
+        run: sudo env PATH="/usr/local/bin:$PATH" BLOODK8S_E2E_DISPOSABLE=1 BLOODK8S_WORKER_EXECUTE=1 BLOODK8S_WORKER_LOGS=1 python3 tests/e2e/worker-mesh-live.py
+      - name: Stop dedicated runtime
+        if: always()
+        run: |
+          sudo journalctl -u bloodk8s-worker-logs-ci --no-pager -n 300 || true
+          sudo systemctl stop bloodk8s-worker-logs-ci || true
 
   worker-health-runtime:
     needs: build

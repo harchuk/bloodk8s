@@ -133,6 +133,15 @@ func nodeRuntimeUID(s string) bool {
 	v, err := strconv.ParseUint(raw, 10, 64)
 	return err == nil && v > 0 && strconv.FormatUint(v, 10) == raw
 }
+func nodeLogRoute(parts []string, method string) bool {
+	if len(parts) != 4 && len(parts) != 5 {
+		return false
+	}
+	if parts[1] != "session" || !hex64(parts[2]) || parts[3] != "log-requests" {
+		return false
+	}
+	return (len(parts) == 4 && method == http.MethodGet) || (len(parts) == 5 && method == http.MethodPost && hex64(parts[4]))
+}
 func nodeWorkloadRoute(parts []string, method string) bool {
 	if len(parts) != 4 && len(parts) != 6 && len(parts) != 7 && len(parts) != 9 {
 		return false
@@ -273,7 +282,7 @@ func (g *nodeGateway) identify(r *http.Request) (*nodeIdentity, int) {
 		return nil, http.StatusForbidden
 	}
 	legacy := len(parts) == 2 && ((r.Method == http.MethodGet && parts[1] == "session") || (r.Method == http.MethodPost && (parts[1] == "register" || parts[1] == "heartbeat")))
-	if !legacy && !nodeWorkloadRoute(parts, r.Method) && !nodeMeshRoute(parts, r.Method) && !nodeServiceRoute(parts, r.Method) && !nodeCapabilityRoute(parts, r.Method) {
+	if !legacy && !nodeWorkloadRoute(parts, r.Method) && !nodeMeshRoute(parts, r.Method) && !nodeServiceRoute(parts, r.Method) && !nodeCapabilityRoute(parts, r.Method) && !nodeLogRoute(parts, r.Method) {
 		return nil, http.StatusForbidden
 	}
 	hash := sha256.Sum256(cert.Raw)

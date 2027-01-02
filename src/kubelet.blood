@@ -509,6 +509,21 @@ pub fn reconcile() -> bool needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.s
     }
     healthy
 }
+// Exact current container ID already authorized by the worker's real
+// assignment and runtime guards. Never accept a pathname or emit log data on
+// diagnostics. Remote response is bounded; oversized logs are unavailable,
+// not silently truncated or represented as a successful empty response.
+pub fn remote_log_bytes(id:str,pod_uid:str,container:str,attempt:u64,tail:Option<u64>,timestamps:bool)->Option<str> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio}{
+    if !bloodk8s.etcd_store.valid_epoch(id) || attempt>1000000u64 || !bloodk8s.admission.resource_name("namespaces",container){return .None}
+    let args:Vec<str>=["--log-worker-pod-uid",pod_uid.clone(),"--log-worker-container",container.clone(),"--log-worker-attempt","$attempt"]
+    if tail is .Some(n){if n>9223372036854775807u64{return .None};args.push("--log-tail");args.push("$n")}
+    if timestamps{args.push("--log-timestamps")}
+    let .Some(reply)=call_with_args("logs",reqid("containerId",id),args) else{return .None}
+    let .Some(log)=f(reply,"log").as_str() else{return .None}
+    if log.len()>65536u64{return .None}
+    .Some(log)
+}
+
 pub fn logs(p:std.json.Value,container:str,options:bloodk8s.log_options.Options)->Option<str> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} {
     let .Some(node):Option<Option<std.json.Value>>=try bloodk8s.store.get("nodes","",bloodk8s.node_scope.LOCAL) else{return .None}
     if !bloodk8s.node_scope.local(p,node ?? .Null){return .None}

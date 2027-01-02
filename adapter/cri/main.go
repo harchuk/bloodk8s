@@ -14,6 +14,8 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -254,6 +256,9 @@ func readLogOptions(logRoot, logPath string, opts logOptions) (string, error) {
 		return "", err
 	}
 	defer file.Close()
+	return readLogFile(file, opts)
+}
+func readLogFile(file *os.File, opts logOptions) (string, error) {
 	info, err := file.Stat()
 	if err != nil {
 		return "", err
@@ -294,6 +299,90 @@ func readLogOptions(logRoot, logPath string, opts logOptions) (string, error) {
 	return decodeLogOptions(file, opts)
 }
 
+// Remote worker logs have a stricter derived path than legacy local reads.
+// Every parent is opened with O_NOFOLLOW and checked before opening the
+// next component; the final regular file must be owned and singly linked.
+var workerPodUID = regexp.MustCompile(`^bloodk8s-[1-9][0-9]{0,19}$`)
+var workerContainerName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+var workerContainerID = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+func workerLogAttempt(raw string) (uint64, bool) {
+	v, err := strconv.ParseUint(raw, 10, 64)
+	return v, err == nil && v <= 1000000 && strconv.FormatUint(v, 10) == raw
+}
+func workerLogScope(podUID, name, attempt string) bool {
+	_, ok := workerLogAttempt(attempt)
+	return workerPodUID.MatchString(podUID) && workerContainerName.MatchString(name) && ok
+}
+func checkWorkerLogFD(fd int, directory, private bool) error {
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil {
+		return err
+	}
+	if st.Uid != uint32(os.Geteuid()) || st.Mode&0022 != 0 {
+		return errors.New("unsafe remote CRI log ownership")
+	}
+	if directory {
+		if st.Mode&syscall.S_IFMT != syscall.S_IFDIR || private && st.Mode&0077 != 0 {
+			return errors.New("unsafe remote CRI log directory")
+		}
+	} else if st.Mode&syscall.S_IFMT != syscall.S_IFREG || st.Nlink != 1 {
+		return errors.New("unsafe remote CRI log file")
+	}
+	return nil
+}
+func readWorkerLogOptions(logRoot, logPath, podUID, name, attempt string, opts logOptions) (string, error) {
+	if !workerLogScope(podUID, name, attempt) || !filepath.IsAbs(logRoot) || filepath.Clean(logRoot) != logRoot {
+		return "", errors.New("invalid remote CRI log scope")
+	}
+	fileName := name + "-" + attempt + ".log"
+	if logPath != filepath.Join(logRoot, "worker", podUID, fileName) {
+		return "", errors.New("remote CRI log path differs from assigned identity")
+	}
+	rootFD, err := syscall.Open(logRoot, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return "", err
+	}
+	defer syscall.Close(rootFD)
+	if err = checkWorkerLogFD(rootFD, true, false); err != nil {
+		return "", err
+	}
+	workerFD, err := syscall.Openat(rootFD, "worker", syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return "", err
+	}
+	defer syscall.Close(workerFD)
+	if err = checkWorkerLogFD(workerFD, true, true); err != nil {
+		return "", err
+	}
+	podFD, err := syscall.Openat(workerFD, podUID, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return "", err
+	}
+	defer syscall.Close(podFD)
+	if err = checkWorkerLogFD(podFD, true, true); err != nil {
+		return "", err
+	}
+	fd, err := syscall.Openat(podFD, fileName, syscall.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return "", err
+	}
+	if err = checkWorkerLogFD(fd, false, false); err != nil {
+		syscall.Close(fd)
+		return "", err
+	}
+	file := os.NewFile(uintptr(fd), "remote-cri-log")
+	defer file.Close()
+	log, err := readLogFile(file, opts)
+	if err != nil {
+		return "", err
+	}
+	if len(log) > 65536 {
+		return "", errors.New("remote CRI log exceeds 64 KiB response limit")
+	}
+	return log, nil
+}
+
 type dialUnix func(context.Context, string) (net.Conn, error)
 
 func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error {
@@ -310,6 +399,9 @@ func runWithDialer(ctx context.Context, args []string, in io.Reader, out io.Writ
 	timeout := flags.Duration("timeout", 5*time.Minute, "CRI request deadline")
 	logTail := flags.Int64("log-tail", -1, "maximum final CRI log records")
 	logTimestamps := flags.Bool("log-timestamps", false, "include CRI timestamps")
+	logWorkerPod := flags.String("log-worker-pod-uid", "", "exact assigned worker Pod UID")
+	logWorkerContainer := flags.String("log-worker-container", "", "exact assigned worker container name")
+	logWorkerAttempt := flags.String("log-worker-attempt", "", "exact assigned worker container attempt")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -318,12 +410,17 @@ func runWithDialer(ctx context.Context, args []string, in io.Reader, out io.Writ
 	}
 	name := flags.Arg(0)
 	logFlag := false
+	workerLog := false
 	flags.Visit(func(f *flag.Flag) {
 		if f.Name == "log-tail" || f.Name == "log-timestamps" {
 			logFlag = true
 		}
+		if strings.HasPrefix(f.Name, "log-worker-") {
+			workerLog = true
+			logFlag = true
+		}
 	})
-	if *logTail < -1 || (name != "logs" && logFlag) {
+	if *logTail < -1 || (name != "logs" && logFlag) || (workerLog && !workerLogScope(*logWorkerPod, *logWorkerContainer, *logWorkerAttempt)) {
 		return errors.New("invalid log options")
 	}
 	op, ok := lookup(name)
@@ -397,7 +494,20 @@ func runWithDialer(ctx context.Context, args []string, in io.Reader, out io.Writ
 		if status == nil || status.GetLogPath() == "" {
 			return errors.New("CRI returned no container log path")
 		}
-		log, err := readLogOptions(*logRoot, status.GetLogPath(), logOptions{tail: *logTail, timestamps: *logTimestamps})
+		var log string
+		var err error
+		if workerLog {
+			attempt, _ := workerLogAttempt(*logWorkerAttempt)
+			requested := op.request.(*cri.ContainerStatusRequest).GetContainerId()
+			labels := status.GetLabels()
+			meta := status.GetMetadata()
+			if !workerContainerID.MatchString(requested) || status.GetId() != requested || meta == nil || meta.GetName() != *logWorkerContainer || uint64(meta.GetAttempt()) != attempt || labels["io.kubernetes.pod.uid"] != *logWorkerPod || labels["io.kubernetes.container.name"] != *logWorkerContainer || labels["bloodk8s.io/worker-managed"] != "true" {
+				return errors.New("remote CRI log container identity mismatch")
+			}
+			log, err = readWorkerLogOptions(*logRoot, status.GetLogPath(), *logWorkerPod, *logWorkerContainer, *logWorkerAttempt, logOptions{tail: *logTail, timestamps: *logTimestamps})
+		} else {
+			log, err = readLogOptions(*logRoot, status.GetLogPath(), logOptions{tail: *logTail, timestamps: *logTimestamps})
+		}
 		if err != nil {
 			return err
 		}

@@ -1,0 +1,230 @@
+namespace bloodk8s.node_log
+
+// Scoped, bounded, ephemeral reverse log delivery for current actual remote
+// container attempts. No arbitrary path, terminal historical logs, exec,
+// follow, previous, persisted content or successful empty fallback.
+fn f(v:std.json.Value,k:str)->std.json.Value{bloodk8s.json.field(v,k)}
+fn s(v:std.json.Value,k:str)->str{bloodk8s.json.string(v,k)}
+fn t(v:str)->std.json.Value{bloodk8s.json.text(v)}
+fn obj()->std.json.Value{bloodk8s.json.empty()}
+fn set(v:std.json.Value,k:str,x:std.json.Value)->std.json.Value{bloodk8s.json.set(v,k,x)}
+fn num(v:u64)->std.json.Value{std.json.Value.from_u64(v)}
+fn arr(v:Vec<std.json.Value>)->std.json.Value{bloodk8s.json.array(v)}
+fn hex64(v:str)->bool{v.len()==64u64 && std.enc.is_lower_hex(v)}
+fn fail_response(code:u16,reason:str,message:str)->http.Response{
+    let v=set(set(set(set(set(obj(),"apiVersion",t("v1")),"kind",t("Status")),"status",t("Failure")),"reason",t(reason)),"message",t(message))
+    http.Response.text(code,set(v,"code",num(code.to_u64())).encode()).with_content_type("application/json").with_added_header("Cache-Control","no-store")
+}
+fn unavailable()->http.Response{fail_response(503u16,"ServiceUnavailable","Container log unavailable")}
+pub struct Route{name:str,epoch:str,request_id:str=""}
+pub fn route(path:str,method:http.Method)->Option<Route>{
+    let parts=std.text.split(path,"/")
+    if parts.len()!=8u64 && parts.len()!=9u64{return .None}
+    if parts[0u64]!="" || parts[1u64]!="internal" || parts[2u64]!="v1" || parts[3u64]!="nodes" ||
+       parts[5u64]!="session" || parts[7u64]!="log-requests" || !bloodk8s.node_agent.node_name(parts[4u64]) || !hex64(parts[6u64]){return .None}
+    if parts.len()==8u64 && method==.Get{return .Some(Route{name:parts[4u64].clone(),epoch:parts[6u64].clone()})}
+    if parts.len()==9u64 && method==.Post && hex64(parts[8u64]){return .Some(Route{name:parts[4u64].clone(),epoch:parts[6u64].clone(),request_id:parts[8u64].clone()})}
+    .None
+}
+fn log_path(path:str)->Option<(str,str)>{
+    let p=std.text.split(path,"/")
+    if p.len()!=8u64 || p[0u64]!="" || p[1u64]!="api" || p[2u64]!="v1" || p[3u64]!="namespaces" || p[5u64]!="pods" || p[7u64]!="log" ||
+       !bloodk8s.admission.resource_name("namespaces",p[4u64]) || !bloodk8s.admission.resource_name("pods",p[6u64]){return .None}
+    .Some((p[4u64].clone(),p[6u64].clone()))
+}
+fn wall()->Option<u64> needs {std.sys.Clock}{
+    let ns=std.sys.Clock.wall().ns
+    if ns<=0i64{.None}else{.Some((ns/1000000000i64).to_u64())}
+}
+fn snapshot()->Option<bloodk8s.store.Snapshot> needs {std.sys.Fs,std.sys.Process}{try bloodk8s.store.read()}
+fn pod_in(snap:bloodk8s.store.Snapshot,ns:str,name:str)->Option<std.json.Value>{
+    for r in snap.records{if r.kind=="pods" && r.namespace_==ns && r.name==name{return .Some(r.value.clone())}}
+    .None
+}
+fn log_allowed(snap:bloodk8s.store.Snapshot,a:bloodk8s.auth.Access,ns:str)->bool needs {std.sys.Fs,std.sys.Clock}{
+    bloodk8s.auth.still_valid(a) && (a.mode=="admin" || (a.mode=="rbac" && bloodk8s.rbac.log_get_allowed(snap,a.actor,ns)))
+}
+fn target_equal(target:std.json.Value,request:std.json.Value)->bool{
+    for key in ["nodeUID","epoch","podUID","namespace","pod","container","containerID","attempt"]{if f(target,key)!=f(request,key){return false}}
+    true
+}
+fn wire_current(snap:bloodk8s.store.Snapshot,entry:bloodk8s.node_log_queue.Entry,now:u64)->bool needs {std.sys.Fs,std.sys.Clock}{
+    let r=entry.request
+    if !log_allowed(snap,entry.credential,s(r,"namespace")){return false}
+    let .Some(p)=pod_in(snap,s(r,"namespace"),s(r,"pod")) else{return false}
+    if s(f(p,"spec"),"nodeName")!=entry.node || bloodk8s.node_scope.binding_epoch(p)!=entry.epoch{return false}
+    let .Some(x)=bloodk8s.node_workloads.current_log_target(snap,s(r,"namespace"),s(r,"pod"),s(r,"container"),now) else{return false}
+    target_equal(x,r) && (f(r,"expiresAt").as_u64() ?? 0u64)>now
+}
+fn request_list(rows:Vec<std.json.Value>)->http.Response{
+    http.Response.text(200u16,set(set(set(obj(),"apiVersion",t("internal.bloodk8s.io/v1")),"kind",t("LogRequestList")),"items",arr(rows)).encode()).with_content_type("application/json").with_added_header("Cache-Control","no-store")
+}
+fn reply_decode(input:std.json.Value,request:std.json.Value)->Option<bloodk8s.node_log_queue.Result>{
+    if input.len()!=7u64 || !bloodk8s.ssa.duplicate_free(input) || !bloodk8s.admission.only(input,["nodeUID","epoch","podUID","containerID","attempt","result","logBase64"]){return .None}
+    for key in ["nodeUID","epoch","podUID","containerID","attempt"]{if f(input,key)!=f(request,key){return .None}}
+    let .Some(raw)=f(input,"logBase64").as_str() else{return .None}
+    if s(input,"result")=="unavailable"{
+        if raw!=""{return .None}
+        return .Some(bloodk8s.node_log_queue.Result{available:false})
+    }
+    if s(input,"result")!="ok" || raw.len()>87384u64{return .None}
+    let .Some(bytes):Option<Vec<u8>>=try std.enc.base64_decode_vec(raw,.Standard) else{return .None}
+    if bytes.len()>bloodk8s.node_log_queue.MAX_LOG_BYTES || std.enc.base64_str(bytes.view_of(),.Standard)!=raw{return .None}
+    let .Some(text):Option<str>=try std.bytes.to_str(bytes.view_of()) else{return .None}
+    .Some(bloodk8s.node_log_queue.Result{available:true,text})
+}
+pub fn handle(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Process,std.sys.Clock,bloodk8s.node_log_queue.Queue}{
+    let path=std.bytes.to_str(req.path()) ?? ""
+    let .Some(r)=route(path,req.method()) else{return fail_response(404u16,"NotFound","Node log request not found")}
+    let .Some(identity)=bloodk8s.node_agent.authenticate(req) else{return bloodk8s.auth.forbidden()}
+    if !bloodk8s.ha.allow_resource_requests(){return unavailable()}
+    let .Some(owner)=bloodk8s.node.capability_owner_proof() else{return unavailable()}
+    let .Some(now)=wall() else{return unavailable()}
+    let .Some(snap)=snapshot() else{return unavailable()}
+    if identity.name!=r.name || !bloodk8s.node_workloads.snapshot_identity(snap,identity,r.epoch,now){return bloodk8s.auth.forbidden()}
+    let mono=std.sys.Clock.now()
+    let entry=bloodk8s.node_log_queue.Queue.pending(r.name,r.epoch,owner,mono)
+    if req.method()==.Get{
+        if req.body_bytes().len()!=0u64{return fail_response(400u16,"BadRequest","GET body unsupported")}
+        if entry is .Some(e){
+            if wire_current(snap,e,now) && bloodk8s.node.capability_owner_proof()==.Some(owner.clone()){
+                return request_list([e.request.clone()])
+            }
+        }
+        return request_list([])
+    }
+    let .Some(e)=entry else{return fail_response(409u16,"Conflict","Node log request expired or already completed")}
+    if r.request_id!=s(e.request,"requestId") || !wire_current(snap,e,now){return fail_response(409u16,"Conflict","Node log request stale")}
+    let raw=req.body_bytes()
+    if raw.len()==0u64 || raw.len()>bloodk8s.node_log_queue.MAX_REPLY_BYTES || (req.header("Content-Type") ?? "")!="application/json"{return fail_response(400u16,"BadRequest","Invalid log response envelope")}
+    let .Some(body):Option<std.json.Value>=try std.json.Value.parse(std.bytes.to_str(raw) ?? "") else{return fail_response(400u16,"BadRequest","Malformed log response")}
+    let .Some(result)=reply_decode(body,e.request) else{return fail_response(422u16,"Invalid","Invalid log response identity or content")}
+    let .Some(after)=snapshot() else{return unavailable()}
+    let .Some(final_time)=wall() else{return unavailable()}
+    if bloodk8s.node.capability_owner_proof()!=.Some(owner.clone()) || !bloodk8s.node_workloads.snapshot_identity(after,identity,r.epoch,final_time) || !wire_current(after,e,final_time){return fail_response(409u16,"Conflict","Node log request fenced")}
+    if !bloodk8s.node_log_queue.Queue.submit(r.request_id,r.name,r.epoch,owner,result,std.sys.Clock.now()){return fail_response(409u16,"Conflict","Node log request expired or already completed")}
+    http.Response.text(200u16,r#"{"apiVersion":"v1","kind":"Status","status":"Success"}"#).with_content_type("application/json").with_added_header("Cache-Control","no-store")
+}
+fn actual_container(p:std.json.Value,name:str)->Option<std.json.Value>{
+    for c in bloodk8s.json.items(f(f(p,"status"),"containerStatuses")){
+        if s(c,"name")==name && s(c,"containerID").starts_with("containerd://") && f(c,"restartCount").as_u64().is_some(){
+            return .Some(c.clone())
+        }
+    }
+    .None
+}
+fn public_identity(req:http.Request,snap:bloodk8s.store.Snapshot)->Option<std.json.Value>{
+    let .Some((ns,pod))=log_path(std.bytes.to_str(req.path()) ?? "") else{return .None}
+    let .Ok(q)=try http.parse_query_pairs(std.bytes.to_str(req.query()) ?? "") else{return .None}
+    let options=bloodk8s.log_options.parse(q)
+    if options.message!=""{return .None}
+    let .Some(p)=pod_in(snap,ns,pod) else{return .None}
+    let .Some(container)=bloodk8s.log_options.container(p,options.container) else{return .None}
+    let .Some(actual)=actual_container(p,container) else{return .None}
+    let identity=set(set(set(set(set(obj(),"podUID",f(f(p,"metadata"),"uid")),"nodeName",f(f(p,"spec"),"nodeName")),"nodeUID",t(bloodk8s.node_scope.binding_uid(p))),"epoch",t(bloodk8s.node_scope.binding_epoch(p))),"container",t(container))
+    .Some(set(set(identity,"containerID",f(actual,"containerID")),"attempt",f(actual,"restartCount")))
+}
+fn success(text:str)->http.Response{
+    http.Response.text(200u16,text.clone()).with_content_type("text/plain; charset=utf-8").with_added_header("Cache-Control","no-store").with_added_header("X-Content-Type-Options","nosniff")
+}
+fn user_log(meta:http.RequestMeta,req:http.Request,access:bloodk8s.auth.Access)->http.Response needs {std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Random,std.sys.Stdio,bloodk8s.node_log_queue.Queue}{
+    if req.body_bytes().len()!=0u64{return fail_response(400u16,"BadRequest","GET body unsupported")}
+    let .Some((ns,pod))=log_path(std.bytes.to_str(req.path()) ?? "") else{return fail_response(404u16,"NotFound","Pod log not found")}
+    let .Ok(q)=try http.parse_query_pairs(std.bytes.to_str(req.query()) ?? "") else{return fail_response(400u16,"BadRequest","Malformed log query")}
+    let options=bloodk8s.log_options.parse(q)
+    if options.message!=""{return fail_response(400u16,"BadRequest",options.message)}
+    if !bloodk8s.ha.allow_resource_requests(){return unavailable()}
+    let .Some(owner)=bloodk8s.node.capability_owner_proof() else{return unavailable()}
+    let .Some(snap)=snapshot() else{return unavailable()}
+    if !log_allowed(snap,access,ns){return bloodk8s.auth.forbidden()}
+    let .Some(p)=pod_in(snap,ns,pod) else{return fail_response(404u16,"NotFound","Pod not found")}
+    let .Some(container)=bloodk8s.log_options.container(p,options.container) else{return fail_response(400u16,"BadRequest","Select an existing container")}
+    let name=s(f(p,"spec"),"nodeName")
+    if name==""{return fail_response(400u16,"BadRequest","Container log unavailable")}
+    if name==bloodk8s.node_scope.LOCAL{
+        let .Some(actual)=actual_container(p,container) else{return fail_response(400u16,"BadRequest","Container log unavailable")}
+        let .Some(log)=bloodk8s.kubelet.logs(p,container,options) else{return fail_response(400u16,"BadRequest","Container log unavailable")}
+        let .Some(after)=snapshot() else{return unavailable()}
+        let .Some(current)=pod_in(after,ns,pod) else{return unavailable()}
+        if !log_allowed(after,access,ns) || bloodk8s.node.capability_owner_proof()!=.Some(owner.clone()) ||
+           s(f(p,"metadata"),"uid")!=s(f(current,"metadata"),"uid") || actual_container(current,container)!=.Some(actual){return unavailable()}
+        return success(log)
+    }
+    let .Some(now)=wall() else{return unavailable()}
+    let .Some(target)=bloodk8s.node_workloads.current_log_target(snap,ns,pod,container,now) else{return unavailable()}
+    let .Some(random):Option<Vec<u8>>=try std.sys.Random.bytes(32u64) else{return unavailable()}
+    let id=std.enc.hex_str(random)
+    let deadline=std.u64.saturating_add(std.sys.Clock.now(),20000000000u64)
+    let request=set(set(set(set(target,"requestId",t(id)),"tailLines",if options.tail is .Some(n){num(n)}else{.Null}),"timestamps",.Bool{value:options.timestamps}),"expiresAt",num(now+20u64))
+    let entry=bloodk8s.node_log_queue.Entry{flight:meta.request_id,actor:access.actor.clone(),credential:access.clone(),node:name.clone(),epoch:s(target,"epoch"),owner:owner.clone(),deadline,request}
+    if !bloodk8s.node_log_queue.Queue.enqueue(entry,std.sys.Clock.now()){return fail_response(429u16,"TooManyRequests","Log request capacity exceeded")}
+    defer bloodk8s.node_log_queue.Queue.cancel(meta.request_id)
+    while std.sys.Clock.now()<deadline{
+        if bloodk8s.node_log_queue.Queue.take(id,meta.request_id,owner,std.sys.Clock.now()) is .Some(result){
+            if !result.available{return unavailable()}
+            let .Some(final)=snapshot() else{return unavailable()}
+            let .Some(final_time)=wall() else{return unavailable()}
+            if !log_allowed(final,access,ns){return bloodk8s.auth.forbidden()}
+            if !wire_current(final,entry,final_time) || bloodk8s.node.capability_owner_proof()!=.Some(owner.clone()){return unavailable()}
+            return success(result.text)
+        }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+    if snapshot() is .Some(final){if !log_allowed(final,access,ns){return bloodk8s.auth.forbidden()}}
+    unavailable()
+}
+pub layer Worker:http.WorkerHandler needs {std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Random,std.sys.Stdio,bloodk8s.node_log_queue.Queue}{
+    fn handle(meta:http.RequestMeta,mut req:http.Request,_body:http.CompletedBody)->http.Outcome{
+        if meta.cancelled{return .Reply(unavailable())}
+        let access=bloodk8s.auth.authorize(req)
+        let path=std.bytes.to_str(req.path()) ?? ""
+        if access.decision!=.Allow{
+            let code=if access.decision==.Unauthorized{401u16}else{403u16}
+            let _=bloodk8s.audit.record(meta.request_id,access.actor,access.mode,.Get,bloodk8s.audit.target(path,false),"denied",code)
+            return .Reply(if code==401u16{bloodk8s.auth.unauthorized()}else{bloodk8s.auth.forbidden()})
+        }
+        let target=bloodk8s.audit.target(path,true)
+        if !bloodk8s.audit.record(meta.request_id,access.actor,access.mode,.Get,target.clone(),"request",0u16){return .Reply(bloodk8s.audit.unavailable())}
+        let initial_owner=bloodk8s.node.capability_owner_proof()
+        let initial_identity:Option<std.json.Value>=if snapshot() is .Some(initial){public_identity(req,initial)}else{.None}
+        let response=user_log(meta,req,access)
+
+        // Record preparation, not successful network delivery. The final
+        // exact identity/authorization proof runs AFTER the audit append.
+        // A later denial emits no bytes and records only safe metadata.
+        if response.status==200u16{
+            if !bloodk8s.audit.record(meta.request_id,access.actor,access.mode,.Get,target.clone(),"prepared",200u16){return .Reply(bloodk8s.audit.unavailable())}
+            let .Some(initial)=initial_identity else{return .Reply(unavailable())}
+            let .Some(owner)=initial_owner else{return .Reply(unavailable())}
+            let .Some(final)=snapshot() else{return .Reply(unavailable())}
+            let .Some((ns,pod))=log_path(path) else{return .Reply(unavailable())}
+            let fresh=true
+            if s(initial,"nodeName")!=bloodk8s.node_scope.LOCAL{
+                let .Some(now)=wall() else{return .Reply(unavailable())}
+                let current=bloodk8s.node_workloads.current_log_target(final,ns,pod,s(initial,"container"),now)
+                fresh=current.is_some()
+            }
+            if !fresh || !bloodk8s.ha.allow_resource_requests() || public_identity(req,final)!=.Some(initial) || bloodk8s.node.capability_owner_proof()!=.Some(owner){
+                let _=bloodk8s.audit.record(meta.request_id,access.actor,access.mode,.Get,target,"delivery-denied",503u16)
+                return .Reply(unavailable())
+            }
+            if !log_allowed(final,access,ns){
+                let _=bloodk8s.audit.record(meta.request_id,access.actor,access.mode,.Get,target,"delivery-denied",403u16)
+                return .Reply(bloodk8s.auth.forbidden())
+            }
+            return .Reply(response)
+        }
+        if !bloodk8s.audit.record(meta.request_id,access.actor,access.mode,.Get,target,"response",response.status){return .Reply(bloodk8s.audit.unavailable())}
+        .Reply(response)
+    }
+}
+test "node reverse log response rejects wrong attempt, unavailable content and malformed encodings"{
+    let r=std.json.Value.parse(r#"{"nodeUID":"bloodk8s-1","epoch":"epoch","podUID":"bloodk8s-2","containerID":"id","attempt":0,"result":"ok","logBase64":"bG9nCg=="}"#)?
+    let .Some(log)=reply_decode(r,r) else{assert false;return}
+    assert log.available && log.text=="log\n"
+    assert reply_decode(set(r,"attempt",num(1u64)),r).is_none()
+    assert reply_decode(set(r,"result",t("unavailable")),r).is_none()
+    assert reply_decode(set(r,"logBase64",t("bG9nCg")),r).is_none()
+    let .Some(empty)=reply_decode(set(r,"logBase64",t("")),r) else{assert false;return}
+    assert empty.available && empty.text==""
+}

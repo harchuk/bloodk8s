@@ -79,9 +79,13 @@ fn identity_from_enrollment(name:str,fingerprint:str,v:std.json.Value)->Option<I
 // shared admin token is accepted for a node route, even directly on loopback.
 pub fn authenticate(req:http.Request)->Option<Identity> needs {std.sys.Fs,std.sys.Process} {
     let path=std.bytes.to_str(req.path()) ?? ""
-    if req.query().len()!=0u64 || req.header("Authorization").is_some() || req.body_bytes().len()>bloodk8s.node_workloads.MAX_RUNTIME_REPORT{return .None}
+    if req.query().len()!=0u64 || req.header("Authorization").is_some() || req.body_bytes().len()>bloodk8s.node_log_queue.MAX_REPLY_BYTES{return .None}
     let name=""
-    if bloodk8s.node_workloads.route(path,req.method()) is .Some(workload){
+    if bloodk8s.node_log.route(path,req.method()) is .Some(log){
+        name=log.name.clone()
+        if log.request_id=="" && req.body_bytes().len()!=0u64{return .None}
+    }else if req.body_bytes().len()>bloodk8s.node_workloads.MAX_RUNTIME_REPORT{return .None}
+    else if bloodk8s.node_workloads.route(path,req.method()) is .Some(workload){
         name=workload.name.clone()
         if workload.action!="runtime-report" && workload.action!="cleanup-ack"{
             if workload.action=="report" || workload.action=="retention-ack"{if req.body_bytes().len()>4096u64{return .None}}else if req.body_bytes().len()!=0u64{return .None}

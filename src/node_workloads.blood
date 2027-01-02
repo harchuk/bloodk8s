@@ -533,7 +533,7 @@ fn lookup(snapshot:bloodk8s.store.Snapshot,kind:str,name:str)->Option<std.json.V
     for r in snapshot.records{if r.kind==kind && r.namespace_=="" && r.name==name{return .Some(r.value.clone())}}
     .None
 }
-fn snapshot_identity(snapshot:bloodk8s.store.Snapshot,id:bloodk8s.node_agent.Identity,epoch:str,now:u64)->bool{
+pub fn snapshot_identity(snapshot:bloodk8s.store.Snapshot,id:bloodk8s.node_agent.Identity,epoch:str,now:u64)->bool{
     let .Some(enrollment)=lookup(snapshot,"nodeenrollments",id.name) else{return false}
     let .Some(session)=lookup(snapshot,"nodeagents",id.name) else{return false}
     let es=f(enrollment,"spec");let ss=f(session,"spec")
@@ -858,6 +858,23 @@ fn observation_current(snapshot:bloodk8s.store.Snapshot,p:std.json.Value,now:u64
     s(proof,"podUID")==s(f(p,"metadata"),"uid") && s(proof,"nodeUID")==bloodk8s.node_scope.binding_uid(p) &&
         s(proof,"epoch")==bloodk8s.node_scope.binding_epoch(p) && s(ack,"nodeUID")==s(proof,"nodeUID") &&
         s(ack,"epoch")==s(proof,"epoch") && f(ack,"meshGeneration")==f(proof,"meshGeneration")
+}
+// Only actual current exact attempt from an active same-epoch sandbox.
+ // Terminal retained logs will enter a separate verified worker path later.
+pub fn current_log_target(snapshot:bloodk8s.store.Snapshot,ns:str,pod:str,container:str,now:u64)->Option<std.json.Value>{
+    let .Some(p)=pod_in(snapshot,ns,pod) else{return .None}
+    let name=s(f(p,"spec"),"nodeName");let epoch=bloodk8s.node_scope.binding_epoch(p)
+    let .Some(node)=node_in(snapshot,name) else{return .None}
+    if !bloodk8s.node_scope.exact(p,node,epoch) || !runtime_available(p) || !observation_current(snapshot,p,now){return .None}
+    let .Some(floor)=attempt_for(p,container) else{return .None}
+    if !floor.observed || !epoch_valid(floor.last_id){return .None}
+    for actual in items(f(f(p,"status"),"containerStatuses")){
+        if s(actual,"name")!=container{continue}
+        if s(actual,"containerID")!="containerd://${floor.last_id}" || f(actual,"restartCount").as_u64()!=.Some(floor.count){return .None}
+        let v=set(set(set(set(set(set(set(obj(),"nodeUID",t(bloodk8s.node_scope.node_uid(node))),"epoch",t(epoch)),"podUID",f(f(p,"metadata"),"uid")),"namespace",t(ns)),"pod",t(pod)),"container",t(container)),"containerID",t(floor.last_id))
+        return .Some(set(v,"attempt",num(floor.count)))
+    }
+    .None
 }
 fn expire_value(p:std.json.Value)->std.json.Value{
     let statuses:Vec<std.json.Value>=[]

@@ -299,7 +299,7 @@ fn outcome_status(outcome:http.Outcome)->u16 {
     }
 }
 
-pub layer Watch: http.Exchange needs {http.App,std.sys.Fs,std.sys.Clock,std.sys.Stdio,std.sys.Process,bloodk8s.reconcile_metrics.Stats,bloodk8s.services.SyncClock,bloodk8s.ha_metrics.Stats} {
+pub layer Watch: http.Exchange needs {http.App,std.sys.Fs,std.sys.Clock,std.sys.Stdio,std.sys.Process,bloodk8s.reconcile_metrics.Stats,bloodk8s.services.SyncClock,bloodk8s.ha_metrics.Stats,bloodk8s.node_log_queue.Queue} {
     let states:std.sync.Mutex<Vec<WatchState>>=std.sync.Mutex.new<Vec<WatchState>>([])
     fn routes(mut b:http.RouterBuilder) fails {http.RouteConflict} {
         http.App.routes(mut b)?
@@ -355,6 +355,7 @@ pub layer Watch: http.Exchange needs {http.App,std.sys.Fs,std.sys.Clock,std.sys.
         batch.step
     }
     fn on_close(meta:http.RequestMeta,_reason:http.StreamCloseReason) {
+        bloodk8s.node_log_queue.Queue.cancel(meta.request_id)
         let _=std.sync.Mutex.with<Vec<WatchState>,bool>(states,|mut rows:Vec<WatchState>|{
             for i in 0u64..rows.len() {
                 if rows[i].id==meta.request_id {
