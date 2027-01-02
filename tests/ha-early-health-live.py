@@ -26,12 +26,19 @@ require=P['require'];prefix=P['PREFIX']
 
 
 def case(work,cluster,layout):
-    primary=None
+    primary=peer=None
     try:
-        ports=E['free_ports'](2)
-        primary=Instance(work/'primary',cluster,ports,initialize=True,layout=layout,
-                         endpoint=cluster.endpoints[0],account='ha-primary',
-                         runtime_policy={'health_bootstrap':True,'remote_scheduling':False})
+        ports=E['free_ports'](4)
+        policy={'health_bootstrap':True,'remote_scheduling':False}
+        primary=Instance(work/'primary',cluster,ports[:2],initialize=True,layout=layout,
+                         endpoint=cluster.endpoints[0],account='ha-primary',runtime_policy=policy)
+        # The established bound fixture provisions the offline peer,
+        # which binds the primary's actual durable runtime policy before
+        # either API starts. Do not start this peer or claim HA failover.
+        peer=Instance(work/'offline-peer',cluster,ports[2:],initialize=False,layout=layout,
+                      endpoint=cluster.endpoints[1],account='ha-standby',
+                      keyring=(primary.state/'storage.keys').read_bytes(),auth_source=primary.state,
+                      runtime_policy=policy)
         ca=work/'node-ca'
         N['make_ca'](ca)
         pair=N['cert'](ca,work,'worker-a','worker-a')
@@ -173,8 +180,16 @@ def case(work,cluster,layout):
                           'runtimeSpecDenied':True,'unacknowledgedRuntimeReportDenied':True,'serviceDenied':True,'capabilityInactive':True,
                           'wrongIdentityAndEpochDenied':True,'expiryAndRevokeDenied':True,'sameUIDAndRVRetained':True},
                          sort_keys=True),flush=True)
+    except BaseException:
+        # Fixed categories only, no raw server logs or credential paths.
+        if primary:
+            raw=(primary.work/'server.log').read_text(errors='replace') if (primary.work/'server.log').exists() else ''
+            labels=('Pending HA API credential provision','HA runtime policy','writer fenced','Control-plane mode','native API process exited')
+            print(json.dumps({'layout':layout,'failed':True,'startupDiagnosticCounts':{x:raw.count(x) for x in labels}},sort_keys=True),flush=True)
+        raise
     finally:
         if primary:primary.stop()
+        if peer:peer.stop()
 
 
 def main():
@@ -192,7 +207,7 @@ def main():
         try:
             for i in range(3):cluster.start(i)
             cluster.healthy([0,1,2]);rbac['gateway_client_certificate'](cluster)
-            cluster.accounts=rbac['provision'](cluster,{'native-writer':prefix,'ha-primary':prefix})
+            cluster.accounts=rbac['provision'](cluster,{'native-writer':prefix,'ha-primary':prefix,'ha-standby':prefix})
             case(work,cluster,args.layout)
         finally:cluster.cleanup()
 

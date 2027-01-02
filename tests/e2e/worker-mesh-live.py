@@ -186,7 +186,7 @@ def main():
                 assert marker.is_file(),"native actual mesh proof never reached ACK transport"
                 assert re.search(r"Worker lease stage: host-apply elapsedMs=[0-9]+ status=1(?:$|\s)",withheld_log.read_text()),"actual exact host apply success not observed"
                 peer_verify=runpy.run_path(str(ROOT/"network/mesh-lease-kernel.py"))["verify"]
-                assert peer_verify(False) is True
+                assert peer_verify(False) is False
                 assert json.loads((runtime/"mesh/receipt.json").read_text())["applied"] is False
                 assert not (workerstate/"mesh-lease-clock.json").exists()
                 cri=["crictl","--runtime-endpoint","unix:///run/bloodk8s/containerd.sock"]
@@ -220,7 +220,7 @@ def main():
                 runtime_url=f"{scoped}/kube-system/{pm['name']}/runtime-spec/{early_probe[0]}/{early_probe[1]}"
                 assert request("GET",runtime_url,who="worker")[0]==403
                 assert request("GET",service_url,who="worker")[0]==503
-                assert peer_verify(False) is True
+                assert peer_verify(False) is False
                 no_actual_workload()
                 # First real ACK, no runtime lanes allowed yet: verify the
                 # already-reserved exact UID/RV is not regenerated and the
@@ -246,7 +246,7 @@ def main():
                     finally:
                         if first.poll() is None:first.terminate()
                         first.wait(timeout=45)
-                assert peer_verify(False) is True
+                assert peer_verify(False) is False
                 print("PASS: actual host-applied retry before first ACK; protected Pending exact UID/RV, no runtime-spec/CRI authority; same desired identity after real ACK",flush=True)
             if execute or terminal:
                 stop(p);p=None
