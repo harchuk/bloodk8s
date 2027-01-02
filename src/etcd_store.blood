@@ -702,9 +702,77 @@ pub fn active_owner(c:Config)->Owner needs {std.sys.Fs,std.sys.Process} fails {s
     owner
 }
 fn renew_checked(c:Config,owner:Owner) needs {std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    renew_prechecked(c,owner)?
+    prove_owner(c,owner)?
+}
+fn renew_prechecked(c:Config,owner:Owner) needs {std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     prove(c,owner,true)?
     renew(c,owner.lease)?
-    prove_owner(c,owner)?
+}
+// The exact guard is shared with the actual standalone post-renew proof.
+// Only an already-prepared HA data mutation with every guard plus a
+// positive matching physical root MOD may substitute its commit for that
+// proof. Never use this helper for external runtime/grant/read authority.
+fn owner_compares(c:Config,owner:Owner)->Vec<std.json.Value> {
+    let compares:Vec<std.json.Value>=[epoch_eq(epoch_key(c),owner.epoch),lease_eq(c,owner.lease)]
+    for mode in mode_compares(c){compares.push(mode.clone())}
+    compares
+}
+fn contains_compare(compares:Vec<std.json.Value>,wanted:std.json.Value)->bool {
+    for actual in compares{if actual==wanted{return true}}
+    false
+}
+fn exact_commit_is_guarded(c:Config,owner:Owner,root_mod:u64,request:std.json.Value)->bool {
+    if !runtime_bound(c) || root_mod==0u64 || !valid_epoch(owner.epoch) || !valid_lease(owner.lease){return false}
+    if runtime_bound(c) && (c.runtime_policy_revision==0u64 || root_mod<c.runtime_policy_revision ||
+        (c.storage_format=="records-v1" && root_mod!=c.runtime_policy_revision)){return false}
+    let comparisons=f(request,"compare")
+    let success=f(request,"success")
+    let failure_ops=f(request,"failure")
+    if !comparisons.is_array() || !success.is_array() || success.len()==0u64 ||
+        !failure_ops.is_array() || failure_ops.len()!=0u64{return false}
+    for op in bloodk8s.json.items(success){
+        if !op.is_object() || op.len()!=1u64 || (!f(op,"request_put").is_object() && !f(op,"request_delete_range").is_object()){return false}
+    }
+    let guards=bloodk8s.json.items(comparisons)
+    if !contains_compare(guards,mod_eq(runtime_root_key(c),root_mod)){return false}
+    for required in owner_compares(c,owner){if !contains_compare(guards,required){return false}}
+    true
+}
+// This consumes the same prebuilt guarded CAS synchronously on the
+// same serial reactor turn. Plan/crypto/validation failure happens before
+// renewal. Pending failure after renewal must fail-stop; no unchecked
+// return of a renewed owner and no second writer or automatic retry.
+pub fn call_ha_exact_commit(c:Config,expected:Owner,root_mod:u64,request:std.json.Value)->std.json.Value needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    if !exact_commit_is_guarded(c,expected,root_mod,request){fail std.sys.IoError{kind:.Invalid,path:"HA exact commit guard"}}
+    let local=owner_identity(c)?
+    if local.epoch!=expected.epoch || local.lease!=expected.lease{
+        fence_failed_owner(c)
+        fail std.sys.IoError{kind:.Invalid,path:"HA exact commit owner changed"}
+    }
+    let renewed:Option<()>=try renew_prechecked(c,expected)
+    if renewed.is_none(){
+        fence_failed_owner(c)
+        fail std.sys.IoError{kind:.Invalid,path:"HA exact commit renewal fenced"}
+    }
+    let durable:Option<()>=try pending()
+    if durable.is_none(){std.sys.Process.exit(1u8)}
+    let response=call(c,request)?
+    let _revision=response_revision(response)?
+    response
+}
+// A definitive physical compare failure is not an ordinary stale client
+// request (which is checked before the CAS). Keep the pending fence even
+// if a later owner proof succeeds: an out-of-band root or epoch might
+// have been restored in between. The existing proof/revoke remains
+// owner-specific. Unknown transport/parse failures never call this.
+pub fn finish_ha_exact_commit(c:Config,owner:Owner,ok:bool) needs {std.sys.Fs,std.sys.Process} fails {std.sys.IoError} {
+    if !ok{
+        check_conflict_owner(c,owner)?
+        fence_failed_owner(c)
+        fail std.sys.IoError{kind:.Invalid,path:"HA exact commit compare conflict; writer fenced"}
+    }
+    finish()?
 }
 fn fence_failed_owner(c:Config) needs {std.sys.Fs,std.sys.Process} {
     let blocked:Option<()>=try pending()
@@ -724,8 +792,7 @@ pub fn prove_owner(c:Config,expected:Owner) needs {std.sys.Process} fails {std.s
     prove(c,expected,false)?
 }
 fn prove(c:Config,expected:Owner,before_renew:bool) needs {std.sys.Process} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
-    let compares:Vec<std.json.Value>=[epoch_eq(epoch_key(c),expected.epoch),lease_eq(c,expected.lease)]
-    for mode in mode_compares(c){compares.push(mode.clone())}
+    let compares=owner_compares(c,expected)
     if before_renew{
         let key=if c.storage_format=="records-v1"{"${records_prefix(c)}format"}else{snapshot_key(c)}
         compares.push(set(cmp(key,"VERSION","version","0"),"result",t("GREATER")))
@@ -792,14 +859,17 @@ pub fn commit(c:Config,observed_mod:u64,payload:str) needs {std.sys.Fs,std.sys.P
     if observed_mod==0u64 || sealed.len()>MAX_ENVELOPE {
         fail std.sys.IoError{kind:.Invalid,path:"etcd capacity or revision"}
     }
-    let owner=active_owner(c)?
-    pending()?
+    let ha_commit=runtime_bound(c)
+    let owner=if ha_commit{owner_identity(c)?}else{active_owner(c)?}
+    if !ha_commit{pending()?}
     let compares:Vec<std.json.Value>=[mod_eq(snapshot_key(c),observed_mod),epoch_eq(epoch_key(c),owner.epoch),lease_eq(c,owner.lease)]
     for mode in mode_compares(c){compares.push(mode.clone())}
-    let ok=committed(call(c,transaction(compares,
-                                      [put_op(snapshot_key(c),sealed)]))?,1u64)?
-    // A transport/parse/identity failure leaves pending durable, blocking the
-    // next operation until startup validates authoritative state and reclaims.
+    let request=transaction(compares,[put_op(snapshot_key(c),sealed)])
+    let response=if ha_commit{call_ha_exact_commit(c,owner,observed_mod,request)?}else{call(c,request)?}
+    let ok=committed(response,1u64)?
+    // Unknown outcome retains pending. HA physical CAS failure is sticky
+    // even if an externally modified owner or root is later restored.
+    if ha_commit{finish_ha_exact_commit(c,owner,ok)?;return}
     if !ok{check_conflict_owner(c,owner)?}
     finish()?
     if !ok {fail std.sys.IoError{kind:.Invalid,path:"etcd snapshot compare conflict"}}
@@ -869,4 +939,38 @@ test "bound HA runtime pin detects immutable value ABA, leased or mismatched roo
     let bad5:Option<u64>=try runtime_anchor(cfg,.Some(mode),.Some(auth),.Some(runtime),.Some(root))
     assert bad5.is_none()
     assert mode_compares(cfg).len()==15u64
+}
+
+
+test "HA mutation proof fusion requires every exact authority and physical root guard" {
+    let cfg=std.json.decode<Config>(r#"{"endpoint":"https://localhost:2379","ca":"/ca","certificate":"/client","private_key":"/key","gateway":"/gateway","cluster":"ha-test","etcd_cluster_id":"1","initialize":false,"control_plane_mode":"ha-runtime-bound","storage_encryption":"aead-v1","auth_file":"/private","ha_remote_runtime_policy":{"health_bootstrap":true,"remote_scheduling":true}}"#)?
+    cfg.ha_auth_digest="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    cfg.runtime_policy_revision=9u64
+    let owner=Owner{epoch:"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",lease:"12345"}
+    for layout in ["snapshot-v2","records-v1"] {
+        cfg.storage_format=layout.clone()
+        let root_mod=if layout=="records-v1"{9u64}else{14u64}
+        let guards=owner_compares(cfg,owner)
+        if !contains_compare(guards,mod_eq(runtime_root_key(cfg),root_mod)){guards.push(mod_eq(runtime_root_key(cfg),root_mod))}
+        let writes:Vec<std.json.Value>=[put_op(runtime_root_key(cfg),"fixture")]
+        let request=transaction(guards,writes)
+        assert exact_commit_is_guarded(cfg,owner,root_mod,request)
+        assert !exact_commit_is_guarded(cfg,owner,0u64,request)
+        assert !exact_commit_is_guarded(cfg,owner,root_mod+1u64,request)
+        // Missing individual compare (including all policy/lease/pin guards).
+        for i in 0u64..guards.len(){
+            let partial:Vec<std.json.Value>=[]
+            for j in 0u64..guards.len(){if i!=j{partial.push(guards.get(j) ?? .Null)}}
+            assert !exact_commit_is_guarded(cfg,owner,root_mod,transaction(partial,writes))
+        }
+        let failure=set(request,"failure",bloodk8s.json.array([put_op(runtime_root_key(cfg),"invalid")]))
+        assert !exact_commit_is_guarded(cfg,owner,root_mod,failure)
+        assert !exact_commit_is_guarded(cfg,owner,root_mod,transaction(guards,[]))
+        assert !exact_commit_is_guarded(cfg,owner,root_mod,transaction(guards,[range_op(runtime_root_key(cfg))]))
+        assert !exact_commit_is_guarded(cfg,Owner{epoch:owner.epoch.clone(),lease:"12346"},root_mod,request)
+    }
+    cfg.control_plane_mode="ha-api-only"
+    assert !exact_commit_is_guarded(cfg,owner,9u64,transaction(owner_compares(cfg,owner),[put_op(runtime_root_key(cfg),"fixture")]))
+    cfg.control_plane_mode="single"
+    assert !exact_commit_is_guarded(cfg,owner,9u64,transaction(owner_compares(cfg,owner),[put_op(runtime_root_key(cfg),"fixture")]))
 }

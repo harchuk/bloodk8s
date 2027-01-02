@@ -324,10 +324,13 @@ fn plan(c:bloodk8s.etcd_store.Config,meta:Meta,event:bloodk8s.store.Event,owner:
     Plan{request:bloodk8s.etcd_store.transaction(compares,ops),expected:expected}
 }
 pub fn commit(c:bloodk8s.etcd_store.Config,meta:Meta,event:bloodk8s.store.Event) needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
-    let owner=bloodk8s.etcd_store.active_owner(c)?
+    let ha_commit=bloodk8s.etcd_store.runtime_bound(c)
+    let owner=if ha_commit{bloodk8s.etcd_store.owner_identity(c)?}else{bloodk8s.etcd_store.active_owner(c)?}
     let txn=plan(c,meta,event,owner)?
-    bloodk8s.etcd_store.pending()?
-    let ok=verdict(bloodk8s.etcd_store.call(c,txn.request)?,txn.expected)?
+    if !ha_commit{bloodk8s.etcd_store.pending()?}
+    let response=if ha_commit{bloodk8s.etcd_store.call_ha_exact_commit(c,owner,meta.format_mod,txn.request)?}else{bloodk8s.etcd_store.call(c,txn.request)?}
+    let ok=verdict(response,txn.expected)?
+    if ha_commit{bloodk8s.etcd_store.finish_ha_exact_commit(c,owner,ok)?;return}
     if !ok{bloodk8s.etcd_store.check_conflict_owner(c,owner)?}
     bloodk8s.etcd_store.finish()?
     if !ok {fail std.sys.IoError{kind:.Invalid,path:"etcd records compare conflict"}}
