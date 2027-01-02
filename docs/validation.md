@@ -174,3 +174,31 @@ This is API preview only, not rootful execution or general HA conformance.
 Exact [b6c9d4 CI](https://github.com/harchuk/bloodk8s/actions/runs/53294142820) passed pinned native 253/253 and all three actual backend/bound jobs. No-auth quorum loss rejects the intrinsic bounded keys-only proof; native legacy snapshot/records renewal and expiry, HA metrics ACK-loss fencing, both bound policy/leased-root cases, active/passive partition (nine acknowledged writes per layout, zero lost/duplicate), and actual mesh final expiry refusal passed. [Proof semantics](ha-owner-proof-design.md) · [sanitized job and artifact evidence](benchmarks/ha-linearizable-owner-proof-20270102.json). Scope is control-plane authority only, not runtime HA or SLA.
 
 The separate [health-only controller qualification](benchmarks/ha-health-only-workload-hold-20270102.md) remains held: actual worker/etcd setup or post-window proof failed in all four cases; no optimization is activated and no measured effect is claimed.
+
+
+### Optional indexed ordinary HA controller profile
+
+[Reduced workload actual CI 53292670466](https://github.com/harchuk/bloodk8s/actions/runs/53292670466)
+at `602e480`, and the exact integrated-source
+[repeat 53294342910](https://github.com/harchuk/bloodk8s/actions/runs/53294342910)
+at `5f665ca`, each passed all three jobs. Four matched profiles per run
+used 2 Deployments + 2 direct ReplicaSets with identical native binaries,
+one actual scoped encrypted three-member etcd cluster and one active TLS
+API per profile. Both records-v1 and snapshot-v2 modes converged through
+initial desired state, scale-up/down, Recreate, Pending-only rolling and
+cascade, with all six HTTP 200 reads and unchanged leased ownership.
+Mixed full-range idle transactions fell 199->139 and 197->138 initially,
+then 238->166 and 198->138 in the repeat. Mean controller duration and
+sampled GET p95 fell in both pairs; owner cascade was slightly slower.
+[Exact reduced and repeated evidence with limits](benchmarks/indexed-ordinary-small-20270102.md).
+
+Standard full [CI 53294334707](https://github.com/harchuk/bloodk8s/actions/runs/53294334707)
+at `5f665ca` initially passed 44/45 jobs. Snapshot HA DR failed source
+`kubectl get replicasets` before backup, with unknown precise reason; the
+same exact failed job passed once unchanged on retry (165051338560),
+including independent encrypted recovery and exact UID/RV/watch. Retain
+first failure; [combined evidence](benchmarks/indexed-ordinary-combined-5f665ca.json).
+Larger 8+8 workload remains unqualified: both baseline profiles failed
+initial HTTP 503 and records candidate failed rolling HTTP 503. This
+reduced API-only result does not qualify throughput, runtime/worker
+readiness or HA failover. Profile remains [explicit default-off](indexed-ordinary-controller-candidate.md).
