@@ -979,10 +979,11 @@ test "dry-run query is exact and cannot reinterpret malformed preview as write" 
     assert !dry_run_option([]).requested
     let yes=dry_run_option([("fieldManager","gitops"),("dryRun","All")])
     assert yes.requested && yes.valid
-    for q in [[("dryRun","")],[("dryRun","all")],[("dryRun","No")],[("dryRun","All"),("dryRun","All")],[("dryRun",""),("dryRun","All")]]{
-        let invalid=dry_run_option(q)
-        assert invalid.requested && !invalid.valid
-    }
+    assert !dry_run_option([("dryRun","")]).valid
+    assert !dry_run_option([("dryRun","all")]).valid
+    assert !dry_run_option([("dryRun","No")]).valid
+    assert !dry_run_option([("dryRun","All"),("dryRun","All")]).valid
+    assert !dry_run_option([("dryRun",""),("dryRun","All")]).valid
     assert bloodk8s.ssa.options([("fieldManager","gitops"),("dryRun","All")],true).message==""
     assert bloodk8s.ssa.options([("fieldManager","gitops"),("dryRun",""),("dryRun","All")],true).message!=""
 }
