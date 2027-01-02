@@ -1,0 +1,61 @@
+name: Dedicated guarded syncfs and full KVM host-power candidate
+
+on:
+  push:
+    branches: [candidate/host-power-syncfs-20270102]
+
+permissions:
+  contents: read
+
+jobs:
+  single-kvm-power-loss:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      BLOOD_TOOLCHAIN: local
+      BLOOD_CRI_REQUIRE_UNIX_TESTS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install compiler and real KVM virtualization prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm pkg-config libclang-dev jq curl openssl qemu-system-x86 qemu-utils cloud-image-utils openssh-client
+      - name: Install pinned Blood compiler
+        run: |
+          bash scripts/install-blood.sh
+          echo "$PWD/.deps/blood/bin" >> "$GITHUB_PATH"
+          "$PWD/.deps/blood/bin/blood" --version
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.12"
+          cache-dependency-path: adapter/cri/go.sum
+      - name: Exact native and adapter build and tests
+        run: |
+          python3 tests/e2e/test_host_power_loss_diagnostics.py
+          bash scripts/build.sh
+          bash scripts/test.sh
+          (cd bin && sha256sum bloodk8s bloodk8s-worker blood-cri blood-tls > SHA256SUMS && sha256sum -c SHA256SUMS)
+      - uses: ./.github/actions/pinned-kubectl
+      - name: Actual single Linux KVM guest power loss and boot from same disk
+        run: |
+          mkdir -p build/host-power-loss-evidence
+          sudo env PATH="/usr/local/bin:$PATH" \
+            GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+            BLOODK8S_HOST_POWER_LOSS_DISPOSABLE=1 \
+            BLOODK8S_HOST_POWER_LOSS_EVIDENCE="$PWD/build/host-power-loss-evidence" \
+            python3 tests/e2e/host-power-loss.py
+      - name: Publish bounded guest-only evidence
+        if: always()
+        run: |
+          if [ -d build/host-power-loss-evidence ]; then
+            sudo find build/host-power-loss-evidence -maxdepth 1 -type f \( -name '*.log' -o -name '*.json' \) -exec chmod a+r {} +
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: single-kvm-power-loss-evidence-${{ github.sha }}
+          path: |
+            build/host-power-loss-evidence/*.json
+            build/host-power-loss-evidence/*.log
+          if-no-files-found: warn
+          retention-days: 7

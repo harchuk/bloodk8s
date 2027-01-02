@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""Pure tests of diagnostic isolation only; never start or interact with a runtime."""
+import contextlib
+import http.client
+import io
+import json
+from pathlib import Path
+import runpy
+import tempfile
+import unittest
+from unittest.mock import patch
+
+GUEST = runpy.run_path(str(Path(__file__).with_name("host-power-loss-guest.py")))
+SNAPSHOT = GUEST["diagnostic_snapshot"]
+NS = SNAPSHOT.__globals__
+PRIVATE = "input that must never appear in diagnostic output"
+
+
+class DiagnosticTests(unittest.TestCase):
+    def test_each_probe_failure_does_not_suppress_others(self):
+        names = ("boot", "livez", "readyz", "externalCriCheck", "externalDnsCheck",
+                 "nodeConditions", "apiPodPhaseCounts", "runtime")
+        for broken in names:
+            calls = []
+            def probe(name):
+                calls.append(name)
+                if name == broken:
+                    raise TypeError(PRIVATE)
+                return {"fixedFixtureProbe": True}
+            fake = {
+                "boot_identity": lambda: probe("boot"),
+                "http_observation": lambda _, path: probe("livez" if path == "/livez" else "readyz"),
+                "test_status": lambda args: probe("externalCriCheck" if args[-1] == "cri-check" else "externalDnsCheck"),
+                "diagnostic_node": lambda _: probe("nodeConditions"),
+                "diagnostic_pods": lambda _: probe("apiPodPhaseCounts"),
+                "diagnostic_runtime": lambda _: probe("runtime"),
+            }
+            output = io.StringIO()
+            with patch.dict(NS, fake), contextlib.redirect_stdout(output):
+                result = SNAPSHOT(object())
+            self.assertEqual(calls, list(names))
+            self.assertEqual(result[broken], {"probeUnavailable": "TypeError"})
+            self.assertEqual(sum(x == {"fixedFixtureProbe": True} for x in result.values()), len(names)-1)
+            self.assertIn("DIAGNOSTIC: " + broken + " TypeError", output.getvalue())
+            self.assertNotIn(PRIVATE, json.dumps(result)+output.getvalue())
+
+    def test_http_parser_failure_is_fixed_and_not_disclosed(self):
+        class Opener:
+            def open(self, *args, **kwargs):
+                raise http.client.BadStatusLine(PRIVATE)
+        class F:
+            env = {}
+        with patch.dict(NS, {"run": lambda *a, **kw: b"synthetic-token"}), \
+                patch.object(NS["ssl"], "create_default_context", return_value=None), \
+                patch.object(NS["urllib"].request, "build_opener", return_value=Opener()):
+            result = NS["http_observation"](F(), "/livez")
+        self.assertEqual(result, {"httpCode": None, "transportUnavailable": True, "category": "BadStatusLine"})
+        self.assertNotIn(PRIVATE, json.dumps(result))
+
+    def test_null_pod_status_is_not_a_fatal_diagnostic(self):
+        pods={"items":[{"metadata":{"labels":{"fault-fixture":"containerd-sigkill"}},"status": None},
+                       {"metadata":{"labels":{"fault-fixture":"containerd-sigkill"}},"status":{"phase":"Running"}}]}
+        with patch.dict(NS,{"diagnostic_api_json":lambda *a:pods}):
+            self.assertEqual(NS["diagnostic_pods"](object()), {"other": 1, "Running": 1})
+
+    def test_inventory_failure_preserves_runtime_states(self):
+        class F:
+            def runtime(self):
+                return [{"id": "a"*64, "state": "SANDBOX_NOTREADY"}], []
+        def unavailable():
+            raise OSError(PRIVATE)
+        output = io.StringIO()
+        with patch.dict(NS, {"receipt_rows": unavailable, "run": lambda *a,**kw:unavailable(),
+                             "diagnostic_api_json":lambda *a:unavailable()}), contextlib.redirect_stdout(output):
+            result = NS["diagnostic_runtime"](F())
+        self.assertEqual(result["sandboxStates"], {"SANDBOX_NOTREADY": 1})
+        self.assertEqual(result["runtimeInventory"], {"probeUnavailable": "OSError"})
+        self.assertEqual(result["guardVerification"], {})
+        self.assertNotIn(PRIVATE, json.dumps(result)+output.getvalue())
+
+
+    def test_actual_exit_event_order_parser_never_emits_private_ids(self):
+        outer=runpy.run_path(str(Path(__file__).with_name("host-power-loss.py")))
+        a,b,c,d,e,f=("a"*64,"b"*64,"c"*64,"d"*64,"e"*64,"f"*64)
+        def row(ts,msg):
+            return json.dumps({"__MONOTONIC_TIMESTAMP":str(ts),"MESSAGE":msg})
+        def success(ts,sid):
+            return row(ts,f'level=info msg="RunPodSandbox for synthetic returns sandbox id \"{sid}\""')
+        def exit_(ts,sid,code,kind="sandbox"):
+            # Two real containerd source messages are paired by same ID.
+            field="sandbox_id" if kind=="sandbox container" else "container_id"
+            suffix="" if code is None else f" exit_status:{code}"
+            return row(ts,f'level=info msg="received {kind} exit event {field}:\"{sid}\"{suffix} exited_at:{{seconds:123}}"')
+        def stop(ts,sid,op="StopPodSandbox"):
+            return row(ts,f'level=info msg="{op} for \"{sid}\""')
+        logs=[success(10,a), exit_(20,a,137), exit_(21,a,137,"sandbox container"), stop(30,a),
+              success(100,b), stop(110,b), exit_(120,b,0), exit_(121,b,0,"sandbox container"),
+              exit_(205,c,None), success(210,c), stop(220,c,"RemovePodSandbox"),
+              exit_(300,d,1), success(400,e), exit_(410,e,2), exit_(411,e,3,"sandbox container"),
+              success(500,f), "malformed " + PRIVATE]
+        result=outer["sandbox_exit_sequence"]("\n".join(logs))
+        self.assertEqual(result["uniqueSandboxExitCodes"],
+                         {"137":1,"0":1,"fieldOmittedOrUnparsed":1,"1":1,"conflictingOrIncompleteEvents":1})
+        self.assertEqual(result["monotonicEventOrderCounts"],
+                         {"exitAfterObservedRunReturnNoPriorStopObserved":2,
+                          "stopOrRemoveObservedAfterFirstExit":2,
+                          "stopOrRemoveObservedBeforeOrAtFirstExit":1,
+                          "exitBeforeObservedRunReturnNoPriorStopObserved":1,
+                          "exitWithoutObservedRunReturn":1})
+        self.assertEqual(result["pairedSandboxExitEventTypes"],3)
+        self.assertEqual(result["runReturnWithoutObservedExit"],1)
+        self.assertEqual(result["rejectedJournalRecords"],1)
+        self.assertNotIn(PRIVATE,json.dumps(result))
+        for sid in (a,b,c,d,e,f):self.assertNotIn(sid,json.dumps(result))
+
+    def test_outer_journal_independent_of_guest_and_other_probe_failures(self):
+        outer = runpy.run_path(str(Path(__file__).with_name("host-power-loss.py")))
+        class Process:
+            def poll(self):
+                return None
+        class Harness:
+            proc = Process()
+            known_ready = True
+            def ssh(self, command, timeout):
+                if "systemctl show" in command:
+                    if command.endswith("bloodk8s-dns.service"):
+                        raise OSError(PRIVATE)
+                    return b"ActiveState=active\n"
+                if "-n 200" in command:
+                    raise OSError(PRIVATE)
+                if command.endswith("bloodk8s-containerd.service"):
+                    return ("RunPodSandbox failed to create sandbox " + PRIVATE + "\n").encode()
+                return b""
+            def phase(self, *args, **kwargs):
+                raise AssertionError(PRIVATE)
+        harness = Harness()
+        with tempfile.TemporaryDirectory() as directory:
+            harness.work = Path(directory)
+            artifacts = harness.work / "output"
+            artifacts.mkdir()
+            outer["Guest"].diagnostics(harness, artifacts)
+            units = json.loads((artifacts / "guest-unit-diagnostics.json").read_text())
+            components = json.loads((artifacts / "guest-component-diagnostics.json").read_text())
+            self.assertEqual(units["combinedJournalUnavailable"], "OSError")
+            self.assertEqual(units["unitStates"]["bloodk8s-dns.service"], {"probeUnavailable": "OSError"})
+            self.assertEqual(units["containerdFixedErrorCounts"]["failed to create sandbox"], 1)
+            self.assertEqual(units["containerdOperationLineCounts"]["RunPodSandbox"]["failedOrError"], 1)
+            self.assertEqual(components, {"componentDiagnosticUnavailable": "AssertionError"})
+            self.assertNotIn(PRIVATE, json.dumps(units)+json.dumps(components))
+
+
+if __name__ == "__main__":
+    unittest.main()

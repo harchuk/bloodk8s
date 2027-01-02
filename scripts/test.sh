@@ -37,6 +37,7 @@ python3 -m unittest discover -s tests -p test_worker_network_services.py
 python3 -m unittest discover -s tests -p test_worker_retained_logs.py
 python3 -m unittest discover -s tests -p test_worker_lease.py
 python3 -m unittest discover -s tests -p test_worker_fixture_scope.py
+python3 -m unittest discover -s tests -p test_image_durability_profile.py
 python3 -m unittest discover -s tests -p test_multi_vm_fixture.py
 
 python3 -m unittest discover -s tests -p test_ha_auth_provision.py

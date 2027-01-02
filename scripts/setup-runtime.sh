@@ -118,9 +118,19 @@ runtime_config() {
     install -m 0644 network/10-bloodk8s.conflist "$HOME_DIR/cni/"
   fi
   install -m 0644 network/Corefile "$HOME_DIR/Corefile"
-  local defaults major bin_setting socket_settings drain_setting configured
-  containerd --version
+  local defaults major bin_setting socket_settings drain_setting configured runtime_version image_profile image_setting
+  runtime_version=$(containerd --version)
+  printf '%s\n' "$runtime_version"
   defaults=$(containerd config default)
+  # Select and durably bind a fresh guarded profile before any CRI startup.
+  # Prior configs/caches remain their prior profile; no implicit repair.
+  image_profile=$(python3 "$REPO/scripts/image-durability-profile.py" select "$mode" "$runtime_version" <<<"$defaults")
+  image_setting=""
+  if [[ "$image_profile" == syncfs ]]; then
+    image_setting=$'[plugins."io.containerd.cri.v1.images"]\n  image_pull_with_sync_fs = true'
+  elif [[ "$image_profile" != legacy ]]; then
+    echo "Unknown dedicated image durability profile" >&2; return 1
+  fi
   # The pinned containerd 2.4.2 supports this runtime-level setting.
   # Detect it from the actual binary for older compatible installations.
   # Bound IO draining after an ExecSync command timeout even if a child
@@ -180,6 +190,7 @@ EOF
 EOF
 )
       fi
+      if [[ -n "$image_setting" ]]; then socket_settings+=$'\n'; socket_settings+="$image_setting"; fi
       cat > "$HOME_DIR/containerd.toml" <<EOF
 version = $major
 root = "/var/lib/bloodk8s/containerd"
@@ -199,6 +210,9 @@ EOF
     *) echo "Unsupported containerd config version: $major (requires 1.7+ or 2.x)" >&2; exit 1 ;;
   esac
   configured=$(containerd --config "$HOME_DIR/containerd.toml" config dump)
+  if [[ "$image_profile" == syncfs ]]; then
+    python3 "$REPO/scripts/image-durability-profile.py" verify-dump <<<"$configured"
+  fi
   if [[ -n "$drain_setting" ]] && ! grep -Eq "^[[:space:]]*drain_exec_sync_io_timeout[[:space:]]*=[[:space:]]*['\"]1s['\"]" <<<"$configured"; then
     echo "Dedicated CRI did not retain the bounded ExecSync IO drain setting" >&2
     return 1
