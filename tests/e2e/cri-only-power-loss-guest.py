@@ -19,6 +19,7 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 COMMON = runpy.run_path(str(ROOT/"tests/e2e/containerd-sigkill.py"))
 GUEST = runpy.run_path(str(ROOT/"tests/e2e/host-power-loss-guest.py"))
+INTEGRITY = runpy.run_path(str(ROOT/"tests/e2e/cri-image-integrity.py"))
 require,run,document=(COMMON[k] for k in ("require","run","document"))
 RECEIPTS,IPAM,GUARD,ENDPOINT=(COMMON[k] for k in ("RECEIPTS","IPAM","GUARD","ENDPOINT"))
 CID=COMMON["CID"]
@@ -316,6 +317,17 @@ def require_same_cached_pause_image(expected):
     return actual
 
 
+def post_cut_integrity(body):
+    require(isinstance(body,dict) and set(body)=={"image","preCutIntegrity"}
+            and isinstance(body["preCutIntegrity"],dict) and body["preCutIntegrity"].get("verified") is True,
+            "missing exact pre-cut integrity proof")
+    image=require_same_cached_pause_image(body["image"])
+    current=INTEGRITY["verify_pause"](image)
+    if current.get("verified") is True and current!=body["preCutIntegrity"]:
+        return image,{"verified":False,"failureStage":"pre-post-integrity","failureClass":"unavailable"}
+    return image,current
+
+
 def restart_exact_runtime(body,boot,config):
     require(isinstance(body,dict) and set(body)=={"sandboxId","uid"} and CID.fullmatch(body["sandboxId"])
             and body["uid"]=="bloodk8s-cri-only-after-cut-20270102","invalid exact failed direct reference")
@@ -349,7 +361,7 @@ def restart_exact_runtime(body,boot,config):
 
 
 def main():
-    require(len(sys.argv)==2 and sys.argv[1] in ("before-cut","before-empty","before-image","after-create","after-empty-create","after-image-create","after-observe",
+    require(len(sys.argv)==2 and sys.argv[1] in ("before-cut","before-empty","before-image","before-integrity","after-create","after-empty-create","after-image-create","after-integrity-create","after-observe",
                                                "restart-runtime","after-restart-create"),"invalid direct CRI phase")
     phase=sys.argv[1]
     print("CRI-ONLY STAGE: scope",file=sys.stderr,flush=True)
@@ -376,10 +388,10 @@ def main():
         else:
             print("CRI-ONLY STAGE: old-inventory",flush=True)
             before=all_sandboxes()
-            if phase in ("before-empty","before-image"):
+            if phase in ("before-empty","before-image","before-integrity"):
                 counts=require_exact_empty_inventory()
                 cached_image=None
-                if phase=="before-image":
+                if phase in ("before-image","before-integrity"):
                     # Only the approved public pause image, before fault injection;
                     # no sandbox or task is created and no explicit fsync after pull.
                     require(not (document(cri("images","-o","json")).get("images") or []),"unexpected initial image cache")
@@ -392,6 +404,10 @@ def main():
                 result={"boot":boot,"dedicatedRuntimeConfigSha256":config,"nativeApiNeverInstalledAndAbsent":True,
                         "actualInitialEmptyInventory":counts}
                 if cached_image is not None:result["actualCachedPauseImage"]=cached_image
+                if phase=="before-integrity":
+                    print("CRI-ONLY STAGE: image-integrity",flush=True)
+                    result["actualPreCutImageIntegrity"]=INTEGRITY["verify_pause"](cached_image)
+                    result["actualInitialEmptyInventory"]=require_exact_empty_inventory()
             elif phase=="before-cut":
                 require(not before and not COMMON["receipt_rows"]() and not COMMON["bridge_ports"](),"direct runtime not fresh")
                 require(not IPAM.exists() or not COMMON["allocations"](),"initial IPAM not empty")
@@ -408,12 +424,22 @@ def main():
                 # Do not touch old metadata/IPAM. Return exact new ID
                 # immediately after actual Run; subsequent probe is separate.
                 require(len(before)<=8,"unexpected direct runtime inventory")
-                cached_image=require_same_cached_pause_image(json.load(sys.stdin)) if phase=="after-image-create" else None
-                empty_counts=require_exact_empty_inventory() if phase in ("after-empty-create","after-image-create") else None
-                print("CRI-ONLY STAGE: direct-runp",flush=True)
-                sid,uid=new_sandbox("after-restart" if phase=="after-restart-create" else "after-cut")
-                result={"boot":boot,"dedicatedRuntimeConfigSha256":config,"sandboxId":sid,"uid":uid,
-                        "nativeApiNeverInstalledAndAbsent":True,"actualOldSandboxCountBeforeRun":len(before)}
+                cached_image=None
+                integrity=None
+                if phase=="after-image-create":
+                    cached_image=require_same_cached_pause_image(json.load(sys.stdin))
+                elif phase=="after-integrity-create":
+                    print("CRI-ONLY STAGE: image-integrity",flush=True)
+                    cached_image,integrity=post_cut_integrity(json.load(sys.stdin))
+                empty_counts=require_exact_empty_inventory() if phase in ("after-empty-create","after-image-create","after-integrity-create") else None
+                result={"boot":boot,"dedicatedRuntimeConfigSha256":config,
+                        "nativeApiNeverInstalledAndAbsent":forbidden_absent(),"actualOldSandboxCountBeforeRun":len(before)}
+                if integrity is not None:result["actualPostCutImageIntegrity"]=integrity
+                if integrity is None or integrity["verified"] is True:
+                    print("CRI-ONLY STAGE: direct-runp",flush=True)
+                    sid,uid=new_sandbox("after-restart" if phase=="after-restart-create" else "after-cut")
+                    result.update(sandboxId=sid,uid=uid)
+                else:result["directRunWithheldForIntegrity"]=True
                 if empty_counts is not None:result["actualPostCutEmptyInventoryBeforeRun"]=empty_counts
                 if cached_image is not None:result["actualCachedPauseImageBeforeRun"]=cached_image
         result.setdefault("runtimeContext",context)

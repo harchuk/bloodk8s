@@ -38,10 +38,11 @@ tar --no-same-owner -xzf /tmp/guest.tar.gz -C {rel}
 cd {rel}
 sha256sum -c VM-SHA256SUMS
 test ! -e bin && test ! -e packaging/systemd/bloodk8s-api.service && test ! -e packaging/systemd/bloodk8s-dns.service
-tar --no-same-owner -xzf /tmp/containerd.tar.gz -C /usr/local bin/containerd bin/containerd-shim-runc-v2
+tar --no-same-owner -xzf /tmp/containerd.tar.gz -C /usr/local bin/containerd bin/containerd-shim-runc-v2 bin/ctr
 install -o root -g root -m 0755 /tmp/runc /usr/local/bin/runc
 install -o root -g root -m 0755 /tmp/kubectl /usr/local/bin/kubectl
 /usr/local/bin/containerd --version | grep -F v2.4.2
+/usr/local/bin/ctr --version | grep -F v2.4.2
 /usr/local/bin/runc --version | grep -F 'runc version 1.3.4'
 /usr/local/bin/kubectl version --client -o json | grep -F v1.30.0
 ln -s {rel} /opt/bloodk8s/current
@@ -69,13 +70,13 @@ sync
         self.ssh("sudo bash -se",data=command.encode(),timeout=600)
 
     def direct_phase(self,phase,body=None):
-        require(phase in ("before-cut","before-empty","before-image","after-create","after-empty-create","after-image-create","after-observe","restart-runtime","after-restart-create"),"invalid direct phase")
+        require(phase in ("before-cut","before-empty","before-image","before-integrity","after-create","after-empty-create","after-image-create","after-integrity-create","after-observe","restart-runtime","after-restart-create"),"invalid direct phase")
         command="sudo env BLOODK8S_CRI_ONLY_POWER_LOSS_GUEST=1 python3 /opt/bloodk8s/current/tests/e2e/cri-only-power-loss-guest.py "+phase
         result=subprocess.run(["ssh","-p",str(self.port),*[str(x) for x in self.ssh_args()],
                                "ubuntu@127.0.0.1",command],input=None if body is None else json.dumps(body).encode(),
                                stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=240)
         stderr=result.stderr.decode(errors="replace")
-        stages=("scope","runtime","old-inventory","pull-pause-image","initial-observe","direct-runp","observe","restart-dedicated-daemon")
+        stages=("scope","runtime","old-inventory","pull-pause-image","image-integrity","initial-observe","direct-runp","observe","restart-dedicated-daemon")
         reached=[stage for stage in stages if "CRI-ONLY STAGE: "+stage in stderr.splitlines()]
         if result.returncode:
             classes=("AssertionError","AttributeError","CalledProcessError","FileNotFoundError","IndexError",
@@ -184,7 +185,7 @@ def main():
     artifacts=Path(os.environ["BLOODK8S_CRI_ONLY_POWER_LOSS_EVIDENCE"]).resolve()
     require(artifacts.is_dir() and not any(artifacts.iterdir()),"fresh evidence directory required")
     variant=os.environ.get("BLOODK8S_CRI_ONLY_VARIANT","reproduce")
-    require(variant in ("reproduce","empty-before-cut","image-only-before-cut","restart-after-confirmed-exit"),"unknown fixed diagnostic variant")
+    require(variant in ("reproduce","empty-before-cut","image-only-before-cut","image-integrity-before-cut","restart-after-confirmed-exit"),"unknown fixed diagnostic variant")
     report={"schema":"bloodk8s-cri-only-kvm-pause-reboot-diagnostic-v1","sourceCommit":commit,"variant":variant,
             "classification":"inconclusive","wholeBloodk8sRecoveryVerified":False,
             "physicalHostPowerLossVerified":False,"multiHostRuntimeHaVerified":False,
@@ -208,10 +209,10 @@ def main():
             guest.start()
             boot1=guest.await_boot()
             guest.provision(archive,containerd,runc,kubectl,commit)
-            initial=guest.direct_phase({"empty-before-cut":"before-empty","image-only-before-cut":"before-image"}.get(variant,"before-cut"))
+            initial=guest.direct_phase({"empty-before-cut":"before-empty","image-only-before-cut":"before-image","image-integrity-before-cut":"before-integrity"}.get(variant,"before-cut"))
             require(initial["boot"]["bootID"]==boot1 and initial["nativeApiNeverInstalledAndAbsent"] is True,
                     "initial exact runtime boot identity not established")
-            if variant in ("empty-before-cut","image-only-before-cut"):
+            if variant in ("empty-before-cut","image-only-before-cut","image-integrity-before-cut"):
                 counts=initial["actualInitialEmptyInventory"]
                 require(set(counts)=={"sandboxCount","receiptCount","vethCount","ipamOwnerCount"}
                         and all(value==0 for value in counts.values()),"empty-runtime baseline not exact")
@@ -220,6 +221,10 @@ def main():
                 require(initial["observed"]["allObservationsReady"] is True and initial["observed"]["samples"]>=5
                         and initial["observed"]["actualExactGuardIpam"] is True,"initial stable real direct sandbox not verified")
                 report["initialDirectSandbox"]=initial["observed"]
+            if variant=="image-integrity-before-cut":
+                proof=initial["actualPreCutImageIntegrity"]
+                report["actualPreCutImageIntegrity"]=proof
+                require(proof.get("verified") is True,"initial OCI/overlay proof unavailable")
             report["initialNativeApiAbsent"]=True
             report["initialRuntimeContext"]=initial["runtimeContext"]
             report["stage"]="actual-cri-only-guest-sigkill"
@@ -230,26 +235,42 @@ def main():
             require(boot2!=boot1,"actual guest kernel did not reboot")
             report["actualCut"]["freshKernelBoot"]=True
             report["stage"]="direct-new-sandbox-after-cut"
-            phase={"empty-before-cut":"after-empty-create","image-only-before-cut":"after-image-create"}.get(variant,"after-create")
-            after=guest.direct_phase(phase,initial["actualCachedPauseImage"] if variant=="image-only-before-cut" else None)
-            after_id=after["sandboxId"]
+            phase={"empty-before-cut":"after-empty-create","image-only-before-cut":"after-image-create","image-integrity-before-cut":"after-integrity-create"}.get(variant,"after-create")
+            body=None
+            if variant=="image-only-before-cut":body=initial["actualCachedPauseImage"]
+            elif variant=="image-integrity-before-cut":body={"image":initial["actualCachedPauseImage"],"preCutIntegrity":initial["actualPreCutImageIntegrity"]}
+            after=guest.direct_phase(phase,body)
             require(after["boot"]["bootID"]==boot2 and after["nativeApiNeverInstalledAndAbsent"] is True
-                    and after_id!=initial.get("sandboxId") and CID.fullmatch(after_id)
-                    and after["uid"]=="bloodk8s-cri-only-after-cut-20270102"
                     and after["boot"]["rootFilesystemUUID"]==initial["boot"]["rootFilesystemUUID"]
                     and after["boot"]["machineIdDigest"]==initial["boot"]["machineIdDigest"]
                     and after["dedicatedRuntimeConfigSha256"]==initial["dedicatedRuntimeConfigSha256"],
                     "same-disk/new direct sandbox/runtime identity not established")
-            report["actualNewDirectRunpReturnedPrivateExactId"]=True
             report["actualOldSandboxCountBeforeNewRun"]=after["actualOldSandboxCountBeforeRun"]
-            if variant in ("empty-before-cut","image-only-before-cut"):
+            if variant in ("empty-before-cut","image-only-before-cut","image-integrity-before-cut"):
                 report["actualPostCutEmptyInventoryBeforeRun"]=exact_post_cut_empty_inventory(after)
-            if variant=="image-only-before-cut":
+            if variant in ("image-only-before-cut","image-integrity-before-cut"):
                 report["actualSameCachedPauseImageBeforeAfterCut"]=exact_same_cached_image(initial,after)
             report["postCutRuntimeContext"]=after["runtimeContext"]
             report["initialAndPostCutFixedEnvironmentEqual"]=initial["runtimeContext"]["fixedEnvironmentDigest"]==after["runtimeContext"]["fixedEnvironmentDigest"]
             report["nativeApiAbsentAfterReboot"]=True
             report["sameRuntimeConfigurationAndFilesystem"]=True
+            if variant=="image-integrity-before-cut":
+                post=after["actualPostCutImageIntegrity"]
+                report["actualPostCutImageIntegrity"]=post
+                if post.get("verified") is not True:
+                    require(after.get("directRunWithheldForIntegrity") is True and "sandboxId" not in after,
+                            "corrupted or unverified image must not execute")
+                    report["directRunWithheldForIntegrity"]=True
+                    require(post.get("failureClass") in ("observed-digest-size-mismatch","observed-executable-metadata-mismatch"),
+                            "OCI/overlay integrity unavailable, no mismatch classified")
+                    report.update(stage="classified",classification="cached-pause-observed-integrity-mismatch-before-run")
+                    print("DIAGNOSTIC RESULT:",variant,report["classification"],flush=True)
+                    return
+                require(post==report["actualPreCutImageIntegrity"],"verified pre/post image proof differs")
+            after_id=after["sandboxId"]
+            require(after_id!=initial.get("sandboxId") and CID.fullmatch(after_id)
+                    and after["uid"]=="bloodk8s-cri-only-after-cut-20270102","exact new direct sandbox identity unavailable")
+            report["actualNewDirectRunpReturnedPrivateExactId"]=True
             print("DIAGNOSTIC: actual new direct RunPodSandbox ID received",flush=True)
             report["stage"]="observe-new-direct-sandbox"
             observed=guest.direct_phase("after-observe",{"sandboxId":after_id,"uid":after["uid"]})

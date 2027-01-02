@@ -227,6 +227,70 @@ class DiagnosticTests(unittest.TestCase):
                         {"actualCachedPauseImageBeforeRun":dict(actual,imageBytes=1235)}):
             with self.assertRaises(AssertionError):same({"actualCachedPauseImage":actual},changed)
 
+    def test_oci_chain_and_actual_unpacked_pause_proof(self):
+        import gzip,tarfile,os
+        integrity=runpy.run_path(str(Path(__file__).with_name("cri-image-integrity.py")))
+        verify=integrity["verify_pause"]; desc=integrity["descriptor"]
+        payload=b"\x7fELF"+b"fixture-pause-bytes"
+        stream=io.BytesIO()
+        with tarfile.open(fileobj=stream,mode="w") as tf:
+            entry=tarfile.TarInfo("pause");entry.size=len(payload);entry.mode=0o755;entry.uid=0;entry.gid=0
+            tf.addfile(entry,io.BytesIO(payload))
+        layer=stream.getvalue(); compressed=gzip.compress(layer)
+        config=json.dumps({"os":"linux","architecture":"amd64","config":{"Entrypoint":["/pause"]},
+                           "rootfs":{"type":"layers","diff_ids":[desc(layer)["digest"]]}}).encode()
+        def oci(blob,**extra):return {"digest":desc(blob)["digest"],"size":len(blob),**extra}
+        manifest=json.dumps({"schemaVersion":2,"config":oci(config),"layers":[oci(compressed,mediaType="application/vnd.oci.image.layer.v1.tar+gzip")]}).encode()
+        index=json.dumps({"schemaVersion":2,"manifests":[oci(manifest,platform={"os":"linux","architecture":"amd64"})]}).encode()
+        blobs={desc(raw)["digest"]:raw for raw in (index,manifest,config,compressed)}
+        image={"repoDigest":"registry.k8s.io/pause@"+desc(index)["digest"],"imageId":desc(config)["digest"]}
+        metadata={"mode":0o755,"uid":0,"gid":0}
+        def reader(digest,stage):return blobs[digest]
+        def good_snapshot(chain):
+            self.assertEqual(chain,desc(layer)["digest"])
+            return payload,metadata
+        proof=verify(image,reader,good_snapshot)
+        self.assertTrue(proof["verified"]);self.assertEqual(proof["tarPause"],proof["committedOverlayPause"])
+        damaged=verify(image,reader,lambda chain:(b"",metadata))
+        self.assertEqual(damaged,{"verified":False,"failureStage":"overlay-pause-executable","failureClass":"observed-digest-size-mismatch",
+                                  "expected":{**desc(payload),**metadata},"actual":{**desc(b""),**metadata}})
+        self.assertEqual(verify(image,reader,lambda chain:(payload,dict(metadata,mode=0o644)))["failureClass"],"observed-executable-metadata-mismatch")
+        bad=dict(blobs);bad[desc(compressed)["digest"]]=b""
+        wrong=verify(image,lambda digest,stage:bad[digest],good_snapshot)
+        self.assertEqual(wrong["failureStage"],"image-compressed-layer");self.assertEqual(wrong["actual"],desc(b""))
+        self.assertFalse(verify(image,lambda digest,stage:(_ for _ in ()).throw(FileNotFoundError(PRIVATE)),good_snapshot)["verified"])
+        is_pause=integrity["is_exact_pause_member"]
+        self.assertTrue(is_pause("pause"));self.assertTrue(is_pause("./pause"));self.assertFalse(is_pause("etc/passwd"));self.assertFalse(is_pause("."))
+        for alias in ("././pause","/pause","pause/","foo/../pause","../pause"):
+            with self.assertRaises(AssertionError):is_pause(alias)
+        with tempfile.TemporaryDirectory() as directory:
+            p=Path(directory);(p/"pause").write_bytes(payload);(p/"symlink").symlink_to("pause")
+            fd=os.open(p,os.O_RDONLY|os.O_DIRECTORY)
+            try:
+                self.assertEqual(integrity["read_regular"](fd,"pause",1024,"test")[0],payload)
+                with self.assertRaises(OSError):integrity["read_regular"](fd,"symlink",1024,"test")
+                with self.assertRaises(AssertionError):integrity["read_regular"](fd,"../pause",1024,"test")
+                # Exact nofollow stat for the directory entry must still be
+                # that open descriptor, not a replacement with another inode.
+                (p/"replacement").write_bytes(payload)
+                replacement=os.stat(p/"replacement")
+                with patch.object(os,"stat",return_value=replacement):
+                    with self.assertRaises(AssertionError):integrity["read_regular"](fd,"pause",1024,"test")
+                (p/"pause").chmod(0o666)
+                with self.assertRaises(AssertionError):integrity["read_regular"](fd,"pause",1024,"test",root_owned=True)
+            finally:os.close(fd)
+
+    def test_guest_prepost_integrity_must_match_before_run(self):
+        guest=runpy.run_path(str(Path(__file__).with_name("cri-only-power-loss-guest.py")))
+        post=guest["post_cut_integrity"]; ns=post.__globals__
+        good={"verified":True,"fixtureHash":"same"}; image={"imageBytes":1234}
+        body={"image":image,"preCutIntegrity":good}
+        with patch.dict(ns,{"require_same_cached_pause_image":lambda value:value}), patch.dict(ns["INTEGRITY"],{"verify_pause":lambda value:good}):
+            self.assertEqual(post(body),(image,good))
+            with self.assertRaises(AssertionError):post({"image":image})
+        with patch.dict(ns,{"require_same_cached_pause_image":lambda value:value}), patch.dict(ns["INTEGRITY"],{"verify_pause":lambda value:{"verified":True,"fixtureHash":"changed"}}):
+            self.assertFalse(post(body)[1]["verified"])
+
     def test_outer_journal_independent_of_guest_and_other_probe_failures(self):
         outer = runpy.run_path(str(Path(__file__).with_name("host-power-loss.py")))
         class Process:

@@ -157,7 +157,8 @@ def exact_artifact(work, runtime_only=False):
     if runtime_only:
         selection = ("scripts", "network", "packaging/systemd/bloodk8s-network.service",
                      "packaging/systemd/bloodk8s-containerd.service", "tests/e2e/containerd-sigkill.py",
-                     "tests/e2e/host-power-loss-guest.py", "tests/e2e/cri-only-power-loss-guest.py")
+                     "tests/e2e/host-power-loss-guest.py", "tests/e2e/cri-only-power-loss-guest.py",
+                     "tests/e2e/cri-image-integrity.py")
     names = git("ls-files", "-z", "--", *selection).decode().split("\0")
     files = [n for n in names if n]
     require(all((ROOT / name).is_file() and not (ROOT / name).is_symlink() for name in files),
