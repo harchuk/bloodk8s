@@ -155,6 +155,18 @@ This matches [systemd v255 mask creation](https://github.com/systemd/systemd/blo
 and [namespace masking](https://github.com/systemd/systemd/blob/v255/src/core/namespace.c).
 No connection or payload is sent to the host Docker daemon.
 
+Use a dedicated API-only host without co-located privileged runtime sockets
+or auxiliary management services accessible by this account. Do not add the
+service user to containerd, Docker, administrative or other privileged
+supplementary groups. The unit's `InaccessiblePaths=-...` entries intentionally
+permit absent paths; a daemon or socket created after mount setup is not
+guaranteed to be masked by that existing namespace. Do not introduce new
+privileged services or writable socket paths during operation; perform an
+explicit reviewed host provisioning change and re-run the isolation gate
+before restarting an eligible service. The startup preflight and the tested
+mount masks do not establish general isolation from every arbitrary host
+service or future pathname.
+
 Use a **complete verified release archive** (including HA unit, preflight,
 HA provisioning helpers and installed etcd gateway), not the minimal
 standalone manual-copy example. Install only the dedicated HA release under

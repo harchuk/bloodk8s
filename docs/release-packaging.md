@@ -141,3 +141,21 @@ the normalized archive SHA-256 and internal file manifest. The focused
 archive test uses controlled structural fixtures (never executed); the
 current tracked support-link test and real candidate rebuild/verification
 are separate release CI steps.
+
+### Release workflow dependency references
+
+All external actions in `release-candidate.yml` resolve to full commit SHAs,
+not moving major tags. The package and systemd jobs use the revisions
+observed in the successful [qualification run 53289289002](https://github.com/harchuk/bloodk8s/actions/runs/53289289002):
+[checkout](https://github.com/actions/checkout/commit/11d5960a326750d5838078e36cf38b85af677262),
+[setup-go](https://github.com/actions/setup-go/commit/40f1582b2485089dde7abd97c1529aa768e1baff),
+[upload-artifact](https://github.com/actions/upload-artifact/commit/ea165f8d65b6e75b540449e92b4886f43607fa02)
+and [download-artifact](https://github.com/actions/download-artifact/commit/d3f86a106a0bac45b974a628896c90dbdf5c8093).
+Previously pinned scanner/attestation references are unchanged. Checkouts do
+not persist credentials. The static release workflow regression rejects
+mutable external action references and changes to the narrow signing
+permission/dependency boundary; the actual release pipeline still tests the
+exact package and runs the signing/verification job only on trusted public
+canonical main. This is not a claim that every dependency, runner OS image,
+package mirror or other project workflow is pinned or independently audited.
+Reviewed upgrades must update pins and rerun the release qualification.
