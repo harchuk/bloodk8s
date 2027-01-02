@@ -1,0 +1,484 @@
+{
+  "actual_named_get_acks": 12,
+  "actual_seed_acks": 8,
+  "gateway_sha256": "a867ccb9894f2d4c440938996ce4fbfdf4dab245757385ee205c98db42156c62",
+  "named_get_latency": {
+    "count": 12,
+    "max_ms": 717.655,
+    "p50_ms": 215.437,
+    "p95_ms": 717.655,
+    "p99_ms": 717.655
+  },
+  "native_sha256": "1d7885a3ffd790558e470de65ec50f2b48a10487ec424c9907a345ef2970631e",
+  "phases": {
+    "active": {
+      "lease-grant-other": {
+        "actual_calls": 1,
+        "failed": 0,
+        "phase_latency": {
+          "auth_connect": {
+            "count": 1,
+            "max_ms": 5.989,
+            "p50_ms": 5.989,
+            "p95_ms": 5.989,
+            "p99_ms": 5.989
+          },
+          "auth_request": {
+            "count": 1,
+            "max_ms": 0.15,
+            "p50_ms": 0.15,
+            "p95_ms": 0.15,
+            "p99_ms": 0.15
+          },
+          "authenticate": {
+            "count": 1,
+            "max_ms": 75.533,
+            "p50_ms": 75.533,
+            "p95_ms": 75.533,
+            "p99_ms": 75.533
+          },
+          "authenticate_except_nested_connect": {
+            "count": 1,
+            "max_ms": 69.544,
+            "p50_ms": 69.544,
+            "p95_ms": 69.544,
+            "p99_ms": 69.544
+          },
+          "connect": {
+            "count": 1,
+            "max_ms": 5.989,
+            "p50_ms": 5.989,
+            "p95_ms": 5.989,
+            "p99_ms": 5.989
+          },
+          "execute": {
+            "count": 1,
+            "max_ms": 78.575,
+            "p50_ms": 78.575,
+            "p95_ms": 78.575,
+            "p99_ms": 78.575
+          },
+          "execute_except_nested_authenticate": {
+            "count": 1,
+            "max_ms": 3.043,
+            "p50_ms": 3.043,
+            "p95_ms": 3.043,
+            "p99_ms": 3.043
+          },
+          "request_bytes": {
+            "count": 1,
+            "max_ms": 0.099,
+            "p50_ms": 0.099,
+            "p95_ms": 0.099,
+            "p99_ms": 0.099
+          },
+          "script_elapsed_excluding_interpreter_start": {
+            "count": 1,
+            "max_ms": 103.56,
+            "p50_ms": 103.56,
+            "p95_ms": 103.56,
+            "p99_ms": 103.56
+          },
+          "tls_context": {
+            "count": 1,
+            "max_ms": 5.357,
+            "p50_ms": 5.357,
+            "p95_ms": 5.357,
+            "p99_ms": 5.357
+          }
+        },
+        "successful": 1
+      },
+      "lease-keepalive-other": {
+        "actual_calls": 16,
+        "failed": 0,
+        "phase_latency": {
+          "auth_connect": {
+            "count": 16,
+            "max_ms": 23.828,
+            "p50_ms": 5.366,
+            "p95_ms": 23.828,
+            "p99_ms": 23.828
+          },
+          "auth_request": {
+            "count": 16,
+            "max_ms": 0.752,
+            "p50_ms": 0.145,
+            "p95_ms": 0.752,
+            "p99_ms": 0.752
+          },
+          "authenticate": {
+            "count": 16,
+            "max_ms": 133.598,
+            "p50_ms": 80.944,
+            "p95_ms": 133.598,
+            "p99_ms": 133.598
+          },
+          "authenticate_except_nested_connect": {
+            "count": 16,
+            "max_ms": 128.445,
+            "p50_ms": 74.548,
+            "p95_ms": 128.445,
+            "p99_ms": 128.445
+          },
+          "connect": {
+            "count": 16,
+            "max_ms": 23.828,
+            "p50_ms": 5.366,
+            "p95_ms": 23.828,
+            "p99_ms": 23.828
+          },
+          "execute": {
+            "count": 16,
+            "max_ms": 134.857,
+            "p50_ms": 82.185,
+            "p95_ms": 134.857,
+            "p99_ms": 134.857
+          },
+          "execute_except_nested_authenticate": {
+            "count": 16,
+            "max_ms": 3.026,
+            "p50_ms": 1.095,
+            "p95_ms": 3.026,
+            "p99_ms": 3.026
+          },
+          "request_bytes": {
+            "count": 16,
+            "max_ms": 1.791,
+            "p50_ms": 0.075,
+            "p95_ms": 1.791,
+            "p99_ms": 1.791
+          },
+          "script_elapsed_excluding_interpreter_start": {
+            "count": 16,
+            "max_ms": 190.716,
+            "p50_ms": 108.214,
+            "p95_ms": 190.716,
+            "p99_ms": 190.716
+          },
+          "tls_context": {
+            "count": 16,
+            "max_ms": 17.263,
+            "p50_ms": 3.336,
+            "p95_ms": 17.263,
+            "p99_ms": 17.263
+          }
+        },
+        "successful": 16
+      },
+      "txn-compare-only": {
+        "actual_calls": 9,
+        "failed": 0,
+        "phase_latency": {
+          "auth_connect": {
+            "count": 9,
+            "max_ms": 18.381,
+            "p50_ms": 6.763,
+            "p95_ms": 18.381,
+            "p99_ms": 18.381
+          },
+          "auth_request": {
+            "count": 9,
+            "max_ms": 0.149,
+            "p50_ms": 0.145,
+            "p95_ms": 0.149,
+            "p99_ms": 0.149
+          },
+          "authenticate": {
+            "count": 9,
+            "max_ms": 122.33,
+            "p50_ms": 91.334,
+            "p95_ms": 122.33,
+            "p99_ms": 122.33
+          },
+          "authenticate_except_nested_connect": {
+            "count": 9,
+            "max_ms": 113.004,
+            "p50_ms": 83.598,
+            "p95_ms": 113.004,
+            "p99_ms": 113.004
+          },
+          "connect": {
+            "count": 9,
+            "max_ms": 18.381,
+            "p50_ms": 6.763,
+            "p95_ms": 18.381,
+            "p99_ms": 18.381
+          },
+          "execute": {
+            "count": 9,
+            "max_ms": 123.456,
+            "p50_ms": 92.614,
+            "p95_ms": 123.456,
+            "p99_ms": 123.456
+          },
+          "execute_except_nested_authenticate": {
+            "count": 9,
+            "max_ms": 4.269,
+            "p50_ms": 1.341,
+            "p95_ms": 4.269,
+            "p99_ms": 4.269
+          },
+          "request_bytes": {
+            "count": 9,
+            "max_ms": 0.133,
+            "p50_ms": 0.103,
+            "p95_ms": 0.133,
+            "p99_ms": 0.133
+          },
+          "script_elapsed_excluding_interpreter_start": {
+            "count": 9,
+            "max_ms": 169.216,
+            "p50_ms": 115.964,
+            "p95_ms": 169.216,
+            "p99_ms": 169.216
+          },
+          "tls_context": {
+            "count": 9,
+            "max_ms": 7.319,
+            "p50_ms": 5.017,
+            "p95_ms": 7.319,
+            "p99_ms": 7.319
+          }
+        },
+        "successful": 9
+      },
+      "txn-full-range": {
+        "actual_calls": 59,
+        "failed": 0,
+        "phase_latency": {
+          "auth_connect": {
+            "count": 59,
+            "max_ms": 12.814,
+            "p50_ms": 5.838,
+            "p95_ms": 11.862,
+            "p99_ms": 12.814
+          },
+          "auth_request": {
+            "count": 59,
+            "max_ms": 2.618,
+            "p50_ms": 0.148,
+            "p95_ms": 1.584,
+            "p99_ms": 2.618
+          },
+          "authenticate": {
+            "count": 59,
+            "max_ms": 161.124,
+            "p50_ms": 83.473,
+            "p95_ms": 134.703,
+            "p99_ms": 161.124
+          },
+          "authenticate_except_nested_connect": {
+            "count": 59,
+            "max_ms": 155.961,
+            "p50_ms": 77.323,
+            "p95_ms": 129.14,
+            "p99_ms": 155.961
+          },
+          "connect": {
+            "count": 59,
+            "max_ms": 12.814,
+            "p50_ms": 5.838,
+            "p95_ms": 11.862,
+            "p99_ms": 12.814
+          },
+          "execute": {
+            "count": 59,
+            "max_ms": 162.781,
+            "p50_ms": 86.247,
+            "p95_ms": 141.131,
+            "p99_ms": 162.781
+          },
+          "execute_except_nested_authenticate": {
+            "count": 59,
+            "max_ms": 8.697,
+            "p50_ms": 2.799,
+            "p95_ms": 6.428,
+            "p99_ms": 8.697
+          },
+          "request_bytes": {
+            "count": 59,
+            "max_ms": 0.841,
+            "p50_ms": 0.095,
+            "p95_ms": 0.288,
+            "p99_ms": 0.841
+          },
+          "script_elapsed_excluding_interpreter_start": {
+            "count": 59,
+            "max_ms": 190.565,
+            "p50_ms": 110.841,
+            "p95_ms": 169.984,
+            "p99_ms": 190.565
+          },
+          "tls_context": {
+            "count": 59,
+            "max_ms": 21.371,
+            "p50_ms": 3.483,
+            "p95_ms": 9.194,
+            "p99_ms": 21.371
+          }
+        },
+        "successful": 59
+      },
+      "txn-other": {
+        "actual_calls": 15,
+        "failed": 0,
+        "phase_latency": {
+          "auth_connect": {
+            "count": 15,
+            "max_ms": 10.833,
+            "p50_ms": 5.91,
+            "p95_ms": 10.833,
+            "p99_ms": 10.833
+          },
+          "auth_request": {
+            "count": 15,
+            "max_ms": 0.269,
+            "p50_ms": 0.144,
+            "p95_ms": 0.269,
+            "p99_ms": 0.269
+          },
+          "authenticate": {
+            "count": 15,
+            "max_ms": 134.868,
+            "p50_ms": 80.342,
+            "p95_ms": 134.868,
+            "p99_ms": 134.868
+          },
+          "authenticate_except_nested_connect": {
+            "count": 15,
+            "max_ms": 124.717,
+            "p50_ms": 73.507,
+            "p95_ms": 124.717,
+            "p99_ms": 124.717
+          },
+          "connect": {
+            "count": 15,
+            "max_ms": 10.833,
+            "p50_ms": 5.91,
+            "p95_ms": 10.833,
+            "p99_ms": 10.833
+          },
+          "execute": {
+            "count": 15,
+            "max_ms": 138.678,
+            "p50_ms": 83.845,
+            "p95_ms": 138.678,
+            "p99_ms": 138.678
+          },
+          "execute_except_nested_authenticate": {
+            "count": 15,
+            "max_ms": 5.995,
+            "p50_ms": 3.593,
+            "p95_ms": 5.995,
+            "p99_ms": 5.995
+          },
+          "request_bytes": {
+            "count": 15,
+            "max_ms": 0.367,
+            "p50_ms": 0.144,
+            "p95_ms": 0.367,
+            "p99_ms": 0.367
+          },
+          "script_elapsed_excluding_interpreter_start": {
+            "count": 15,
+            "max_ms": 158.891,
+            "p50_ms": 113.119,
+            "p95_ms": 158.891,
+            "p99_ms": 158.891
+          },
+          "tls_context": {
+            "count": 15,
+            "max_ms": 8.076,
+            "p50_ms": 3.951,
+            "p95_ms": 8.076,
+            "p99_ms": 8.076
+          }
+        },
+        "successful": 15
+      }
+    },
+    "standby": {
+      "txn-other": {
+        "actual_calls": 14,
+        "failed": 0,
+        "phase_latency": {
+          "auth_connect": {
+            "count": 14,
+            "max_ms": 15.369,
+            "p50_ms": 5.246,
+            "p95_ms": 15.369,
+            "p99_ms": 15.369
+          },
+          "auth_request": {
+            "count": 14,
+            "max_ms": 0.766,
+            "p50_ms": 0.167,
+            "p95_ms": 0.766,
+            "p99_ms": 0.766
+          },
+          "authenticate": {
+            "count": 14,
+            "max_ms": 159.555,
+            "p50_ms": 85.939,
+            "p95_ms": 159.555,
+            "p99_ms": 159.555
+          },
+          "authenticate_except_nested_connect": {
+            "count": 14,
+            "max_ms": 154.975,
+            "p50_ms": 76.229,
+            "p95_ms": 154.975,
+            "p99_ms": 154.975
+          },
+          "connect": {
+            "count": 14,
+            "max_ms": 15.369,
+            "p50_ms": 5.246,
+            "p95_ms": 15.369,
+            "p99_ms": 15.369
+          },
+          "execute": {
+            "count": 14,
+            "max_ms": 163.231,
+            "p50_ms": 89.027,
+            "p95_ms": 163.231,
+            "p99_ms": 163.231
+          },
+          "execute_except_nested_authenticate": {
+            "count": 14,
+            "max_ms": 4.678,
+            "p50_ms": 2.311,
+            "p95_ms": 4.678,
+            "p99_ms": 4.678
+          },
+          "request_bytes": {
+            "count": 14,
+            "max_ms": 1.508,
+            "p50_ms": 0.077,
+            "p95_ms": 1.508,
+            "p99_ms": 1.508
+          },
+          "script_elapsed_excluding_interpreter_start": {
+            "count": 14,
+            "max_ms": 180.78,
+            "p50_ms": 112.553,
+            "p95_ms": 180.78,
+            "p99_ms": 180.78
+          },
+          "tls_context": {
+            "count": 14,
+            "max_ms": 13.348,
+            "p50_ms": 3.23,
+            "p95_ms": 13.348,
+            "p99_ms": 13.348
+          }
+        },
+        "successful": 14
+      }
+    }
+  },
+  "scope": "actual disposable 3-member encrypted records-v1, two API replicas; overlapping phase timings, no SLA",
+  "source_commit": "3916b1d80c6309ff6489d7c6932b92b1e2a245b7",
+  "status": "completed"
+}

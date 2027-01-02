@@ -347,6 +347,41 @@ fn default_zero_workload_status(kind:str,state:std.json.Value)->bool {
     kind=="statefulsets" && state.len()==2u64 && f(state,"replicas").as_u64()==.Some(0u64) && f(state,"availableReplicas").as_u64()==.Some(0u64)
 }
 
+// A single fully validated request-local observation for ConfigMap admission.
+// It contains only the requested Namespace existence and same-namespace
+// ConfigMaps; no journal or unrelated resource is retained in this view.
+// The existing conditional store operations retain their fresh authoritative
+// observation and commit. Bind that CAS to this admission revision.
+struct ConfigMapAdmissionView {
+    revision:u64=0u64,
+    namespace_found:bool=false,
+    records:Vec<bloodk8s.store.Record>=[],
+}
+fn configmap_admission_view(snapshot:bloodk8s.store.Snapshot,ns:str)->ConfigMapAdmissionView {
+    let view=ConfigMapAdmissionView{revision:snapshot.revision}
+    for r in snapshot.records {
+        if r.kind=="namespaces" && r.namespace_=="" && r.name==ns {view.namespace_found=true}
+        if r.kind=="configmaps" && r.namespace_==ns {view.records.push(r.clone())}
+    }
+    move view
+}
+fn configmap_admission_prior(view:ConfigMapAdmissionView,name:str)->Option<std.json.Value> {
+    for r in view.records {if r.name==name {return .Some(r.value.clone())}}
+    .None
+}
+
+// Same existing fresh observe/put_checked/CAS path; the admission revision
+// additionally binds Namespace identity and any relevant object changes.
+// Even an unrelated intervening mutation is an explicit retryable conflict.
+fn configmap_admission_commit(ns:str,name:str,creating:bool,revision:u64,prior:std.json.Value,value:std.json.Value)->Option<std.json.Value> needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
+    if creating {
+        bloodk8s.store.put_if_absent_at_revision("configmaps",ns,name,revision,value)?
+    }else{
+        let meta=f(prior,"metadata")
+        bloodk8s.store.put_if_version_at_revision("configmaps",ns,name,s(meta,"uid"),s(meta,"resourceVersion"),revision,value)?
+    }
+}
+
 fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->http.Response needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Random,bloodk8s.services.SyncClock} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
     if read_only(kind){return failure(405,"MethodNotAllowed","Resource is controller managed")}
     if namespaced(kind) && ns==""{return failure(400,"BadRequest","Namespace required")}
@@ -355,8 +390,11 @@ fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->h
     let strategic=content=="application/strategic-merge-patch+json" || content.starts_with("application/strategic-merge-patch+json;")
     let applying=method==.Patch && bloodk8s.ssa.media(content)
     let service_snapshot:Option<bloodk8s.store.Snapshot>=if kind=="services" && applying{.Some(bloodk8s.store.read()?)}else{.None}
+    let cm_view=if kind=="configmaps" {configmap_admission_view(bloodk8s.store.read()?,ns)} else {ConfigMapAdmissionView{}}
+    // Keep Service Apply's own snapshot/authorization branch, and preserve
+    // Namespace-not-found precedence over ConfigMap body/media validation.
     if ns!=""{
-        let namespace_exists=if service_snapshot is .Some(snap){bloodk8s.service_ssa.object_in(snap,"namespaces","",ns).is_some()}else{bloodk8s.store.get("namespaces","",ns)?.is_some()}
+        let namespace_exists=if kind=="configmaps"{cm_view.namespace_found}else if service_snapshot is .Some(snap){bloodk8s.service_ssa.object_in(snap,"namespaces","",ns).is_some()}else{bloodk8s.store.get("namespaces","",ns)?.is_some()}
         if !namespace_exists{return missing("namespaces",ns)}
     }
     let managed=kind=="configmaps" || kind=="deployments" || kind=="services"
@@ -374,7 +412,8 @@ fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->h
     let body_name=s(f(body,"metadata"),"name")
     let actual=if method==.Post {body_name} else {name}
     if !bloodk8s.admission.resource_name(kind,actual) || (body_name!="" && body_name!=actual){return invalid("Invalid or mismatched name")}
-    let old=if service_snapshot is .Some(snap){bloodk8s.service_ssa.object_in(snap,kind,ns,actual)}else{bloodk8s.store.get(kind,ns,actual)?}
+    let cm_revision=cm_view.revision
+    let old=if kind=="configmaps"{configmap_admission_prior(cm_view,actual)}else if service_snapshot is .Some(snap){bloodk8s.service_ssa.object_in(snap,kind,ns,actual)}else{bloodk8s.store.get(kind,ns,actual)?}
     let creating=method==.Post || (applying && old.is_none())
     let service_access:Option<bloodk8s.auth.Access>=.None
     if service_snapshot is .Some(snap){
@@ -522,6 +561,12 @@ fn resource_write(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->h
         return json(if creating{201}else{200},saved)
     }
     if managed && !creating && bloodk8s.ssa.equal(previous,value){return json(200,previous)}
+    if kind=="configmaps" {
+        let .Some(committed)=configmap_admission_commit(ns,actual,creating,cm_revision,previous,value)? else {
+            return failure(409,"Conflict","ConfigMap admission state changed")
+        }
+        return json(if creating {201} else {200},committed)
+    }
     json(if creating {201} else {200},bloodk8s.store.put(kind,ns,actual,value)?)
 }
 fn scale(req:http.Request,kind:str,ns:str,name:str,q:Vec<(str,str)>)->http.Response needs {std.sys.Fs,std.sys.Process,std.sys.Random,std.sys.Clock} fails {std.sys.IoError,std.Malformed,std.json.Bad} {
@@ -764,4 +809,97 @@ test "typed workload create status only accepts exact required zero defaults" {
     assert !default_zero_workload_status("statefulsets",parse(r#"{"replicas":"0","availableReplicas":0}"#))
     assert !default_zero_workload_status("statefulsets",parse(r#"{"replicas":1,"availableReplicas":0}"#))
     assert !default_zero_workload_status("deployments",parse(r#"{"replicas":0}"#))
+}
+
+
+// Pure fixture tests only the request-local projection. Real authenticated
+// ConfigMap API integration covers write admission, persistence and watches.
+test "ConfigMap admission projection is exact, namespace scoped and excludes unrelated records" {
+    let snapshot=bloodk8s.store.Snapshot{revision:42u64,records:[
+        bloodk8s.store.Record{kind:"namespaces",namespace_:"",name:"alpha",value:obj()},
+        bloodk8s.store.Record{kind:"namespaces",namespace_:"",name:"beta",value:obj()},
+        bloodk8s.store.Record{kind:"configmaps",namespace_:"alpha",name:"same",value:t("alpha")},
+        bloodk8s.store.Record{kind:"configmaps",namespace_:"beta",name:"same",value:t("beta")},
+        bloodk8s.store.Record{kind:"secrets",namespace_:"alpha",name:"same",value:t("not-a-configmap")},
+    ]}
+    let alpha=configmap_admission_view(snapshot,"alpha")
+    assert alpha.namespace_found && alpha.revision==42u64
+    assert alpha.records.len()==1u64
+    assert configmap_admission_prior(alpha,"same")==.Some(t("alpha"))
+    assert configmap_admission_prior(alpha,"missing").is_none()
+    let beta=configmap_admission_view(snapshot,"beta")
+    assert beta.namespace_found
+    assert configmap_admission_prior(beta,"same")==.Some(t("beta"))
+    let missing=configmap_admission_view(snapshot,"missing")
+    assert !missing.namespace_found
+    assert missing.records.len()==0u64
+    assert configmap_admission_prior(missing,"same").is_none()
+}
+
+test "ConfigMap admission CAS rejects lost Namespace generation and raced creation without journal writes" {
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed} {
+        let ns=parse(r#"{ "kind":"Namespace","metadata":{"name":"alpha"}}"#)
+        let v=parse(r#"{ "kind":"ConfigMap","metadata":{"name":"x","namespace":"alpha"},"data":{"key":"old"}}"#)
+        let first=bloodk8s.store.put("namespaces","","alpha",ns)?
+        let admission=configmap_admission_view(bloodk8s.store.read()?,"alpha")
+        assert admission.namespace_found
+        assert bloodk8s.store.remove("namespaces","","alpha")?
+        let replacement=bloodk8s.store.put("namespaces","","alpha",ns)?
+        assert s(f(first,"metadata"),"uid")!=s(f(replacement,"metadata"),"uid")
+        let before=bloodk8s.store.read()?
+        assert configmap_admission_commit("alpha","x",true,admission.revision,obj(),v)?.is_none()
+        let after=bloodk8s.store.read()?
+        assert after.revision==before.revision && after.events.len()==before.events.len()
+        assert bloodk8s.store.get("configmaps","alpha","x")?.is_none()
+        let fresh=configmap_admission_view(after,"alpha")
+        let .Some(raced)=configmap_admission_commit("alpha","x",true,fresh.revision,obj(),v)? else{assert false;return}
+        let old_revision=bloodk8s.store.revision()?
+        assert configmap_admission_commit("alpha","x",true,fresh.revision,obj(),set(v,"data",parse(r#"{"key":"raced"}"#)))?.is_none()
+        assert bloodk8s.store.revision()?==old_revision
+        assert bloodk8s.store.get("configmaps","alpha","x")?==.Some(raced.clone())
+        // A different namespace's legitimate mutation conservatively invalidates
+        // the admitted global revision; neither namespace is overwritten.
+        let other_ns=parse(r#"{"kind":"Namespace","metadata":{"name":"beta"}}"#)
+        let stable=bloodk8s.store.read()?
+        let other=bloodk8s.store.put("namespaces","","beta",other_ns)?
+        let unrelated=bloodk8s.store.read()?
+        assert configmap_admission_commit("alpha","x",false,stable.revision,raced.clone(),set(v,"data",parse(r#"{"key":"unrelated-race"}"#)))?.is_none()
+        let denied=bloodk8s.store.read()?
+        assert denied.revision==unrelated.revision && denied.events.len()==unrelated.events.len()
+        assert bloodk8s.store.get("configmaps","alpha","x")?==.Some(raced.clone())
+        assert bloodk8s.store.get("namespaces","","beta")?==.Some(other)
+        assert bloodk8s.store.get("configmaps","beta","x")?.is_none()
+    }
+}
+
+test "ConfigMap admission CAS rejects recreated and newly immutable targets without journal writes" {
+    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed} {
+        let ns=parse(r#"{"kind":"Namespace","metadata":{"name":"alpha"}}"#)
+        let v=parse(r#"{"kind":"ConfigMap","metadata":{"name":"x","namespace":"alpha"},"data":{"key":"old"}}"#)
+        let _=bloodk8s.store.put("namespaces","","alpha",ns)?
+        let original=bloodk8s.store.put("configmaps","alpha","x",v)?
+        let admission=configmap_admission_view(bloodk8s.store.read()?,"alpha")
+        let admitted_revision=admission.revision
+        let .Some(prior)=configmap_admission_prior(admission,"x") else{assert false;return}
+        assert bloodk8s.store.remove("configmaps","alpha","x")?
+        let replacement=bloodk8s.store.put("configmaps","alpha","x",v)?
+        assert s(f(original,"metadata"),"uid")!=s(f(replacement,"metadata"),"uid")
+        let before=bloodk8s.store.read()?
+        let changed=set(v,"data",parse(r#"{"key":"new"}"#))
+        assert configmap_admission_commit("alpha","x",false,admitted_revision,prior,changed)?.is_none()
+        let after=bloodk8s.store.read()?
+        assert after.revision==before.revision && after.events.len()==before.events.len()
+        assert bloodk8s.store.get("configmaps","alpha","x")?==.Some(replacement.clone())
+        let fresh=configmap_admission_view(after,"alpha")
+        let immutable=bloodk8s.store.put("configmaps","alpha","x",set(replacement.clone(),"immutable",parse("true")))?
+        let stable=bloodk8s.store.read()?
+        assert configmap_admission_commit("alpha","x",false,fresh.revision,replacement,changed)?.is_none()
+        let denied=bloodk8s.store.read()?
+        assert denied.revision==stable.revision && denied.events.len()==stable.events.len()
+        assert bloodk8s.store.get("configmaps","alpha","x")?==.Some(immutable.clone())
+        assert f(immutable,"data")==f(v,"data")
+        let .Some(updated)=configmap_admission_commit("alpha","x",false,denied.revision,immutable.clone(),set(immutable.clone(),"metadata",set(f(immutable,"metadata"),"labels",parse(r#"{"fresh":"yes"}"#))))? else{assert false;return}
+        assert s(f(updated,"metadata"),"uid")==s(f(immutable,"metadata"),"uid")
+        assert bloodk8s.store.revision()?==denied.revision+1u64
+    }
 }

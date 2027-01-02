@@ -524,7 +524,7 @@ def main():
     p.add_argument('--targets',type=int,nargs='+',default=[100,1000])
     p.add_argument('--seed-budget',type=int,default=900)
     p.add_argument('--native-port',type=int,default=18117);p.add_argument('--tls-port',type=int,default=16517)
-    p.add_argument('--stop-file',type=Path);p.add_argument('--checkpoint-file',type=Path);p.add_argument('--source-commit',required=True);p.add_argument('--source-variant',choices=('baseline','local-controller-fast'),default='baseline');a=p.parse_args()
+    p.add_argument('--stop-file',type=Path);p.add_argument('--checkpoint-file',type=Path);p.add_argument('--source-commit',required=True);p.add_argument('--source-variant',choices=('baseline','local-controller-fast','configmap-admission'),default='baseline');p.add_argument('--candidate-native-diff-sha256');a=p.parse_args()
     require(os.environ.get('BLOODK8S_SCALE_BENCH_DISPOSABLE')=='1','explicit-disposable-scaling-required')
     signal.signal(signal.SIGTERM,lambda *_:STOP.set())
     signal.signal(signal.SIGINT,lambda *_:STOP.set())
@@ -534,7 +534,13 @@ def main():
     require(subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()==a.source_commit,'source-commit-mismatch')
     diff_files=set(subprocess.check_output(['git','diff','--name-only','--','src'],cwd=ROOT,text=True).splitlines())
     if a.mode=='ha-records':
-        require(a.source_variant=='baseline' and not diff_files,'ha-requires-exact-clean-native-source')
+        if a.source_variant=='baseline':
+            require(not diff_files and a.candidate_native_diff_sha256 is None,'ha-baseline-requires-exact-clean-native-source')
+        elif a.source_variant=='configmap-admission':
+            require(diff_files=={'src/api.blood'},'ha-configmap-candidate-native-delta')
+            actual=hashlib.sha256(subprocess.check_output(['git','diff','--','src'],cwd=ROOT)).hexdigest()
+            require(a.candidate_native_diff_sha256==actual,'ha-configmap-candidate-diff-sha256-mismatch')
+        else:raise RuntimeError('unsupported-ha-source-variant')
         require(not subprocess.check_output(['git','diff','--','adapter','tests/ha-api-failover-live.py'],cwd=ROOT),'ha-requires-exact-adapters-and-fixture')
     else:
         require(diff_files==({'src/main.blood'} if a.source_variant=='baseline' else {'src/main.blood','src/ha_controller.blood'}),'unexpected-native-source-delta')

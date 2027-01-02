@@ -31,6 +31,37 @@ kc create cm cm-api -n cm-isolated --from-literal=key=isolated
 [[ "$(kc get cm -A -o json | python3 -c 'import sys,json; print(len([v for v in json.load(sys.stdin)["items"] if v["metadata"]["name"]=="cm-api"]))')" == 2 ]]
 kc get cm cm-api | grep -E 'cm-api[[:space:]]+2[[:space:]]+'
 rv="$(kc get cm cm-api -o jsonpath='{.metadata.resourceVersion}')"
+# Preserve rejection precedence, prior-value checks and namespace isolation
+# for the request-local admission view. Every rejected request must leave
+# both existing ConfigMaps byte-for-byte unchanged.
+kc get cm cm-api -o json >"$state/cm-admission-before.json"
+kc get cm cm-api -n cm-isolated -o json >"$state/cm-admission-isolated-before.json"
+raw_reject() {
+  local method=$1 path=$2 media=$3 body=$4 expected=$5 reason=$6 observed
+  observed="$(curl --cacert "$state/api.crt" --header "@$state/auth-header" -sS --max-time 10 \
+    -X "$method" -H "Content-Type: $media" --data-binary "$body" \
+    -o "$state/cm-admission-status.json" -w '%{http_code}' "https://127.0.0.1:6443$path")"
+  [[ "$observed" == "$expected" ]]
+  python3 - "$state/cm-admission-status.json" "$expected" "$reason" <<'CM_STATUS'
+import json,sys
+value=json.load(open(sys.argv[1]))
+assert value["kind"]=="Status" and value["code"]==int(sys.argv[2]) and value["reason"]==sys.argv[3], value
+CM_STATUS
+}
+raw_reject POST /api/v1/namespaces/cm-absent/configmaps text/plain not-json 404 NotFound
+raw_reject POST /api/v1/namespaces/default/configmaps text/plain not-json 415 UnsupportedMediaType
+raw_reject POST /api/v1/namespaces/default/configmaps application/json not-json 400 BadRequest
+raw_reject POST /api/v1/namespaces/default/configmaps application/json '{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"cm-api"},"data":{"key":"duplicate"}}' 409 AlreadyExists
+raw_reject PATCH /api/v1/namespaces/default/configmaps/cm-absent application/merge-patch+json '{"data":{"key":"missing"}}' 404 NotFound
+raw_reject PATCH /api/v1/namespaces/default/configmaps/cm-api application/merge-patch+json '{"metadata":{"resourceVersion":"1"},"data":{"key":"stale"}}' 409 Conflict
+kc get cm cm-api -o json >"$state/cm-admission-after.json"
+kc get cm cm-api -n cm-isolated -o json >"$state/cm-admission-isolated-after.json"
+python3 - "$state" <<'CM_SAME'
+import json,pathlib,sys
+state=pathlib.Path(sys.argv[1])
+for prefix in ('cm-admission','cm-admission-isolated'):
+    assert json.loads((state/(prefix+'-before.json')).read_bytes())==json.loads((state/(prefix+'-after.json')).read_bytes())
+CM_SAME
 kc patch cm cm-api --type=merge -p '{"data":{"key":"updated"}}'
 # Real watch reads the committed update with its resource version; no fake event.
 curl --cacert "$state/api.crt" --header "@$state/auth-header" -fsS --max-time 5 "https://127.0.0.1:6443/api/v1/namespaces/default/configmaps?watch=true&resourceVersion=$rv&timeoutSeconds=1" >"$state/cm-watch.jsonl"

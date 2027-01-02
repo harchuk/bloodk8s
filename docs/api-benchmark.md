@@ -229,3 +229,7 @@ binary `a29dfab047f23d71d87750ab740a2509c0fef6d693ddacdedee6f021b45b1e2f` and TL
 ## HA API scale qualification
 
 - [Exact 0437230 measured 100-object qualification and bounded 292-object partial](benchmarks/ha-scale-0437230.md).
+
+## ConfigMap admission matched HA trial
+
+- [Exact 3916b1d paired 100-object qualification and actual gateway phase profile](benchmarks/configmap-admission-3916b1d.md).
