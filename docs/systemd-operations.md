@@ -89,7 +89,19 @@ sudo install -m 0644 packaging/systemd/*.service packaging/systemd/bloodk8s.targ
 sudo bash -c 'cd "$1/bin"; sha256sum --check ../bin.sha256' _ "$release"
 ```
 
-Use only root-owned, non-world-writable release directories and unit files.
+Use only root-owned release directories, executable files and unit files
+that are not group or world writable. **Every ancestor** of the root-executed
+release tree must also be a real root-owned directory, without group/world
+write permission; an immutable leaf is not enough if an unprivileged actor
+can replace its parent. Only the operator-owned `current` pointer may be a
+symlink, targeting the exact reviewed revision under the release tree.
+Check this before executing any installed script as root, including
+`setup-runtime.sh`. Refuse an unsafe existing ancestor (for example a
+writable `/opt` on some hosted runners); do not recursively chown or chmod a
+shared system directory. Apply the same checks to installed runtime tools
+and their executable paths. The current standalone/worker unit templates
+still rely on correct operator provisioning of `/opt/bloodk8s`; the separate
+HA API-only preflight is not installed as a root-runtime guard.
 The hash manifest detects accidental changes; it is not a signed upstream
 release. Signed distribution and dependency provenance remain separate gates.
 
@@ -126,6 +138,35 @@ still be reviewed on the dedicated host. It does not pin the distribution's
 containerd package; check the supported runtime version evidence before
 installing or upgrading the host.
 
+## Root-run immutable package path migration gate (not yet qualified)
+
+For a future separately qualified root-runtime profile, use a fixed
+root-owned immutable release tree (for example
+`/var/lib/bloodk8s-root-release/releases/<commit>`), separate from the existing
+writable control-plane, CRI, CNI and worker state. Do not automatically
+relocate existing installations, retarget the legacy units, change service
+capabilities or modify runtime state. The operator must stage and verify
+the exact archive on a trusted host, evacuate/quiesce workloads according to
+the actual runtime policy, stop the old supervisor, verify ownership and
+absence of in-flight mutations, install the reviewed units and protected
+launcher, and explicitly validate cold startup, real runtime identity,
+CRI/CNI/IPAM/Service cleanup, restart and upgrade/rollback before adoption.
+Stopping a systemd unit alone does not establish workload quiescence.
+
+A pre-launch trust check cannot itself execute a script from an unchecked
+package path. An implementation must use a root-trusted independent
+launcher/checker (or code embedded in the installed root-owned unit), verify
+all ancestors, exact `current` target, released executable/script identity
+and permissions before invoking privileged package code, and fail closed.
+A root operator's reviewed pointer change must occur only during the
+appropriate upgrade maintenance/fencing procedure. A separate disposable
+fixture must exercise an intentionally writable-ancestor refusal without
+executing untrusted code, a freshly provisioned dedicated immutable prefix,
+actual cold boot/start with containerd/CNI/CoreDNS and standard kubectl,
+restart/upgrade preservation, and ordinary API-driven cleanup. Worker
+privilege separation remains a separate acceptance gate. There is no new
+root-runtime unit or automated migration in the present release.
+
 ## Optional dedicated HA API-only service identity
 
 The separate packaged `bloodk8s-ha-api.service` is for an explicitly
@@ -154,6 +195,18 @@ path, and no effective write permission (not an ordinary visible socket).
 This matches [systemd v255 mask creation](https://github.com/systemd/systemd/blob/v255/src/shared/dev-setup.c)
 and [namespace masking](https://github.com/systemd/systemd/blob/v255/src/core/namespace.c).
 No connection or payload is sent to the host Docker daemon.
+
+Use a dedicated API-only host without co-located privileged runtime sockets
+or auxiliary management services accessible by this account. Do not add the
+service user to containerd, Docker, administrative or other privileged
+supplementary groups. The unit's `InaccessiblePaths=-...` entries intentionally
+permit absent paths; a daemon or socket created after mount setup is not
+guaranteed to be masked by that existing namespace. Do not introduce new
+privileged services or writable socket paths during operation; perform an
+explicit reviewed host provisioning change and re-run the isolation gate
+before restarting an eligible service. The startup preflight and the tested
+mount masks do not establish general isolation from every arbitrary host
+service or future pathname.
 
 Use a **complete verified release archive** (including HA unit, preflight,
 HA provisioning helpers and installed etcd gateway), not the minimal

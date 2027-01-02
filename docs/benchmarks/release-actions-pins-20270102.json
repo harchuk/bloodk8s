@@ -1,0 +1,27 @@
+{
+  "attestationJob": 165033764485,
+  "attestationStatus": "skipped-not-canonical-main",
+  "candidateCommit": "b3af41c289c3b8f8ab8bdcddf1f0a5e90933bdee",
+  "candidateRun": 53290176115,
+  "checkoutPersistCredentials": false,
+  "dateUtc": "2027-01-02",
+  "haIsolationJob": 165033336833,
+  "immutableQualifiedActionRefs": {
+    "checkout": "11d5960a326750d5838078e36cf38b85af677262",
+    "download-artifact": "d3f86a106a0bac45b974a628896c90dbdf5c8093",
+    "setup-go": "40f1582b2485089dde7abd97c1529aa768e1baff",
+    "upload-artifact": "ea165f8d65b6e75b540449e92b4886f43607fa02"
+  },
+  "limits": "Candidate branch qualified immutable release actions and actual package/install/scanner/isolation; no new signing on branch, independent-host reproducibility and remaining toolchain/OS dependency trust separate.",
+  "normalMainAttestationRulePreserved": true,
+  "packageJob": 165032590387,
+  "previousScannerAndAttestRefsUnchanged": true,
+  "priorIntegratedMainAttestation": "passed-before-pinning",
+  "priorIntegratedMainAttestationJob": 165032749133,
+  "priorIntegratedMainCommit": "2f3a5bd3b5ee5d81c8fbc9ca39071f6a993be3d8",
+  "priorIntegratedMainRun": 53289791102,
+  "qualifiedActualJobs": 4,
+  "standaloneSystemdJob": 165033336731,
+  "status": "passed-qualification",
+  "supplyChainJob": 165033336768
+}

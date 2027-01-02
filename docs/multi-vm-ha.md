@@ -205,3 +205,46 @@ independent real attempts do not establish a speed improvement or qualify
 HA. No deadlines or leases were extended; current owner, epoch and workload
 authorization fences remain required. Further matched actual request-path
 and storage proof measurements are necessary before another behavior change.
+
+## Exact main qualification after mesh GET optimization
+
+[Exact workflow run 53289320359](https://github.com/harchuk/bloodk8s/actions/runs/53289320359)
+at main `d9ef7c2382edce700ef11818e22ee23ec7c4ad2d` included independently
+qualified mesh-plan GET snapshot reuse and SelfSubjectAccessReview. The
+pinned build, real QMP KVM, two separate Linux systemd guests (SSH A 21 s,
+B 20 s), pinned runtimes and initial active-only HA LB passed. The
+initial two-Ready gate still failed at 300 s (32 attempts); no ordinary
+placement, cross-VM Service/DNS or control-plane failover ran. Both Nodes
+reported runtime/network availability but were cordoned with zero
+allocatable Pods and no current mesh lease or capability at the final
+observation. Worker B's protected health Pod was observed Pending at
+32 s; both health Pods were observed Pending without IP or actual proof
+from 174 through 245 s. The final Pod read was unavailable, not proof
+that the Pods were absent.
+
+[Sanitized actual stage evidence](benchmarks/two-linux-vm-main-d9ef7c2-20270102.json)
+records eleven mesh-plan HTTP0 outcomes (5081–5108 ms), seven HTTP200,
+two HTTP403 and four HTTP503. The previous `26c59b5` run had twenty
+HTTP0 and ten HTTP200; these are independent attempts, not a matched
+latency experiment. There were only three ACK200 replies (A two, B one)
+and two actual clock-confirmed watcher grants, compared with five/four
+on `26c59b5` and seven grants each on `fd1ae4e` and `e29b071`.
+A's 9 s server TTL was refused; the 10 s TTL was confirmed with only
+5.768 s of initial local time remaining. Service503 and a complete
+assignment-list failure preceded a real lease expiry. B's 24 s TTL
+was confirmed with 17.759 s remaining; two assignment scans contained
+no selectable rows, then Service503/HTTP0 and a list failure. Its actual
+same-digest host verification took 198 ms; the next ACK returned503
+in 147 ms, not a successor grant. There were three ACK HTTP0 and one
+ACK503 in total. Six actual host applies succeeded. There was no
+`RunPodSandbox` or host-MAC mismatch. Thus reducing one GET path
+did not establish enough end-to-end authorized runtime opportunities.
+
+The LB logged fourteen health-down and fourteen health-up transitions
+(health-down 5003–5005 ms). Node reads recorded fifteen HTTP200
+(mean 4104.5 ms, max 7986 ms), nine fast fallback503 and eight
+approximately 8 s timeouts. These results do not qualify a local
+renewal-continuity change, broad optimization or runtime HA. No lease,
+request deadline or ownership fence was relaxed. Another exact VM run
+requires an independently qualified reduction of the measured control
+plane bottleneck, not an unchanged retry or a wider timeout.
