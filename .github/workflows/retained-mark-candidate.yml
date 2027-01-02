@@ -1,0 +1,86 @@
+name: Candidate retained terminal mark convergence
+
+on:
+  push:
+    branches: [candidate/retained-mark-20270102]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      BLOOD_TOOLCHAIN: local
+      BLOOD_CRI_REQUIRE_UNIX_TESTS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install compiler prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm pkg-config libclang-dev jq curl openssl
+      - name: Install pinned Blood compiler
+        run: |
+          bash scripts/install-blood.sh
+          echo "$PWD/.deps/blood/bin" >> "$GITHUB_PATH"
+          "$PWD/.deps/blood/bin/blood" --version
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.12"
+          cache-dependency-path: adapter/cri/go.sum
+      - name: Build real orchestrator
+        run: bash scripts/build.sh
+      - name: Unit, native codec, protocol and integration tests
+        run: bash scripts/test.sh
+      - name: Record tested binary digests
+        run: (cd bin && sha256sum bloodk8s bloodk8s-worker blood-cri blood-tls > SHA256SUMS)
+      - name: Publish exact tested binaries for independent acceptance jobs
+        uses: actions/upload-artifact@v4
+        with:
+          name: bloodk8s-tested-binaries-${{ github.sha }}
+          path: |
+            bin/bloodk8s
+            bin/bloodk8s-worker
+            bin/blood-cri
+            bin/blood-tls
+            bin/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 2
+
+  terminal-retained-logs:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {case: normal, lost_mark_ack: "0"}
+          - {case: lost-confirmation-response, lost_mark_ack: "1"}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bloodk8s-tested-binaries-${{ github.sha }}
+          path: bin/
+      - name: Verify tested binary digests and permissions
+        run: |
+          (cd bin && sha256sum -c SHA256SUMS)
+          chmod 0755 bin/bloodk8s bin/bloodk8s-worker bin/blood-cri bin/blood-tls
+      - uses: ./.github/actions/pinned-kubectl
+      - name: Prepare isolated dedicated worker runtime
+        run: |
+          sudo env BLOODK8S_WORKER_HOST=1 bash scripts/setup-worker-runtime.sh install
+          sudo env BLOODK8S_WORKER_HOST=1 bash scripts/setup-worker-runtime.sh prepare
+          sudo systemd-run --unit=bloodk8s-worker-retained-mark-${{ matrix.case }} --property=Type=simple --property=Delegate=yes /bin/bash "$(pwd)/scripts/setup-worker-runtime.sh" foreground
+          sudo bash scripts/setup-worker-runtime.sh ready
+      - name: Actual terminal retention and exact local confirmation within original 20s deadline
+        run: sudo env PATH="/usr/local/bin:$PATH" BLOODK8S_E2E_DISPOSABLE=1 BLOODK8S_WORKER_TERMINAL=1 BLOODK8S_WORKER_TERMINAL_LOGS=1 BLOODK8S_WORKER_TERMINAL_MARK_ACK_LOSS=${{ matrix.lost_mark_ack }} python3 tests/e2e/worker-mesh-live.py
+      - name: Stop dedicated runtime
+        if: always()
+        run: |
+          sudo journalctl -u bloodk8s-worker-retained-mark-${{ matrix.case }} --no-pager -n 300 || true
+          sudo systemctl stop bloodk8s-worker-retained-mark-${{ matrix.case }} || true

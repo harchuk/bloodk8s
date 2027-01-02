@@ -54,11 +54,13 @@ def main():
     terminal=os.environ.get("BLOODK8S_WORKER_TERMINAL")=="1"
     terminal_exit=int(os.environ.get("BLOODK8S_WORKER_TERMINAL_EXIT","0"))
     lost_ack=os.environ.get("BLOODK8S_WORKER_TERMINAL_LOST_ACK")=="1"
+    lost_mark_ack=os.environ.get("BLOODK8S_WORKER_TERMINAL_MARK_ACK_LOSS")=="1"
     logs_mode=os.environ.get("BLOODK8S_WORKER_LOGS")=="1"
     terminal_logs=os.environ.get("BLOODK8S_WORKER_TERMINAL_LOGS")=="1"
     assert sum((execute,health,scheduling,terminal))<=1 and (not recovery or execute) and (not lost_ack or terminal) and terminal_exit in (0,1), "separate controlled assigned, health, terminal and real scheduler modes"
     assert not logs_mode or (execute and not recovery), "remote logs require separate actual assigned runtime mode"
     assert not terminal_logs or (terminal and not lost_ack and not logs_mode), "retained logs require separate completed terminal runtime case"
+    assert not lost_mark_ack or (terminal_logs and terminal and not lost_ack), "single retained-mark ACK loss requires terminal logs fixture"
     runtime=Path("/var/lib/bloodk8s/network")
     assert (runtime/"worker-runtime").read_text()=="bloodk8s-dedicated-worker-v1\n"
     dns_binary=Path("/usr/local/lib/bloodk8s/bin/coredns")
@@ -179,7 +181,7 @@ def main():
                 assert code==201, (code,svc)
             worker_install=ROOT
             fault_dir=work/"ack-fault"
-            if lost_ack:
+            if lost_ack or lost_mark_ack:
                 # Disposable fixture-only transport interception. The real
                 # request is sent and HTTP 200 is obtained from the actual
                 # authenticated API before we deliberately drop the reply.
@@ -189,8 +191,9 @@ def main():
                 transport=worker_install/"scripts/worker-transport.py"
                 source=transport.read_text()
                 old='        envelope=json.dumps(request(sys.argv[1],sys.argv[2],body),separators=(",",":"),ensure_ascii=False)'
+                fault_ops=("cleanup-ack","retention-ack") if lost_ack else ("retention-ack",)
                 new=("        actual=request(sys.argv[1],sys.argv[2],body)\n"
-                     "        if sys.argv[2] in ('cleanup-ack','retention-ack') and actual.get('status')==200:\n"
+                     f"        if sys.argv[2] in {fault_ops!r} and actual.get('status')==200:\n"
                      "            import time\n"
                      f"            fault=Path({str(fault_dir)!r})\n"
                      "            committed=fault/(sys.argv[2]+'.committed')\n"
@@ -665,7 +668,19 @@ def main():
                             assert local_mark.get("serverConfirmed") is False,"fault did not precede local confirmation"
                             assert request("DELETE",endpoint)[0]==200 and request("GET",endpoint)[0]==404
                             (fault_dir/"retention-ack.release").touch(mode=0o600);dropped_retention=True;deleted=True;break
-                        if not lost_ack and pod.get("status",{}).get("phase")==want_phase and proof.get("state")=="Complete" and proof.get("retentionConfirmed") is True:break
+                        if lost_mark_ack and not dropped_retention and (fault_dir/"retention-ack.committed").exists():
+                            # Actual authenticated second ACK reached the server,
+                            # but its successful response is withheld. Keep the
+                            # Pod and prove its exact private local mark false.
+                            assert pod.get("status",{}).get("phase")==want_phase and proof.get("state")=="Complete" and proof.get("retentionConfirmed") is True
+                            candidate=proof["containers"][0]
+                            identity_={"nodeUID":node_uid,"epoch":epoch,"podUID":uid,"name":candidate["name"],"containerId":candidate["containerId"],"attempt":candidate["attempt"]}
+                            key__=hashlib.sha256(json.dumps(identity_,sort_keys=True,separators=(",",":"),ensure_ascii=True).encode()).hexdigest()
+                            local_mark=json.loads((workerstate/"retained-logs"/("complete-"+key__+".json")).read_text())
+                            assert local_mark.get("serverConfirmed") is False and request("GET",endpoint)[0]==200
+                            mark_release_time=time.monotonic()
+                            (fault_dir/"retention-ack.release").touch(mode=0o600);dropped_retention=True
+                        if not lost_ack and (not lost_mark_ack or dropped_retention) and pod.get("status",{}).get("phase")==want_phase and proof.get("state")=="Complete" and proof.get("retentionConfirmed") is True:break
                     time.sleep(.2)
                 else:raise AssertionError("actual terminal worker completion/retention confirmation unavailable\n"+(work/"worker.log").read_text()[-6000:])
                 assert running and exited and actual_sid==proof["sandboxId"],"did not observe genuine CRI Running and exact terminal exit"
@@ -693,12 +708,22 @@ def main():
                 # Server confirmation precedes public deletion; local mark
                 # may be updated asynchronously after the response.
                 complete=workerstate/"retained-logs"/("complete-"+key_+".json")
-                confirmation_deadline=time.monotonic()+(45 if lost_ack else 20)
-                while time.monotonic()<confirmation_deadline:
+                confirmation_deadline=(mark_release_time if lost_mark_ack else time.monotonic())+(45 if lost_ack else 20)
+                while True:
                     value=json.loads(complete.read_text())
-                    if value.get("serverConfirmed") is True and value.get("descriptor")==descriptor:break
+                    if value.get("serverConfirmed") is True and value.get("descriptor")==descriptor and time.monotonic()<=confirmation_deadline:break
+                    if time.monotonic()>=confirmation_deadline:
+                        # Fixed code-only stage categories, never raw bytes,
+                        # identity, epoch, paths, descriptors or API bodies.
+                        categories=[]
+                        for line in (work/"worker.log").read_text().splitlines():
+                            if re.fullmatch(r"Worker runtime diagnostic: terminal-mark [a-z ]{1,100}",line):categories.append(line)
+                            elif re.fullmatch(r"Worker runtime diagnostic: terminal-retention-ack-http status=[0-9]+",line):categories.append(line)
+                        raise AssertionError("actual durable local terminal confirmation unavailable: "+json.dumps({"localConfirmed":value.get("serverConfirmed") is True,"descriptorMatches":value.get("descriptor")==descriptor,"workerAlive":worker.poll() is None,"stages":categories[-30:]}))
                     time.sleep(.2)
-                else:raise AssertionError("actual durable local terminal confirmation unavailable")
+                if lost_mark_ack:
+                    assert dropped_retention and not deleted and request("GET",endpoint)[0]==200
+                    print("PASS: actual committed retained-mark ACK response lost; exact local confirmation recovered while Pod remains, within 20s",flush=True)
                 if terminal_logs:
                     # This is a separate privileged gate, not a mocked log
                     # response. The exact final container and sandbox are
