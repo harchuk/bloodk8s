@@ -6,6 +6,15 @@ from unittest import mock
 spec=importlib.util.spec_from_file_location("worker_lease",Path(__file__).parents[1]/"scripts/worker-lease.py")
 m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
 class LeaseTest(unittest.TestCase):
+    def test_diagnostic_never_prints_private_state_and_does_not_block_cleanup(self):
+        value={"phase":"active","deadline":m.now()+m.SECOND,"token":"a"*64,"digest":"b"*64}
+        with mock.patch.dict(os.environ,{"BLOODK8S_WORKER_DIAGNOSTICS":"1"}), mock.patch("builtins.print") as emit:
+            m.diagnostic("lease-expired",value,code=1,lane=2)
+            text=emit.call_args.args[0]
+            self.assertIn("phase=active",text);self.assertIn("returnCode=1 lane=2",text)
+            self.assertNotIn(value["token"],text);self.assertNotIn(value["digest"],text)
+            emit.side_effect=OSError
+            m.diagnostic("lease-expired",value)
     def test_remote_log_lane_requires_exact_opt_in_and_assigned_execution(self):
         base=("--runtime-reconcile","--runtime-observe","--runtime-network")
         self.assertEqual(m.runtime_flags(False,"1"),())

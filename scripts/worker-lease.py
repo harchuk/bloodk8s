@@ -110,6 +110,16 @@ def runtime_flags(execute,logs_flag):
     base=("--runtime-reconcile","--runtime-observe","--runtime-network")
     return base+("--runtime-logs",) if logs_flag=="1" else base
 
+def diagnostic(reason,value=None,code=None,lane=None):
+    # Never include token, digest, argv, state paths or error details.
+    if os.environ.get("BLOODK8S_WORKER_DIAGNOSTICS")!="1":return
+    extra=""
+    if value is not None:
+        extra=" phase="+value["phase"]+" remainingMs="+str(max(0,(value["deadline"]-now())//1_000_000))
+    if code is not None:extra+=" returnCode="+str(code)
+    if lane is not None:extra+=" lane="+str(lane)
+    try:print("Worker lease supervisor: "+reason+extra,file=sys.stderr,flush=True)
+    except OSError:pass
 def supervise(argv):
     guard();require(len(argv)>=2)
     token=secrets.token_hex(32)
@@ -130,29 +140,40 @@ def supervise(argv):
     try:
         while child.poll() is None and all(p.poll() is None for p in siblings):
             try:v=read(token)
-            except (OSError,ValueError,KeyError,TypeError):break
-            if now()>=v["deadline"]:break
+            except (OSError,ValueError,KeyError,TypeError):
+                diagnostic("invalid-clock");break
+            if now()>=v["deadline"]:
+                diagnostic("lease-expired",v);break
             if execute and not siblings and v["phase"]=="active":
                 # Separate native mutation and observation loops share one
                 # supervisor-owned process group, never block mesh renewal.
                 siblings.append(subprocess.Popen(watcher_argv,env=env,process_group=child.pid))
                 watcher_deadline=now()+8*SECOND
-            if execute and len(siblings)==1 and now()>=watcher_deadline:break
+                diagnostic("watcher-started",v)
+            if execute and len(siblings)==1 and now()>=watcher_deadline:
+                diagnostic("watcher-start-timeout",v);break
             if execute and len(siblings)==1 and v["phase"]=="active":
                 # A first authenticated plan may intentionally be unavailable
                 # until a real sandbox is reserved/reported. Ensure the live
                 # watcher can acknowledge withdrawal before launching the
                 # native network refresh process. No stale PID record is trusted.
                 watcher=Path("/var/lib/bloodk8s/network/mesh-services/watcher.json")
-                if now()>=watcher_deadline:break
+                if now()>=watcher_deadline:
+                    diagnostic("watcher-start-timeout",v);break
                 if watcher_started(watcher,siblings[0].pid,child.pid,watcher_argv):
+                    diagnostic("watcher-identity-verified",v)
                     for flag in runtime_flags(execute,env.get("BLOODK8S_REMOTE_LOGS","")):
                         # Same process group and fail-closed supervision as
                         # every native runtime lane; no independent child
                         # can outlive lease loss or owner quarantine.
                         siblings.append(subprocess.Popen([argv[0],argv[1],flag],env=env,process_group=child.pid))
             time.sleep(.1)
-        if child.poll() is not None and not execute:status=child.returncode
+        if child.poll() is not None:
+            diagnostic("mesh-child-exited",code=child.returncode)
+            if not execute:status=child.returncode
+        else:
+            for lane,member in enumerate(siblings):
+                if member.poll() is not None:diagnostic("runtime-child-exited",code=member.returncode,lane=lane)
     finally:
         # Stop all descendants before network withdrawal, so an expired ACK
         # or late mutation cannot open a path after quarantine.

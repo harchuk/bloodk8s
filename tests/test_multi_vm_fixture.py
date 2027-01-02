@@ -93,6 +93,38 @@ class MultiVMFixtureTest(unittest.TestCase):
             self.assertIn("serial console",data)
             self.assertNotIn("secret-path",data)
             self.assertEqual(guest.ssh.call_args.kwargs,{"timeout":30})
+    def test_status_readUsesFixedGetAndPreservesActualHttpStatus(self):
+        reader=FIXTURE["status_read"]
+        response=mock.Mock(status=503);response.read.return_value=b"not leader"
+        conn=mock.Mock();conn.getresponse.return_value=response
+        with mock.patch.dict(reader.__globals__,{"StableLBRead":mock.Mock(return_value=conn)}):
+            value,timing=reader(16443,mock.Mock(),"private-token","/api/v1/nodes")
+            self.assertIsNone(value);self.assertEqual(timing["status"],503)
+            self.assertNotIn("private-token",str(timing))
+            self.assertEqual(conn.request.call_args.args,("GET","/api/v1/nodes"))
+            conn.close.assert_called_once()
+            with self.assertRaises(AssertionError):reader(16443,mock.Mock(),"x","/internal/v1/nodes")
+    def test_stable_lb_read_keeps_real_server_hostname_verification(self):
+        cls=FIXTURE["StableLBRead"];context=FIXTURE["ssl"].create_default_context();raw=mock.Mock()
+        self.assertTrue(context.check_hostname)
+        conn=cls(FIXTURE["COMMON"],16443,context=context,timeout=8)
+        with mock.patch.object(FIXTURE["socket"],"create_connection",return_value=raw) as connect, mock.patch.object(context,"wrap_socket") as wrap:
+            conn.connect()
+            connect.assert_called_once_with((FIXTURE["API_IP"],16443),8)
+            wrap.assert_called_once_with(raw,server_hostname=FIXTURE["COMMON"])
+    def test_only_actual_qmp_kvm_enabled_can_select_hardware_acceleration(self):
+        choose=FIXTURE["select_accelerator"]
+        with mock.patch.dict(FIXTURE["os"].environ,{"BLOODK8S_VM_KVM":"1"}):
+            with mock.patch.object(FIXTURE["os"].path,"exists",return_value=False),mock.patch.dict(choose.__globals__,{"run":mock.Mock()}) as env:
+                self.assertEqual(choose(),("tcg,thread=multi","max","device-unavailable"))
+                env["run"].assert_not_called()
+            with mock.patch.object(FIXTURE["os"].path,"exists",return_value=True),mock.patch.object(FIXTURE["os"],"access",return_value=True):
+                for output,expected in ((b'{"return":{"present":true,"enabled":true},"id":"actual-kvm"}\n',"kvm"),(b'{"return":{"present":true,"enabled":false},"id":"actual-kvm"}\n',"tcg,thread=multi"),(b'bad response',"tcg,thread=multi")):
+                    run=mock.Mock(return_value=output)
+                    with mock.patch.dict(choose.__globals__,{"run":run}):self.assertEqual(choose()[0],expected)
+                    self.assertIn("-qmp",run.call_args.args)
+                    self.assertIn(b"query-kvm",run.call_args.kwargs["input"])
+                with mock.patch.dict(choose.__globals__,{"run":mock.Mock(side_effect=subprocess.TimeoutExpired(["qemu"],10))}):self.assertEqual(choose()[0],"tcg,thread=multi")
     def test_actual_guest_http_transport_is_bounded_execsync(self):
         guest=Guest.__new__(Guest);guest.ssh=mock.Mock(return_value=b"response")
         self.assertEqual(guest.pod_request("a"*64,"http://10.244.7.2:8080/"),b"response")

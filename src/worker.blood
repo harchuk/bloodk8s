@@ -147,11 +147,13 @@ fn actual(pods:u64)->std.json.Value needs {std.sys.Fs,std.sys.Process,std.sys.St
     let runtime=bloodk8s.kubelet.call("status",obj()) ?? .Null
     observations(runtime,bloodk8s.node.cpu_count(cpu ?? ""),bloodk8s.node.memory_bytes(memory ?? ""),pods)
 }
-fn heartbeat(config:str,state:Session,obs:std.json.Value)->Heartbeat needs {std.sys.Process}{
+fn heartbeat(config:str,state:Session,obs:std.json.Value,diag:bool)->Heartbeat needs {std.sys.Process,std.sys.Clock,std.sys.Stdio}{
     if state.seq>=MAX_SEQ{return .Fenced}
     let next=state.seq+1u64
     let body=set(set(set(obj(),"epoch",t(state.epoch)),"sequence",n(next)),"observed",obs)
+    let start=std.sys.Clock.now()
     let result=request(config,"heartbeat",body)
+    stage(diag,"heartbeat-http",start,response_status(result))
     if result is .Some(reply){
         let code=f(reply,"status").as_u64() ?? 0u64
         if code==401u64 || code==403u64{return .Fenced}
@@ -163,7 +165,10 @@ fn heartbeat(config:str,state:Session,obs:std.json.Value)->Heartbeat needs {std.
     }
     // Lost response or duplicate response: inspect real server session
     // before retry. Never advance across an unseen sequence.
-    let .Some(now)=current(config,state.node) else{return .Retry}
+    let start=std.sys.Clock.now()
+    let recovered=request(config,"session",.Null)
+    stage(diag,"heartbeat-recovery-http",start,response_status(recovered))
+    let .Some(now)=successful(recovered,state.node) else{return .Retry}
     recover_ack(state,now)
 }
 // The native worker validates the exact authenticated plan and ACK. Host
@@ -206,39 +211,92 @@ fn mesh_ack_valid(payload:std.json.Value,reply:std.json.Value)->Option<u64>{
     if observed==0u64 || until<=observed || until-observed>30u64 || ttl<3u64 || ttl>until-observed{return .None}
     .Some(ttl)
 }
-pub fn mesh_helper(var:str,op:str,arg:str,body:std.json.Value,timeout:u64)->Option<std.json.Value> needs {std.sys.Process}{
+fn mesh_invoke(var:str,op:str,arg:str,body:std.json.Value,timeout:u64)->Option<std.sys.Output> needs {std.sys.Process}{
     let helper=env(var)
     if helper==""{return .None}
     let cmd=std.sys.command("python3");std.sys.arg(mut cmd,helper);std.sys.arg(mut cmd,op)
     if arg!=""{std.sys.arg(mut cmd,arg)}
     std.sys.timeout(mut cmd,timeout)
-    let .Some(out):Option<std.sys.Output>=try invoke(cmd,body.encode()) else{return .None}
+    try invoke(cmd,body.encode())
+}
+fn mesh_output(out:std.sys.Output,var:str,op:str)->Option<std.json.Value>{
     if out.status!=(.Code{code:0u8}) || out.stdout.len()>(if var=="BLOODK8S_WORKER_SERVICE_HELPER"{262144u64}else if var=="BLOODK8S_WORKER_RETAINED_LOG_HELPER" && op=="read"{98304u64}else{4096u64}){return .None}
     try std.json.Value.parse(out.stdout)
+}
+pub fn mesh_helper(var:str,op:str,arg:str,body:std.json.Value,timeout:u64)->Option<std.json.Value> needs {std.sys.Process}{
+    let .Some(out)=mesh_invoke(var,op,arg,body,timeout) else{return .None}
+    mesh_output(out,var,op)
+}
+fn host_stage_safe(message:str)->bool{
+    for label in ["host-guard","plan-validation","prior-cni","empty-runtime","receipt-transition","kernel-close","service-withdrawal","bridge-prepare","mesh-apply","cni-write","receipt-read","receipt-identity","bridge-proof","route-proof","wg-proof","firewall-proof","kernel-proof","cni-proof","cri-readiness"]{
+        if message=="worker network refused stage: $label"{return true}
+    }
+    false
+}
+fn mesh_host_helper(op:str,arg:str,body:std.json.Value,diag:bool)->Option<std.json.Value> needs {std.sys.Process,std.sys.Stdio}{
+    let var="BLOODK8S_WORKER_MESH_HELPER"
+    let .Some(out)=mesh_invoke(var,op,arg,body,30000000000u64) else{return .None}
+    if diag && out.status!=(.Code{code:0u8}){
+        let count=0u64
+        for message in out.stderr.split("\n"){
+            if count<3u64 && host_stage_safe(message){std.sys.Stdio.eprintln(message);count+=1u64}
+        }
+    }
+    mesh_output(out,var,op)
 }
 pub fn mesh_clock(op:str,body:std.json.Value)->bool needs {std.sys.Process}{
     let .Some(result)=mesh_helper("BLOODK8S_WORKER_LEASE_HELPER",op,"",body,5000000000u64) else{return false}
     mesh_exact(result,["accepted"]) && f(result,"accepted").as_bool()==.Some(true)
 }
-fn mesh_cycle(config:str,state:Session,prior:str)->Option<str> needs {std.sys.Process,std.sys.Fs}{
-    let .Some(reply)=mesh_body(request(config,"mesh-plan",set(obj(),"epoch",t(state.epoch)))) else{return .None}
-    if !mesh_reply_valid(state,reply){return .None}
+// Fixed code-only diagnostics: never log epoch, digest, bodies or addresses.
+fn stage(enabled:bool,label:str,start:u64,status:u64) needs {std.sys.Clock,std.sys.Stdio}{
+    if enabled{
+        let elapsed=std.u64.saturating_sub(std.sys.Clock.now(),start)/1000000u64
+        std.sys.Stdio.eprintln("Worker lease stage: $label elapsedMs=$elapsed status=$status")
+    }
+}
+fn response_status(v:Option<std.json.Value>)->u64{
+    if v is .Some(reply){return f(reply,"status").as_u64() ?? 0u64}
+    0u64
+}
+fn mesh_cycle(config:str,state:Session,prior:str,diag:bool)->Option<str> needs {std.sys.Process,std.sys.Fs,std.sys.Clock,std.sys.Stdio}{
+    let start=std.sys.Clock.now()
+    let response=request(config,"mesh-plan",set(obj(),"epoch",t(state.epoch)))
+    stage(diag,"mesh-plan",start,response_status(response))
+    let .Some(reply)=mesh_body(response) else{return .None}
+    if !mesh_reply_valid(state,reply){stage(diag,"mesh-plan-validation",start,0u64);return .None}
     let digest=s(reply,"receiptDigest");let plan=f(reply,"plan")
     let payload=mesh_payload(reply)
     let clock=set(set(obj(),"digest",t(digest)), "sequence", f(payload,"sequence"))
-    if !mesh_clock("begin",clock){return .None}
+    let start=std.sys.Clock.now()
+    let begun=mesh_clock("begin",clock)
+    stage(diag,"clock-begin",start,if begun{1u64}else{0u64})
+    if !begun{return .None}
     let key=env("BLOODK8S_WORKER_WIREGUARD_KEY")
     if key==""{return .None}
     let op=if prior==digest{"verify"}else{"apply"}
-    let .Some(proof)=mesh_helper("BLOODK8S_WORKER_MESH_HELPER",op,if op=="apply"{key}else{""},plan,30000000000u64) else{return .None}
+    let start=std.sys.Clock.now()
+    let observed=mesh_host_helper(op,if op=="apply"{key}else{""},plan,diag)
+    stage(diag,if op=="apply"{"host-apply"}else{"host-verify"},start,if observed.is_some(){1u64}else{0u64})
+    let .Some(proof)=observed else{return .None}
     if !mesh_exact(proof,["applied","receiptDigest","meshGeneration","clusterID","nodeUID","epoch","podCIDR","networkReady"]) ||
        f(proof,"applied").as_bool()!=.Some(true) || f(proof,"networkReady").as_bool()!=.Some(true) ||
-       f(proof,"meshGeneration")!=f(plan,"generation") || s(proof,"podCIDR")!=s(f(plan,"local"),"podCIDR"){return .None}
-    for key_ in ["receiptDigest","clusterID","nodeUID","epoch"]{if f(proof,key_)!=f(payload,key_){return .None}}
-    if !mesh_clock("ack-start",clock){return .None}
-    let .Some(ack)=mesh_body(request(config,"mesh-ack",payload)) else{return .None}
-    let .Some(ttl)=mesh_ack_valid(payload,ack) else{return .None}
-    if !mesh_clock("confirm",set(clock,"leaseSeconds",n(ttl))){return .None}
+       f(proof,"meshGeneration")!=f(plan,"generation") || s(proof,"podCIDR")!=s(f(plan,"local"),"podCIDR"){stage(diag,"host-proof-validation",start,0u64);return .None}
+    for key_ in ["receiptDigest","clusterID","nodeUID","epoch"]{if f(proof,key_)!=f(payload,key_){stage(diag,"host-proof-identity",start,0u64);return .None}}
+    let start=std.sys.Clock.now()
+    let started=mesh_clock("ack-start",clock)
+    stage(diag,"clock-ack-start",start,if started{1u64}else{0u64})
+    if !started{return .None}
+    let start=std.sys.Clock.now()
+    let response=request(config,"mesh-ack",payload)
+    stage(diag,"mesh-ack",start,response_status(response))
+    let .Some(ack)=mesh_body(response) else{return .None}
+    let .Some(ttl)=mesh_ack_valid(payload,ack) else{stage(diag,"mesh-ack-validation",start,0u64);return .None}
+    if diag{std.sys.Stdio.eprintln("Worker lease stage: server-lease ttlSeconds=$ttl")}
+    let start=std.sys.Clock.now()
+    let confirmed=mesh_clock("confirm",set(clock,"leaseSeconds",n(ttl)))
+    stage(diag,"clock-confirm",start,if confirmed{1u64}else{0u64})
+    if !confirmed{return .None}
     // Private handoff to an independently supervised runtime process. A
     // stale file is harmless: every reader must check the active clock.
     let active=set(set(obj(),"plan",plan),"ack",ack)
@@ -278,13 +336,20 @@ pub fn main() fails {std.sys.IoError,std.Malformed,std.json.Bad}{
         }
         if mesh_mode && (once || inspect || env("BLOODK8S_WORKER_SUPERVISOR_TOKEN")==""){fail bad("mesh mode requires independent supervised lease watchdog")}
         if inspect && !once{fail bad("assignment inspection must use --once")}
+        let diag=env("BLOODK8S_WORKER_DIAGNOSTICS")=="1"
+        let start=std.sys.Clock.now()
         let state=initialize(config,name,replace)?
+        stage(diag,"initialize-session",start,1u64)
         let active_mesh=""
         while true{
-            let result=heartbeat(config,state,actual(count))
+            let start=std.sys.Clock.now()
+            let observed=actual(count)
+            stage(diag,"actual-runtime-observation",start,1u64)
+            let start=std.sys.Clock.now()
+            let result=heartbeat(config,state,observed,diag)
             match result{
-                .Ack(ack)=>{save(ack)?;state=ack.clone();std.sys.Stdio.eprintln("Worker heartbeat acknowledged");if mesh_mode{
-                    let .Some(next)=mesh_cycle(config,state,active_mesh) else{fail bad("mesh acknowledgement or actual host receipt unavailable")}
+                .Ack(ack)=>{stage(diag,"heartbeat",start,1u64);save(ack)?;state=ack.clone();std.sys.Stdio.eprintln("Worker heartbeat acknowledged");if mesh_mode{
+                    let .Some(next)=mesh_cycle(config,state,active_mesh,diag) else{fail bad("mesh acknowledgement or actual host receipt unavailable")}
                     active_mesh=next
                     std.sys.Stdio.eprintln("Worker verified actual mesh receipt and renewed bounded ACK; no workload mutations")
                 };if once{
@@ -295,8 +360,8 @@ pub fn main() fails {std.sys.IoError,std.Malformed,std.json.Bad}{
                     }
                     return
                 }},
-                .Retry=>{if mesh_mode{fail bad("mesh heartbeat unavailable; quarantine required")};std.sys.Stdio.eprintln("Worker heartbeat unavailable; retry after checking current session");if once{fail bad("heartbeat not confirmed")}},
-                .Fenced=>fail bad("worker session fenced"),
+                .Retry=>{stage(diag,"heartbeat",start,0u64);if mesh_mode{fail bad("mesh heartbeat unavailable; quarantine required")};std.sys.Stdio.eprintln("Worker heartbeat unavailable; retry after checking current session");if once{fail bad("heartbeat not confirmed")}},
+                .Fenced=>{stage(diag,"heartbeat",start,2u64);fail bad("worker session fenced")},
             }
             std.sys.Clock.sleep(std.time.seconds(5))
         }
@@ -330,4 +395,10 @@ test "worker mesh acknowledgement cannot extend or change exact server identity"
     assert mesh_ack_valid(payload,set(reply,"leaseSeconds",n(31u64))).is_none()
     assert mesh_ack_valid(payload,set(reply,"leaseUntilUnixSeconds",n(99u64))).is_none()
     assert mesh_ack_valid(payload,set(reply,"epoch",t("different"))).is_none()
+}
+
+test "worker host refusal diagnostics allow only exact fixed stage labels"{
+    assert host_stage_safe("worker network refused stage: route-proof")
+    assert !host_stage_safe("worker network refused stage: route-proof sensitive")
+    assert !host_stage_safe("worker network refused stage: route-proof\nsecret")
 }

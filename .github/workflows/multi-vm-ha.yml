@@ -44,7 +44,7 @@ jobs:
       - name: Actual two separately booted Linux VMs and native HA failover
         run: |
           mkdir -p build/multi-vm-evidence
-          sudo env PATH="/usr/local/bin:$PATH" BLOODK8S_MULTI_VM_DISPOSABLE=1 BLOODK8S_VM_EVIDENCE="$PWD/build/multi-vm-evidence" python3 tests/e2e/multi-vm-ha.py
+          sudo env PATH="/usr/local/bin:$PATH" BLOODK8S_MULTI_VM_DISPOSABLE=1 BLOODK8S_VM_KVM=1 BLOODK8S_VM_EVIDENCE="$PWD/build/multi-vm-evidence" python3 tests/e2e/multi-vm-ha.py
       - name: Publish bounded evidence, never private keys
         if: always()
         run: sudo find build/multi-vm-evidence -maxdepth 1 -type f -name '*.log' -exec chmod a+r {} + || true

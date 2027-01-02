@@ -126,6 +126,25 @@ def sampled_availability(samples,fault,verified_at):
             "sampledRecoveryAfterFirstFailureMs":None if recovery is None else round(1000*(recovery-fault)),
             "reauthorizedTrafficVerifiedMs":round(1000*(verified_at-fault)),"uninterruptedConnectivityClaimed":False}
 
+class StableLBRead(http.client.HTTPSConnection):
+    # Connect to the known fixture bridge IP, verify the actual TLS server
+    # against the stable DNS SAN and pinned CA bundle, never bypass TLS.
+    def connect(self):
+        raw=socket.create_connection((API_IP,self.port),self.timeout)
+        try:self.sock=self._context.wrap_socket(raw,server_hostname=COMMON)
+        except BaseException:raw.close();raise
+def status_read(port,context,token,path):
+    require(path in ("/api/v1/nodes","/api/v1/namespaces/kube-system/pods"),"fixture may only read exact status endpoints")
+    started=time.monotonic()
+    conn=StableLBRead(COMMON,port,context=context,timeout=8)
+    try:
+        conn.request("GET",path,headers={"Authorization":"Bearer "+token,"Accept":"application/json"})
+        response=conn.getresponse();data=response.read(4*1024*1024+1)
+        result={"path":path,"status":response.status,"elapsedMs":round(1000*(time.monotonic()-started))}
+        if response.status!=200 or len(data)>4*1024*1024:return None,result
+        return json.loads(data),result
+    finally:conn.close()
+
 def private(path,data):
     path.write_bytes(data);path.chmod(0o600)
 def json_run(*args,**kw):return json.loads(run(*args,**kw))
@@ -206,11 +225,28 @@ class Underlay:
         for name in reversed(self.created):
             subprocess.run(["ip","link","del",name],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=10)
 
+def select_accelerator():
+    # Same actual Linux VM acceptance regardless of hardware acceleration.
+    # Probe the real KVM backend with a private paused QEMU, no host changes.
+    if os.environ.get("BLOODK8S_VM_KVM")!="1":return "tcg,thread=multi","max","not-requested"
+    if not os.path.exists("/dev/kvm") or not os.access("/dev/kvm",os.R_OK|os.W_OK):
+        return "tcg,thread=multi","max","device-unavailable"
+    query=b'{"execute":"qmp_capabilities"}\n{"execute":"query-kvm","id":"actual-kvm"}\n{"execute":"quit"}\n'
+    try:
+        output=run("qemu-system-x86_64","-accel","kvm","-cpu","host","-machine","q35","-smp","1","-m","128","-nodefaults","-no-reboot",
+                   "-display","none","-monitor","none","-serial","none","-S","-qmp","stdio",timeout=10,input=query)
+        replies=[json.loads(line) for line in output.splitlines() if line.strip()]
+        matched=[row.get("return",{}) for row in replies if row.get("id")=="actual-kvm"]
+        if len(matched)==1 and matched[0].get("present") is True and matched[0].get("enabled") is True:
+            return "kvm","host","actual-qmp-kvm-enabled"
+    except (OSError,subprocess.CalledProcessError,subprocess.TimeoutExpired,ValueError,TypeError,AttributeError):pass
+    return "tcg,thread=multi","max","actual-qmp-kvm-unavailable"
+
 class Guest:
-    def __init__(self,work,tag,slot,base,key,known,artifact,containerd,runc):
+    def __init__(self,work,tag,slot,base,key,known,artifact,containerd,runc,accelerator):
         self.work=work;work.mkdir(mode=0o700);self.tag=tag;self.name="worker-"+tag
         self.ip=f"172.29.248.{slot+1}";self.tap="bloodvm"+tag;self.base=base
-        self.key=key;self.known=known;self.artifact=artifact;self.containerd=containerd;self.runc=runc;self.process=None
+        self.key=key;self.known=known;self.artifact=artifact;self.containerd=containerd;self.runc=runc;self.process=None;self.accelerator=accelerator
         self.meshmac=f"52:54:00:fe:10:{slot:02x}";self.uplinkmac=f"52:54:00:fe:20:{slot:02x}"
         self.disk=work/"disk.qcow2";self.seed=work/"seed.iso"
         run("qemu-img","create","-f","qcow2","-F","qcow2","-b",base,self.disk,"12G")
@@ -221,9 +257,7 @@ class Guest:
         run("cloud-localds","--network-config",work/"network-config",self.seed,work/"user-data",work/"meta-data")
     def start(self):
         require(self.process is None,"guest already running")
-        kvm=os.environ.get("BLOODK8S_VM_KVM")=="1" and os.path.exists("/dev/kvm") and os.access("/dev/kvm",os.R_OK|os.W_OK)
-        accel="kvm" if kvm else "tcg,thread=multi"
-        cpu="host" if kvm else "max"
+        accel,cpu,_=self.accelerator
         args=["qemu-system-x86_64","-accel",accel,"-cpu",cpu,"-smp","2","-m","2048","-no-reboot","-display","none",
               "-serial",f"file:{self.work/'serial.log'}","-drive",f"file={self.disk},if=virtio,format=qcow2,cache=writeback",
               "-drive",f"file={self.seed},media=cdrom,readonly=on,format=raw",
@@ -375,8 +409,10 @@ def main():
             require(json_run("qemu-img","info","--output=json",image)["format"]=="qcow2","unexpected cloud image format")
             key=work/"ssh";run("ssh-keygen","-q","-t","ed25519","-N","","-f",key)
             artifact=copy_guest_bundle(work);underlay.start()
+            accelerator=select_accelerator()
+            print("Actual QEMU accelerator preflight: "+json.dumps({"accelerator":accelerator[0],"reason":accelerator[2]},sort_keys=True),flush=True)
             for slot,tag in enumerate(("a","b"),1):
-                guest=Guest(work/("guest-"+tag),tag,slot,image,key,work/("known-hosts-"+tag),artifact,containerd,runc);guests.append(guest);guest.start()
+                guest=Guest(work/("guest-"+tag),tag,slot,image,key,work/("known-hosts-"+tag),artifact,containerd,runc,accelerator);guests.append(guest);guest.start()
             with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
                 for f in [pool.submit(g.prepare) for g in guests]:f.result()
             boots={g.boot_id for g in guests}
@@ -454,10 +490,21 @@ def main():
                 require(code==201,"real VM worker enrollment rejected")
             with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
                 for f in [pool.submit(g.configure,pairs[g.name],out/"client-ca.pem",lb_port) for g in guests]:f.result()
-            node_observation=[]
+            node_observation=[];status_timings=[]
+            stable_context=ssl.create_default_context(cafile=out/"client-ca.pem")
+            def status_json(path):
+                started=time.monotonic()
+                try:value,timing=status_read(lb_port,stable_context,primary.token,path)
+                except (OSError,http.client.HTTPException,ValueError) as exc:
+                    status_timings.append(dict(path=path,status=0,error=type(exc).__name__,elapsedMs=round(1000*(time.monotonic()-started))))
+                    del status_timings[:-12]
+                    raise
+                status_timings.append(timing);del status_timings[:-12]
+                if value is None:raise ValueError("actual status API unavailable")
+                return value
             expected_names={g.name for g in guests}
             def exact_node_list():
-                value=kubejson("get","nodes");nodes=value["items"];node_observation[:]=nodes
+                value=status_json("/api/v1/nodes");nodes=value["items"];node_observation[:]=nodes
                 if len(nodes)!=len(expected_names) or {n["metadata"]["name"] for n in nodes}!=expected_names:return None
                 if len({n["metadata"]["uid"] for n in nodes})!=len(expected_names):return None
                 return value
@@ -471,16 +518,17 @@ def main():
                 # Snapshot actual kube-system Pods through the stable TLS LB.
                 # This bounded diagnostic does not relax the Ready predicate.
                 try:
-                    pods=json.loads(kubectl("get","pods","-n","kube-system","-o","json",timeout=8))["items"]
+                    pods=status_json("/api/v1/namespaces/kube-system/pods")["items"]
                     status="observed"
                 except (OSError,subprocess.CalledProcessError,subprocess.TimeoutExpired,ValueError,KeyError) as exc:
                     pods=[];status=type(exc).__name__
-                row=dict(attempts=attempts,elapsedSeconds=elapsed,last=last,podObservation=status,
+                row=dict(attempts=attempts,elapsedSeconds=elapsed,last=last,podObservation=status,apiStatusTimings=status_timings[-12:],
                          **readiness_summary(node_observation,pods))
+                status_timings.clear()
                 data=json.dumps(row,sort_keys=True)
                 print("Actual QEMU worker readiness progress: "+data,flush=True)
                 with (evidence/"worker-readiness.log").open("a") as out:out.write(data+"\n")
-            nodes=wait("two actually Ready worker VMs",ready_nodes,seconds=300,progress=readiness_progress)
+            nodes=wait("two actually Ready worker VMs",ready_nodes,seconds=300,interval=5,progress=readiness_progress)
             require(len({n["spec"]["podCIDR"] for n in nodes})==2,"worker CIDRs not disjoint")
             manifest={"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"vm-web"},"spec":{"replicas":2,"selector":{"matchLabels":{"app":"vm-web"}},"template":{"metadata":{"labels":{"app":"vm-web"}},"spec":{"containers":[{"name":"vm-web","image":"docker.io/library/busybox@sha256:b7f3d86d6e84fc17718c48bcde1450807faa2d56704205c697b4bd5df7b9e29f","command":["sh","-c","mkdir -p /www; echo bloodk8s-vm-http >/www/index.html; exec httpd -f -p 8080 -h /www"],"ports":[{"name":"http","containerPort":8080}],"resources":{"requests":{"cpu":"100m","memory":"16Mi"}}}]}}}}
             run("kubectl","--kubeconfig",kc,"--request-timeout=20s","create","-f","-",input=json.dumps(manifest).encode(),timeout=60)

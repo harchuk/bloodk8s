@@ -209,7 +209,8 @@ def main():
             url=f"/internal/v1/nodes/worker-live/session/{epoch}/mesh-plan"
             # Require two actual native ACKs, not a manually supplied ACK.
             for _ in range(80):
-                assert worker.poll() is None,(work/"worker.log").read_text()[-2000:]
+                status=worker.poll()
+                assert status is None,f"supervised worker exited ({status}): " +(work/"worker.log").read_text()[-2000:]
                 code,plan=request("GET",url,who="worker")
                 if code==200 and plan.get("ackSequence",0)>=2:
                     try:
