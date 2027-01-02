@@ -1,5 +1,7 @@
 name: Manual indexed ordinary controller profile
 on:
+  push:
+    branches: [candidate/indexed-controller-linear-proof-small-20270102]
   workflow_dispatch:
     inputs:
       workload:
@@ -70,11 +72,11 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p build/indexed-ordinary-profile-evidence
-          python3 tests/ha-indexed-ordinary-live.py --layout "${{ matrix.layout }}" --mode both --workload "${{ inputs.workload }}" | tee "build/indexed-ordinary-profile-evidence/${{ matrix.layout }}.jsonl"
+          python3 tests/ha-indexed-ordinary-live.py --layout "${{ matrix.layout }}" --mode both --workload "${{ inputs.workload || 'small' }}" | tee "build/indexed-ordinary-profile-evidence/${{ matrix.layout }}.jsonl"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: indexed-ordinary-${{ inputs.workload }}-${{ matrix.layout }}-${{ github.sha }}
+          name: indexed-ordinary-${{ inputs.workload || 'small' }}-${{ matrix.layout }}-${{ github.sha }}
           path: build/indexed-ordinary-profile-evidence/
           if-no-files-found: warn
           retention-days: 14
