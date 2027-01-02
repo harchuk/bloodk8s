@@ -31,6 +31,7 @@ jobs:
           cache-dependency-path: adapter/cri/go.sum
       - name: Exact native and adapter build and tests
         run: |
+          python3 tests/e2e/test_host_power_loss_diagnostics.py
           bash scripts/build.sh
           bash scripts/test.sh
           (cd bin && sha256sum bloodk8s bloodk8s-worker blood-cri blood-tls > SHA256SUMS && sha256sum -c SHA256SUMS)

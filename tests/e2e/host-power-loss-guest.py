@@ -2,6 +2,7 @@
 """Guest-only phase helper for actual persistent-disk KVM power-loss acceptance."""
 import contextlib
 from collections import Counter
+import http.client
 import hashlib
 import json
 import os
@@ -101,21 +102,6 @@ GUARD_ERRORS = ("missing or host network namespace", "refusing command in host n
                 "actual MAC differs", "actual IPv4 differs", "guard receipt address or namespace identity mismatch",
                 "observed veth differs from guard receipt", "missing or extra guard filters",
                 "No such file or directory", "File exists", "Permission denied")
-RUNTIME_ERRORS = ("failed to create sandbox", "failed to start sandbox", "failed to reserve sandbox name",
-                  "failed to create containerd task", "failed to create shim task", "failed to mount",
-                  "failed to create snapshot", "failed to setup network", "failed to destroy network",
-                  "failed to get netns", "failed to get network namespace", "failed to get sandbox status",
-                  "failed to load sandbox", "failed to recover sandbox", "failed to get sandbox",
-                  "sandbox is not ready", "sandbox not found", "sandbox container not found",
-                  "already exists", "no such file or directory", "file exists", "permission denied",
-                  "failed to remove", "failed to delete", "failed to stop", "failed to find",
-                  "failed to unmount", "failed to cleanup", "not found", "operation not permitted",
-                  "context deadline exceeded", "failed to setup", "name is reserved", "networkPlugin cni",
-                  "bloodk8s veth guard rejected configuration", "host-mac-mismatch", "invalid capacity",
-                  "failed to allocate", "no IP addresses available",
-                  "CRI run-sandbox failed", "CRI remove-sandbox failed", "CRI stop-sandbox failed",
-                  "CRI list-sandboxes failed", "CRI sandbox-status failed",
-                  "Dataplane mutation refused", "Service sync failed")
 
 
 def fixed_counts(raw, allowed):
@@ -137,7 +123,10 @@ def http_observation(f, path):
     try:
         token = run("bash", "scripts/auth-token.sh", "read", env=f.env).decode().strip()
         context = ssl.create_default_context(cafile=str(STATE / "api.crt"))
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}),
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *args, **kwargs):
+                return None
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect(),
                                              urllib.request.HTTPSHandler(context=context))
         req = urllib.request.Request("https://127.0.0.1:6443" + path,
                                      headers={"Authorization": "Bearer " + token})
@@ -157,76 +146,101 @@ def http_observation(f, path):
                     fields[key] = value
             result["checks"] = fields
         return result
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return {"httpCode": None, "transportUnavailable": True}
+    except (OSError, ValueError, http.client.HTTPException, subprocess.SubprocessError) as exc:
+        cls = type(exc).__name__
+        return {"httpCode": None, "transportUnavailable": True,
+                "category": cls if cls in DIAGNOSTIC_CLASSES else "other"}
+
+
+DIAGNOSTIC_CLASSES = frozenset(("AssertionError", "AttributeError", "BadStatusLine",
+    "BrokenPipeError", "CalledProcessError", "ConnectionError", "ConnectionRefusedError",
+    "ConnectionResetError", "FileNotFoundError", "HTTPError", "HTTPException", "IncompleteRead",
+    "IndexError", "JSONDecodeError", "KeyError", "NameError", "OSError", "PermissionError",
+    "ProcessLookupError", "RemoteDisconnected", "RuntimeError", "SSLError", "TimeoutError",
+    "TimeoutExpired", "TypeError", "URLError", "ValueError"))
+
+def diagnostic_step(result, name, probe):
+    # This exception boundary is exclusively diagnostic: it records no
+    # successful oracle and alters no runtime state or acceptance outcome.
+    print("DIAGNOSTIC:", name, "begin", flush=True)
+    try:
+        result[name] = probe()
+        print("DIAGNOSTIC:", name, "observed", flush=True)
+    except Exception as exc:
+        cls = type(exc).__name__
+        category = cls if cls in DIAGNOSTIC_CLASSES else "other"
+        result[name] = {"probeUnavailable": category}
+        print("DIAGNOSTIC:", name, category, flush=True)
+
+
+def diagnostic_node(f):
+    node = f.get("node", "bloodk8s")["status"]["conditions"]
+    conditions = {}
+    allowed_reasons = ("RuntimeStatusAvailable", "RuntimeStatusUnavailable",
+                       "InvalidNodePlacementConfig", "RuntimeAndNetworkReady", "RuntimeOrNetworkNotReady")
+    for c in node:
+        if c.get("type") in ("Ready", "Bloodk8sRuntimeReachable"):
+            conditions[c["type"]] = {"status": c.get("status") if c.get("status") in ("True", "False", "Unknown") else "other",
+                                     "reason": c.get("reason") if c.get("reason") in allowed_reasons else "other"}
+    return conditions
+
+
+def diagnostic_pods(f):
+    phases = ("Pending", "Running", "Unknown", "Succeeded", "Failed")
+    values = [(p.get("status") or {}).get("phase") for p in f.pods()]
+    return dict(Counter(value if value in phases else "other" for value in values))
+
+
+def diagnostic_runtime(f):
+    sandboxes, containers = f.runtime()
+    sb_states = ("SANDBOX_READY", "SANDBOX_NOTREADY")
+    c_states = ("CONTAINER_CREATED", "CONTAINER_RUNNING", "CONTAINER_EXITED", "CONTAINER_UNKNOWN")
+    result = {"sandboxStates": dict(Counter(s.get("state") if s.get("state") in sb_states else "other" for s in sandboxes)),
+              "containerStates": dict(Counter(c.get("state") if c.get("state") in c_states else "other" for c in containers))}
+    ids = {s["id"] for s in sandboxes if COMMON["CID"].fullmatch(s.get("id", ""))}
+    def inventory():
+        receipts = receipt_rows()
+        ipam = set(allocations().values()) if COMMON["IPAM"].is_dir() else set()
+        return {"receipts": len(receipts), "ipamOwners": len(ipam), "veths": len(bridge_ports()),
+                "receiptWithoutActualSandbox": len(receipts - ids),
+                "ipamWithoutActualSandbox": len(ipam - ids),
+                "actualSandboxWithoutReceipt": len(ids - receipts),
+                "actualSandboxWithoutIpam": len(ids - ipam)}
+    diagnostic_step(result, "runtimeInventory", inventory)
+    guard_outcomes = Counter()
+    guard_reasons = Counter()
+    for s in sandboxes[:3]:
+        sid = s.get("id", "")
+        if not COMMON["CID"].fullmatch(sid) or s.get("state") != "SANDBOX_READY":
+            continue
+        try:
+            status = document(f.cri("inspectp", sid))["status"]
+            ip = (status.get("network") or {}).get("ip", "")
+            check = subprocess.run(["python3", str(COMMON["GUARD"]), "--verify-receipt",
+                str(COMMON["RECEIPTS"]), sid, ip], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
+            guard_outcomes["ok" if check.returncode == 0 else "failed"] += 1
+            guard_reasons.update(fixed_counts((check.stdout+check.stderr).decode(errors="replace"), GUARD_ERRORS))
+        except Exception as exc:
+            cls = type(exc).__name__
+            guard_outcomes[cls if cls in DIAGNOSTIC_CLASSES else "other"] += 1
+    result["guardVerification"] = dict(guard_outcomes)
+    result["fixedGuardErrorCounts"] = dict(guard_reasons)
+    return result
 
 
 def diagnostic_snapshot(f):
-    result = {"boot": boot_identity(),
-              "livez": http_observation(f, "/livez"),
-              "readyz": http_observation(f, "/readyz?verbose"),
-              "externalCriCheck": test_status(["bash", str(ROOT / "scripts/setup-runtime.sh"), "cri-check"]),
-              "externalDnsCheck": test_status(["bash", str(ROOT / "scripts/setup-runtime.sh"), "dns-check"])}
-    try:
-        node = f.get("node", "bloodk8s")["status"]["conditions"]
-        conditions = {}
-        allowed_reasons = ("RuntimeStatusAvailable", "RuntimeStatusUnavailable",
-                           "InvalidNodePlacementConfig", "RuntimeAndNetworkReady", "RuntimeOrNetworkNotReady")
-        for c in node:
-            if c.get("type") in ("Ready", "Bloodk8sRuntimeReachable"):
-                conditions[c["type"]] = {"status": c.get("status") if c.get("status") in ("True", "False", "Unknown") else "other",
-                                         "reason": c.get("reason") if c.get("reason") in allowed_reasons else "other"}
-        result["nodeConditions"] = conditions
-        pods = f.pods()
-        phases = ("Pending", "Running", "Unknown", "Succeeded", "Failed")
-        result["apiPodPhaseCounts"] = dict(Counter(p["status"].get("phase") if p["status"].get("phase") in phases else "other"
-                                                   for p in pods))
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
-        result["apiSnapshotUnavailable"] = True
-    try:
-        sandboxes, containers = f.runtime()
-        sb_states = ("SANDBOX_READY", "SANDBOX_NOTREADY")
-        c_states = ("CONTAINER_CREATED", "CONTAINER_RUNNING", "CONTAINER_EXITED", "CONTAINER_UNKNOWN")
-        result["criSandboxStates"] = dict(Counter(s.get("state") if s.get("state") in sb_states else "other" for s in sandboxes))
-        result["criContainerStates"] = dict(Counter(c.get("state") if c.get("state") in c_states else "other" for c in containers))
-        ids = {s["id"] for s in sandboxes if COMMON["CID"].fullmatch(s.get("id", ""))}
-        receipts = receipt_rows()
-        ipam = set(allocations().values()) if COMMON["IPAM"].is_dir() else set()
-        result["inventory"] = {"receipts": len(receipts), "ipamOwners": len(ipam), "veths": len(bridge_ports()),
-                               "receiptWithoutActualSandbox": len(receipts - ids),
-                               "ipamWithoutActualSandbox": len(ipam - ids),
-                               "actualSandboxWithoutReceipt": len(ids - receipts),
-                               "actualSandboxWithoutIpam": len(ids - ipam)}
-        guard_outcomes = Counter()
-        guard_reasons = Counter()
-        for s in sandboxes[:8]:
-            sid = s.get("id", "")
-            if not COMMON["CID"].fullmatch(sid) or s.get("state") != "SANDBOX_READY":
-                continue
-            try:
-                status = document(f.cri("inspectp", sid))["status"]
-                ip = status.get("network", {}).get("ip", "")
-                check = subprocess.run(["python3", str(COMMON["GUARD"]), "--verify-receipt",
-                    str(COMMON["RECEIPTS"]), sid, ip], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
-                guard_outcomes["ok" if check.returncode == 0 else "failed"] += 1
-                guard_reasons.update(fixed_counts((check.stdout+check.stderr).decode(errors="replace"), GUARD_ERRORS))
-            except (OSError, ValueError, KeyError, subprocess.SubprocessError):
-                guard_outcomes["unavailable"] += 1
-        result["guardVerification"] = dict(guard_outcomes)
-        result["fixedGuardErrorCounts"] = dict(guard_reasons)
-    except (AssertionError, OSError, ValueError, KeyError, subprocess.SubprocessError):
-        result["runtimeInventoryUnavailable"] = True
-    # Read-only bounded journal counts by fixed category, not any raw lines.
-    for unit, key in (("bloodk8s-containerd.service", "containerd"), ("bloodk8s-api.service", "nativeApi")):
-        try:
-            raw = run("journalctl", "--no-pager", "-b", "-n", "1000", "-u", unit, timeout=15).decode(errors="replace")
-            result[key + "FixedErrorCounts"] = fixed_counts(raw, RUNTIME_ERRORS + GUARD_ERRORS)
-            if key == "containerd":
-                result[key + "OperationCounts"] = fixed_counts(raw, ("RunPodSandbox", "CreateContainer",
-                   "StartContainer", "StopPodSandbox", "RemovePodSandbox", "RemoveContainer",
-                   "succeeded", "failed", "error"))
-        except (OSError, subprocess.SubprocessError):
-            result[key + "JournalUnavailable"] = True
+    result = {}
+    for name, probe in (
+        ("boot", boot_identity),
+        ("livez", lambda: http_observation(f, "/livez")),
+        ("readyz", lambda: http_observation(f, "/readyz?verbose")),
+        ("externalCriCheck", lambda: test_status(["bash", str(ROOT / "scripts/setup-runtime.sh"), "cri-check"])),
+        ("externalDnsCheck", lambda: test_status(["bash", str(ROOT / "scripts/setup-runtime.sh"), "dns-check"])),
+        ("nodeConditions", lambda: diagnostic_node(f)),
+        ("apiPodPhaseCounts", lambda: diagnostic_pods(f)),
+        ("runtime", lambda: diagnostic_runtime(f)),
+    ):
+        diagnostic_step(result, name, probe)
     return result
 
 

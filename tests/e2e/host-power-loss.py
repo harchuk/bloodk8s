@@ -287,9 +287,15 @@ sync
                   "compound setup actual CRI unavailable with guarded withdrawal",
                   "desired Pod deleted while real old task survives",
                   "all actual CRI/CNI/IPAM resources reclaimed through API")
+        lines = stderr.splitlines()
         for label in labels:
-            if "PASS: " + label in stderr.splitlines():
+            if "PASS: " + label in lines:
                 print("PASS:", label, flush=True)
+        # Independent fixed diagnostic milestones only; no arbitrary stderr.
+        if action == "diagnostic":
+            for line in lines:
+                if re.fullmatch(r"DIAGNOSTIC: (boot|livez|readyz|externalCriCheck|externalDnsCheck|nodeConditions|apiPodPhaseCounts|runtime|runtimeInventory) (begin|observed|[A-Za-z]{1,48}Error|BadStatusLine|IncompleteRead|RemoteDisconnected|TimeoutExpired|other)", line):
+                    print(line, flush=True)
         if raw.returncode:
             stage = next((label for label in labels if "timeout: " + label in stderr), "guest phase prerequisites or observation")
             known_errors = ("actual sandbox identity not exact", "actual running container cardinality differs",
@@ -329,9 +335,9 @@ sync
 
     def diagnostics(self, artifacts):
         if self.proc is not None and self.proc.poll() is None and self.known_ready:
-            try:
-                statuses = {}
-                for unit in UNITS:
+            summary = {"unitStates": {}}
+            for unit in UNITS:
+                try:
                     raw = self.ssh("sudo systemctl show -p ActiveState -p SubState -p Result "
                         "-p NRestarts -p ExecMainStatus " + unit, timeout=8).decode(errors="replace")
                     fields = {}
@@ -339,16 +345,55 @@ sync
                         key, _, value = line.partition("=")
                         if key in ("ActiveState","SubState","Result","NRestarts","ExecMainStatus") and re.fullmatch(r"[A-Za-z0-9_-]{0,64}",value):
                             fields[key] = value
-                    statuses[unit] = fields
+                    summary["unitStates"][unit] = fields
+                except (OSError, subprocess.SubprocessError) as exc:
+                    summary["unitStates"][unit] = {"probeUnavailable": type(exc).__name__}
+            try:
                 journal = self.ssh("sudo journalctl --no-pager -b -n 200 "
                     + " ".join("-u " + unit for unit in UNITS if unit.endswith(".service")), timeout=30).decode(errors="replace")
                 events = ("RunPodSandbox","CreateContainer","StartContainer","RemoveContainer",
                           "StopPodSandbox","RemovePodSandbox","host-mac-mismatch",
                           "Dataplane mutation refused","Service sync failed","RuntimeStatusUnavailable",
                           "failed to setup network","failed to load","not found","CNI")
-                summary = {"unitStates": statuses, "fixedJournalEventCounts": {event:journal.count(event) for event in events}}
+                summary["fixedJournalEventCounts"] = {event:journal.count(event) for event in events}
             except (OSError, subprocess.SubprocessError) as exc:
-                summary = {"diagnosticSshFailure": type(exc).__name__}
+                summary["combinedJournalUnavailable"] = type(exc).__name__
+            # This already-qualified outer SSH observation is independent
+            # of the guest diagnostic Python program and its API probes.
+            phrases = (
+                "failed to create sandbox", "failed to start sandbox", "failed to reserve sandbox name",
+                "name is reserved", "already reserved", "failed to create containerd task",
+                "failed to create containerd container", "failed to create shim task", "failed to create task",
+                "failed to mount", "failed to create snapshot", "failed to setup network",
+                "failed to setup sandbox", "failed to destroy network", "failed to get netns",
+                "failed to get network namespace", "failed to get sandbox status", "failed to load sandbox",
+                "failed to recover sandbox", "failed to recover", "failed to get sandbox",
+                "sandbox is not ready", "sandbox not found", "sandbox container not found",
+                "already exists", "no such file or directory", "file exists", "permission denied",
+                "failed to remove", "failed to delete", "failed to stop", "failed to find",
+                "failed to unmount", "failed to cleanup", "failed to clean up", "not found",
+                "operation not permitted", "context deadline exceeded", "networkPlugin cni",
+                "bloodk8s veth guard rejected configuration", "host-mac-mismatch",
+                "failed to allocate", "no IP addresses available",
+                "missing or host network namespace", "sandbox namespace identity changed",
+                "reciprocal veth identity", "actual MAC differs", "actual IPv4 differs",
+                "guard receipt address or namespace identity mismatch", "observed veth differs from guard receipt",
+                "missing or extra guard filters", "CRI run-sandbox failed", "CRI remove-sandbox failed",
+                "CRI stop-sandbox failed", "CRI list-sandboxes failed", "CRI sandbox-status failed",
+                "Dataplane mutation refused", "Service sync failed")
+            operations = ("RunPodSandbox", "CreateContainer", "StartContainer",
+                          "StopPodSandbox", "RemovePodSandbox", "RemoveContainer")
+            for unit, name in (("bloodk8s-containerd.service", "containerd"), ("bloodk8s-api.service", "nativeApi")):
+                try:
+                    lines = self.ssh("sudo journalctl --no-pager -b -n 1000 -u " + unit, timeout=30).decode(errors="replace").lower().splitlines()
+                    summary[name + "FixedErrorCounts"] = {phrase: sum(phrase.lower() in line for line in lines) for phrase in phrases}
+                    summary[name + "OperationLineCounts"] = {op: {
+                        "total": sum(op.lower() in line for line in lines),
+                        "failedOrError": sum(op.lower() in line and ("failed" in line or "error" in line) for line in lines),
+                        "succeeded": sum(op.lower() in line and "succeeded" in line for line in lines)
+                    } for op in operations}
+                except (OSError, subprocess.SubprocessError) as exc:
+                    summary[name + "DiagnosticUnavailable"] = type(exc).__name__
             (artifacts / "guest-unit-diagnostics.json").write_text(json.dumps(summary,sort_keys=True,indent=2))
             try:
                 # The guest helper exposes only fixed categories and bounded
