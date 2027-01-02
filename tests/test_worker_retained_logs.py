@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 spec=importlib.util.spec_from_file_location("retained",Path(__file__).parents[1]/"scripts/worker-retained-logs.py")
 m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
@@ -47,6 +48,39 @@ class RetainedLogs(unittest.TestCase):
         alias.unlink();self.path.rename(alias);self.path.symlink_to(alias)
         with self.assertRaises(OSError):self.call("snapshot")
         with self.assertRaises(ValueError):self.call("snapshot",{**self.identity,"name":"../other"})
+    def test_retained_tail_alignment_and_exact_descriptor_read(self):
+        self.path.write_bytes((b"2027-01-01T00:00:00Z stdout F actual record\n"*3000))
+        d=self.call("snapshot");self.assertTrue(d["truncated"])
+        directory=m.open_dir(self.retain,self.owner)
+        try:
+            body={"identity":self.identity,"descriptor":d,"tailLines":1,"timestamps":True}
+            out,raw,tail,timestamps=m.retained_read_input(directory,m.key(self.identity),self.owner,self.identity,body)
+            self.assertEqual(out,d);self.assertEqual(m.digest(raw),d["logDigest"]);self.assertEqual(tail,1);self.assertTrue(timestamps)
+            with self.assertRaises(ValueError):m.retained_read_input(directory,m.key(self.identity),self.owner,self.identity,{**body,"tailLines":None})
+            with self.assertRaises(ValueError):m.retained_read_input(directory,m.key(self.identity),self.owner,self.identity,{**body,"tailLines":100000})
+            with self.assertRaises(ValueError):m.retained_read_input(directory,m.key(self.identity),self.owner,self.identity,{**body,"descriptor":{**d,"logDigest":"a"*64}})
+        finally:os.close(directory)
+    def test_unaligned_oversized_single_record_never_claims_tail(self):
+        self.path.write_bytes(b"x"*70000+b"\n")
+        d=self.call("snapshot");self.assertTrue(d["truncated"])
+        directory=m.open_dir(self.retain,self.owner)
+        try:
+            body={"identity":self.identity,"descriptor":d,"tailLines":1,"timestamps":False}
+            with self.assertRaises(ValueError):m.retained_read_input(directory,m.key(self.identity),self.owner,self.identity,body)
+            self.assertEqual(m.retained_read_input(directory,m.key(self.identity),self.owner,self.identity,{**body,"tailLines":0})[2],0)
+        finally:os.close(directory)
+    def test_read_crossing_expiry_refuses_after_decode(self):
+        d=self.call("snapshot");body={"identity":self.identity,"descriptor":d}
+        self.call("complete",body,now=100)
+        self.call("confirmed",body,now=100)
+        body={**body,"tailLines":None,"timestamps":False}
+        # Unit clock injection exercises a real private file and prune;
+        # the actual CRI codec itself is independently tested in Go/E2E.
+        with patch.object(m,"decode_retained",return_value={"logBase64":"dGVzdA=="}):
+            with self.assertRaises(ValueError):m.operate("read",body,self.log,self.retain,self.owner,101,lambda:100)
+            self.assertEqual(m.operate("read",body,self.log,self.retain,self.owner,101,lambda:102),{"logBase64":"dGVzdA=="})
+            with self.assertRaises(FileNotFoundError):m.operate("read",body,self.log,self.retain,self.owner,100+m.TTL-1,lambda:100+m.TTL)
+        self.assertFalse((self.retain/m.snapshot_name(m.key(self.identity))).exists())
     def test_empty_actual_log_and_corrupt_snapshot_rejected(self):
         self.path.write_bytes(b"");d=self.call("snapshot");self.assertEqual(d["logBytes"],0);self.assertFalse(d["truncated"])
         saved=self.retain/m.snapshot_name(m.key(self.identity));saved.write_text("{}");saved.chmod(0o600)

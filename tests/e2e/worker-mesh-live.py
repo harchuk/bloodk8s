@@ -54,8 +54,10 @@ def main():
     terminal_exit=int(os.environ.get("BLOODK8S_WORKER_TERMINAL_EXIT","0"))
     lost_ack=os.environ.get("BLOODK8S_WORKER_TERMINAL_LOST_ACK")=="1"
     logs_mode=os.environ.get("BLOODK8S_WORKER_LOGS")=="1"
+    terminal_logs=os.environ.get("BLOODK8S_WORKER_TERMINAL_LOGS")=="1"
     assert sum((execute,health,scheduling,terminal))<=1 and (not recovery or execute) and (not lost_ack or terminal) and terminal_exit in (0,1), "separate controlled assigned, health, terminal and real scheduler modes"
     assert not logs_mode or (execute and not recovery), "remote logs require separate actual assigned runtime mode"
+    assert not terminal_logs or (terminal and not lost_ack and not logs_mode), "retained logs require separate completed terminal runtime case"
     runtime=Path("/var/lib/bloodk8s/network")
     assert (runtime/"worker-runtime").read_text()=="bloodk8s-dedicated-worker-v1\n"
     dns_binary=Path("/usr/local/lib/bloodk8s/bin/coredns")
@@ -110,7 +112,7 @@ def main():
             if p is not None and p.poll() is None:p.terminate();p.wait(timeout=30)
         launch_env={**os.environ,"BLOODK8S_WORKER_DIAGNOSTICS":"1","BLOODK8S_WORKER_STATE_DIR":str(workerstate),"BLOODK8S_WORKER_WIREGUARD_KEY":str(key),"BLOODK8S_CRI_ENDPOINT":"unix:///run/bloodk8s/containerd.sock"}
         launch_env.pop("BLOODK8S_REMOTE_LOGS",None)
-        if logs_mode:launch_env["BLOODK8S_REMOTE_LOGS"]="1"
+        if logs_mode or terminal_logs:launch_env["BLOODK8S_REMOTE_LOGS"]="1"
         cfg=work/"worker.json"
         cfg.write_text(json.dumps({"endpoint":"https://127.0.0.1:6443","nodeName":"worker-live","caFile":str(state/"api.crt"),"certFile":str(client[0]),"keyFile":str(client[1]),"maxPods":4 if scheduling else 20}));cfg.chmod(0o600)
         p=start();worker=None
@@ -695,13 +697,99 @@ def main():
                     if value.get("serverConfirmed") is True and value.get("descriptor")==descriptor:break
                     time.sleep(.2)
                 else:raise AssertionError("actual durable local terminal confirmation unavailable")
+                if terminal_logs:
+                    # This is a separate privileged gate, not a mocked log
+                    # response. The exact final container and sandbox are
+                    # already proven absent; only the private retained bytes
+                    # matching the authenticated descriptor may satisfy logs.
+                    kube=work/"terminal-logs.kubeconfig"
+                    kube.write_text(json.dumps({"apiVersion":"v1","kind":"Config","clusters":[{"name":"cluster","cluster":{"server":"https://127.0.0.1:6443","certificate-authority":str(state/"api.crt")}}],"users":[{"name":"admin","user":{"token":admin}}],"contexts":[{"name":"ctx","context":{"cluster":"cluster","user":"admin","namespace":"default"}}],"current-context":"ctx"}));kube.chmod(0o600)
+                    def retained_logs(*args):
+                        return subprocess.run(["kubectl","--kubeconfig",str(kube),"--request-timeout=22s","logs","worker-web","-c","web",*args],stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=28,check=False)
+                    frames=[line.split(b" ",3) for line in raw.splitlines(keepends=True)]
+                    assert frames and all(len(f)==4 and f[1]==b"stdout" and f[2]==b"F" and f[3].endswith(b"\n") for f in frames),"retained fixture does not contain complete actual CRI frames"
+                    expected=b"".join(f[3] for f in frames)
+                    def retained_status(result):
+                        if result.returncode==0:return "success"
+                        if b"ServiceUnavailable" in result.stderr or b"server is currently unable to handle the request" in result.stderr:return "unavailable"
+                        if b"Forbidden" in result.stderr:return "forbidden"
+                        if b"BadRequest" in result.stderr:return "bad-request"
+                        return "other"
+                    def assert_exact_retained(operation,options,expect):
+                        retries=0
+                        for _ in range(5):
+                            # The acknowledged snapshot is immutable and
+                            # digest-checked. No source-change tolerance.
+                            assert snapshot.exists() and hashlib.sha256(base64.b64decode(json.loads(snapshot.read_text())["rawBase64"],validate=True)).hexdigest()==descriptor["logDigest"]
+                            result=retained_logs(*options)
+                            kind=retained_status(result)
+                            if kind=="unavailable" and result.stdout==b"" and marker not in result.stderr:
+                                retries+=1;time.sleep(.5);continue
+                            assert result.returncode==0 and result.stdout==expect,(f"remote retained {operation} exact actual CRI comparison failed: status={kind}, rc={result.returncode}, expectedBytes={len(expect)}, actualBytes={len(result.stdout)}, actualLines={len(result.stdout.splitlines())}, markerPresent={marker in result.stdout}")
+                            print(f"Actual remote retained {operation} exact CRI bytes verified; unavailable retries={retries}",flush=True)
+                            return
+                        raise AssertionError(f"remote retained {operation} never returned exact actual CRI bytes within bounded unavailable retries={retries}")
+                    assert_exact_retained("full",[],expected)
+                    assert_exact_retained("tail",["--tail=1"],frames[-1][3])
+                    stamp=re.fullmatch(rb"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})",frames[-1][0])
+                    assert stamp is not None,"actual CRI timestamp format unavailable"
+                    zone=b"Z" if stamp[3] in (b"Z",b"+00:00",b"-00:00") else stamp[3]
+                    actual_timestamp=stamp[1]+b"."+(stamp[2] or b"").ljust(9,b"0")+zone
+                    assert_exact_retained("timestamps",["--tail=1","--timestamps=true"],actual_timestamp+b" "+frames[-1][3])
+                    assert_exact_retained("empty",["--tail=0"],b"")
+                    previous=retained_logs("--previous=true")
+                    assert previous.returncode!=0 and previous.stdout==b"" and marker not in previous.stderr,"unsupported retained previous disclosed data"
+                    print("PASS: standard kubectl exact retained raw-derived bytes, tail/timestamp/empty, after actual terminal CRI/CNI absence",flush=True)
+                    # Age only this fixture-owned retention acknowledgement,
+                    # under the actual root-private helper's lock. The
+                    # server descriptor and Pod UID/RV remain unmodified;
+                    # use the real wall-clock expiration path, no fake timer
+                    # or replacement log response. No global clock changes.
+                    lock_fd=os.open(complete.parent/"retention.lock",os.O_RDWR|os.O_NOFOLLOW|os.O_CLOEXEC)
+                    try:
+                        fcntl.flock(lock_fd,fcntl.LOCK_EX)
+                        aged=json.loads(complete.read_text())
+                        assert aged.get("serverConfirmed") is True and aged.get("identity")==identity and aged.get("descriptor")==descriptor
+                        aged["observedAt"]=int(time.time())-7*24*60*60-60
+                        temp_mark=complete.parent/(".fixture-expired-"+key_)
+                        with temp_mark.open("x") as out:
+                            json.dump(aged,out,separators=(",",":"));out.flush();os.fsync(out.fileno())
+                        temp_mark.chmod(0o600)
+                        os.replace(temp_mark,complete)
+                        dir_fd=os.open(complete.parent,os.O_RDONLY|os.O_DIRECTORY|os.O_CLOEXEC)
+                        try:os.fsync(dir_fd)
+                        finally:os.close(dir_fd)
+                    finally:os.close(lock_fd)
+                    # A successful response after fixture aging is never
+                    # tolerated, even empty. Every real request must fail
+                    # without payload; wait for actual prune of this exact
+                    # snapshot/mark, then verify again while authenticated.
+                    prune_deadline=time.monotonic()+45
+                    while True:
+                        expired=retained_logs()
+                        assert expired.returncode!=0 and expired.stdout==b"" and marker not in expired.stderr,"expired retained logs disclosed payload or returned false success"
+                        if not snapshot.exists() and not complete.exists():break
+                        assert time.monotonic()<prune_deadline and worker.poll() is None,"actual helper failed to prune acknowledged expired retained content"
+                        time.sleep(.2)
+                    assert request("GET",url,who="worker")[0]==200 and worker.poll() is None,"expiry tested without current authenticated worker session"
+                    expired=retained_logs()
+                    assert expired.returncode!=0 and expired.stdout==b"" and marker not in expired.stderr,"expired retained payload was readable after real prune"
+                    still_code,still=request("GET",endpoint)
+                    assert still_code==200 and still["metadata"]["uid"]==uid and still["status"]["phase"]==want_phase,"expiration changed actual terminal Pod identity/status"
+                    proof_code,still_row=request("GET",assignment,who="worker")
+                    assert proof_code==200 and still_row["terminalCleanup"]["logs"]==[descriptor] and still_row["terminalCleanup"]["retentionConfirmed"] is True,"expiration rewrote authenticated terminal descriptor"
+                    print("PASS: actual retained TTL expiry refuses reads without disclosing payload or modifying persisted terminal status/descriptor",flush=True)
                 forbidden=[marker]+[base64.b64encode(marker[i:len(marker)-(len(marker)-i)%3]) for i in range(3)]
                 for file in (state/"cluster.json",state/"audit.jsonl",state/"audit.previous.jsonl",work/"worker.log",work/"server.log"):
                     if file.exists():assert not any(blob in file.read_bytes() for blob in forbidden),"raw retained terminal log disclosed in state/audit/diagnostics"
                 if not deleted:
                     code,_=request("DELETE",endpoint);assert code==200
                 assert request("GET",endpoint)[0]==404
-                assert snapshot.exists(),"acknowledged retained log vanished immediately on Pod deletion"
+                if terminal_logs:
+                    assert not snapshot.exists() and not complete.exists()
+                    gone=retained_logs()
+                    assert gone.returncode!=0 and gone.stdout==b"" and marker not in gone.stderr,"deleted terminal Pod disclosed retained payload"
+                else:assert snapshot.exists(),"acknowledged retained log vanished immediately on Pod deletion"
                 if lost_ack:
                     assert dropped_cleanup and dropped_retention and deleted
                     print("PASS: both actual API acknowledgement responses dropped after durable commit; deletion refused before retention mark, then exact same-epoch orphan receipt confirmed after deletion",flush=True)

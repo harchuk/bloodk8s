@@ -106,7 +106,25 @@ Use ordinary `kubectl logs`, container selection, `--tail` and
 `--timestamps`. Remote reads are bounded to 64 KiB of valid UTF-8 for the
 exact current actual container attempt; oversized/unavailable reads fail
 explicitly rather than silently truncate or return a fake empty success.
-Follow, previous and retained terminal reads are not part of this profile.
+For a still-existing terminal Pod, the same endpoint can read the exact
+final exited attempt while cleanup is pending or its verified root-private
+raw CRI snapshot after cleanup. The worker checks the immutable retained
+SHA-256/length descriptor, exact Pod/node/session/attempt identity, current
+mesh and local authority, and actual absence of its CRI/CNI resources before
+using a retained file. The API authorizes a retained read for at most seven
+days after its committed cleanup ACK, and the worker also expires the local
+snapshot seven days after its own completion mark. The cutoff is enforced at
+worker/server response finalization, not the eventual network arrival time.
+No reads after Pod deletion
+or a new worker epoch. Bounded
+truncated snapshots do not satisfy a full read; a positive tail requires
+proven CRI record alignment and enough complete retained records. As with
+the live CRI decoder, tail counts complete CRI frames, including partial-line
+frames; it is not a guarantee of a whole logical application line. Invalid
+UTF-8 is refused rather than substituted. Unavailable,
+expired, corrupt or insufficient retained data fails explicitly. The
+standard response remains limited to 64 KiB. Follow and previous container
+attempts are not supported.
 
 The native API keeps at most four ephemeral reverse requests (two per node,
 one per actor), each with a 20-second deadline. Its bounded WorkerLane

@@ -73,17 +73,18 @@ def source_bytes(log_root,identity,owner):
                 try:
                     before=check_fd(fd,owner);size=before.st_size;offset=max(0,size-MAX_RAW)
                     raw=os.pread(fd,size-offset,offset);require(len(raw)==size-offset)
-                    truncated=offset>0
+                    truncated=offset>0;aligned=True
                     if truncated and os.pread(fd,1,offset-1)!=b"\n":
-                        cut=raw.find(b"\n")
+                        cut=raw.find(b"\n");aligned=False
                         # Preserve the bounded actual suffix even if a
                         # single oversized CRI record has no boundary. Its
-                        # truncated flag prevents a false full/tail claim.
-                        if 0<=cut<len(raw)-1:raw=raw[cut+1:]
+                        # internal alignment proof forbids interpreting a
+                        # partial record as a real tail later.
+                        if 0<=cut<len(raw)-1:raw=raw[cut+1:];aligned=True
                     after=check_fd(fd,owner)
                     require((before.st_dev,before.st_ino,before.st_size,before.st_mtime_ns,before.st_ctime_ns)==(after.st_dev,after.st_ino,after.st_size,after.st_mtime_ns,after.st_ctime_ns))
                     require(len(raw)<=MAX_RAW and (not truncated or len(raw)>0))
-                    return raw,truncated
+                    return raw,truncated,aligned
                 finally:os.close(fd)
             finally:os.close(pod)
         finally:os.close(worker)
@@ -120,15 +121,46 @@ def descriptor(identity,raw,truncated):
 def snapshot_name(k):return "snapshot-"+k+".json"
 def complete_name(k):return "complete-"+k+".json"
 
-def verified(directory,k,owner,identity=None):
+def verified_snapshot(directory,k,owner,identity=None):
     value=read_json(directory,snapshot_name(k),owner)
-    require(isinstance(value,dict) and set(value)=={"identity","descriptor","rawBase64","createdAt"})
+    require(isinstance(value,dict) and set(value) in ({"identity","descriptor","rawBase64","createdAt"},{"identity","descriptor","rawBase64","createdAt","aligned"}))
     saved=valid_identity(value["identity"]);require(key(saved)==k and (identity is None or identity==saved))
     require(type(value["createdAt"]) is int and value["createdAt"]>0 and isinstance(value["rawBase64"],str) and len(value["rawBase64"])<=4*((MAX_RAW+2)//3))
     raw=base64.b64decode(value["rawBase64"],validate=True);require(base64.b64encode(raw).decode()==value["rawBase64"] and len(raw)<=MAX_RAW)
     d=value["descriptor"];require(isinstance(d,dict) and set(d)==DESCRIPTOR and type(d["truncated"]) is bool and type(d["attempt"]) is int and type(d["logBytes"]) is int and (not d["truncated"] or len(raw)>0))
     require(d==descriptor(saved,raw,d["truncated"]))
-    return d
+    # Existing older truncated snapshots have no proof of leading record
+    # alignment; do not guess or rewrite their immutable raw bytes.
+    aligned=value.get("aligned",not d["truncated"])
+    require(type(aligned) is bool and (aligned or d["truncated"]))
+    return d,raw,aligned
+
+def verified(directory,k,owner,identity=None):return verified_snapshot(directory,k,owner,identity)[0]
+
+def retained_read_input(directory,k,owner,identity,body):
+    require(isinstance(body,dict) and set(body)=={"identity","descriptor","tailLines","timestamps"} and body["identity"]==identity and type(body["timestamps"]) is bool)
+    tail=body["tailLines"];require(tail is None or (type(tail) is int and 0<=tail<=2**63-1))
+    d,raw,aligned=verified_snapshot(directory,k,owner,identity)
+    require(d==body["descriptor"])
+    if d["truncated"]:
+        require(tail is not None and (tail==0 or aligned))
+        if tail>0:require(raw.count(b"\n")>=tail)
+    return d,raw,tail,body["timestamps"]
+
+def decode_retained(d,raw,tail,timestamps):
+    # Same pinned actual CRI frame decoder as live logs; no alternate
+    # timestamp semantics and no arbitrary path. Raw data stays private IPC.
+    cmd=[str(ROOT/"bin/blood-cri")]
+    if tail is not None:cmd.extend(("--log-tail",str(tail)))
+    if timestamps:cmd.append("--log-timestamps")
+    if d["truncated"]:cmd.append("--log-retained-truncated")
+    cmd.append("decode-retained-log")
+    result=subprocess.run(cmd,input=raw,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=5,check=True)
+    require(len(result.stdout)<=MAX_FILE*2)
+    out=json.loads(result.stdout,object_pairs_hook=unique)
+    require(isinstance(out,dict) and set(out)=={"log"} and isinstance(out["log"],str))
+    data=out["log"].encode();require(len(data)<=MAX_RAW)
+    return {"logBase64":base64.b64encode(data).decode()}
 
 def valid_mark(mark,k):
     require(isinstance(mark,dict) and set(mark)=={"key","identity","descriptor","observedAt","serverConfirmed"} and mark["key"]==k and type(mark["observedAt"]) is int and mark["observedAt"]>0 and type(mark["serverConfirmed"]) is bool)
@@ -182,7 +214,7 @@ def quota(directory,owner,new_bytes):
     # silently exceed the aggregate quota.
     require(count<MAX_FILES and pending+marks<MAX_FILES and size+pending*2048+new_bytes<=MAX_DISK)
 
-def operate(op,body,log_root,retain,owner,now):
+def operate(op,body,log_root,retain,owner,now,wall_clock=None):
     require(type(now) is int and now>0)
     if op=="pending-marks":
         require(isinstance(body,dict) and set(body)=={"nodeUID","epoch","offset"} and isinstance(body["nodeUID"],str) and UID.fullmatch(body["nodeUID"]) and isinstance(body["epoch"],str) and HEX.fullmatch(body["epoch"]) and type(body["offset"]) is int and 0<=body["offset"]<=2**64-1)
@@ -190,6 +222,8 @@ def operate(op,body,log_root,retain,owner,now):
     else:
         if op in ("complete","confirmed"):
             require(isinstance(body,dict) and set(body)=={"identity","descriptor"});identity=valid_identity(body["identity"])
+        elif op=="read":
+            require(isinstance(body,dict) and set(body)=={"identity","descriptor","tailLines","timestamps"});identity=valid_identity(body["identity"])
         else:identity=valid_identity(body)
         k=key(identity)
     require(retain.is_absolute() and retain.resolve()==retain and retain.parent.resolve()==retain.parent)
@@ -214,6 +248,16 @@ def operate(op,body,log_root,retain,owner,now):
                 require(len(marks)<=MAX_FILES)
                 return {"items":[marks[(body["offset"]+i)%len(marks)] for i in range(min(len(marks),4))],"total":len(marks)}
             if op=="verify":return verified(directory,k,owner,identity)
+            if op=="read":
+                result=decode_retained(*retained_read_input(directory,k,owner,identity,body))
+                # Decoder subprocess can cross the retention expiry while
+                # holding this lock. Recheck the real clock and same file
+                # before returning; never disclose bytes after the deadline.
+                final_now=wall_clock() if wall_clock is not None else now
+                require(type(final_now) is int and final_now>=now)
+                prune(directory,owner,final_now)
+                require(verified(directory,k,owner,identity)==body["descriptor"])
+                return result
             if op in ("complete","confirmed"):
                 try:mark=read_json(directory,complete_name(k),owner,2048)
                 except FileNotFoundError:
@@ -239,8 +283,8 @@ def operate(op,body,log_root,retain,owner,now):
             # its old acknowledgement exists.
             try:read_json(directory,complete_name(k),owner,2048);raise ValueError("retained log already finalized")
             except FileNotFoundError:pass
-            raw,truncated=source_bytes(log_root,identity,owner);d=descriptor(identity,raw,truncated)
-            value={"identity":identity,"descriptor":d,"rawBase64":base64.b64encode(raw).decode(),"createdAt":now}
+            raw,truncated,aligned=source_bytes(log_root,identity,owner);d=descriptor(identity,raw,truncated)
+            value={"identity":identity,"descriptor":d,"rawBase64":base64.b64encode(raw).decode(),"createdAt":now,"aligned":aligned}
             quota(directory,owner,len(canonical(value))+2048)
             atomic_create(directory,snapshot_name(k),value)
             return verified(directory,k,owner,identity)
@@ -250,11 +294,11 @@ def operate(op,body,log_root,retain,owner,now):
 
 def main():
     try:
-        require(os.geteuid()==0 and len(sys.argv)==2 and sys.argv[1] in ("snapshot","verify","complete","confirmed","pending-marks"))
+        require(os.geteuid()==0 and len(sys.argv)==2 and sys.argv[1] in ("snapshot","verify","complete","confirmed","pending-marks","read"))
         subprocess.run(["python3",str(ROOT/"scripts/runtime-guard.py"),"verify"],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True,timeout=5)
         raw=sys.stdin.buffer.read(4097);require(0<len(raw)<=4096)
         body=json.loads(raw,object_pairs_hook=unique)
-        result=operate(sys.argv[1],body,LOG_ROOT,RETAIN,0,int(time.time()))
+        result=operate(sys.argv[1],body,LOG_ROOT,RETAIN,0,int(time.time()),lambda:int(time.time()))
         print(json.dumps(result,separators=(",",":")))
     except (OSError,ValueError,RuntimeError,subprocess.SubprocessError,KeyError,TypeError,OverflowError,AttributeError):
         print("retained worker log unavailable",file=sys.stderr);sys.exit(2)

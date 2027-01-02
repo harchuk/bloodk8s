@@ -1309,11 +1309,74 @@ fn target_log(config:str,session:bloodk8s.worker.Session,g:Gate,request:std.json
       !actual_matches_floor(actual,floor) || (s(actual,"state")!="CONTAINER_RUNNING" && s(actual,"state")!="CONTAINER_EXITED"){return .None}
     .Some(LogTarget{pair:pair,sandbox:sb,container:actual})
 }
+struct TerminalLogTarget {row:std.json.Value,container:std.json.Value}
+fn terminal_log_target(config:str,session:bloodk8s.worker.Session,g:Gate,request:std.json.Value)->Option<TerminalLogTarget> needs {std.sys.Fs,std.sys.Process}{
+    let path=set(set(reqid("epoch",session.epoch),"namespace",f(request,"namespace")),"pod",f(request,"pod"))
+    let .Some(row)=success(bloodk8s.worker.request(config,"workload",path)) else{return .None}
+    if !assignment_row_valid(row,session) || uid(row)!=s(request,"podUID") || ns(row)!=s(request,"namespace") || name(row)!=s(request,"pod") ||
+      nodeuid(row)!=s(request,"nodeUID") || epoch(row)!=s(request,"epoch") || nodeuid(row)!=gate_node(g) || epoch(row)!=gate_epoch(g) || s(row,"desiredState")!="Assigned"{return .None}
+    let q=terminal_(row);let state=s(q,"state")
+    if state!="Pending" && state!="Complete"{return .None}
+    let .Some(current)=terminal_current(config,session,g,row,state) else{return .None}
+    for c in items(f(q,"containers")){
+        if s(c,"name")==s(request,"container") && s(c,"containerId")==s(request,"containerID") && f(c,"attempt")==f(request,"attempt"){
+            return .Some(TerminalLogTarget{row:current,container:c.clone()})
+        }
+    }
+    .None
+}
+fn retained_log_bytes(row:std.json.Value,c:std.json.Value,request:std.json.Value)->Option<str> needs {std.sys.Process}{
+    let d:std.json.Value=.Null
+    for log in items(f(terminal_(row),"logs")){if s(log,"name")==s(c,"name"){d=log.clone()}}
+    if !log_descriptor_valid(d,c){return .None}
+    let body=set(set(set(set(obj(),"identity",retained_identity(row,c)),"descriptor",d),"tailLines",f(request,"tailLines")),"timestamps",f(request,"timestamps"))
+    let .Some(reply)=bloodk8s.worker.mesh_helper("BLOODK8S_WORKER_RETAINED_LOG_HELPER","read","",body,10000000000u64) else{return .None}
+    if !only(reply,["logBase64"]) || reply.len()!=1u64{return .None}
+    let .Some(encoded)=f(reply,"logBase64").as_str() else{return .None}
+    if encoded.len()>87384u64{return .None}
+    let .Some(bytes):Option<Vec<u8>>=try std.enc.base64_decode_vec(encoded,.Standard) else{return .None}
+    if bytes.len()>65536u64 || std.enc.base64_str(bytes.view_of(),.Standard)!=encoded{return .None}
+    try std.bytes.to_str(bytes)
+}
+fn expected_terminal_container(v:TerminalInventory,c:std.json.Value)->bool{
+    for actual in v.containers{
+        if s(actual,"id")==s(c,"containerId") && s(meta(actual),"name")==s(c,"name") && f(meta(actual),"attempt")==f(c,"attempt") && s(actual,"state")=="CONTAINER_EXITED"{return true}
+    }
+    false
+}
+fn collect_terminal_log(config:str,session:bloodk8s.worker.Session,prior:Gate,request:std.json.Value,start_wall:u64,start_mono:u64)->Option<str> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock}{
+    let until=f(request,"expiresAt").as_u64() ?? 0u64
+    if !log_alive(start_wall,start_mono,until){return .None}
+    let .Some(g)=current_gate(session,prior) else{return .None}
+    let .Some(target)=terminal_log_target(config,session,g,request) else{return .None}
+    let row=target.row;let c=target.container;let state=s(terminal_(row),"state")
+    let .Some(before)=terminal_inventory(g,row) else{return .None}
+    let log:Option<str>=.None
+    if state=="Pending"{
+        // Before cleanup, serve only the actual final CRI container while
+        // it is still exact and present. No uncommitted retained fallback.
+        if !expected_terminal_container(before,c){return .None}
+        log=bloodk8s.kubelet.remote_log_bytes(s(c,"containerId"),uid(row),s(c,"name"),f(c,"attempt").as_u64() ?? 1000001u64,f(request,"tailLines").as_u64(),f(request,"timestamps").as_bool() ?? false)
+    }else{
+        if !before.sandbox.is_null() || before.containers.len()!=0u64 || !terminal_cni_absent(g,row){return .None}
+        log=retained_log_bytes(row,c,request)
+    }
+    let .Some(raw)=log else{return .None}
+    if !log_alive(start_wall,start_mono,until){return .None}
+    let .Some(next)=current_gate(session,g) else{return .None}
+    let .Some(after)=terminal_log_target(config,session,next,request) else{return .None}
+    if !same_work_identity(row,after.row) || terminal_(row)!=terminal_(after.row) || c!=after.container{return .None}
+    let .Some(inventory)=terminal_inventory(next,after.row) else{return .None}
+    if state=="Pending"{if !expected_terminal_container(inventory,c){return .None}}
+    else if !inventory.sandbox.is_null() || inventory.containers.len()!=0u64 || !terminal_cni_absent(next,after.row){return .None}
+    if current_gate(session,next).is_none() || !bloodk8s.runtime_guard.allowed() || !log_alive(start_wall,start_mono,until){return .None}
+    .Some(raw)
+}
 fn collect_log(config:str,session:bloodk8s.worker.Session,prior:Gate,request:std.json.Value,start_wall:u64,start_mono:u64)->Option<str> needs {std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock}{
     let until=f(request,"expiresAt").as_u64() ?? 0u64
     if !log_alive(start_wall,start_mono,until){return .None}
     let .Some(g)=current_gate(session,prior) else{return .None}
-    let .Some(before)=target_log(config,session,g,request) else{return .None}
+    let .Some(before)=target_log(config,session,g,request) else{return collect_terminal_log(config,session,g,request,start_wall,start_mono)}
     let .Some(log)=bloodk8s.kubelet.remote_log_bytes(s(request,"containerID"),s(request,"podUID"),s(request,"container"),f(request,"attempt").as_u64() ?? 1000001u64,f(request,"tailLines").as_u64(),f(request,"timestamps").as_bool() ?? false) else{return .None}
     if !log_alive(start_wall,start_mono,until){return .None}
     let .Some(next)=current_gate(session,g) else{return .None}

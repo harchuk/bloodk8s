@@ -100,6 +100,34 @@ func TestLogFlagsRealCRIStatusWire(t *testing.T) {
 	}
 }
 
+func TestLogWireRejectsInvalidUTF8WithoutSubstitution(t *testing.T) {
+	root := t.TempDir()
+	endpoint, wire, dial := startWire(t, root)
+	args := []string{"--endpoint", endpoint, "--log-root", root, "logs"}
+	prefix := []byte("2027-01-01T00:00:00Z stdout F ")
+	for _, data := range [][]byte{{0xff, '\n'}, {0xc3, '\n'}} {
+		if err := os.WriteFile(wire.logPath, append(append([]byte{}, prefix...), data...), 0600); err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		if err := runWithDialer(context.Background(), args, strings.NewReader(`{"containerId":"valid"}`), &out, dial); err == nil || out.Len() != 0 {
+			t.Fatalf("invalid UTF-8 log replaced or accepted: bytes=%d error=%v", out.Len(), err)
+		}
+	}
+	// A literal valid replacement-character rune is still preserved exactly.
+	want := "Привет �\n"
+	if err := os.WriteFile(wire.logPath, append(append([]byte{}, prefix...), []byte(want)...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	var got struct {
+		Log string `json:"log"`
+	}
+	if err := runWithDialer(context.Background(), args, strings.NewReader(`{"containerId":"valid"}`), &out, dial); err != nil || json.Unmarshal(out.Bytes(), &got) != nil || got.Log != want {
+		t.Fatal("valid Unicode log was not preserved")
+	}
+}
+
 func TestRemoteWorkerLogExactPathAndPrivateInodes(t *testing.T) {
 	root := t.TempDir()
 	pod := filepath.Join(root, "worker", "bloodk8s-9")
@@ -159,5 +187,40 @@ func TestRemoteWorkerLogExactPathAndPrivateInodes(t *testing.T) {
 	}
 	if _, err := read(path); err == nil {
 		t.Fatal("oversized remote log accepted")
+	}
+}
+
+func TestDecodeRetainedFramesWithoutRuntime(t *testing.T) {
+	raw := "2027-01-01T00:00:00.123Z stdout F first\n2027-01-01T00:00:01.456Z stderr F second\n"
+	decode := func(args ...string) (string, error) {
+		var out bytes.Buffer
+		err := run(context.Background(), append(args, "decode-retained-log"), strings.NewReader(raw), &out)
+		if err != nil {
+			return "", err
+		}
+		var reply struct {
+			Log string `json:"log"`
+		}
+		err = json.Unmarshal(out.Bytes(), &reply)
+		return reply.Log, err
+	}
+	if got, err := decode(); err != nil || got != "first\nsecond\n" {
+		t.Fatalf("complete frames %q %v", got, err)
+	}
+	if got, err := decode("--log-retained-truncated", "--log-tail", "1", "--log-timestamps"); err != nil || !strings.Contains(got, "2027-01-01T00:00:01.456000000Z second") {
+		t.Fatalf("exact retained tail %q %v", got, err)
+	}
+	for _, args := range [][]string{{"--log-retained-truncated"}, {"--log-retained-truncated", "--log-tail", "3"}, {"--log-worker-pod-uid", "bloodk8s-5"}} {
+		if _, err := decode(args...); err == nil {
+			t.Fatalf("unsafe retained option accepted: %v", args)
+		}
+	}
+	if got, err := decode("--log-retained-truncated", "--log-tail", "0"); err != nil || got != "" {
+		t.Fatalf("genuine empty tail %q %v", got, err)
+	}
+	var out bytes.Buffer
+	invalid := append([]byte("2027-01-01T00:00:00Z stdout F "), 0xff, '\n')
+	if err := run(context.Background(), []string{"decode-retained-log"}, bytes.NewReader(invalid), &out); err == nil || out.Len() != 0 {
+		t.Fatal("invalid retained UTF-8 was replaced or accepted")
 	}
 }

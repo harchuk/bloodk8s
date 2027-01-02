@@ -213,7 +213,7 @@ pub fn mesh_helper(var:str,op:str,arg:str,body:std.json.Value,timeout:u64)->Opti
     if arg!=""{std.sys.arg(mut cmd,arg)}
     std.sys.timeout(mut cmd,timeout)
     let .Some(out):Option<std.sys.Output>=try invoke(cmd,body.encode()) else{return .None}
-    if out.status!=(.Code{code:0u8}) || out.stdout.len()>(if var=="BLOODK8S_WORKER_SERVICE_HELPER"{262144u64}else{4096u64}){return .None}
+    if out.status!=(.Code{code:0u8}) || out.stdout.len()>(if var=="BLOODK8S_WORKER_SERVICE_HELPER"{262144u64}else if var=="BLOODK8S_WORKER_RETAINED_LOG_HELPER" && op=="read"{98304u64}else{4096u64}){return .None}
     try std.json.Value.parse(out.stdout)
 }
 pub fn mesh_clock(op:str,body:std.json.Value)->bool needs {std.sys.Process}{

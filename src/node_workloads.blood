@@ -859,13 +859,35 @@ fn observation_current(snapshot:bloodk8s.store.Snapshot,p:std.json.Value,now:u64
         s(proof,"epoch")==bloodk8s.node_scope.binding_epoch(p) && s(ack,"nodeUID")==s(proof,"nodeUID") &&
         s(ack,"epoch")==s(proof,"epoch") && f(ack,"meshGeneration")==f(proof,"meshGeneration")
 }
-// Only actual current exact attempt from an active same-epoch sandbox.
- // Terminal retained logs will enter a separate verified worker path later.
+// The worker starts its local raw-retention timer after the durable cleanup
+// ACK. Conservatively use the earlier committed server observation to fence
+// disclosure across network transit and final response, even if local mark
+// confirmation was delayed. No old retained bytes are authorized after 7d.
+fn terminal_log_window(p:std.json.Value,now:u64)->bool{
+    let cleanup=f(terminal_proof(p),"cleanup")
+    if s(cleanup,"state")=="Pending"{return true}
+    if s(cleanup,"state")!="Complete"{return false}
+    let observed=f(cleanup,"observedUnixSeconds").as_u64() ?? 0u64
+    observed>0u64 && observed<=now && std.u64.saturating_sub(now,observed)<604800u64
+}
+// Current actual container attempt, including a terminal observation
+// whose retained files are verified independently by the current worker.
+// A completed sandbox need not still exist, but its immutable proof and
+// exact live Node/session/mesh authority must remain valid.
 pub fn current_log_target(snapshot:bloodk8s.store.Snapshot,ns:str,pod:str,container:str,now:u64)->Option<std.json.Value>{
     let .Some(p)=pod_in(snapshot,ns,pod) else{return .None}
     let name=s(f(p,"spec"),"nodeName");let epoch=bloodk8s.node_scope.binding_epoch(p)
     let .Some(node)=node_in(snapshot,name) else{return .None}
-    if !bloodk8s.node_scope.exact(p,node,epoch) || !runtime_available(p) || !observation_current(snapshot,p,now){return .None}
+    if !bloodk8s.node_scope.exact(p,node,epoch) || !f(f(p,"metadata"),"deletionTimestamp").is_null(){return .None}
+    let phase=s(f(p,"status"),"phase")
+    if phase=="Succeeded" || phase=="Failed"{
+        if !has_terminal_state(p) || !terminal_persisted_valid(p) || !terminal_log_window(p,now){return .None}
+        let .Some(ack)=bloodk8s.mesh_protocol.current_ack(snapshot,name,now) else{return .None}
+        if s(ack,"nodeUID")!=bloodk8s.node_scope.node_uid(node) || s(ack,"epoch")!=epoch{return .None}
+        // The current worker either reads the exact terminal attempt
+        // before cleanup, or validates the immutable retained descriptor
+        // and expiry. Missing/truncated data never becomes fake success.
+    }else if !runtime_available(p) || !observation_current(snapshot,p,now){return .None}
     let .Some(floor)=attempt_for(p,container) else{return .None}
     if !floor.observed || !epoch_valid(floor.last_id){return .None}
     for actual in items(f(f(p,"status"),"containerStatuses")){
@@ -1021,6 +1043,11 @@ test "runtime report protocol requires current ledger ACK UID RV CIDR and expire
         assert s(terminal_projection(retained),"state")=="Pending" && terminal_cleanup_pending(retained)
         assert !bloodk8s.store.remove("pods","default","p")?
         let clean_snapshot=bloodk8s.store.read()?
+        let .Some(terminal_target)=current_log_target(clean_snapshot,"default","p","main",102u64) else{assert false;return}
+        assert s(terminal_target,"containerID")=="eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        assert f(terminal_target,"attempt").as_u64()==.Some(0u64)
+        assert current_log_target(clean_snapshot,"default","p","foreign",102u64).is_none()
+        assert current_log_target(clean_snapshot,"default","p","main",130u64).is_none()
         let proof=terminal_proof(retained)
         let logs=parse(r#"[{"name":"main","containerId":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","attempt":0,"logDigest":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","logBytes":0,"truncated":false}]"#)
         let cleanup=set(set(set(set(set(set(set(set(obj(),"uid",f(metadata,"uid")),"resourceVersion",f(f(retained,"metadata"),"resourceVersion")),"terminalReportSequence",num(2u64)),"meshGeneration",num(1u64)),"receiptDigest",t(digest)),"sandboxId",f(proof,"sandboxId")),"runtimeAbsent",.Bool{value:true}),"logs",logs)
@@ -1034,6 +1061,8 @@ test "runtime report protocol requires current ledger ACK UID RV CIDR and expire
         assert !terminal_transition(complete.value,retained)
         let .Some(done)=bloodk8s.store.put_if_version_at_revision("pods","default","p",s(metadata,"uid"),s(f(retained,"metadata"),"resourceVersion"),clean_snapshot.revision,complete.value)? else{assert false;return}
         assert terminal_persisted_valid(done) && s(terminal_projection(done),"state")=="Complete" && terminal_cleanup_pending(done)
+        assert !terminal_log_window(done,101u64) && terminal_log_window(done,102u64)
+        assert terminal_log_window(done,604901u64) && !terminal_log_window(done,604902u64)
         assert f(terminal_projection(done),"retentionConfirmed").as_bool()==.Some(false)
         assert !bloodk8s.store.remove("pods","default","p")?
         assert s(f(done,"status"),"phase")=="Succeeded" && f(f(done,"status"),"podIP").is_null()
@@ -1049,6 +1078,7 @@ test "runtime report protocol requires current ledger ACK UID RV CIDR and expire
         let desc=std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(logs.encode())))
         let retention=set(set(set(set(set(set(set(obj(),"uid",f(metadata,"uid")),"resourceVersion",f(f(done,"metadata"),"resourceVersion")),"terminalReportSequence",num(2u64)),"meshGeneration",num(1u64)),"receiptDigest",t(digest)),"logDescriptorDigest",t(desc)),"retentionConfirmed",.Bool{value:true})
         let after_cleanup=bloodk8s.store.read()?
+        assert current_log_target(after_cleanup,"default","p","main",103u64)==.Some(terminal_target.clone())
         assert prepare_retention_ack(after_cleanup,done,node,id,epoch,103u64,set(retention,"logDescriptorDigest",t(cluster))).code==409u16
         assert prepare_retention_ack(after_cleanup,done,node,id,epoch,130u64,retention).code==403u16
         let confirmation=prepare_retention_ack(after_cleanup,done,node,id,epoch,103u64,retention)
@@ -1057,9 +1087,11 @@ test "runtime report protocol requires current ledger ACK UID RV CIDR and expire
         let .Some(confirmed)=bloodk8s.store.put_if_version_at_revision("pods","default","p",s(metadata,"uid"),s(f(done,"metadata"),"resourceVersion"),after_cleanup.revision,confirmation.value)? else{assert false;return}
         assert terminal_persisted_valid(confirmed) && !terminal_cleanup_pending(confirmed)
         assert f(terminal_projection(confirmed),"retentionConfirmed").as_bool()==.Some(true)
+        assert current_log_target(bloodk8s.store.read()?,"default","p","main",104u64)==.Some(terminal_target)
         assert prepare_retention_ack(bloodk8s.store.read()?,confirmed,node,id,epoch,104u64,retention).code==409u16
         assert bloodk8s.store.remove("pods","default","p")?
         assert bloodk8s.store.get("pods","default","p")?.is_none()
+        assert current_log_target(bloodk8s.store.read()?,"default","p","main",104u64).is_none()
 
     }
 }

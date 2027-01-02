@@ -71,3 +71,32 @@ It does not qualify terminal retained logs, previous-container or follow
 streaming semantics, workload HA, high concurrency, or a latency SLA.
 The independent TLS/RBAC/nonce/audit tests use explicitly synthetic log
 reply bytes and are recorded separately from real CRI evidence.
+
+## Retained final remote container attempt
+
+The same bounded authenticated endpoint can address a still-existing
+terminal remote Pod's exact final container attempt. Before cleanup the
+worker must observe the actual exited CRI container. After cleanup it must
+verify the server's immutable retained digest/length descriptor, the
+root-private raw CRI snapshot, exact Pod/node/session/attempt identity and
+actual CRI/CNI absence before and after reading. The API revalidates the
+requester and current node proof before disclosing any response.
+
+The API authorizes retained reads for a maximum of seven days after the
+committed cleanup acknowledgement. The local worker also expires its
+private raw snapshot seven days after its own completion mark and rechecks
+its real clock and file under the retention lock after decoding. The deadline
+is checked at worker and server response finalization; already-authorized
+bytes can arrive later in network transit. A deleted
+Pod, replaced/revoked worker session, expired or corrupt snapshot is not
+readable. A bounded truncated suffix cannot satisfy a full-log request;
+positive tail requires known physical CRI record alignment and enough
+complete retained records. Both live and retained text reject malformed
+UTF-8 rather than silently substitute characters. Previous/follow remain
+unsupported.
+
+The separate privileged `worker-terminal-retained-logs` CI job exercises
+standard kubectl against an actually completed container after CRI/CNI
+cleanup, and verifies expiry refusal, retained-file pruning and unchanged
+terminal status. Until that job passes, the actual running-container evidence
+above does not establish retained-runtime acceptance.

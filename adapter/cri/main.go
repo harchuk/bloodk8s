@@ -19,6 +19,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gogo/protobuf/jsonpb"
 	"github.com/gogo/protobuf/proto"
@@ -402,6 +403,7 @@ func runWithDialer(ctx context.Context, args []string, in io.Reader, out io.Writ
 	logWorkerPod := flags.String("log-worker-pod-uid", "", "exact assigned worker Pod UID")
 	logWorkerContainer := flags.String("log-worker-container", "", "exact assigned worker container name")
 	logWorkerAttempt := flags.String("log-worker-attempt", "", "exact assigned worker container attempt")
+	logRetainedTruncated := flags.Bool("log-retained-truncated", false, "retained raw frames are a bounded tail")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -411,6 +413,7 @@ func runWithDialer(ctx context.Context, args []string, in io.Reader, out io.Writ
 	name := flags.Arg(0)
 	logFlag := false
 	workerLog := false
+	retainedFlag := false
 	flags.Visit(func(f *flag.Flag) {
 		if f.Name == "log-tail" || f.Name == "log-timestamps" {
 			logFlag = true
@@ -419,9 +422,36 @@ func runWithDialer(ctx context.Context, args []string, in io.Reader, out io.Writ
 			workerLog = true
 			logFlag = true
 		}
+		if f.Name == "log-retained-truncated" {
+			retainedFlag = true
+			logFlag = true
+		}
 	})
-	if *logTail < -1 || (name != "logs" && logFlag) || (workerLog && !workerLogScope(*logWorkerPod, *logWorkerContainer, *logWorkerAttempt)) {
+	if *logTail < -1 || (name != "logs" && name != "decode-retained-log" && logFlag) ||
+		(workerLog && (name != "logs" || !workerLogScope(*logWorkerPod, *logWorkerContainer, *logWorkerAttempt))) || (retainedFlag && name != "decode-retained-log") {
 		return errors.New("invalid log options")
+	}
+	if name == "decode-retained-log" {
+		// A narrow local codec over bounded raw CRI frames from the
+		// root-private verified retention helper; no CRI socket or path.
+		if *requestFile != "" {
+			return errors.New("retained frames require private stdin")
+		}
+		raw, err := io.ReadAll(io.LimitReader(in, 65537))
+		if err != nil {
+			return err
+		}
+		if len(raw) > 65536 || (*logRetainedTruncated && (*logTail < 0 || (*logTail > 0 && int64(bytes.Count(raw, []byte{'\n'})) < *logTail))) {
+			return errors.New("retained CRI log request exceeds exact available records")
+		}
+		log, err := decodeLogBytes(raw, logOptions{tail: *logTail, timestamps: *logTimestamps})
+		if err != nil {
+			return err
+		}
+		if len(log) > 65536 {
+			return errors.New("retained CRI log exceeds 64 KiB response limit")
+		}
+		return encodeLogResponse(out, log)
 	}
 	op, ok := lookup(name)
 	if name == "logs" {
@@ -511,11 +541,21 @@ func runWithDialer(ctx context.Context, args []string, in io.Reader, out io.Writ
 		if err != nil {
 			return err
 		}
-		return json.NewEncoder(out).Encode(struct {
-			Log string `json:"log"`
-		}{log})
+		return encodeLogResponse(out, log)
 	}
 	return marshalResponse(out, op.response)
+}
+
+// JSON's default string encoder replaces malformed UTF-8 with the Unicode
+// replacement character. The text-log contract must refuse invalid bytes,
+// never manufacture a different successful log response.
+func encodeLogResponse(out io.Writer, log string) error {
+	if !utf8.ValidString(log) {
+		return errors.New("CRI log is not valid UTF-8")
+	}
+	return json.NewEncoder(out).Encode(struct {
+		Log string `json:"log"`
+	}{log})
 }
 
 func main() {
