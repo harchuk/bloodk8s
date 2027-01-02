@@ -52,6 +52,9 @@ def main():
     scheduling=os.environ.get("BLOODK8S_WORKER_SCHEDULER")=="1"
     early_health=os.environ.get("BLOODK8S_WORKER_EARLY_HEALTH")=="1"
     assert not early_health or (health and not scheduling), "early-health retry qualification uses dedicated protected health mode"
+    observer_profile=os.environ.get("BLOODK8S_OBSERVER_EMPTY_PROFILE","")
+    assert observer_profile in ("","baseline","candidate")
+    assert not observer_profile or (health and not early_health), "observer idle qualification requires separate protected health mode"
     recovery=os.environ.get("BLOODK8S_WORKER_RECOVERY")=="1"
     terminal=os.environ.get("BLOODK8S_WORKER_TERMINAL")=="1"
     terminal_exit=int(os.environ.get("BLOODK8S_WORKER_TERMINAL_EXIT","0"))
@@ -305,8 +308,97 @@ def main():
                      "        envelope=json.dumps(actual,separators=(',',':'),ensure_ascii=False)")
                 assert source.count(old)==1,"actual worker transport fixture interception point changed"
                 transport.write_text(source.replace(old,new))
+            observer_release_ns=None
+            if observer_profile:
+                # Paired actual fixture. Hold only the native mutation
+                # lane's first LIST *before sending*, while the separate
+                # real observer can run against an empty dedicated CRI.
+                # No fake API/CRI reply, no altered lease or production flag.
+                worker_install=work/"observer-worker";worker_install.mkdir(mode=0o700)
+                for part in ("scripts","network","bin"):shutil.copytree(ROOT/part,worker_install/part)
+                observer_hold=work/"mutation-list-held"
+                observer_release=work/"mutation-list-release"
+                observer_trace=work/"observer-trace.jsonl"
+                transport=worker_install/"scripts/worker-transport.py"
+                original=transport.read_text()
+                needle='        envelope=json.dumps(request(sys.argv[1],sys.argv[2],body),separators=(",",":"),ensure_ascii=False)'
+                insertion=rf"""
+        import time
+        native=Path({str(worker_install/'bin/bloodk8s-worker')!r})
+        parent=os.getppid()
+        argv=Path(f"/proc/{{parent}}/cmdline").read_bytes().split(b"\0")
+        # Trace only this exact native binary and fixed runtime-lane flag.
+        actual_parent=Path(f"/proc/{{parent}}/exe").resolve()==native.resolve()
+        mutation=actual_parent and argv.count(b"--runtime-reconcile")==1
+        observing=actual_parent and argv.count(b"--runtime-observe")==1
+        hold=Path({str(observer_hold)!r});release=Path({str(observer_release)!r})
+        if mutation and sys.argv[2]=="workloads" and not release.exists():
+            try:fd=os.open(hold,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_CLOEXEC,0o600)
+            except FileExistsError:pass
+            else:os.fsync(fd);os.close(fd)
+            until=time.monotonic()+4
+            while not release.exists() and time.monotonic()<until:time.sleep(.05)
+            if not release.exists():sys.exit(1) # request never transmitted
+        trace=Path({str(observer_trace)!r})
+        def trace_op(event,status=None):
+            if not observing or sys.argv[2] not in ("workloads","runtime-spec","runtime-status"):return
+            row={{"atNs":time.monotonic_ns(),"op":sys.argv[2],"event":event,"status":status}}
+            fd=os.open(trace,os.O_WRONLY|os.O_APPEND|os.O_CREAT|os.O_NOFOLLOW|os.O_CLOEXEC,0o600)
+            try:os.write(fd,(json.dumps(row,separators=(",",":"))+"\n").encode())
+            finally:os.close(fd)
+        trace_op("begin")
+        actual=request(sys.argv[1],sys.argv[2],body)
+        trace_op("end",actual.get("status"))
+        envelope=json.dumps(actual,separators=(",",":"),ensure_ascii=False)"""
+                assert original.count(needle)==1
+                modified=original.replace(needle,insertion)
+                compile(modified,"observable-fixture-transport","exec")
+                transport.write_text(modified)
+                def observer_rows():
+                    if not observer_trace.exists():return []
+                    # Single native observation lane appends fixed short
+                    # records; ignore only an incomplete trailing write.
+                    raw=observer_trace.read_bytes()
+                    if raw and not raw.endswith(b"\n"):raw=raw.rsplit(b"\n",1)[0]
+                    return [json.loads(line) for line in raw.splitlines()]
             with open(work/"worker.log","wb") as out:
                 worker=subprocess.Popen(["bash",str(worker_install/"scripts/run-worker.sh"),str(cfg),"--mesh"]+(["--execute-assigned"] if execute or health or terminal or scheduling else []),env=launch_env,stdout=out,stderr=out)
+            if observer_profile:
+                try:
+                    until=time.monotonic()+30
+                    while time.monotonic()<until:
+                        assert worker.poll() is None,"observer profile supervised worker exited before actual hold"
+                        if observer_hold.is_file():break
+                        time.sleep(.1)
+                    else:raise AssertionError("actual native mutation lane hold absent")
+                    def require_empty_actual():
+                        cli=[str(ROOT/"bin/blood-cri"),"--endpoint","unix:///run/bloodk8s/containerd.sock"]
+                        sb=json.loads(subprocess.check_output([*cli,"list-sandboxes"],input=b"{}",timeout=8))
+                        cs=json.loads(subprocess.check_output([*cli,"list-containers"],input=b"{}",timeout=8))
+                        assert sb=={"items":[]} and cs=={"containers":[]},"actual complete dedicated CRI inventory not exactly empty"
+                    require_empty_actual()
+                    trace_label="observe actual empty sandbox inventory; assignment read skipped"
+                    log=work/"worker.log"
+                    skip_before=log.read_text().count(trace_label)
+                    begin=time.monotonic_ns()
+                    time.sleep(7)
+                    end=time.monotonic_ns()
+                    require_empty_actual()
+                    assert worker.poll() is None,"observer profile worker exited during actual empty window"
+                    rows=[r for r in observer_rows() if begin<=r["atNs"]<=end]
+                    began=sum(r["event"]=="begin" for r in rows)
+                    listed=sum(r["op"]=="workloads" and r["event"]=="end" and r["status"]==200 for r in rows)
+                    skipped=log.read_text().count(trace_label)-skip_before
+                    print(json.dumps({"phase":"actual-empty-sandbox-observation","profile":observer_profile,
+                        "seconds":(end-begin)/1e9,"actualCRIEmpty":True,"mutationListWithheldBeforeSend":True,
+                        "actualObserverRequestsStarted":began,"actualObserverList200":listed,
+                        "actualEmptyInventorySkips":skipped,"nativeSha256":hashlib.file_digest((ROOT/"bin/bloodk8s-worker").open("rb"),"sha256").hexdigest()},
+                        sort_keys=True),flush=True)
+                    if observer_profile=="baseline":assert listed>=1 and began>=1 and skipped==0,"baseline no real observer request in empty interval"
+                    else:assert began==0 and listed==0 and skipped>=1,"candidate issued observer request or failed real empty-inventory proof"
+                finally:
+                    observer_release_ns=time.monotonic_ns()
+                    observer_release.touch(exist_ok=False)
             url=f"/internal/v1/nodes/worker-live/session/{epoch}/mesh-plan"
             # Require two actual native ACKs, not a manually supplied ACK.
             for _ in range(80):
@@ -955,6 +1047,16 @@ def main():
                 assert json.loads(subprocess.check_output([*cri,"inspect",cid],timeout=8))["status"]["state"]=="CONTAINER_RUNNING"
                 assert json.loads(subprocess.check_output([*cri,"inspectp",sid],timeout=8))["status"]["network"]["ip"]==ip
                 subprocess.run(["/usr/local/lib/bloodk8s/cni/bloodk8s-guard","--verify-receipt",str(runtime/"guard-receipts"),sid,ip,node["spec"]["podCIDR"],cluster,node_uid,epoch],check=True,timeout=10)
+                if observer_profile:
+                    # Only the actual observer lane produces runtime-status.
+                    # Require its first actual accepted report after release,
+                    # and the unchanged normal real Running/CNI gates.
+                    accepted=[r for r in observer_rows() if r["op"]=="runtime-status" and r["event"]=="end" and r["status"]==200 and r["atNs"]>=observer_release_ns]
+                    assert accepted,"no real observer runtime-status acceptance after sandbox creation"
+                    print(json.dumps({"phase":"actual-first-report-and-running","profile":observer_profile,
+                        "releaseToFirstAcceptedReportMs":(min(r["atNs"] for r in accepted)-observer_release_ns)/1e6,
+                        "actualCRIRunning":True,"actualGuardReceipt":True,"actualObserverReportAccepted":True},
+                        sort_keys=True),flush=True)
                 for _ in range(60):
                     code,desired=request("GET",service_url,who="worker")
                     if code==200 and {"nodeUID":node_uid,"epoch":epoch,"podUID":uid,"sandboxID":sid,"ip":ip} in desired.get("podBindings",[]):
