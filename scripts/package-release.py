@@ -29,7 +29,7 @@ SUPPORT = (
     "README.md", "ARCHITECTURE.md", "ROADMAP.md", "SECURITY.md",
     "CONTRIBUTING.md", "LICENSE", "package.blood", "package.lock",
     "adapter/cri/go.mod", "adapter/cri/go.sum", "adapter/etcd/gateway.py", "adapter/etcd/README.md",
-    "scripts/run.sh", "scripts/run-ha-api.sh", "scripts/ha-auth-provision.py", "scripts/ha-auth-rotate.py", "scripts/ha-lb-config.py", "scripts/run-worker.sh", "scripts/worker-transport.py", "scripts/serve-api.sh", "scripts/setup-runtime.sh", "scripts/setup-worker-runtime.sh", "scripts/worker-network.py", "scripts/worker-network-services.py", "scripts/worker-retained-logs.py", "scripts/worker-lease.py", "scripts/runtime-guard.py", "scripts/node-transport.py", "scripts/local-volume.py", "scripts/guarded-mode.sh",
+    "scripts/run.sh", "scripts/run-ha-api.sh", "scripts/ha-service-preflight.py", "scripts/ha-auth-provision.py", "scripts/ha-auth-rotate.py", "scripts/ha-lb-config.py", "scripts/run-worker.sh", "scripts/worker-transport.py", "scripts/serve-api.sh", "scripts/setup-runtime.sh", "scripts/setup-worker-runtime.sh", "scripts/worker-network.py", "scripts/worker-network-services.py", "scripts/worker-retained-logs.py", "scripts/worker-lease.py", "scripts/runtime-guard.py", "scripts/node-transport.py", "scripts/local-volume.py", "scripts/guarded-mode.sh",
     "scripts/systemd-health.sh", "scripts/api-tls.sh", "scripts/auth-token.sh",
     "scripts/auth-readers.sh", "scripts/kubeconfig.sh", "scripts/state-backup.py", "scripts/remote-backup.py",
     "scripts/api-tls-rotate.py", "scripts/auth-admin-rotate.py", "scripts/storage-keys.py",
@@ -41,7 +41,7 @@ SUPPORT = (
     "monitoring/ha-alerts.yml", "monitoring/ha-alerts.test.yml", "monitoring/test-ha-blackbox.py",
     "packaging/systemd/bloodk8s.target", "packaging/systemd/bloodk8s-network.service",
     "packaging/systemd/bloodk8s-containerd.service", "packaging/systemd/bloodk8s-dns.service",
-    "packaging/systemd/bloodk8s-api.service", "packaging/systemd/bloodk8s-worker.service", "packaging/systemd/bloodk8s-worker-containerd.service",
+    "packaging/systemd/bloodk8s-api.service", "packaging/systemd/bloodk8s-ha-api.service", "packaging/systemd/bloodk8s-worker.service", "packaging/systemd/bloodk8s-worker-containerd.service",
 )
 
 

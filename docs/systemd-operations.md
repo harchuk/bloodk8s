@@ -126,6 +126,88 @@ still be reviewed on the dedicated host. It does not pin the distribution's
 containerd package; check the supported runtime version evidence before
 installing or upgrading the host.
 
+## Optional dedicated HA API-only service identity
+
+The separate packaged `bloodk8s-ha-api.service` is for an explicitly
+provisioned HA API-only replica, not `bloodk8s.target` or a remote worker.
+It does not start, install, stop or adopt CRI, CNI, DNS, or workers. Do not
+retarget the single-host runtime unit: local runtime needs the dedicated
+root CRI socket and network authority. An empty capability set alone does
+not isolate a process with access to the containerd socket. Worker and
+containerd privilege separation remains a separate gate.
+
+The profile uses a dedicated static `bloodk8s-ha` account and own group
+with no supplementary groups, `/var/lib/bloodk8s-ha` (0700), zero Linux
+capabilities, NoNewPrivileges, private devices/tmp/home, read-only system
+filesystem outside that state directory and private tmp, and inaccessible
+runtime/CNI paths. It connects to configured authenticated TLS etcd and
+listens on loopback native/HTTPS ports 8080/6443. Configure external HAProxy
+and host firewall separately. There is deliberately no automatic recursive
+ownership migration or conflict unit that could stop a different service.
+The preflight verifies actual UID/GID/capabilities/NNP, root-owned release,
+private in-state credentials and unavailable dedicated runtime paths;
+native HA independently verifies its durable authority and policy.
+
+Use a **complete verified release archive** (including HA unit, preflight,
+HA provisioning helpers and installed etcd gateway), not the minimal
+standalone manual-copy example. On each dedicated fresh HA host explicitly
+create the system account and matching group with disabled login and no
+home, and create the new private state directory owned by that account.
+Refuse existing account/state paths before first creation. Example:
+
+```sh
+! getent passwd bloodk8s-ha
+sudo test ! -e /var/lib/bloodk8s-ha
+sudo test ! -L /var/lib/bloodk8s-ha
+sudo useradd --system --user-group --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin bloodk8s-ha
+sudo install -d -m 0700 -o bloodk8s-ha -g bloodk8s-ha /var/lib/bloodk8s-ha
+id bloodk8s-ha
+```
+
+Follow [Control-plane HA](control-plane-ha.md) for the actual encrypted
+cluster/shared API identity provisioning, running private file operations
+as this service account. Place each separately scoped etcd replica's
+`ca`, `certificate`, `private_key`, `auth_file` and configuration inside its
+new state directory, canonical absolute, owner-only 0600 regular single-link
+files. Set `gateway` to the installed root-owned `adapter/etcd/gateway.py`.
+Never recursively chown or reuse old live/fenced runtime state; offline
+provisioning and rotation safeguards still apply. No credentials in env files
+or command arguments.
+
+Create a root-owned 0600 `/etc/bloodk8s/ha-api.env` containing only the
+explicit bound runtime flags matching the actual replica configuration.
+For health and remote scheduling enabled use
+`BLOODK8S_REMOTE_HEALTH_BOOTSTRAP=1` and `BLOODK8S_REMOTE_SCHEDULING=1` on
+separate lines; legacy explicitly off/off uses `0`/`0`. Flags alone do not
+change durable policy. Install the exact packaged HA unit into systemd,
+verify it, reload, and start explicitly:
+
+```sh
+sudo install -m 0644 /opt/bloodk8s/current/packaging/systemd/bloodk8s-ha-api.service /etc/systemd/system/
+sudo systemd-analyze verify /etc/systemd/system/bloodk8s-ha-api.service
+sudo systemctl daemon-reload
+sudo systemctl start bloodk8s-ha-api.service
+systemctl status bloodk8s-ha-api.service
+```
+
+Startup waits for pinned HTTPS `/livez` only. A valid standby or fenced
+former active is alive but must not serve resource requests; use actual
+authenticated `/leaderz` for routing, not systemd `active` or liveness. An
+eligible standby can restart; a former active remains fenced. Do not erase
+owner/role files or infer automatic failback.
+
+The dedicated package fixture requires disposable real systemd CI, verifies
+actual native/TLS child UID, zero capabilities and NNP, and proves that the
+same service uid can access an outside-state canary and UNIX sentinel socket
+outside the sandbox but not in its actual mount namespace. The socket is only
+an isolation sentinel, never a fake CRI. Real encrypted three-member etcd
+and independently started HA peers test standby restart, actual promotion,
+stock kubectl, exact UID/RV persistence, former-active restart fencing and
+subsequent fresh-peer recovery. This is one isolated packaged service
+participating in real API HA, not multi-VM runtime acceptance. Keep the
+profile gated on actual fixture acceptance; static verification alone is not
+operational evidence.
+
 ## Verify, status and logs
 
 The control-plane state remains under

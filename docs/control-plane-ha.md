@@ -17,6 +17,9 @@ cache or runtime authorization bypass. Local Node, Kubelet, Services and full ru
 metrics stay absent/zero rather than reporting skipped work as success
 or failure. The ordinary runtime readiness endpoint remains separate.
 
+The optional packaged non-root HA-only systemd profile is documented in
+[Systemd operations](systemd-operations.md#optional-dedicated-ha-api-only-service-identity). It is separate from local runtime/worker services; actual sandboxed-unit acceptance is required.
+
 ## Configuration
 
 Provision a dedicated three-member etcd cluster with verified mTLS and a
