@@ -5,6 +5,7 @@ etcd members, exact persistent UID/RV, safe standby restart and former-active
 fence. The UNIX socket is an isolation sentinel only: never a fake CRI or
 runtime readiness signal, and never any runtime host operation.
 """
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,7 @@ import pwd
 import runpy
 import shutil
 import socket
+import ssl
 import stat
 import subprocess
 import sys
@@ -177,6 +179,80 @@ def policy(cluster):
     return tuple(rows[k] for k in keys)
 
 
+
+def digest_private(path,uid):
+    # Local fixture-only comparison of already owned credentials. No key,
+    # token, digest or response body is emitted or uploaded.
+    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC|os.O_NONBLOCK)
+    with os.fdopen(fd,'rb') as source:
+        info=os.fstat(source.fileno())
+        require(stat.S_ISREG(info.st_mode) and info.st_uid==uid and info.st_nlink==1 and stat.S_IMODE(info.st_mode)==0o600,
+                'rotation state file ownership or mode changed')
+        require(0<info.st_size<=128*1024,'rotation fixture file bounds exceeded')
+        return hashlib.file_digest(source,'sha256').digest()
+
+
+def rotate_packaged_standby(standby,primary,cluster,release,uid,gid,listener,first,authority,anchor):
+    # This operation changes only the stopped eligible replica's direct
+    # loopback self-signed API leaf. Shared API policy, datastore identity,
+    # enrollment and external HAProxy SAN/trust rotation remain untouched.
+    prefix=['setpriv','--reuid',str(uid),'--regid',str(gid),'--clear-groups','--no-new-privs',
+            '--inh-caps=-all','--ambient-caps=-all','--bounding-set=-all']
+    operator=prefix+['/usr/bin/python3','-I','-B',str(release/'scripts/api-tls-rotate.py'),'--state',str(STATE)]
+    preserved=('auth.token','auth.readers','ha-auth.shared','storage.keys','etcd-auth.json','etcd.config.json',
+               'etcd-ca.crt','etcd-client.crt','etcd-client.key')
+    before={name:digest_private(STATE/name,uid) for name in preserved}
+    old_leaf=digest_private(STATE/'api.crt',uid);old_key=digest_private(STATE/'api.key',uid)
+    old_context=standby.context
+    def unchanged():
+        require({name:digest_private(STATE/name,uid) for name in preserved}==before,'TLS rotation changed preserved credential or keyring')
+        require(H['owner'](cluster)==first and policy(cluster)==authority and H['get'](primary,anchor['name'])==(200,anchor),
+                'standby TLS rotation changed incumbent authority or acknowledged object')
+    print('STEP: actual packaged non-root standby TLS live-lock refusal and offline rotation',flush=True)
+    blocked=subprocess.run(operator+['rotate'],capture_output=True,timeout=30)
+    require(blocked.returncode!=0 and b'Control plane or TLS provisioning is active; stop it first' in blocked.stderr,
+            'actual live non-root TLS rotation did not refuse held cluster lock')
+    require(digest_private(STATE/'api.crt',uid)==old_leaf and digest_private(STATE/'api.key',uid)==old_key and not os.path.lexists(STATE/'.tls-rotation'),
+            'live TLS rotation changed identity or published pending state')
+    unchanged()
+    require(H['native_leader'](standby.req('GET','/leaderz',leader_probe=True),503),'live refusal changed standby role')
+    service('stop')
+    require(run('systemctl','is-active',UNIT,ok=False)=='inactive','standby did not stop before offline rotation')
+    unchanged()
+    rotated=subprocess.run(operator+['rotate'],capture_output=True,timeout=90)
+    require(rotated.returncode==0 and b'TLS rotation complete.' in rotated.stdout,'actual dedicated uid offline TLS rotation failed')
+    run(*operator,'status','--min-days','30',timeout=30)
+    require(digest_private(STATE/'api.crt',uid)!=old_leaf and digest_private(STATE/'api.key',uid)!=old_key,
+            'actual dedicated uid TLS leaf/key did not rotate')
+    require(not any(os.path.lexists(STATE/name) for name in ('.tls-rotation',)) and not any(x.name.startswith(('.tls-retired-','.tls-stage-','.tls-write-')) for x in STATE.iterdir()),
+            'TLS rotation staging not completely retired')
+    unchanged()
+    # Generate a fresh kubeconfig through the same authenticated owner,
+    # then store only in the root-private disposable fixture file. Never
+    # add it to CI artifacts or print its content.
+    cfg=subprocess.run(prefix+['/usr/bin/env','BLOODK8S_STATE_DIR='+str(STATE),'BLOODK8S_TLS_PORT=6443',
+                        'PATH=/usr/bin:/bin','/bin/bash',str(release/'scripts/kubeconfig.sh')],
+                       capture_output=True,timeout=30)
+    require(cfg.returncode==0 and 0<len(cfg.stdout)<=65536,'fresh non-root kubeconfig generation failed')
+    target=standby.work/'kubeconfig';fd=os.open(target,os.O_WRONLY|os.O_NOFOLLOW|os.O_CLOEXEC|os.O_NONBLOCK)
+    with os.fdopen(fd,'wb') as out:
+        info=os.fstat(out.fileno());require(stat.S_ISREG(info.st_mode) and info.st_uid==0 and info.st_nlink==1 and stat.S_IMODE(info.st_mode)==0o600,'unsafe fixture kubeconfig destination')
+        out.truncate(0);out.write(cfg.stdout);out.flush();os.fsync(out.fileno())
+    standby.context=ssl.create_default_context(cafile=STATE/'api.crt')
+    service('start');H['await_leader'](standby,503);inspect_service(release,uid,gid,listener)
+    require(standby.req('GET','/livez',authenticated=False)[0]==200 and H['native_fenced'](standby.req('GET','/api/v1/namespaces')),'rotated eligible standby liveness/role changed')
+    # Old pre-rotation trust must fail certificate verification specifically,
+    # never infer denial from a connection timeout or unavailable endpoint.
+    old_denied=False
+    try:
+        with socket.create_connection(('127.0.0.1',6443),timeout=5) as raw:
+            with old_context.wrap_socket(raw,server_hostname='127.0.0.1'):pass
+    except ssl.SSLCertVerificationError:old_denied=True
+    require(old_denied,'old pinned TLS trust accepted the new actual leaf')
+    unchanged()
+    print('PASS: actual non-root live TLS lock refusal, offline leaf/key rotation, private modes and no pending, old pinned TLS verification denied, new pin standby live/fenced, incumbent and all preserved credentials unchanged',flush=True)
+
+
 def exercise(work,cluster,release,uid,gid,listener):
     # All native API peers and helpers use exact binaries/scripts from the
     # verified package rather than an unrelated checkout build.
@@ -200,6 +276,8 @@ def exercise(work,cluster,release,uid,gid,listener):
         service('restart');H['await_leader'](standby,503);inspect_service(release,uid,gid,listener)
         require(H['owner'](cluster)==first and policy(cluster)==authority,'standby restart changed actual owner or shared policy')
         print('PASS: eligible non-root systemd standby restart preserves real primary owner; liveness is not readiness',flush=True)
+        if os.environ.get('BLOODK8S_HA_SYSTEMD_TLS_ROTATION')=='1':
+            rotate_packaged_standby(standby,primary,cluster,release,uid,gid,listener,first,authority,anchor)
         print('STEP: stop actual prior primary and promote packaged service',flush=True)
         primary.stop();H['await_leader'](standby,200);second=H['owner'](cluster)
         require(second is not None and second!=first and policy(cluster)==authority,'systemd standby did not promote under exact policy')
@@ -230,6 +308,7 @@ def exercise(work,cluster,release,uid,gid,listener):
 def main():
     os.umask(0o077)
     require(len(sys.argv)==2,'usage: ha-systemd-api-live.py verified-candidate.tar.gz')
+    require(os.environ.get('BLOODK8S_HA_SYSTEMD_TLS_ROTATION','0') in ('0','1'),'invalid explicit disposable rotation selector')
     supplied=Path(sys.argv[1]);require(not supplied.is_symlink(),'candidate archive symlink refused');archive=supplied.resolve(strict=True);fixture_guard(archive)
     created_unit=False; listener=None;phase='install'
     with tempfile.TemporaryDirectory(prefix='blood-ha-systemd-') as temp:

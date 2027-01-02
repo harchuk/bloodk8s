@@ -1,0 +1,78 @@
+name: Packaged non-root HA standby TLS rotation qualification
+
+on:
+  push:
+    branches: [candidate/ha-nonroot-tls-rotation-20270102]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    if: github.repository == 'harchuk/bloodk8s' && github.ref == 'refs/heads/candidate/ha-nonroot-tls-rotation-20270102'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install compiler and validation prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm lld pkg-config libclang-dev binutils python3-venv curl ca-certificates
+          python3 -m venv "$RUNNER_TEMP/sbom-check"
+          "$RUNNER_TEMP/sbom-check/bin/pip" install 'jsonschema==4.26.0'
+      - name: Install checksum-pinned Blood compiler
+        run: |
+          bash scripts/install-blood.sh
+          echo "$PWD/.deps/blood/bin" >> "$GITHUB_PATH"
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version: '1.26.12'
+          cache-dependency-path: adapter/cri/go.sum
+      - name: Verify isolated HA unit and package support
+        run: |
+          bash tests/systemd-units.sh
+          python3 -m unittest discover -s tests -p test_ha_service_preflight.py
+          python3 -m unittest discover -s tests -p test_release_evidence.py
+      - name: Build exact held candidate package and verify provenance
+        run: |
+          python3 scripts/package-release.py --output-dir build/ha-nonroot-tls-candidate
+          bash scripts/fetch-sbom-schema.sh build/cdx-schema
+          "$RUNNER_TEMP/sbom-check/bin/python" scripts/verify-release.py --schema-dir build/cdx-schema --execute-trusted build/ha-nonroot-tls-candidate/*.tar.gz
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: bloodk8s-ha-nonroot-tls-candidate-${{ github.sha }}
+          path: build/ha-nonroot-tls-candidate/
+          if-no-files-found: error
+          retention-days: 7
+
+  actual-nonroot-tls-rotation:
+    if: github.repository == 'harchuk/bloodk8s' && github.ref == 'refs/heads/candidate/ha-nonroot-tls-rotation-20270102'
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: bloodk8s-ha-nonroot-tls-candidate-${{ github.sha }}
+          path: ${{ runner.temp }}/bloodk8s-ha-tls-unit-candidate
+      - name: Prepare pinned actual etcd and stock kubectl
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y curl ca-certificates openssl util-linux
+          BLOODK8S_ETCD_TEST_DIR="$RUNNER_TEMP/bloodk8s-ha-unit-etcd" bash scripts/install-etcd-test.sh
+          curl --proto '=https' -fLsS --retry 2 --max-time 120 https://dl.k8s.io/release/v1.30.0/bin/linux/amd64/kubectl -o "$RUNNER_TEMP/bloodk8s-ha-unit-kubectl"
+          (cd "$RUNNER_TEMP" && printf '7c3807c0f5c1b30110a2ff1e55da1d112a6d0096201f1beb81b269f582b5d1c5  bloodk8s-ha-unit-kubectl\n' | sha256sum --check --strict)
+          chmod 0755 "$RUNNER_TEMP/bloodk8s-ha-unit-kubectl"
+      - name: Actual packaged non-root standby TLS rotation and HA failover
+        run: |
+          sudo env BLOODK8S_HA_SYSTEMD_DISPOSABLE=1 BLOODK8S_HA_SYSTEMD_TLS_ROTATION=1 \
+            BLOODK8S_ETCD_TEST_DIR="$RUNNER_TEMP/bloodk8s-ha-unit-etcd" \
+            KUBECTL="$RUNNER_TEMP/bloodk8s-ha-unit-kubectl" \
+            GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" GITHUB_SHA="$GITHUB_SHA" \
+            python3 tests/ha-systemd-api-live.py "$RUNNER_TEMP"/bloodk8s-ha-tls-unit-candidate/*.tar.gz
