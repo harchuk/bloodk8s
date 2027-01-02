@@ -69,13 +69,13 @@ sync
         self.ssh("sudo bash -se",data=command.encode(),timeout=600)
 
     def direct_phase(self,phase,body=None):
-        require(phase in ("before-cut","after-create","after-observe"),"invalid direct phase")
+        require(phase in ("before-cut","before-empty","after-create","after-empty-create","after-observe","restart-runtime","after-restart-create"),"invalid direct phase")
         command="sudo env BLOODK8S_CRI_ONLY_POWER_LOSS_GUEST=1 python3 /opt/bloodk8s/current/tests/e2e/cri-only-power-loss-guest.py "+phase
         result=subprocess.run(["ssh","-p",str(self.port),*[str(x) for x in self.ssh_args()],
                                "ubuntu@127.0.0.1",command],input=None if body is None else json.dumps(body).encode(),
                                stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=240)
         stderr=result.stderr.decode(errors="replace")
-        stages=("scope","runtime","old-inventory","initial-observe","direct-runp","observe")
+        stages=("scope","runtime","old-inventory","initial-observe","direct-runp","observe","restart-dedicated-daemon")
         reached=[stage for stage in stages if "CRI-ONLY STAGE: "+stage in stderr.splitlines()]
         if result.returncode:
             classes=("AssertionError","AttributeError","CalledProcessError","FileNotFoundError","IndexError",
@@ -108,7 +108,11 @@ sync
                 "failed to cleanup bundle","failed to delete bundle","failed to create shim task",
                 "failed to create containerd task","failed to create sandbox","failed to start sandbox",
                 "failed to setup network","failed to destroy network","returns sandbox id",
-                "received sandbox exit event","received sandbox container exit event")
+                "received sandbox exit event","received sandbox container exit event",
+                "panic:","fatal error","level=fatal","shim exited","shim process exited","failed to start shim",
+                "failed to connect","failed to receive","failed to publish","failed to read pid","pid file",
+                "failed to reap","failed to delete task","failed to cleanup task","failed to wait",
+                "runc did not terminate successfully","starting signal loop","signal loop stopped")
             lines=raw.lower().splitlines()
             result["runtimeFixedCounts"]={p:sum(p in line for line in lines) for p in phrases}
             if sid:
@@ -159,7 +163,9 @@ def main():
     require(re.fullmatch(r"[a-f0-9]{40}",commit),"invalid exact source commit")
     artifacts=Path(os.environ["BLOODK8S_CRI_ONLY_POWER_LOSS_EVIDENCE"]).resolve()
     require(artifacts.is_dir() and not any(artifacts.iterdir()),"fresh evidence directory required")
-    report={"schema":"bloodk8s-cri-only-kvm-pause-reboot-diagnostic-v1","sourceCommit":commit,
+    variant=os.environ.get("BLOODK8S_CRI_ONLY_VARIANT","reproduce")
+    require(variant in ("reproduce","empty-before-cut","restart-after-confirmed-exit"),"unknown fixed diagnostic variant")
+    report={"schema":"bloodk8s-cri-only-kvm-pause-reboot-diagnostic-v1","sourceCommit":commit,"variant":variant,
             "classification":"inconclusive","wholeBloodk8sRecoveryVerified":False,
             "physicalHostPowerLossVerified":False,"multiHostRuntimeHaVerified":False,
             "stage":"initial-downloads"}
@@ -182,13 +188,20 @@ def main():
             guest.start()
             boot1=guest.await_boot()
             guest.provision(archive,containerd,runc,kubectl,commit)
-            initial=guest.direct_phase("before-cut")
-            require(initial["boot"]["bootID"]==boot1 and initial["nativeApiNeverInstalledAndAbsent"] is True
-                    and initial["observed"]["allObservationsReady"] is True and initial["observed"]["samples"]>=5
-                    and initial["observed"]["actualExactGuardIpam"] is True,
-                    "real stable initial direct sandbox not verified")
-            report["initialDirectSandbox"]=initial["observed"]
+            initial=guest.direct_phase("before-empty" if variant=="empty-before-cut" else "before-cut")
+            require(initial["boot"]["bootID"]==boot1 and initial["nativeApiNeverInstalledAndAbsent"] is True,
+                    "initial exact runtime boot identity not established")
+            if variant=="empty-before-cut":
+                counts=initial["actualInitialEmptyInventory"]
+                require(set(counts)=={"sandboxCount","receiptCount","vethCount","ipamOwnerCount"}
+                        and all(value==0 for value in counts.values()),"empty-runtime baseline not exact")
+                report["actualInitialEmptyInventory"]=counts
+            else:
+                require(initial["observed"]["allObservationsReady"] is True and initial["observed"]["samples"]>=5
+                        and initial["observed"]["actualExactGuardIpam"] is True,"initial stable real direct sandbox not verified")
+                report["initialDirectSandbox"]=initial["observed"]
             report["initialNativeApiAbsent"]=True
+            report["initialRuntimeContext"]=initial["runtimeContext"]
             report["stage"]="actual-cri-only-guest-sigkill"
             guest.power_cut()
             report["actualCut"]={"actualKvm":True,"exactQemuPidfdSigkill":True,"samePersistentQcow2Inode":True,"freshKernelBoot":False}
@@ -197,10 +210,10 @@ def main():
             require(boot2!=boot1,"actual guest kernel did not reboot")
             report["actualCut"]["freshKernelBoot"]=True
             report["stage"]="direct-new-sandbox-after-cut"
-            after=guest.direct_phase("after-create")
+            after=guest.direct_phase("after-empty-create" if variant=="empty-before-cut" else "after-create")
             after_id=after["sandboxId"]
             require(after["boot"]["bootID"]==boot2 and after["nativeApiNeverInstalledAndAbsent"] is True
-                    and after_id!=initial["sandboxId"] and CID.fullmatch(after_id)
+                    and after_id!=initial.get("sandboxId") and CID.fullmatch(after_id)
                     and after["uid"]=="bloodk8s-cri-only-after-cut-20270102"
                     and after["boot"]["rootFilesystemUUID"]==initial["boot"]["rootFilesystemUUID"]
                     and after["boot"]["machineIdDigest"]==initial["boot"]["machineIdDigest"]
@@ -208,6 +221,10 @@ def main():
                     "same-disk/new direct sandbox/runtime identity not established")
             report["actualNewDirectRunpReturnedPrivateExactId"]=True
             report["actualOldSandboxCountBeforeNewRun"]=after["actualOldSandboxCountBeforeRun"]
+            if variant=="empty-before-cut":
+                require(after["actualOldSandboxCountBeforeNewRun"]==0,"unexpected prior sandbox in empty-runtime trial")
+            report["postCutRuntimeContext"]=after["runtimeContext"]
+            report["initialAndPostCutFixedEnvironmentEqual"]=initial["runtimeContext"]["fixedEnvironmentDigest"]==after["runtimeContext"]["fixedEnvironmentDigest"]
             report["nativeApiAbsentAfterReboot"]=True
             report["sameRuntimeConfigurationAndFilesystem"]=True
             print("DIAGNOSTIC: actual new direct RunPodSandbox ID received",flush=True)
@@ -223,15 +240,56 @@ def main():
             classification=classify_direct(observed["observed"],evidence.get("newSandboxExitSequence",{}))
             if classification=="inconclusive":
                 raise AssertionError("direct CRI result inconclusive; no whole-recovery claim")
+            report["unassistedPostCutClassification"]=classification
+            if variant=="restart-after-confirmed-exit":
+                # Restart only after repeating exact new-ID paired exit255
+                # and real NotReady+guard observations. A different result
+                # cannot authorize the intervention or silently pass.
+                require(classification=="direct-cri-reproduces-new-sandbox-exit255",
+                        "no exact reproduced exit255; dedicated restart withheld")
+                report["stage"]="restart-dedicated-containerd-after-confirmed-exit"
+                restarted=guest.direct_phase("restart-runtime",{"sandboxId":after_id,"uid":after["uid"]})
+                require(restarted["boot"]==after["boot"]
+                        and restarted["dedicatedRuntimeConfigSha256"]==after["dedicatedRuntimeConfigSha256"]
+                        and restarted["restart"]["actualNewDedicatedDaemonSameBootConfig"] is True,
+                        "actual exact daemon restart not proven")
+                report["actualRestart"]=restarted["restart"]
+                report["stage"]="new-direct-sandbox-after-dedicated-restart"
+                second=guest.direct_phase("after-restart-create")
+                second_id=second["sandboxId"]
+                require(CID.fullmatch(second_id) and second_id not in (after_id,initial["sandboxId"])
+                        and second["uid"]=="bloodk8s-cri-only-after-restart-20270102"
+                        and second["boot"]==after["boot"]
+                        and second["dedicatedRuntimeConfigSha256"]==after["dedicatedRuntimeConfigSha256"]
+                        and second["nativeApiNeverInstalledAndAbsent"] is True,
+                        "new direct post-restart identity/config changed")
+                after_id=second_id # finally diagnostics use exact current probe ID
+                report["actualNewDirectRunpAfterRestartReturnedPrivateExactId"]=True
+                report["oldSandboxCountBeforePostRestartRun"]=second["actualOldSandboxCountBeforeRun"]
+                report["runtimeContextAfterRestart"]=second["runtimeContext"]
+                report["stage"]="observe-new-direct-sandbox-after-restart"
+                second_observed=guest.direct_phase("after-observe",{"sandboxId":second_id,"uid":second["uid"]})
+                require(second_observed["boot"]==second["boot"] and second_observed["sandboxId"]==second_id
+                        and second_observed["dedicatedRuntimeConfigSha256"]==second["dedicatedRuntimeConfigSha256"]
+                        and second_observed["nativeApiNeverInstalledAndAbsent"] is True,
+                        "post-restart observation identity changed")
+                report["newSandboxAfterRestart"]=second_observed["observed"]
+                new_evidence=guest.direct_evidence(second_id)
+                report["postRestartRuntimeEvidence"]=new_evidence
+                outcome=classify_direct(second_observed["observed"],new_evidence.get("newSandboxExitSequence",{}))
+                require(outcome!="inconclusive","direct CRI post-restart comparison inconclusive")
+                classification="dedicated-restart-"+outcome
             report.update(stage="classified",classification=classification)
-            print("DIAGNOSTIC RESULT:",classification,flush=True)
+            print("DIAGNOSTIC RESULT:",variant,classification,flush=True)
         finally:
             try:
                 if guest is not None:
                     try:
                         if getattr(guest,"last_phase_failure",None):
                             report["directPhaseFailure"]=guest.last_phase_failure
-                        if guest.proc is not None and guest.proc.poll() is None and guest.known_ready and "postCutRuntimeEvidence" not in report:
+                        missing="postCutRuntimeEvidence" not in report or (report.get("stage")!="classified" and
+                            variant=="restart-after-confirmed-exit" and "postRestartRuntimeEvidence" not in report)
+                        if guest.proc is not None and guest.proc.poll() is None and guest.known_ready and missing:
                             report["lastAvailableRuntimeEvidence"]=guest.direct_evidence(after_id)
                     finally:
                         guest.close()

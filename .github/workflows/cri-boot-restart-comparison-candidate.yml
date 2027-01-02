@@ -1,0 +1,51 @@
+name: CRI-only boot and dedicated daemon restart comparison
+
+on:
+  push:
+    branches: [candidate/cri-boot-restart-comparison-20270102]
+
+permissions:
+  contents: read
+
+jobs:
+  cri-only-comparison:
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [empty-before-cut, restart-after-confirmed-exit]
+    name: cri-only-${{ matrix.variant }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install actual KVM and pinned runtime prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y jq curl openssl qemu-system-x86 qemu-utils cloud-image-utils openssh-client
+      - name: Pure diagnostic and guard parser tests
+        run: |
+          python3 tests/e2e/test_host_power_loss_diagnostics.py
+          python3 network/test_cni_guard.py
+      - uses: ./.github/actions/pinned-kubectl
+      - name: Real direct CRI RunPodSandbox across same-disk KVM power cut (no Blood API)
+        run: |
+          mkdir -p build/cri-only-power-loss-evidence
+          sudo env PATH="/usr/local/bin:$PATH" \
+            GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+            BLOODK8S_CRI_ONLY_POWER_LOSS_DISPOSABLE=1 \
+            BLOODK8S_CRI_ONLY_VARIANT="${{ matrix.variant }}" \
+            BLOODK8S_CRI_ONLY_POWER_LOSS_EVIDENCE="$PWD/build/cri-only-power-loss-evidence" \
+            python3 tests/e2e/cri-only-power-loss.py
+      - name: Publish bounded diagnostic evidence
+        if: always()
+        run: |
+          if [ -d build/cri-only-power-loss-evidence ]; then
+            sudo find build/cri-only-power-loss-evidence -maxdepth 1 -type f -name '*.json' -exec chmod a+r {} +
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cri-only-comparison-${{ matrix.variant }}-${{ github.sha }}
+          path: build/cri-only-power-loss-evidence/*.json
+          if-no-files-found: warn
+          retention-days: 7

@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import runpy
 import stat
 import subprocess
@@ -107,7 +108,7 @@ def command_identity(inspected,sid):
 
 
 def new_sandbox(label):
-    require(label in ("before-cut","after-cut"),"unknown diagnostic sandbox")
+    require(label in ("before-cut","after-cut","after-restart"),"unknown diagnostic sandbox")
     uid="bloodk8s-cri-only-"+label+"-20270102"
     name="cri-only-"+label
     # Match the local native sandbox config shape without invoking any native
@@ -250,18 +251,96 @@ def observe_post(sid,uid,seconds):
                 for k in ("listError","inspectError","guardError","processError") if k in s))}
 
 
+def runtime_context():
+    # Fixed nonsecret environment keys only, hash values inside this wholly
+    # synthetic guest and never publish environment or PID. The peer check
+    # binds the observation to the actual dedicated daemon.
+    fd=GUEST["owned_systemd_containerd"]()
+    try:
+        pid=int(run("systemctl","show","bloodk8s-containerd.service","-p","MainPID","--value",timeout=5))
+        require(pid>1 and not select.select([fd],[],[],0)[0],"dedicated daemon changed")
+        proc=Path("/proc")/str(pid)
+        keys={b"PATH",b"HOME",b"LANG",b"USER",b"LOGNAME",b"XDG_RUNTIME_DIR",b"NOTIFY_SOCKET",
+              b"CONTAINERD_ADDRESS",b"CONTAINERD_NAMESPACE"}
+        selected=sorted(value for value in (proc/"environ").read_bytes().split(b"\0")
+                        if value.partition(b"=")[0] in keys)
+        cgroup=(proc/"cgroup").read_text()
+        require(not select.select([fd],[],[],0)[0],"dedicated daemon changed")
+        return {"fixedEnvironmentDigest":hashlib.sha256(b"\0".join(selected)).hexdigest(),
+                "actualDedicatedSystemdCgroup":"/system.slice/bloodk8s-containerd.service" in cgroup}
+    finally:os.close(fd)
+
+
+def untouched_inventory_counts():
+    # Counts only, no removals. The runtime itself may naturally reconcile
+    # its own metadata during restart, which is reported, never overwritten.
+    result={"sandboxCount":len(all_sandboxes()),"receiptCount":len(COMMON["receipt_rows"]()),
+            "vethCount":len(COMMON["bridge_ports"]())}
+    if IPAM.is_dir():
+        result["ipamOwnerCount"]=len(COMMON["allocations"]())
+    else:result["ipamOwnerCount"]=0
+    require(not (document(cri("ps","-a","-o","json")).get("containers") or []),"unexpected application containers")
+    return result
+
+
+def require_exact_empty_inventory():
+    counts=untouched_inventory_counts()
+    require(set(counts)=={"sandboxCount","receiptCount","vethCount","ipamOwnerCount"}
+            and all(value==0 for value in counts.values()),"empty-runtime trial contains previous sandbox/network state")
+    return counts
+
+
+def restart_exact_runtime(body,boot,config):
+    require(isinstance(body,dict) and set(body)=={"sandboxId","uid"} and CID.fullmatch(body["sandboxId"])
+            and body["uid"]=="bloodk8s-cri-only-after-cut-20270102","invalid exact failed direct reference")
+    observed=post_probe(body["sandboxId"],body["uid"])
+    require(observed["listState"]=="SANDBOX_NOTREADY" and observed["guard"]=="ok"
+            and observed["inspectState"]!="SANDBOX_READY" and observed["process"]!="owned",
+            "refuse restart without previously classified exact failed direct sandbox")
+    before=untouched_inventory_counts()
+    before_context=runtime_context()
+    old_fd=GUEST["owned_systemd_containerd"]()
+    try:
+        old_pid=int(run("systemctl","show","bloodk8s-containerd.service","-p","MainPID","--value",timeout=5))
+        require(old_pid>1 and not select.select([old_fd],[],[],0)[0],"old dedicated runtime unavailable")
+        # Only this known fixture-owned systemd unit. No other service,
+        # sandbox, CNI/IPAM/namespace or persistent path is removed.
+        print("CRI-ONLY STAGE: restart-dedicated-daemon",flush=True)
+        run("systemctl","restart","bloodk8s-containerd.service",timeout=90)
+        require(select.select([old_fd],[],[],10)[0],"old actual dedicated daemon still alive")
+        require(wait_runtime()==config and GUEST["boot_identity"]()==boot,"restart changed persistent config/boot")
+        new_fd=GUEST["owned_systemd_containerd"]()
+        try:
+            new_pid=int(run("systemctl","show","bloodk8s-containerd.service","-p","MainPID","--value",timeout=5))
+            require(new_pid!=old_pid and not select.select([new_fd],[],[],0)[0],
+                    "new exact dedicated daemon not established")
+        finally:os.close(new_fd)
+        require(forbidden_absent(),"unexpected Blood API after restart")
+        return {"actualNewDedicatedDaemonSameBootConfig":True,"beforeInventory":before,
+                "afterInventory":untouched_inventory_counts(),"beforeRuntimeContext":before_context,
+                "afterRuntimeContext":runtime_context()}
+    finally:os.close(old_fd)
+
+
 def main():
-    require(len(sys.argv)==2 and sys.argv[1] in ("before-cut","after-create","after-observe"),"invalid direct CRI phase")
+    require(len(sys.argv)==2 and sys.argv[1] in ("before-cut","before-empty","after-create","after-empty-create","after-observe",
+                                               "restart-runtime","after-restart-create"),"invalid direct CRI phase")
     phase=sys.argv[1]
     print("CRI-ONLY STAGE: scope",file=sys.stderr,flush=True)
     boot=scope()
     with contextlib.redirect_stdout(sys.stderr):
         print("CRI-ONLY STAGE: runtime",flush=True)
         config=wait_runtime()
-        if phase=="after-observe":
+        context=runtime_context()
+        if phase=="restart-runtime":
+            result={"boot":boot,"dedicatedRuntimeConfigSha256":config,
+                    "runtimeContext":context,"nativeApiNeverInstalledAndAbsent":True,
+                    "restart":restart_exact_runtime(json.load(sys.stdin),boot,config)}
+        elif phase=="after-observe":
             body=json.load(sys.stdin)
             require(isinstance(body,dict) and set(body)=={"sandboxId","uid"} and CID.fullmatch(body["sandboxId"])
-                    and body["uid"]=="bloodk8s-cri-only-after-cut-20270102","invalid exact returned sandbox reference")
+                    and body["uid"] in ("bloodk8s-cri-only-after-cut-20270102","bloodk8s-cri-only-after-restart-20270102"),
+                    "invalid exact returned sandbox reference")
             sid,uid=body["sandboxId"],body["uid"]
             print("CRI-ONLY STAGE: observe",flush=True)
             observed=observe_post(sid,uid,30)
@@ -271,7 +350,11 @@ def main():
         else:
             print("CRI-ONLY STAGE: old-inventory",flush=True)
             before=all_sandboxes()
-            if phase=="before-cut":
+            if phase=="before-empty":
+                counts=require_exact_empty_inventory()
+                result={"boot":boot,"dedicatedRuntimeConfigSha256":config,"nativeApiNeverInstalledAndAbsent":True,
+                        "actualInitialEmptyInventory":counts}
+            elif phase=="before-cut":
                 require(not before and not COMMON["receipt_rows"]() and not COMMON["bridge_ports"](),"direct runtime not fresh")
                 require(not IPAM.exists() or not COMMON["allocations"](),"initial IPAM not empty")
                 sid,uid=new_sandbox("before-cut")
@@ -287,10 +370,13 @@ def main():
                 # Do not touch old metadata/IPAM. Return exact new ID
                 # immediately after actual Run; subsequent probe is separate.
                 require(len(before)<=8,"unexpected direct runtime inventory")
+                empty_counts=require_exact_empty_inventory() if phase=="after-empty-create" else None
                 print("CRI-ONLY STAGE: direct-runp",flush=True)
-                sid,uid=new_sandbox("after-cut")
+                sid,uid=new_sandbox("after-restart" if phase=="after-restart-create" else "after-cut")
                 result={"boot":boot,"dedicatedRuntimeConfigSha256":config,"sandboxId":sid,"uid":uid,
                         "nativeApiNeverInstalledAndAbsent":True,"actualOldSandboxCountBeforeRun":len(before)}
+                if empty_counts is not None:result["actualPostCutEmptyInventoryBeforeRun"]=empty_counts
+        result.setdefault("runtimeContext",context)
     print(json.dumps(result,sort_keys=True))
 
 

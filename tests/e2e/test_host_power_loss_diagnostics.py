@@ -157,6 +157,39 @@ class DiagnosticTests(unittest.TestCase):
         self.assertNotIn(PRIVATE,json.dumps(result))
         self.assertNotIn(sid,json.dumps(result))
 
+    def test_dedicated_restart_refused_without_exact_failed_direct_assignment(self):
+        guest=runpy.run_path(str(Path(__file__).with_name("cri-only-power-loss-guest.py")))
+        restart=guest["restart_exact_runtime"]
+        ns=restart.__globals__
+        sid="a"*64;uid="bloodk8s-cri-only-after-cut-20270102"
+        from unittest.mock import Mock
+        call=Mock()
+        for probe in ({"listState":"SANDBOX_READY","guard":"ok"},
+                      {"listState":"SANDBOX_NOTREADY","guard":"unavailable"},
+                      {"listState":"absent","guard":"ok"},
+                      {"listState":"SANDBOX_NOTREADY","guard":"ok","inspectState":"SANDBOX_READY","process":"unavailable"},
+                      {"listState":"SANDBOX_NOTREADY","guard":"ok","inspectState":"SANDBOX_NOTREADY","process":"owned"}):
+            with patch.dict(ns,{"post_probe":lambda *a:probe,"run":call}):
+                with self.assertRaises(AssertionError):
+                    restart({"sandboxId":sid,"uid":uid},{},"config")
+        with patch.dict(ns,{"run":call}):
+            with self.assertRaises(AssertionError):
+                restart({"sandboxId":sid,"uid":"foreign"},{},"config")
+        call.assert_not_called()
+
+    def test_empty_before_direct_run_rejects_every_nonempty_inventory(self):
+        guest=runpy.run_path(str(Path(__file__).with_name("cri-only-power-loss-guest.py")))
+        empty=guest["require_exact_empty_inventory"]
+        ns=empty.__globals__
+        counts={"sandboxCount":0,"receiptCount":0,"vethCount":0,"ipamOwnerCount":0}
+        with patch.dict(ns,{"untouched_inventory_counts":lambda:counts}):
+            self.assertEqual(empty(),counts)
+        for key in counts:
+            with patch.dict(ns,{"untouched_inventory_counts":lambda:dict(counts,**{key:1})}):
+                with self.assertRaises(AssertionError):empty()
+        with patch.dict(ns,{"untouched_inventory_counts":lambda:{"sandboxCount":0}}):
+            with self.assertRaises(AssertionError):empty()
+
     def test_outer_journal_independent_of_guest_and_other_probe_failures(self):
         outer = runpy.run_path(str(Path(__file__).with_name("host-power-loss.py")))
         class Process:
