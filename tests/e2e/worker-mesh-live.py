@@ -2,6 +2,7 @@
 """Actual native worker mTLS mesh ACK and lease withdrawal on a fresh VM."""
 import base64
 import copy
+import contextlib
 import fcntl
 import hashlib
 import http.client
@@ -49,9 +50,13 @@ def main():
     assert os.geteuid()==0 and os.environ.get("BLOODK8S_E2E_DISPOSABLE")=="1"
     execute=os.environ.get("BLOODK8S_WORKER_EXECUTE")=="1"
     health=os.environ.get("BLOODK8S_WORKER_HEALTH")=="1"
+    bound_workload=os.environ.get("BLOODK8S_BOUND_WORKLOAD_FLAG_LAYOUT","")
+    bound_variant=os.environ.get("BLOODK8S_BOUND_WORKLOAD_FLAG_VARIANT","")
+    assert not bound_workload or (health and bound_workload in ("records-v1","snapshot-v2") and bound_variant in ("baseline","candidate")), "bound workload qualification requires actual protected health workload and explicit variant"
     scheduling=os.environ.get("BLOODK8S_WORKER_SCHEDULER")=="1"
     recovery=os.environ.get("BLOODK8S_WORKER_RECOVERY")=="1"
     terminal=os.environ.get("BLOODK8S_WORKER_TERMINAL")=="1"
+    assert not bound_workload or not (execute or scheduling or recovery or terminal), "bound workload fixture forbids all seeded/scheduling scenarios"
     terminal_exit=int(os.environ.get("BLOODK8S_WORKER_TERMINAL_EXIT","0"))
     lost_ack=os.environ.get("BLOODK8S_WORKER_TERMINAL_LOST_ACK")=="1"
     lost_mark_ack=os.environ.get("BLOODK8S_WORKER_TERMINAL_MARK_ACK_LOSS")=="1"
@@ -73,8 +78,33 @@ def main():
     assert not workerstate.exists()
     for port in (8080,6443):
         with socket.socket() as s:s.settimeout(.2);assert s.connect_ex(("127.0.0.1",port))!=0
-    with tempfile.TemporaryDirectory(prefix="worker-mesh-live-") as temp:
-        work=Path(temp);state=work/"state";state.mkdir(mode=0o700);fakebin=work/"control-bin";fakebin.mkdir()
+    with tempfile.TemporaryDirectory(prefix="worker-mesh-live-") as temp, contextlib.ExitStack() as owned:
+        work=Path(temp);ha_primary=ha_peer=ha_cluster=None
+        if bound_workload:
+            # Existing real pinned etcd fixture and native bound API entrypoint.
+            # Dedicated rootful runtime belongs only to this existing health
+            # E2E; no state seeding, no synthetic CRI observations.
+            ha=runpy.run_path(str(ROOT/"tests/ha-api-failover-live.py"))
+            etcd_dir=work/"etcd";etcd_dir.mkdir(mode=0o700)
+            ha_cluster=ha["Cluster"](etcd_dir);owned.callback(ha_cluster.cleanup)
+            for i in range(3):ha_cluster.start(i)
+            ha_cluster.healthy([0,1,2]);ha["rbac"]["gateway_client_certificate"](ha_cluster)
+            ha_cluster.accounts=ha["rbac"]["provision"](ha_cluster,{name:ha["PREFIX"] for name in ("native-writer","ha-primary","ha-standby")})
+            policy={"health_bootstrap":True,"remote_scheduling":False}
+            peer_ports=ha["E"]["free_ports"](2)
+            assert not any(p in (8080,6443) for p in peer_ports)
+            ha_primary=ha["Instance"](work/"primary",ha_cluster,(8080,6443),initialize=True,layout=bound_workload,endpoint=ha_cluster.endpoints[0],account="ha-primary",runtime_policy=policy)
+            owned.callback(ha_primary.stop)
+            ha_peer=ha["Instance"](work/"standby",ha_cluster,peer_ports,initialize=False,layout=bound_workload,endpoint=ha_cluster.endpoints[0],account="ha-standby",keyring=(ha_primary.state/"storage.keys").read_bytes(),auth_source=ha_primary.state,runtime_policy=policy)
+            owned.callback(ha_peer.stop)
+            state=ha_primary.state
+            profile=runpy.run_path(str(ROOT/"tests/ha-worker-private-profile.py"))
+            wrapper,trace=profile["gateway_trace"](work)
+            config_path=state/"etcd.config.json";config=json.loads(config_path.read_bytes());config["gateway"]=str(wrapper)
+            ha["private"](config_path,json.dumps(config).encode())
+        else:
+            state=work/"state";state.mkdir(mode=0o700)
+        fakebin=work/"control-bin";fakebin.mkdir()
         wrapper=fakebin/"blood-cri"
         wrapper.write_text(f'#!/bin/sh\nexec "{ROOT}/bin/blood-cri" --endpoint "unix://{work}/missing.sock" "$@"\n');wrapper.chmod(0o700)
         env=dict(os.environ,BLOODK8S_STATE_DIR=str(state),PATH=f'{fakebin}:{os.environ["PATH"]}')
@@ -84,6 +114,8 @@ def main():
         run("bash",ROOT/"scripts/api-tls.sh",env=env);ca=work/"ca";make_ca(ca)
         client=cert(ca,work,"worker-live","worker-live")
         run("python3",ROOT/"scripts/node-transport.py","--state-dir",state,"--ca",ca.with_suffix(".crt"),env=env)
+        if bound_workload:
+            run("python3",ROOT/"scripts/node-transport.py","--state-dir",ha_peer.state,"--ca",ca.with_suffix(".crt"),env=ha_peer.env)
         admin=(state/"auth.token").read_text().strip()
         ctx=ssl.create_default_context(cafile=str(state/"api.crt"))
         workerctx=ssl.create_default_context(cafile=str(state/"api.crt"));workerctx.load_cert_chain(str(client[0]),str(client[1]))
@@ -102,6 +134,11 @@ def main():
                 res=conn.getresponse();raw=res.read();return res.status,json.loads(raw) if raw.startswith(b"{") else raw
             finally:conn.close()
         def start():
+            if bound_workload:
+                ha_primary.start();ha["await_leader"](ha_primary,200)
+                ha_peer.start();ha["await_leader"](ha_peer,503)
+                assert ha["owner"](ha_cluster) is not None
+                return ha_primary.process
             with open(work/"server.log","ab") as out:
                 p=subprocess.Popen(["flock","-w","10","-F",str(state/"cluster.lock"),"bash",str(ROOT/"scripts/serve-api.sh"),str(ROOT/"bin/bloodk8s"),str(ROOT/"bin/blood-tls")],cwd=state,env=env,stdout=out,stderr=out)
             for _ in range(150):
@@ -824,7 +861,86 @@ def main():
                     assert dropped_cleanup and dropped_retention and deleted
                     print("PASS: both actual API acknowledgement responses dropped after durable commit; deletion refused before retention mark, then exact same-epoch orphan receipt confirmed after deletion",flush=True)
                 print("PASS: actual Never container Running/exit, final Succeeded/Failed report, root-private raw retained log SHA256, real CRI/CNI/IPAM cleanup, two-phase durable retention ACK, public Pod deletion; finite scheduler remains disabled",flush=True)
-            if health:
+            if bound_workload:
+                # Reuse the existing real native worker, genuine renewed mesh
+                # ACK and kernel receipt. No fake sandbox or seeded Pod.
+                probe=f"/api/v1/namespaces/kube-system/pods/bloodk8s-health-{node_uid}"
+                for _ in range(240):
+                    assert worker.poll() is None,"real native worker exited before protected Pod"
+                    code,pod=request("GET",probe)
+                    if code==200 and pod.get("status",{}).get("phase") in ("Pending","Running","Unknown"):
+                        break
+                    time.sleep(.5)
+                else:raise AssertionError("actual protected health reservation unavailable; candidate not qualified")
+                m=pod["metadata"];uid=m["uid"]
+                assert m["namespace"]=="kube-system" and m["name"]=="bloodk8s-health-"+node_uid
+                assert m["annotations"]["bloodk8s.io/worker-health-probe"]==node_uid+"/"+epoch
+                assert m["ownerReferences"]==[{"apiVersion":"v1","kind":"Node","name":"worker-live","uid":node_uid,"controller":True}]
+                assert pod["spec"]["nodeName"]=="worker-live" and "volumes" not in pod["spec"]
+                pcode,pods=request("GET","/api/v1/pods")
+                assert pcode==200 and [x["metadata"]["uid"] for x in pods["items"]]==[uid],"health-only sample has other Pods"
+                old_owner=ha["owner"](ha_cluster);assert old_owner is not None
+                def current_node():
+                    code,actual_node=request("GET","/api/v1/nodes/worker-live")
+                    assert code==200 and actual_node["metadata"]["uid"]==node_uid
+                    assert actual_node["metadata"]["annotations"]["bloodk8s.io/worker-session-epoch"]==epoch
+                current_node()
+                artifacts={name:hashlib.file_digest((ROOT/"bin"/name).open("rb"),"sha256").hexdigest() for name in ("bloodk8s","bloodk8s-worker","blood-cri","blood-tls")}
+                def counters():
+                    code,raw=request("GET","/metrics")
+                    assert code==200 and isinstance(raw,bytes)
+                    rows={}
+                    for line in raw.decode().splitlines():
+                        if line.startswith("bloodk8s_reconcile_duration_seconds_") and 'component="controller"' in line:
+                            key,val=line.rsplit(" ",1);rows[key]=float(val)
+                    return {outcome:{field:rows['bloodk8s_reconcile_duration_seconds_'+field+'{component="controller",outcome="'+outcome+'"}'] for field in ("count","sum")} for outcome in ("success","failure")}
+                before=counters();window_start=time.monotonic_ns();time.sleep(12);window_end=time.monotonic_ns();after=counters()
+                actual_rows=[r for r in profile["P"]["rows"](trace) if r["start_ns"]>=window_start and r["end_ns"]<=window_end]
+                # Historical exact compare-empty source; count only full data
+                # scans, independent of proof variants. Caller attribution is
+                # not implied: worker, controller and probe share this trace.
+                full_reads=sum(profile["classify"](r,bound_workload,True)=="full_reads" for r in actual_rows)
+                delta={o:{f:after[o][f]-before[o][f] for f in ("count","sum")} for o in ("success","failure")}
+                assert delta["success"]["count"]>0 and delta["failure"]["count"]==0
+                code,after_pod=request("GET",probe);assert code==200 and after_pod["metadata"]["uid"]==uid and worker.poll() is None
+                current_node()
+                assert after_pod["metadata"]["annotations"]["bloodk8s.io/worker-health-probe"]==node_uid+"/"+epoch
+                assert ha["owner"](ha_cluster)==old_owner and verify_peer_lease(True)
+                print(json.dumps({"phase":"actual-health-only-controller-window","layout":bound_workload,"variant":bound_variant,"artifactShas256":artifacts,"seconds":(window_end-window_start)/1e9,"fullGatewayReads":full_reads,"gatewayOperations":len(actual_rows),"controllerDurationDelta":delta,"beforePodPhase":pod["status"]["phase"],"afterPodPhase":after_pod["status"]["phase"],"realWorkerAlive":True,"actualKernelPeerLease":True,"ownerPreserved":True},sort_keys=True),flush=True)
+                # Actual ordinary desired workload must still reconcile with a
+                # real health Pod present. Scheduling deliberately stays disabled:
+                # assert real persisted Deployment/RS/Pod identity, not Running.
+                dpath="/apis/apps/v1/namespaces/default/deployments"
+                rpath="/apis/apps/v1/namespaces/default/replicasets?labelSelector=app%3Dhealth-flag-ordinary"
+                ppath="/api/v1/namespaces/default/pods?labelSelector=app%3Dhealth-flag-ordinary"
+                body={"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"health-flag-ordinary"},"spec":{"replicas":1,"selector":{"matchLabels":{"app":"health-flag-ordinary"}},"template":{"metadata":{"labels":{"app":"health-flag-ordinary"}},"spec":{"containers":[{"name":"app","image":"nginx:1.27"}]}}}}
+                code,deploy=request("POST",dpath,body);assert code==201
+                d_uid=deploy["metadata"]["uid"];started=time.monotonic()
+                try:
+                    for _ in range(80):
+                        rc,sets=request("GET",rpath);pc,apps=request("GET",ppath)
+                        if rc==pc==200 and len(sets["items"])==len(apps["items"])==1:
+                            rs=sets["items"][0];app=apps["items"][0]
+                            assert any(x["kind"]=="Deployment" and x["uid"]==d_uid for x in rs["metadata"]["ownerReferences"])
+                            assert any(x["kind"]=="ReplicaSet" and x["uid"]==rs["metadata"]["uid"] for x in app["metadata"]["ownerReferences"])
+                            assert app["status"]["phase"]=="Pending" and not app["spec"].get("nodeName") and app["metadata"]["uid"]!=uid
+                            break
+                        time.sleep(.5)
+                    else:raise AssertionError("ordinary Deployment/ReplicaSet/Pod not reconciled")
+                    created_ms=round((time.monotonic()-started)*1000,3)
+                finally:
+                    code,_=request("DELETE",dpath+"/health-flag-ordinary");assert code==200
+                for _ in range(80):
+                    rc,sets=request("GET",rpath);pc,apps=request("GET",ppath)
+                    if rc==pc==200 and not sets["items"] and not apps["items"]:break
+                    time.sleep(.5)
+                else:raise AssertionError("ordinary owner cascade not reconciled")
+                assert request("GET",probe)[1]["metadata"]["uid"]==uid
+                assert ha["owner"](ha_cluster)==old_owner and worker.poll() is None
+                print(json.dumps({"status":"passed","layout":bound_workload,"variant":bound_variant,"artifactShas256":artifacts,"realProtectedHealthUIDPreserved":True,"ordinaryRealDeploymentReplicaSetPodCreated":True,"ordinaryPendingPlacementUnchanged":True,"ordinaryCascadeRemoved":True,"ordinaryConvergenceMs":created_ms,"ownerPreserved":True,"runtimeHAQualified":False},sort_keys=True),flush=True)
+                worker.terminate();assert worker.wait(timeout=45)!=0
+                stop(p);p=None
+            elif health:
                 # No user Pod or assignment fixture has been seeded. The
                 # controller itself creates the protected real health Pod.
                 probe=f"/api/v1/namespaces/kube-system/pods/bloodk8s-health-{node_uid}"

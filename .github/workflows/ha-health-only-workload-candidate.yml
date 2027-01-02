@@ -1,0 +1,93 @@
+name: Held HA health-only workload flag
+on:
+  push:
+    branches: [candidate/ha-health-only-workload-20270102]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    if: github.ref == 'refs/heads/candidate/ha-health-only-workload-20270102'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [baseline, candidate]
+    env:
+      BLOOD_TOOLCHAIN: local
+      BLOOD_CRI_REQUIRE_UNIX_TESTS: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Exact baseline controller source only
+        if: matrix.variant == 'baseline'
+        run: |
+          git show 8b13b077edb1cbbfb1b76e53e38e1a56e2c366fa:src/ha_controller.blood > src/ha_controller.blood
+          git diff --name-only | grep -Fx src/ha_controller.blood
+          test "$(git diff --name-only)" = src/ha_controller.blood
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm pkg-config libclang-dev jq curl openssl
+          bash scripts/install-blood.sh
+          echo "$PWD/.deps/blood/bin" >> "$GITHUB_PATH"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.12"
+          cache-dependency-path: adapter/cri/go.sum
+      - run: bash scripts/build.sh
+      - run: bash scripts/test.sh
+      - run: (cd bin && sha256sum bloodk8s bloodk8s-worker blood-cri blood-tls > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: held-health-workload-${{ matrix.variant }}-${{ github.sha }}
+          path: |
+            bin/bloodk8s
+            bin/bloodk8s-worker
+            bin/blood-cri
+            bin/blood-tls
+            bin/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 2
+  actual-bound-health-only:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        layout: [records-v1, snapshot-v2]
+        variant: [baseline, candidate]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: held-health-workload-${{ matrix.variant }}-${{ github.sha }}
+          path: bin/
+      - run: |
+          (cd bin && sha256sum -c SHA256SUMS)
+          chmod 0755 bin/bloodk8s bin/bloodk8s-worker bin/blood-cri bin/blood-tls
+      - uses: ./.github/actions/pinned-kubectl
+      - run: bash scripts/install-etcd-test.sh
+      - name: Prepare actual isolated dedicated runtime
+        run: |
+          sudo env BLOODK8S_WORKER_HOST=1 bash scripts/setup-worker-runtime.sh install
+          sudo env BLOODK8S_WORKER_HOST=1 bash scripts/setup-worker-runtime.sh prepare
+          sudo systemd-run --unit=bloodk8s-worker-health-ci --property=Type=simple --property=Delegate=yes /bin/bash "$(pwd)/scripts/setup-worker-runtime.sh" foreground
+          sudo bash scripts/setup-worker-runtime.sh ready
+      - name: Actual bound health-only controller interval and ordinary workload reconciliation
+        run: |
+          set -o pipefail
+          mkdir -p build/ha-health-workload-evidence
+          sudo env PATH="/usr/local/bin:$PATH" BLOODK8S_E2E_DISPOSABLE=1 BLOODK8S_WORKER_HEALTH=1 BLOODK8S_BOUND_WORKLOAD_FLAG_LAYOUT="${{ matrix.layout }}" BLOODK8S_BOUND_WORKLOAD_FLAG_VARIANT="${{ matrix.variant }}" BLOODK8S_ETCD_TEST_DIR="$PWD/.deps/etcd" python3 tests/e2e/worker-mesh-live.py | tee "build/ha-health-workload-evidence/summary.log"
+      - name: Stop only dedicated runtime
+        if: always()
+        run: sudo systemctl stop bloodk8s-worker-health-ci || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: held-health-${{ matrix.variant }}-${{ matrix.layout }}-${{ github.sha }}
+          path: build/ha-health-workload-evidence/summary.log
+          if-no-files-found: warn
+          retention-days: 7

@@ -12,6 +12,32 @@ pub struct Work {
     workload:bool=false,
     endpoints:bool=false,
 }
+// The generic workload loop ignores exact Node-owned health probes: its
+// controller owners are only Deployment/ReplicaSet/Job/DaemonSet/StatefulSet,
+// the scheduler handles unassigned Pods only and HA has no local PV runtime.
+// Require the complete protected shape and the same current managed Node;
+// mere labels, reserved names, missing Nodes and unknown records do not qualify.
+// This is not an execution authorization or observation freshness decision.
+fn protected_health_only(snapshot:bloodk8s.store.Snapshot,record:bloodk8s.store.Record)->bool {
+    let pod=record.value
+    let meta=bloodk8s.json.field(pod,"metadata")
+    let name=bloodk8s.json.string(meta,"name")
+    let uid=bloodk8s.json.string(meta,"uid")
+    let node_name=bloodk8s.json.string(bloodk8s.json.field(pod,"spec"),"nodeName")
+    let phase=bloodk8s.json.string(bloodk8s.json.field(pod,"status"),"phase")
+    if record.kind!="pods" || record.namespace_!="kube-system" || record.name!=name || uid=="" ||
+       node_name=="" || !bloodk8s.json.field(meta,"deletionTimestamp").is_null() ||
+       (phase!="Pending" && phase!="Running" && phase!="Unknown"){return false}
+    for row in snapshot.records{
+        if row.kind!="nodes" || row.namespace_!="" || row.name!=node_name{continue}
+        let node=row.value
+        if bloodk8s.json.string(node,"kind")!="Node" || bloodk8s.json.string(node,"apiVersion")!="v1" ||
+           bloodk8s.node_scope.node_name(node)!=node_name{return false}
+        let .Some(epoch)=bloodk8s.node.remote_node_epoch(node) else{return false}
+        return bloodk8s.node_scope.health_probe(pod,node_name,bloodk8s.node_scope.node_uid(node),epoch)
+    }
+    false
+}
 pub fn work(snapshot:bloodk8s.store.Snapshot)->Work {
     let flags=Work{}
     for record in snapshot.records {
@@ -19,7 +45,7 @@ pub fn work(snapshot:bloodk8s.store.Snapshot)->Work {
             // These resource types alone have no controller-owned workloads,
             // runtime observations, remote nodes or scheduled Job accounts.
             "namespaces"|"configmaps"|"secrets"|"roles"|"rolebindings"|"clusterroles"|"clusterrolebindings"|"storageclasses"=>(),
-            "pods"=>{flags.expire=true;flags.workload=true},
+            "pods"=>{flags.expire=true;if !protected_health_only(snapshot,record){flags.workload=true}},
             "services"|"endpoints"|"endpointslices"=>{flags.endpoints=true},
             "nodes"|"nodeagents"|"nodeenrollments"|"meshledgers"|"meshacks"|"nodecapabilities"=>{flags.remote=true},
             "jobs"|"cronjobs"|"cronaccounts"=>{flags.cron=true;flags.workload=true},
@@ -59,4 +85,49 @@ test "HA work flags avoid only provably empty independent controller families" {
     assert work(fixture(["future-resource"]))==Work{expire:true,remote:true,cron:true,workload:true,endpoints:true}
     assert work(fixture(["services","endpoints","endpointslices"]))==Work{endpoints:true}
     assert work(fixture(["pods","nodeagents","cronjobs"]))==Work{expire:true,remote:true,cron:true,workload:true}
+}
+
+
+fn health_work_fixture(node:std.json.Value,pod:std.json.Value)->bloodk8s.store.Snapshot {
+    let snapshot=bloodk8s.store.Snapshot{}
+    if !node.is_null(){snapshot.records.push(bloodk8s.store.Record{kind:"nodes",namespace_:"",name:"worker-a",value:node.clone()})}
+    snapshot.records.push(bloodk8s.store.Record{kind:"pods",namespace_:"kube-system",name:"bloodk8s-health-node-a",value:pod.clone()})
+    move snapshot
+}
+test "only exact protected assigned Node health Pod omits generic HA workload family" {
+    let epoch="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let node=std.json.Value.parse(r#"{"kind":"Node","apiVersion":"v1","metadata":{"name":"worker-a","uid":"node-a","annotations":{"bloodk8s.io/worker-enrollment-uid":"enroll-a","bloodk8s.io/worker-enrollment-generation":"1","bloodk8s.io/worker-session-epoch":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}}"#)?
+    let initial=bloodk8s.node_scope.new_health_probe(node,epoch) ?? .Null
+    assert !initial.is_null()
+    let meta=bloodk8s.json.set(bloodk8s.json.field(initial,"metadata"),"uid",bloodk8s.json.text("pod-a"))
+    let pod=bloodk8s.json.set(initial,"metadata",meta)
+    let flags=work(health_work_fixture(node,pod))
+    assert flags==Work{remote:true,expire:true}
+    // Every potentially observed health status still leaves expiry enabled.
+    for phase in ["Running","Unknown"]{
+        let observed=bloodk8s.json.set(pod,"status",bloodk8s.json.set(bloodk8s.json.empty(),"phase",bloodk8s.json.text(phase)))
+        assert work(health_work_fixture(node,observed))==flags
+    }
+    let bad_node=bloodk8s.json.set(node,"metadata",bloodk8s.json.set(bloodk8s.json.field(node,"metadata"),"uid",bloodk8s.json.text("different")))
+    assert work(health_work_fixture(bad_node,pod)).workload
+    assert work(health_work_fixture(.Null,pod)).workload
+    let spec=bloodk8s.json.field(pod,"spec")
+    let ordinary_owner=std.json.Value.parse(r#"[{"kind":"ReplicaSet","name":"app","uid":"rs-a","controller":true}]"#)?
+    for malformed in [
+        bloodk8s.json.set(pod,"metadata",bloodk8s.json.set(meta,"ownerReferences",ordinary_owner)),
+        bloodk8s.json.set(pod,"metadata",bloodk8s.json.set(meta,"annotations",bloodk8s.json.empty())),
+        bloodk8s.json.set(pod,"spec",bloodk8s.json.set(spec,"nodeName",bloodk8s.json.text(""))),
+        bloodk8s.json.set(pod,"spec",bloodk8s.json.set(spec,"volumes",bloodk8s.json.array([]))),
+        bloodk8s.json.set(pod,"status",.Null)
+    ] {
+        let work_flags=work(health_work_fixture(node,malformed))
+        assert work_flags.workload && work_flags.expire
+    }
+    // No other controller family or ordinary Pod is ever hidden.
+    for kind in ["pods","deployments","replicasets","jobs","jobaccounts","cronjobs","cronaccounts","daemonsets","statefulsets","persistentvolumeclaims","persistentvolumes","future-resource"]{
+        let mixed=health_work_fixture(node,pod)
+        mixed.records.push(bloodk8s.store.Record{kind:kind.clone(),namespace_:"default",name:"other",value:.Null})
+        let actual=work(mixed)
+        assert actual.workload && actual.expire
+    }
 }
