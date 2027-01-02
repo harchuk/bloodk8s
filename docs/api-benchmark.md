@@ -225,3 +225,7 @@ checks and **full unfiltered** `promtool check metrics` with exit 0.
 The updated native suite passed 118/118. This exact smoke used native
 binary `a29dfab047f23d71d87750ab740a2509c0fef6d693ddacdedee6f021b45b1e2f` and TLS proxy
 `7fbd325e74f22fb1008ddc926a330c62bace5d618c343e0fa5f7aa4fc7f27272`.
+
+## HA API scale qualification
+
+- [Exact 0437230 measured 100-object qualification and bounded 292-object partial](benchmarks/ha-scale-0437230.md).

@@ -2,8 +2,9 @@
 """Actual API-only scaling: persisted ConfigMaps, TLS concurrency, watch, controller.
 
 Run on a disposable Linux host with a prebuilt pinned source tree. Local
-native port must have been changed only at the standalone listener; the
-TLS adapter uses its supported explicit loopback arguments. HA uses real
+native port may have been changed only at the standalone listener; the
+TLS adapter uses its supported explicit loopback arguments. HA uses clean
+native source and dynamic native/TLS ports, with real
 three-member authenticated encrypted records-v1 and two API processes.
 No synthetic datastore seeding, runtime E2E, or production SLA.
 """
@@ -286,11 +287,21 @@ def child_processes(pid):
 
 
 def classify_children(pid,prefix):
+    # Launcher uses start_new_session=True. Match exact copied binaries within
+    # that disposable process group, even when proc task/children is unavailable.
     result={}
-    for child in child_processes(pid):
-        try:name=Path(f'/proc/{child}/comm').read_text().strip()
+    expected={str((ROOT/'bin'/name).resolve()):name for name in ('bloodk8s','blood-tls')}
+    for entry in Path('/proc').iterdir():
+        if not entry.name.isdecimal():continue
+        child=int(entry.name)
+        try:
+            if os.getpgid(child)!=pid:continue
+            name=expected.get(os.readlink(entry/'exe'))
         except OSError:continue
-        if name in ('bloodk8s','blood-tls'):result[prefix+'_'+name]=child
+        if name:
+            key=prefix+'_'+name
+            require(key not in result,'multiple-fixture-binary-processes')
+            result[key]=child
     return result
 
 
@@ -379,7 +390,7 @@ class Local:
 
 class HA:
     def __init__(self,work):
-        self.work=work;self.cluster=H['Cluster'](work);self.primary=None;self.standby=None;self.traces={}
+        self.work=work;self.cluster=H['Cluster'](work);self.primary=None;self.standby=None;self.traces={};self.initial_owner=None
     def start(self):
         c=self.cluster
         for i in range(3):c.start(i)
@@ -392,7 +403,15 @@ class HA:
             config=instance.state/'etcd.config.json';obj=json.loads(config.read_bytes());wrapper,trace=gateway_trace(self.work,label)
             obj['gateway']=str(wrapper);obj['lease_ttl_seconds']=300 # current documented default; do not shorten lease during load
             H['private'](config,json.dumps(obj).encode());self.traces[label]=trace
-        p.start();H['await_leader'](p,200);self.standby.start();H['await_leader'](self.standby,503)
+        p.start();H['await_leader'](p,200);self.initial_owner=H['owner'](c)
+        require(self.initial_owner is not None and int(self.initial_owner[1])!=0,'missing-real-ha-owner')
+        self.standby.start();H['await_leader'](self.standby,503)
+        require(H['owner'](c)==self.initial_owner,'standby-preempted-owner')
+    def authority(self):
+        active=self.primary.req('GET','/leaderz',leader_probe=True,timeout=TIMEOUT)[0]
+        standby=self.standby.req('GET','/leaderz',leader_probe=True,timeout=TIMEOUT)[0]
+        same_owner=H['owner'](self.cluster)==self.initial_owner
+        return {'active_leaderz':active,'standby_leaderz':standby,'original_leased_owner_unchanged':same_owner}
     def factory(self):return Client(self.primary.tls_port,self.primary.context,self.primary.token)
     def pids(self):
         p=classify_children(self.primary.process.pid,'active');p.update(classify_children(self.standby.process.pid,'standby'))
@@ -467,13 +486,36 @@ def run(mode,session,args):
         if mode=='ha-records':stage['gateway_seed']={name:trace_window(path,t,seed_end) for name,path in session.traces.items()}
         stage['target_reached']=ident is not None and len(ident)==target
         stage['controller_cleanup_verified']=stage.get('controller',{}).get('cascade',{}).get('observed',False)
-        stage['measurement_complete']=stage['target_reached'] and stage['controller_cleanup_verified'] and 'fixture_error' not in stage.get('mixed',{}) and stage.get('stock_kubectl_list',{}).get('status')=='verified'
+        if mode=='ha-records':
+            try:stage['authority']=session.authority()
+            except (OSError,RuntimeError,AssertionError,subprocess.SubprocessError) as e:stage['authority']={'status':type(e).__name__}
+        stage['checks']=qualify_stage(stage,mode,len(acks))
+        stage['measurement_complete']=all(stage['checks'].values())
         print(json.dumps({'stage_target':target,'observed':inv.get('exact_observed_count'),'target_reached':stage['target_reached'],'seed_statuses':seed_result['status_counts']},sort_keys=True),file=__import__('sys').stderr,flush=True)
         checkpoint(args.checkpoint_file,result)
-        if not stage['target_reached'] or not stage['controller_cleanup_verified'] or stop_requested(args.stop_file):break
+        if not stage['measurement_complete'] or stop_requested(args.stop_file):break
     result['loadavg_end']=list(os.getloadavg());result['operator_stop_requested']=stop_requested(args.stop_file);result['status']='completed' if all(s['measurement_complete'] for s in result['stages']) and len(result['stages'])==len(args.targets) else 'partial'
     checkpoint(args.checkpoint_file,result)
     return result
+
+
+
+def qualify_stage(stage,mode,acknowledged):
+    mixed=stage.get('mixed',{})
+    controller=stage.get('controller',{})
+    watches=mixed.get('watch_results',[])
+    checks={
+        'exact_target_inventory':stage.get('target_reached',False),
+        'every_create_acknowledged':acknowledged==stage['target'] and stage.get('seed',{}).get('status_counts',{})=={'201':stage.get('seed',{}).get('attempted',0)},
+        'all_parallel_reads':all(mixed.get('reads',{}).get(op,{}).get('statuses')=={'200':WORKERS*2} for op in ('list','get','page')),
+        'all_patches_acknowledged':mixed.get('patch_statuses')=={'200':EVENTS},
+        'exact_watch_delivery':len(watches)==WATCHERS and all(w.get('status')=='complete' and w.get('events_observed')==EVENTS and w.get('acknowledged_events_matched')==EVENTS and w.get('acknowledged_events_missing')==0 and w.get('events_without_ack')==0 and w.get('ordered_unique') for w in watches),
+        'controller_two_three_and_cleanup':all(controller.get(key,{}).get('observed') is True for key in ('reconcile_two','reconcile_three','cascade')),
+        'stock_kubectl_inventory':stage.get('stock_kubectl_list',{}).get('status')=='verified',
+    }
+    if mode=='ha-records':
+        checks['same_actual_ha_authority']=stage.get('authority')=={'active_leaderz':200,'standby_leaderz':503,'original_leased_owner_unchanged':True}
+    return checks
 
 
 def main():
@@ -491,8 +533,12 @@ def main():
     require(re.fullmatch(r'[0-9a-f]{40}',a.source_commit) is not None,'source-commit-required')
     require(subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()==a.source_commit,'source-commit-mismatch')
     diff_files=set(subprocess.check_output(['git','diff','--name-only','--','src'],cwd=ROOT,text=True).splitlines())
-    require(diff_files==({'src/main.blood'} if a.source_variant=='baseline' else {'src/main.blood','src/ha_controller.blood'}),'unexpected-native-source-delta')
-    if a.source_variant=='baseline':
+    if a.mode=='ha-records':
+        require(a.source_variant=='baseline' and not diff_files,'ha-requires-exact-clean-native-source')
+        require(not subprocess.check_output(['git','diff','--','adapter','tests/ha-api-failover-live.py'],cwd=ROOT),'ha-requires-exact-adapters-and-fixture')
+    else:
+        require(diff_files==({'src/main.blood'} if a.source_variant=='baseline' else {'src/main.blood','src/ha_controller.blood'}),'unexpected-native-source-delta')
+    if a.mode=='local' and a.source_variant=='baseline':
         original=subprocess.check_output(['git','show','HEAD:src/main.blood'],cwd=ROOT,text=True)
         expected=original.replace('http.serve_exchange(8080,',f'http.serve_exchange({a.native_port},',1).replace('127.0.0.1:8080',f'127.0.0.1:{a.native_port}',1)
         require((ROOT/'src/main.blood').read_text()==expected,'baseline-native-port-only-delta-mismatch')
