@@ -224,6 +224,36 @@ def link_kind(link):
     return link.get("linkinfo", {}).get("info_kind")
 
 
+def reciprocal_veth_mismatches(host_link, pod_link, host_index, pod_index, netnsid, host_mac):
+    """Fixed, bounded labels for failed identity predicates; never raw link data.
+
+    iproute2 can render IFLA_LINK as a name instead of numeric link_index
+    when the namespace attribute is absent. Record only that presentation
+    shape, not the name; it is not proof of a reciprocal peer.
+    """
+    errors = []
+    if host_link.get("master") != BRIDGE:
+        errors.append("bridge-master-missing" if "master" not in host_link else "bridge-master-mismatch")
+    for side, link, expected in (("host", host_link, pod_index), ("pod", pod_link, host_index)):
+        index = link.get("link_index")
+        if "link_index" not in link:
+            errors.append(side+"-peer-index-missing"+ ("-name-present" if "link" in link else ""))
+        elif type(index) is not int or index <= 0:
+            errors.append(side+"-peer-index-invalid")
+        elif index != expected:
+            errors.append(side+"-peer-index-mismatch")
+    observed_nsid = host_link.get("link_netnsid")
+    if "link_netnsid" not in host_link:
+        errors.append("host-peer-namespace-id-missing")
+    elif type(observed_nsid) is not int or observed_nsid < 0:
+        errors.append("host-peer-namespace-id-invalid")
+    elif observed_nsid != netnsid:
+        errors.append("host-peer-namespace-id-mismatch")
+    if host_link.get("address") != host_mac:
+        errors.append("host-mac-missing" if "address" not in host_link else "host-mac-mismatch")
+    return errors
+
+
 def checked_binding(config, netns, container):
     if not isinstance(netns, str) or not netns.startswith("/") or namespace_inode(netns) == namespace_inode("/proc/self/ns/net"):
         raise ValueError("missing or host network namespace")
@@ -242,10 +272,9 @@ def checked_binding(config, netns, container):
     if type(h) is not int or type(c) is not int or h <= 0 or c <= 0:
         raise ValueError("invalid veth ifindex")
     netnsid = namespace_id(netns)
-    if (host_link.get("master") != BRIDGE or host_link.get("link_index") != c or
-            pod_link.get("link_index") != h or host_link.get("link_netnsid") != netnsid or
-            host_link.get("address") != host_mac):
-        raise ValueError("reciprocal veth identity, namespace or bridge membership mismatch")
+    mismatches = reciprocal_veth_mismatches(host_link, pod_link, h, c, netnsid, host_mac)
+    if mismatches:
+        raise ValueError("reciprocal veth identity, namespace or bridge membership mismatch: " + ",".join(mismatches))
     if pod_link.get("address") != mac:
         raise ValueError("actual MAC differs from CNI allocation")
     actual = [a for a in pod_link.get("addr_info", []) if a.get("family") == "inet"]

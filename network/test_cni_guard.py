@@ -64,6 +64,29 @@ class GuardTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 guard.receipt_filename(bad)
 
+    def test_reciprocal_veth_diagnostics_are_fail_closed_and_bounded(self):
+        host = {"master":"blood0", "link_index":2, "link_netnsid":0, "address":"02:aa:bb:cc:dd:01"}
+        pod = {"link_index":10}
+        def check(host_, pod_):
+            return guard.reciprocal_veth_mismatches(host_, pod_, 10, 2, 0, host["address"])
+        self.assertEqual(check(host, pod), []) # namespace id zero is valid
+        cases = [("master", "not-our-private-link", "bridge-master-mismatch"),
+                 ("link_index", 3, "host-peer-index-mismatch"),
+                 ("link_index", True, "host-peer-index-invalid"),
+                 ("link_index", "2", "host-peer-index-invalid"),
+                 ("link_netnsid", 1, "host-peer-namespace-id-mismatch"),
+                 ("link_netnsid", False, "host-peer-namespace-id-invalid"),
+                 ("link_netnsid", -1, "host-peer-namespace-id-invalid"),
+                 ("address", "private-mac", "host-mac-mismatch")]
+        for key, value, expected in cases:
+            with self.subTest(key=key, expected=expected):
+                self.assertEqual(check(dict(host, **{key:value}), pod), [expected])
+        self.assertEqual(check(host, {"link_index":11}), ["pod-peer-index-mismatch"])
+        self.assertEqual(check(host, {"link_index":True}), ["pod-peer-index-invalid"])
+        self.assertEqual(check(host, {"link":"private-peer-name"}), ["pod-peer-index-missing-name-present"])
+        self.assertEqual(check({"link":"private-host-name"}, {}), ["bridge-master-missing", "host-peer-index-missing-name-present", "pod-peer-index-missing", "host-peer-namespace-id-missing", "host-mac-missing"])
+        self.assertNotIn("private", ",".join(check({"link":"private-host-name"}, {"link":"private-peer-name"})))
+
     def test_netns_reply_validation(self):
         payload=struct.pack("=B3xHHi",0,8,1,7)
         reply=struct.pack("=IHHII",16+len(payload),88,0,9,0)+payload
