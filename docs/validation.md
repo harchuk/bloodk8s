@@ -125,3 +125,18 @@ CRI/container status, logs, pod replacement/restart, scaling, ClusterIP,
 DNS, persistence and cleanup before announcing a working release. The separate
 `guarded-daemon-sigkill` CI job must also pass actual socket-loss closure,
 daemon recovery and orphan cleanup; it is distinct from machine power loss.
+
+### Bounded authenticated SelfSubjectAccessReview
+
+[Qualified candidate CI 53288251795](https://github.com/harchuk/bloodk8s/actions/runs/53288251795)
+at `54df8b1` passed all four jobs: 250/250 native tests, both native
+entries and full Go/schema suite; actual stock kubectl v1.30.0 and v1.38.0
+before/after native restart with rotated TLS; full existing TLS API and
+encrypted Secret regression. Ordinary `kubectl auth can-i` reports the
+current administrator/static-reader/RBAC authorization only, with exact
+namespace/cluster and subresource separation, explicit revocation, no
+caller identity/verdict/impersonation, byte-identical resource snapshot
+around reviews and metadata-only audit. The standard client also consumed
+the real v3 group discovery/schema. See [exact evidence](benchmarks/self-subject-access-review-20270102.json).
+This is API-only, not workload identity, general authorization review,
+rule listing, or runtime HA qualification.

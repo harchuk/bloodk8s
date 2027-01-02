@@ -175,7 +175,7 @@ pub fn ha_shared_policy_digest()->Option<str> needs {std.sys.Fs} {
 
 fn discovery(path:str)->bool {
     match path {
-        "/version"|"/api"|"/apis"|"/apis/batch"|"/apis/batch/v1"|"/apis/storage.k8s.io"|"/apis/storage.k8s.io/v1"|"/openapi/v3/apis/storage.k8s.io/v1"|"/openapi/v3/apis/batch/v1"|"/apis/apps"|"/api/v1"|"/apis/apps/v1"|"/openapi/v2"|"/openapi/v3"|"/openapi/v3/api/v1"|"/openapi/v3/apis/apps/v1"|"/openapi/v3/apis/rbac.authorization.k8s.io/v1"|"/openapi/v3/apis/discovery.k8s.io/v1"|"/apis/discovery.k8s.io"|"/apis/discovery.k8s.io/v1"|"/apis/networking.k8s.io"|"/apis/networking.k8s.io/v1"|"/openapi/v3/apis/networking.k8s.io/v1"|"/apis/rbac.authorization.k8s.io"|"/apis/rbac.authorization.k8s.io/v1"=>true,
+        "/apis/authorization.k8s.io"|"/apis/authorization.k8s.io/v1"|"/openapi/v3/apis/authorization.k8s.io/v1"|"/version"|"/api"|"/apis"|"/apis/batch"|"/apis/batch/v1"|"/apis/storage.k8s.io"|"/apis/storage.k8s.io/v1"|"/openapi/v3/apis/storage.k8s.io/v1"|"/openapi/v3/apis/batch/v1"|"/apis/apps"|"/api/v1"|"/apis/apps/v1"|"/openapi/v2"|"/openapi/v3"|"/openapi/v3/api/v1"|"/openapi/v3/apis/apps/v1"|"/openapi/v3/apis/rbac.authorization.k8s.io/v1"|"/openapi/v3/apis/discovery.k8s.io/v1"|"/apis/discovery.k8s.io"|"/apis/discovery.k8s.io/v1"|"/apis/networking.k8s.io"|"/apis/networking.k8s.io/v1"|"/openapi/v3/apis/networking.k8s.io/v1"|"/apis/rbac.authorization.k8s.io"|"/apis/rbac.authorization.k8s.io/v1"=>true,
         _=>false,
     }
 }
@@ -194,6 +194,8 @@ fn reader_scope(path:str,ns:str)->bool {
     // traversal segments, percent escapes, or arbitrary future API routes.
     parts.len()==base+3u64 || object_name(parts[base+3u64])
 }
+
+pub fn review_reader_path(path:str,ns:str)->bool {reader_scope(path,ns)}
 
 fn metrics_query(req:http.Request)->bool {
     // kubectl sends an informational timeout query; /metrics does not act on
@@ -245,6 +247,9 @@ fn authorize_with_service_snapshot(req:http.Request,service_snapshot:bloodk8s.st
     if ns=="--" {
         let decision:Decision=if req.method()==.Get && req.route_id!=http.NO_ROUTE && (path=="/metrics" || path=="/metrics/ha") && metrics_query(req) {.Allow}else{.Forbidden}
         return credential_access(decision,user,"metrics",ns,candidate)
+    }
+    if req.method()==.Post && req.route_id!=http.NO_ROUTE && path==bloodk8s.self_review.PATH {
+        return credential_access(.Allow,user,if ns=="-"{"rbac"}else{"reader"},ns,candidate)
     }
     if ns=="-" {
         if req.route_id==http.NO_ROUTE{return credential_access(.Forbidden,user,"rbac",ns,candidate)}

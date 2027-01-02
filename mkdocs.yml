@@ -81,6 +81,7 @@ nav:
     - Separate worker VM acceptance: multi-vm-ha.md
     - Node-scoped workloads: node-workloads.md
     - Workload security: workload-security.md
+    - Workload identity design: workload-identity-design.md
     - Audit: audit.md
     - Runtime ownership: runtime-owner.md
     - Local storage format: snapshot-format.md

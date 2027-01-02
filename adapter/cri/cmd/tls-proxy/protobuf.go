@@ -21,6 +21,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoregistry"
 	"google.golang.org/protobuf/types/descriptorpb"
 	appsv1 "k8s.io/api/apps/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -46,6 +47,7 @@ type protoRoute struct {
 
 // No Kubernetes server, controller, storage or defaults are imported.
 var protoRoutes = []protoRoute{
+	{"authorization.k8s.io", "SelfSubjectAccessReview", "selfsubjectaccessreviews", "k8s.io.api.authorization.v1.SelfSubjectAccessReview", &authorizationv1.SelfSubjectAccessReview{}},
 	{"", "Namespace", "namespaces", "k8s.io.api.core.v1.Namespace", &corev1.Namespace{}},
 	{"", "Pod", "pods", "k8s.io.api.core.v1.Pod", &corev1.Pod{}},
 	{"", "ConfigMap", "configmaps", "k8s.io.api.core.v1.ConfigMap", &corev1.ConfigMap{}},
@@ -118,6 +120,8 @@ func matchProtoRoute(req *http.Request) (protoRoute, bool) {
 		resource = p[2]
 	case len(p) == 5 && p[0] == "api" && p[1] == "v1" && p[2] == "namespaces" && p[3] != "":
 		resource = p[4]
+	case len(p) == 4 && p[0] == "apis" && p[1] == "authorization.k8s.io" && p[2] == "v1" && p[3] == "selfsubjectaccessreviews":
+		g, resource = p[1], p[3]
 	case len(p) == 4 && p[0] == "apis" && p[1] == "rbac.authorization.k8s.io" && p[2] == "v1" && (p[3] == "clusterroles" || p[3] == "clusterrolebindings"):
 		g, resource = p[1], p[3]
 	case len(p) == 6 && p[0] == "apis" && p[1] != "" && p[2] == "v1" && p[3] == "namespaces" && p[4] != "":
@@ -126,8 +130,8 @@ func matchProtoRoute(req *http.Request) (protoRoute, bool) {
 		return protoRoute{}, false
 	}
 	for _, r := range protoRoutes {
-		clusterRole := r.kind == "ClusterRole" || r.kind == "ClusterRoleBinding"
-		if r.group == g && r.resource == resource && (r.kind != "Namespace" || len(p) == 3) && (!clusterRole || len(p) == 4) {
+		clusterScoped := r.kind == "ClusterRole" || r.kind == "ClusterRoleBinding" || r.kind == "SelfSubjectAccessReview"
+		if r.group == g && r.resource == resource && (r.kind != "Namespace" || len(p) == 3) && (!clusterScoped || len(p) == 4) {
 			return r, true
 		}
 	}

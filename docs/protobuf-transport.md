@@ -8,7 +8,8 @@ authorization, admission, storage, controllers or Kubernetes defaults.
 
 Supported GVKs: core/v1 Namespace, Pod, ConfigMap, Service, guarded Secret; apps/v1
 Deployment, ReplicaSet, DaemonSet, StatefulSet; batch/v1 Job, CronJob; guarded networking.k8s.io/v1 NetworkPolicy; rbac.authorization.k8s.io/v1
-Role and RoleBinding. The adapter requires the Kubernetes `k8s\x00`
+Role, RoleBinding, ClusterRole and ClusterRoleBinding; authorization.k8s.io/v1
+SelfSubjectAccessReview (create-only, non-persisted). The adapter requires the Kubernetes `k8s\x00`
 magic prefix, official runtime.Unknown envelope, uncompressed payload,
 explicit matching apiVersion/kind and exact collection route. It uses
 the official Kubernetes API models and apimachinery protobuf serializer,
@@ -50,6 +51,11 @@ four required counters, StatefulSet’s `replicas` and `availableReplicas`), the
 discards status before storing desired state; nonzero or extra fields
 remain rejected. The TLS codec does not remove or normalize status.
 
+The bounded review path also refuses impersonation headers before hop-by-hop
+processing and has an 8 KiB request limit in both transport and native API.
+The typed review zero response-status placeholder is accepted only when
+exactly allowed:false; caller verdicts are never trusted.
+
 The response stays JSON, including watches and Status errors. Protobuf
 PATCH, PUT, DELETE bodies, other GVK/routes, alternate encodings,
 arbitrary API versions, and protobuf-only clients expecting a protobuf
@@ -66,7 +72,7 @@ module checksums). The generator uses protocolbuffers/protobuf
 Linux amd64 release with pinned SHA-256
 `46f17ec11a31c78aee697c1e588924b8a3c85d72ffbd10690f6b617a331e4bd8`.
 The resulting descriptor SHA-256 is
-`163ab429d203d7f1ad1843ce45cde41c759d934e93dd3c65e5e07c64b01ff6b1`.
+`aaf71188311e9e9f8ca55c7d849fb86ca3efed1ef983ecc919f76108f5fe6a38`.
 
 ```sh
 # Verify exact checked-in descriptors against official schema sources.

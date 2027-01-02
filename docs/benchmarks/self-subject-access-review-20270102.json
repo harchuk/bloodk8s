@@ -1,0 +1,93 @@
+{
+  "date_utc": "2027-01-02",
+  "qualified_commit": "54df8b1bf4d616d8146c440cf28b6a9b6a61434a",
+  "candidate_base": "a11878230ff1ce91e4888cef4730a88762089508",
+  "integration_base": "3db0e009fa5be76587ae6e5826a91da2672a2269",
+  "candidate_branch": "candidate/self-subject-access-review-20270102",
+  "workflow_run": 53288251795,
+  "workflow_url": "https://github.com/harchuk/bloodk8s/actions/runs/53288251795",
+  "result": "4/4 jobs passed",
+  "jobs": [
+    {
+      "id": 165026520709,
+      "name": "build",
+      "result": "success",
+      "native_tests": {
+        "passed": 250,
+        "failed": 0,
+        "skipped": 0,
+        "refused": 0
+      },
+      "schema_tests": 8,
+      "native_entries": "both built",
+      "protobuf_descriptor_regenerated": true,
+      "go_all_tests_and_vet": "pass",
+      "full_scripts_test": "pass"
+    },
+    {
+      "id": 165027459370,
+      "name": "actual-clients (v1.30.0)",
+      "result": "success",
+      "client_commit": "7c48c2bd72b9bf5c44d21d7338cc7bea77d0ad2a",
+      "before_and_after_native_restart_rotated_tls": true,
+      "openapi_v3": true
+    },
+    {
+      "id": 165027459333,
+      "name": "actual-clients (v1.38.0)",
+      "result": "success",
+      "client_commit": "bc998a1c03da86cbfa27d4904077a94ac827033f",
+      "before_and_after_native_restart_rotated_tls": true,
+      "openapi_v3": true
+    },
+    {
+      "id": 165027459298,
+      "name": "api-regression",
+      "result": "success",
+      "actual_kubectl_api_reconciliation_persistence": true,
+      "old_role_clusterrole_scale_and_watch_revoke": true,
+      "encrypted_secret_api_rbac_restore_restart": true
+    }
+  ],
+  "tested_binary_archive": {
+    "id": 18460983953,
+    "sha256": "7eae0ab3d79cbdcc65352ed4aa6d68120fee7453f2cb0e5c50faa76c3c075768",
+    "size_bytes": 23362619,
+    "each_fixture_verified_sha256sums": true
+  },
+  "official_kubernetes_protobuf_descriptor_sha256": "aaf71188311e9e9f8ca55c7d849fb86ca3efed1ef983ecc919f76108f5fe6a38",
+  "actual_checks": [
+    "Standard kubectl auth can-i with real administrator, static namespace reader and named RBAC bearer identities over verified TLS.",
+    "Exact get/list/watch and create/update/patch/delete permission separation; supported cluster-scoped action evaluated at actual cluster scope even when client sends its configured namespace.",
+    "RoleBinding to Role/ClusterRole namespaces vs ClusterRoleBinding all-namespace/cluster grants; independent deployment scale and pods/log subresource permissions; permission revocation and credential removal affect the next review.",
+    "Unknown/wildcard actions denied, selector/non-resource/other-user/status forgery refused; duplicate JSON and impersonation headers, including Connection nomination, refused; direct native impersonation denied.",
+    "Review response no-store, metadata-only audit, actual private cluster snapshot byte-identical around review batch; no persisted review object or journal mutation.",
+    "POST-only discovery and official protobuf-to-JSON codec, OpenAPI v2/v3 group schema and actual v3 explain; before/after native process restart with rotated TLS.",
+    "Full existing actual API, ClusterRole, Scale privacy and live watch revocation, encrypted Secret and restore/regression tests passed."
+  ],
+  "scope_limits": [
+    "This is bounded own-subject resource authorization only for current administrator, static reader and local named User RBAC identity, not other-subject review, SelfSubjectRulesReview, wildcard grants, non-resource review, group/SA impersonation or workload identity.",
+    "Authorization is not proof of resource existence, admission, successful mutation, guarded NetworkPolicy/Secret operating availability or workload state.",
+    "API-only fixtures use a real transport directed to a missing dedicated CRI socket; no runtime, multi-host or HA failover acceptance is claimed for this new API.",
+    "Candidate artifacts tested exact 54df8b1; integration compared listed source/test/workflow bytes to candidate while preserving unrelated main runtime closure. Combined integration CI remains independent."
+  ],
+  "candidate_patch_sha256": "b03b1fa035e634d282a72f75eb0a97d6f609b30e69d102fa66cb2f924a5653c8",
+  "candidate_identical_files_sha256": {
+    "src/self_review.blood": "1e5802c43790637161da1475ca5ffd3f57db5df7bfcdc282a6ba6b9b632298ff",
+    "src/api.blood": "0515ee9b73d15b3cc9a47bea3c7822871c2e67da869a220a937a877b6af4f64f",
+    "src/auth.blood": "24bc4e56e9eb01c4743949a323e134a83baa5a73c22ee419577e6adb1591bf96",
+    "src/audit.blood": "da5a2771d1cc65d521451fe5f7b46f7ed935ee047d2d87e6394ac6b8e31ba226",
+    "src/rbac.blood": "9ebc23723da111bc203b8e7f1cad456d00f735e8d1fe270fee84cac66e99509b",
+    "src/watch.blood": "491a17ae2aebfab33060a1431ece993d2373a94693f80046e1d277ad02c1dac1",
+    "src/openapi.blood": "eb0e5654fe0130f4712959e63826e19cd83be78d543d1e27c73931e8f24be222",
+    "src/openapi_v3.blood": "3df6caca62f932fa1e0788679adad72bed791c34461a2dd2c507725c2ac6bdd8",
+    "adapter/cri/cmd/tls-proxy/main.go": "dfe97e1942e857ee695bbd1142cd8daacdc6acadf316d4e71a3e20c09bbe469a",
+    "adapter/cri/cmd/tls-proxy/protobuf.go": "00d973f93e9394874fafef507a772e7ded5b29d57028855d06d2a309603c8abc",
+    "adapter/cri/cmd/tls-proxy/kubernetes-protobuf.pb": "aaf71188311e9e9f8ca55c7d849fb86ca3efed1ef983ecc919f76108f5fe6a38",
+    "tests/self-review-live.sh": "d0dca789ba29e92bc8582723058cb32fe1c1859b5d5572cd44e07b0b93f971b1",
+    "tests/self-review-focused.sh": "3a62f8f0a60124a751006e279411bdaca0fc7e108ef804c075881b396f8b8b3f",
+    "tests/openapi-v3-live.sh": "bb662f5b68ec4a0fc42d341f01392f7a75328ab050b5f211f37f3272cabbaf46",
+    "tests/integration-api.sh": "30e660e3703f2fafe88832b22b672a2bd86e3c3084a69bef8a6c05045f1ef102",
+    ".github/workflows/self-subject-access-review.yml": "a7189fb0c62d5f988338f74154d722afb74216ed4ecc333b46a1f449f11d7255"
+  }
+}

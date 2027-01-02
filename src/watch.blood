@@ -234,7 +234,7 @@ fn dispatch(meta:http.RequestMeta,mut req:http.Request,states:std.sync.Mutex<Vec
             std.sys.Stdio.eprintln("audit write failed; mutation refused")
             return .Reply(bloodk8s.audit.unavailable())
         }
-        let response=http.App.handle(mut req)
+        let response=if method==.Post && path==bloodk8s.self_review.PATH{bloodk8s.self_review.response(req,access.clone())}else{http.App.handle(mut req)}
         if !bloodk8s.audit.record(meta.request_id,access.actor,access.mode,method,target,"response",response.status){
             std.sys.Stdio.eprintln("audit completion write failed")
         }

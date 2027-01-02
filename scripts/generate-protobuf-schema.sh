@@ -39,7 +39,8 @@ done
   k8s.io/api/apps/v1/generated.proto \
   k8s.io/api/batch/v1/generated.proto \
   k8s.io/api/networking/v1/generated.proto \
-  k8s.io/api/rbac/v1/generated.proto
+  k8s.io/api/rbac/v1/generated.proto \
+  k8s.io/api/authorization/v1/generated.proto
 output="$root/adapter/cri/cmd/tls-proxy/kubernetes-protobuf.pb"
 if [[ "$mode" == --check ]]; then
   cmp "$work/kubernetes-protobuf.pb" "$output"

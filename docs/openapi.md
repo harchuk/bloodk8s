@@ -6,10 +6,12 @@ schema/operation generator used during build-time validation.
 * `/openapi/v2`: OpenAPI v2 JSON and Kubernetes v2 protobuf, including the
   actual admitted resource schemas and API operations.
 * `/openapi/v3`: JSON discovery index for the served core/v1, apps/v1,
-  discovery.k8s.io/v1, batch/v1 and rbac.authorization.k8s.io/v1 groups.
+  discovery.k8s.io/v1, batch/v1, storage.k8s.io/v1, rbac.authorization.k8s.io/v1
+  and authorization.k8s.io/v1 groups; guarded networking remains independently gated.
 * Each discovered `serverRelativeURL` serves a real OpenAPI 3.0 JSON document
   containing only that group's resource routes and all referenced schema
-  dependencies. The SHA256 query hash matches the exact response bytes;
+  dependencies. The authorization group advertises only the create-only
+  SelfSubjectAccessReview route and schema, not persistent review resources. The SHA256 query hash matches the exact response bytes;
   matching hashed URLs have private immutable caching, stale hashes redirect
   to the current URL, and unhashed discovery is not cached.
 

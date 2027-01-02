@@ -1,0 +1,164 @@
+namespace bloodk8s.self_review
+
+// Non-persisted authorization.k8s.io/v1 SelfSubjectAccessReview. This
+// evaluates the requesting credential only, never an asserted user/group.
+// Its decision concerns authorization, not object existence, admission,
+// runtime/storage availability, or the success of an actual operation.
+pub const GROUP:str="authorization.k8s.io"
+pub const VERSION:str="authorization.k8s.io/v1"
+pub const PATH:str="/apis/authorization.k8s.io/v1/selfsubjectaccessreviews"
+fn f(v:std.json.Value,k:str)->std.json.Value {bloodk8s.json.field(v,k)}
+fn s(v:std.json.Value,k:str)->str {bloodk8s.json.string(v,k)}
+fn parse(raw:str)->std.json.Value {std.json.Value.parse(raw) ?? .Null}
+fn t(v:str)->std.json.Value {bloodk8s.json.text(v)}
+fn set(v:std.json.Value,k:str,x:std.json.Value)->std.json.Value {bloodk8s.json.set(v,k,x)}
+fn obj()->std.json.Value {bloodk8s.json.empty()}
+fn only(v:std.json.Value,keys:Vec<str>)->bool {bloodk8s.admission.only(v,keys)}
+fn fail_response(code:u16,reason:str,message:str)->http.Response {
+    let out=parse(r#"{"apiVersion":"v1","kind":"Status","status":"Failure"}"#)
+    out=set(set(set(out,"reason",t(reason)),"message",t(message)),"code",std.json.Value.from_u64(code.to_u64()))
+    http.Response.text(code,out.encode()).with_content_type("application/json").with_added_header("Cache-Control","no-store")
+}
+fn optional_string(v:std.json.Value,key:str)->bool {
+    let .Some(field):Option<std.json.Value>=try v.get(key) else{return true}
+    field.as_str().is_some()
+}
+fn valid_body(body:std.json.Value)->bool {
+    if !bloodk8s.ssa.duplicate_free(body) || !only(body,["apiVersion","kind","metadata","spec","status"]){return false}
+    if s(body,"apiVersion")!=VERSION || s(body,"kind")!="SelfSubjectAccessReview"{return false}
+    let meta=f(body,"metadata")
+    // Standard typed client JSON serializes empty ObjectMeta as
+    // {"creationTimestamp":null}; never accept named/owned review records.
+    let meta_present:Option<std.json.Value>=try body.get("metadata")
+    if meta_present.is_some() && (!only(meta,["creationTimestamp"]) || !f(meta,"creationTimestamp").is_null()){return false}
+    let status=f(body,"status")
+    // Standard Go typed request serialization emits allowed:false.
+    // Accept only that exact inert zero value, not a caller verdict.
+    let status_present:Option<std.json.Value>=try body.get("status")
+    if status_present.is_some() && status!=parse(r#"{"allowed":false}"#){return false}
+    let spec=f(body,"spec")
+    if !only(spec,["resourceAttributes"]){return false}
+    let a=f(spec,"resourceAttributes")
+    if !only(a,["namespace","verb","group","version","resource","subresource","name"]){return false}
+    for key in ["namespace","verb","group","version","resource","subresource","name"]{if !optional_string(a,key){return false}}
+    s(a,"verb")!="" && s(a,"resource")!=""
+}
+struct Review { attr:bloodk8s.rbac.Attribute, path:str }
+fn route(a:std.json.Value)->Option<Review>{
+    let group=s(a,"group")
+    let version=s(a,"version")
+    let kind=s(a,"resource")
+    let requested_ns=s(a,"namespace")
+    let name=s(a,"name")
+    let sub=s(a,"subresource")
+    let verb=s(a,"verb")
+    if version!="" && version!="v1"{return .None}
+    if requested_ns!="" && !bloodk8s.admission.resource_name("namespaces",requested_ns){return .None}
+    if kind=="selfsubjectaccessreviews" && group==GROUP && name=="" && sub=="" && verb=="create" {
+        return .Some(Review{attr:bloodk8s.rbac.Attribute{group:group.clone(),ns:"",resource:kind.clone(),verb:"create"},path:PATH})
+    }
+    if bloodk8s.api.singular(kind)==""{return .None}
+    let api_version=bloodk8s.api.version(kind)
+    if api_version!=(if group==""{"v1"}else{"$group/v1"}){return .None}
+    let scoped=bloodk8s.api.namespaced(kind)
+    // kubectl v1.30 always sends its configured namespace, even for
+    // cluster-scoped resources (it prints only a warning). Evaluate those
+    // recognized resources at actual cluster scope, never through a
+    // RoleBinding in the caller-supplied namespace.
+    let ns=if scoped{requested_ns.clone()}else{""}
+    // Namespace-free review of a namespaced resource means an actual
+    // all-namespace collection; no cross-namespace named item route.
+    if scoped && ns=="" && verb!="list" && verb!="watch"{return .None}
+    if name!="" && !bloodk8s.admission.resource_name(kind,name){return .None}
+    if (verb=="list" || verb=="watch" || verb=="create") && name!=""{return .None}
+    let resource=kind.clone()
+    if sub!=""{
+        if ns==""{return .None}
+        if kind=="pods" && sub=="log" && verb=="get"{resource="pods/log"}
+        else if (kind=="deployments" || kind=="replicasets" || kind=="statefulsets") && sub=="scale" && (verb=="get" || verb=="update" || verb=="patch"){resource="$kind/scale"}
+        else{return .None}
+    }else if verb!="get" && verb!="list" && verb!="watch" {
+        if bloodk8s.api.read_only(kind) || (verb!="create" && verb!="update" && verb!="patch" && verb!="delete"){return .None}
+    }
+    let prefix=if group==""{"/api/v1"}else{"/apis/$group/v1"}
+    let collection=if ns==""{"$prefix/$kind"}else{"$prefix/namespaces/$ns/$kind"}
+    // RBAC has no resourceNames rules. A blank name for an item verb means
+    // any item in scope. Use one valid fixed segment solely for exact legacy
+    // reader path classification (never read any such object).
+    let path=collection.clone()
+    if verb!="list" && verb!="watch" && verb!="create"{
+        let item=if name==""{"review-item"}else{name.clone()}
+        path.push("/$item")
+        if sub!=""{path.push("/$sub")}
+    }
+    .Some(Review{attr:bloodk8s.rbac.Attribute{group:group.clone(),ns:ns.clone(),resource,verb:verb.clone()},path})
+}
+fn decision(snapshot:bloodk8s.store.Snapshot,a:bloodk8s.auth.Access,review:Review)->bool {
+    if a.decision!=.Allow{return false}
+    if a.mode=="admin"{return true}
+    if review.path==PATH{return a.mode=="rbac" || a.mode=="reader"}
+    if a.mode=="rbac"{return bloodk8s.rbac.review_allowed(snapshot,a.actor,review.attr)}
+    if a.mode=="reader"{
+        let verb=review.attr.verb
+        return (verb=="get" || verb=="list" || verb=="watch") && bloodk8s.auth.review_reader_path(review.path,a.scope)
+    }
+    false
+}
+fn impersonation(req:http.Request)->bool {
+    let bytes=req.rx.view_of()
+    let start=req.head.headers.off.to_u64()
+    let end=start+req.head.headers.len.to_u64()
+    if start>end || end>bytes.len(){return true}
+    let at_line=true
+    for i in start..end {
+        if at_line && end-i>=12u64 && std.bytes.eq_ignore_ascii_case(bytes,i,i+12u64,"impersonate-"){return true}
+        at_line=bytes[i]==10u8
+    }
+    false
+}
+pub fn response(req:http.Request,a:bloodk8s.auth.Access)->http.Response needs {std.sys.Fs,std.sys.Clock,std.sys.Process}{
+    if (a.mode!="admin" && a.mode!="rbac" && a.mode!="reader") || !bloodk8s.auth.still_valid(a){return bloodk8s.auth.unauthorized()}
+    if impersonation(req){return bloodk8s.auth.forbidden()}
+    if !bloodk8s.ha.allow_resource_requests(){return fail_response(503u16,"ServiceUnavailable","Control-plane writer unavailable")}
+    let content=req.header("Content-Type") ?? ""
+    if content!="application/json" && !content.starts_with("application/json;"){return fail_response(415u16,"UnsupportedMediaType","JSON SelfSubjectAccessReview required")}
+    if req.body_bytes().len()>8192u64{return fail_response(413u16,"RequestEntityTooLarge","Authorization review too large")}
+    let raw=std.bytes.to_str(req.query()) ?? ""
+    let .Ok(q)=try http.parse_query_pairs(raw) else{return fail_response(400u16,"BadRequest","Malformed review query")}
+    if q.len()>1u64{return fail_response(400u16,"BadRequest","Unsupported review query")}
+    if q.len()==1u64 {let (key,value)=q[0u64];if key!="timeout" || value==""{return fail_response(400u16,"BadRequest","Unsupported review query")}}
+    let .Some(text):Option<str>=try std.bytes.to_str(req.body_bytes()) else{return fail_response(400u16,"BadRequest","Malformed review JSON")}
+    let .Some(body):Option<std.json.Value>=try std.json.Value.parse(text) else{return fail_response(400u16,"BadRequest","Malformed review JSON")}
+    if !valid_body(body){return fail_response(422u16,"Invalid","Only one exact resourceAttributes review of the current authenticated identity is supported")}
+    let .Some(snapshot):Option<bloodk8s.store.Snapshot>=try bloodk8s.store.read() else{return fail_response(503u16,"ServiceUnavailable","Cluster state unavailable")}
+    let allowed=false
+    if route(f(f(body,"spec"),"resourceAttributes")) is .Some(review){allowed=decision(snapshot,a.clone(),review)}
+    if !bloodk8s.ha.allow_resource_requests(){return fail_response(503u16,"ServiceUnavailable","Control-plane writer unavailable")}
+    if !bloodk8s.auth.still_valid(a){return bloodk8s.auth.unauthorized()}
+    let status=set(set(obj(),"allowed",parse(if allowed{"true"}else{"false"})),"reason",t(if allowed{"Allowed by current authorization policy"}else{"No matching supported permission"}))
+    let out=set(set(set(obj(),"apiVersion",t(VERSION)),"kind",t("SelfSubjectAccessReview")),"spec",f(body,"spec"))
+    http.Response.text(201u16,set(out,"status",status).encode()).with_content_type("application/json").with_added_header("Cache-Control","no-store")
+}
+
+test "self review enforces single exact resource attributes and no caller identity or verdict" {
+    let body=parse(r#"{"apiVersion":"authorization.k8s.io/v1","kind":"SelfSubjectAccessReview","metadata":{"creationTimestamp":null},"spec":{"resourceAttributes":{"namespace":"default","verb":"get","resource":"pods"}},"status":{"allowed":false}}"#)
+    assert valid_body(body)
+    assert !valid_body(set(body,"status",parse(r#"{"allowed":true}"#)))
+    assert !valid_body(set(body,"metadata",parse(r#"{"name":"forged"}"#)))
+    assert !valid_body(set(body,"spec",parse(r#"{"resourceAttributes":{"verb":"get","resource":"pods"},"user":"local"}"#)))
+    assert !valid_body(set(body,"spec",parse(r#"{"resourceAttributes":{"verb":"get","resource":"pods","namespace":null}}"#)))
+    assert !valid_body(set(body,"spec",parse(r#"{"nonResourceAttributes":{"verb":"get","path":"/metrics"}}"#)))
+    assert !valid_body(set(body,"spec",parse(r#"{"resourceAttributes":{"verb":"get","resource":"pods","verb":"create"}}"#)))
+}
+test "self review exact route subsets do not broaden subresource or wildcard"{
+    assert route(parse(r#"{"namespace":"default","resource":"pods","verb":"get"}"#)).is_some()
+    assert route(parse(r#"{"namespace":"default","resource":"pods","subresource":"log","verb":"get"}"#)).is_some()
+    assert route(parse(r#"{"namespace":"default","resource":"pods","subresource":"exec","verb":"create"}"#)).is_none()
+    assert route(parse(r#"{"namespace":"default","resource":"*","verb":"get"}"#)).is_none()
+    assert route(parse(r#"{"resource":"nodes","verb":"delete"}"#)).is_none()
+    assert route(parse(r#"{"resource":"pods","verb":"get"}"#)).is_none()
+    assert route(parse(r#"{"resource":"pods","verb":"list"}"#)).is_some()
+    let .Some(cluster)=route(parse(r#"{"namespace":"default","resource":"nodes","verb":"list"}"#)) else{assert false;return}
+    assert cluster.attr.ns=="" && cluster.path=="/api/v1/nodes"
+    assert route(parse(r#"{"namespace":"default","group":"apps","resource":"deployments","subresource":"scale","verb":"patch"}"#)).is_some()
+}

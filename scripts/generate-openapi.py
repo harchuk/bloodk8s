@@ -226,6 +226,13 @@ for group, kind, plural, namespaced, writable in [
             {"name":"timestamps","in":"query","required":False,"type":"boolean","description":"Prefix each logical line with its observed RFC3339 timestamp."},
         ])
 
+review_group="authorization.k8s.io"
+review_attributes=define("ResourceAttributes",record({"namespace":S,"verb":S,"group":S,"version":S,"resource":S,"subresource":S,"name":S},["verb","resource"],"Exact supported resource or subresource, current credential; unsupported actions receive a deny decision. No wildcard or non-resource review."))
+review_schema=record({"apiVersion":S,"kind":S,"metadata":record({"creationTimestamp":S},description="Empty typed-client metadata only."),"spec":record({"resourceAttributes":review_attributes},["resourceAttributes"]),"status":record({"allowed":B,"reason":S},["allowed"],"Server-derived authorization decision, not an admission or availability result.")},["apiVersion","kind","spec"],"Non-persisted review of the authenticated caller's resource permission; no arbitrary user or group.")
+review_schema[GVK]=[dict(group=review_group,version="v1",kind="SelfSubjectAccessReview")]
+review=define("SelfSubjectAccessReview",review_schema)
+operation("/apis/authorization.k8s.io/v1/selfsubjectaccessreviews","post",review_group,"SelfSubjectAccessReview",review,review)
+
 doc={"swagger":"2.0","info":{"title":"bloodk8s Kubernetes API","version":"v1","description":"Supported core/v1, apps/v1, discovery.k8s.io/v1 and scoped RBAC v1 schema and operations. Server-side admission is authoritative."},
      "consumes":["application/json"],"produces":["application/json"],"paths":paths,"definitions":D}
 
@@ -449,7 +456,7 @@ pub fn response(req:http.Request,secrets_enabled:bool,network_enabled:bool)->htt
 # OAS3 documents share the same authoritative field/operation definitions as
 # v2, converted to native requestBody/content/components structure. A document
 # contains only the routes in its group and their transitive schema references.
-GROUPS = ["api/v1", "apis/apps/v1", "apis/rbac.authorization.k8s.io/v1", "apis/discovery.k8s.io/v1", "apis/batch/v1", "apis/storage.k8s.io/v1"]
+GROUPS = ["api/v1", "apis/apps/v1", "apis/rbac.authorization.k8s.io/v1", "apis/discovery.k8s.io/v1", "apis/batch/v1", "apis/storage.k8s.io/v1", "apis/authorization.k8s.io/v1"]
 
 def convert_schema(value):
     if isinstance(value, list):

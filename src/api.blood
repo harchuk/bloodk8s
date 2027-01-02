@@ -24,8 +24,8 @@ fn failure(code:u16,reason:str,message:str)->http.Response {
 fn invalid(message:str)->http.Response {failure(422,"Invalid",message)}
 fn missing(kind:str,name:str)->http.Response {failure(404,"NotFound","$kind/$name not found")}
 fn path_seg(parts:Vec<str>,i:u64)->str {if i<parts.len() {parts[i].clone()} else {""}}
-fn namespaced(kind:str)->bool {kind=="persistentvolumeclaims" || kind=="networkpolicies" || kind=="statefulsets" || kind=="daemonsets" || kind=="cronjobs" || kind=="jobs" || kind=="configmaps" || kind=="secrets" || kind=="pods" || kind=="services" || kind=="deployments" || kind=="replicasets" || kind=="roles" || kind=="rolebindings" || kind=="endpoints" || kind=="endpointslices"}
-fn read_only(kind:str)->bool {kind=="persistentvolumes" || kind=="storageclasses" || kind=="nodes" || kind=="endpoints" || kind=="endpointslices"}
+pub fn namespaced(kind:str)->bool {kind=="persistentvolumeclaims" || kind=="networkpolicies" || kind=="statefulsets" || kind=="daemonsets" || kind=="cronjobs" || kind=="jobs" || kind=="configmaps" || kind=="secrets" || kind=="pods" || kind=="services" || kind=="deployments" || kind=="replicasets" || kind=="roles" || kind=="rolebindings" || kind=="endpoints" || kind=="endpointslices"}
+pub fn read_only(kind:str)->bool {kind=="persistentvolumes" || kind=="storageclasses" || kind=="nodes" || kind=="endpoints" || kind=="endpointslices"}
 pub fn singular(kind:str)->str {
     match kind { "persistentvolumeclaims"=>"PersistentVolumeClaim", "persistentvolumes"=>"PersistentVolume", "storageclasses"=>"StorageClass", "networkpolicies"=>"NetworkPolicy", "statefulsets"=>"StatefulSet", "daemonsets"=>"DaemonSet", "cronjobs"=>"CronJob", "jobs"=>"Job", "pods"=>"Pod", "services"=>"Service", "configmaps"=>"ConfigMap", "secrets"=>"Secret", "deployments"=>"Deployment", "replicasets"=>"ReplicaSet", "namespaces"=>"Namespace", "nodes"=>"Node", "roles"=>"Role", "rolebindings"=>"RoleBinding", "clusterroles"=>"ClusterRole", "clusterrolebindings"=>"ClusterRoleBinding", "endpoints"=>"Endpoints", "endpointslices"=>"EndpointSlice", _=>"" }
 }
@@ -45,6 +45,7 @@ fn discover(group:str,secrets_enabled:bool)->http.Response {
     if group=="v1" && secrets_enabled {resources.push(resource("secrets",""))}
     json(200,set(set(parse(r#"{"kind":"APIResourceList","apiVersion":"v1"}"#),"groupVersion",t(group)),"resources",arr(resources)))
 }
+const AUTHORIZATION:str=r#"{"kind":"APIGroup","apiVersion":"v1","name":"authorization.k8s.io","versions":[{"groupVersion":"authorization.k8s.io/v1","version":"v1"}],"preferredVersion":{"groupVersion":"authorization.k8s.io/v1","version":"v1"},"serverAddressByClientCIDRs":[]}"#
 const NETWORKING:str=r#"{"kind":"APIGroup","apiVersion":"v1","name":"networking.k8s.io","versions":[{"groupVersion":"networking.k8s.io/v1","version":"v1"}],"preferredVersion":{"groupVersion":"networking.k8s.io/v1","version":"v1"},"serverAddressByClientCIDRs":[]}"#
 const STORAGE:str=r#"{"kind":"APIGroup","apiVersion":"v1","name":"storage.k8s.io","versions":[{"groupVersion":"storage.k8s.io/v1","version":"v1"}],"preferredVersion":{"groupVersion":"storage.k8s.io/v1","version":"v1"},"serverAddressByClientCIDRs":[]}"#
 const BATCH:str=r#"{"kind":"APIGroup","apiVersion":"v1","name":"batch","versions":[{"groupVersion":"batch/v1","version":"v1"}],"preferredVersion":{"groupVersion":"batch/v1","version":"v1"},"serverAddressByClientCIDRs":[]}"#
@@ -648,10 +649,13 @@ fn dispatch(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Clock,std
         "/version"=>return json(200,parse(r#"{"major":"1","minor":"30","gitVersion":"v1.30.0-bloodk8s","compiler":"blood","platform":"linux/amd64","goVersion":""}"#)),
         "/api"=>return json(200,parse(r#"{"kind":"APIVersions","apiVersion":"v1","versions":["v1"],"serverAddressByClientCIDRs":[]}"#)),
         "/apis"=>{
-            let groups:Vec<std.json.Value>=[parse(APPS),parse(RBAC),parse(DISCOVERY),parse(BATCH),parse(STORAGE)]
+            let groups:Vec<std.json.Value>=[parse(APPS),parse(RBAC),parse(DISCOVERY),parse(BATCH),parse(STORAGE),parse(AUTHORIZATION)]
             if network_enabled{groups.push(parse(NETWORKING))}
             return json(200,set(parse(r#"{"kind":"APIGroupList","apiVersion":"v1"}"#),"groups",arr(groups)))
         },
+        "/apis/authorization.k8s.io"=>return json(200,parse(AUTHORIZATION)),
+        "/apis/authorization.k8s.io/v1"=>return json(200,parse(r#"{"kind":"APIResourceList","apiVersion":"v1","groupVersion":"authorization.k8s.io/v1","resources":[{"name":"selfsubjectaccessreviews","singularName":"selfsubjectaccessreview","namespaced":false,"kind":"SelfSubjectAccessReview","verbs":["create"]}]}"#)),
+        "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews"=>return if req.method()==.Post{bloodk8s.auth.forbidden()}else{failure(404,"NotFound","Unknown API route")},
         "/apis/networking.k8s.io"=>return json(200,parse(NETWORKING)),
         "/apis/networking.k8s.io/v1"=>return discover(bloodk8s.networkpolicy.VERSION,false),
         "/apis/apps"=>return json(200,parse(APPS)),
@@ -664,7 +668,7 @@ fn dispatch(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Clock,std
         "/apis/discovery.k8s.io"=>return json(200,parse(DISCOVERY)),
         "/apis/discovery.k8s.io/v1"=>return discover(bloodk8s.endpoints.VERSION,false),
         "/openapi/v2"=>return bloodk8s.openapi.response(req,bloodk8s.store.secrets_enabled(),network_enabled)?,
-        "/openapi/v3"|"/openapi/v3/api/v1"|"/openapi/v3/apis/apps/v1"|"/openapi/v3/apis/rbac.authorization.k8s.io/v1"|"/openapi/v3/apis/discovery.k8s.io/v1"|"/openapi/v3/apis/batch/v1"|"/openapi/v3/apis/networking.k8s.io/v1"|"/openapi/v3/apis/storage.k8s.io/v1"=>return bloodk8s.openapi_v3.response(req,path,bloodk8s.store.secrets_enabled(),network_enabled),
+        "/openapi/v3"|"/openapi/v3/api/v1"|"/openapi/v3/apis/apps/v1"|"/openapi/v3/apis/rbac.authorization.k8s.io/v1"|"/openapi/v3/apis/discovery.k8s.io/v1"|"/openapi/v3/apis/batch/v1"|"/openapi/v3/apis/networking.k8s.io/v1"|"/openapi/v3/apis/storage.k8s.io/v1"|"/openapi/v3/apis/authorization.k8s.io/v1"=>return bloodk8s.openapi_v3.response(req,path,bloodk8s.store.secrets_enabled(),network_enabled),
         "/api/v1"=>return discover("v1",bloodk8s.store.secrets_enabled()),
         "/apis/apps/v1"=>return discover("apps/v1",false),
         "/metrics"=>return bloodk8s.metrics.response()?,
@@ -741,6 +745,7 @@ fn dispatch(req:http.Request)->http.Response needs {std.sys.Fs,std.sys.Clock,std
 pub layer Api: http.App needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio,bloodk8s.reconcile_metrics.Stats,bloodk8s.services.SyncClock,std.sys.Net,std.sys.Random,bloodk8s.node_log_queue.Queue} {
     fn routes(mut b:http.RouterBuilder) fails {http.RouteConflict} {
         let id=1u32
+        b.add(.Post,bloodk8s.self_review.PATH,id)?;id+=1
         b.add(.Get,"/internal/v1/nodes/{name}/session/{epoch}/mesh-plan",id)?;id+=1
         b.add(.Get,"/internal/v1/nodes/{name}/session/{epoch}/service-plan",id)?;id+=1
         b.add(.Get,"/internal/v1/nodes/{name}/session/{epoch}/execution-capability",id)?;id+=1
@@ -751,7 +756,7 @@ pub layer Api: http.App needs {std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.
         b.add(.Get,"/internal/v1/nodes/{name}/session/{epoch}/log-requests",id)?;id+=1
         b.add(.Post,"/internal/v1/nodes/{name}/session/{epoch}/log-requests/{requestId}",id)?;id+=1
         for method in [http.Method.Get,.Post,.Delete]{b.add(method,"/internal/v1/node-enrollments/{name}",id)?;id+=1}
-        for path in ["/version","/api","/apis","/apis/apps","/apis/batch","/apis/batch/v1","/apis/storage.k8s.io","/apis/storage.k8s.io/v1","/api/v1","/apis/apps/v1","/apis/rbac.authorization.k8s.io","/apis/rbac.authorization.k8s.io/v1","/apis/discovery.k8s.io","/apis/discovery.k8s.io/v1","/apis/networking.k8s.io","/apis/networking.k8s.io/v1","/openapi/v2","/openapi/v3","/openapi/v3/api/v1","/openapi/v3/apis/apps/v1","/openapi/v3/apis/rbac.authorization.k8s.io/v1","/openapi/v3/apis/discovery.k8s.io/v1","/openapi/v3/apis/batch/v1","/openapi/v3/apis/networking.k8s.io/v1","/openapi/v3/apis/storage.k8s.io/v1","/healthz","/livez","/leaderz","/readyz","/metrics","/metrics/ha"]{b.add(.Get,path,id)?;id+=1}
+        for path in ["/version","/api","/apis","/apis/apps","/apis/batch","/apis/batch/v1","/apis/storage.k8s.io","/apis/storage.k8s.io/v1","/api/v1","/apis/apps/v1","/apis/rbac.authorization.k8s.io","/apis/rbac.authorization.k8s.io/v1","/apis/discovery.k8s.io","/apis/discovery.k8s.io/v1","/apis/networking.k8s.io","/apis/networking.k8s.io/v1","/apis/authorization.k8s.io","/apis/authorization.k8s.io/v1","/openapi/v2","/openapi/v3","/openapi/v3/api/v1","/openapi/v3/apis/apps/v1","/openapi/v3/apis/rbac.authorization.k8s.io/v1","/openapi/v3/apis/discovery.k8s.io/v1","/openapi/v3/apis/batch/v1","/openapi/v3/apis/networking.k8s.io/v1","/openapi/v3/apis/storage.k8s.io/v1","/openapi/v3/apis/authorization.k8s.io/v1","/healthz","/livez","/leaderz","/readyz","/metrics","/metrics/ha"]{b.add(.Get,path,id)?;id+=1}
         for kind in ["nodes","namespaces","persistentvolumes","storageclasses","clusterroles","clusterrolebindings"] {
             let prefix=if version(kind)=="v1"{"/api/v1"}else{"/apis/${version(kind)}"}
             let coll="$prefix/$kind"
