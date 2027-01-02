@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Read-only observation plus two real direct CRI RunPodSandbox calls in an isolated test VM."""
 import contextlib
+from collections import Counter
 import hashlib
 import ipaddress
 import json
@@ -172,29 +173,124 @@ def observe(sid,uid,seconds):
             "finalNamespaceOpen":final["namespaceOpen"],"actualExactGuardIpam":final["actualGuardAndIpam"]}
 
 
+ERROR_CLASSES=frozenset(("AssertionError","AttributeError","CalledProcessError","FileNotFoundError",
+    "IndexError","JSONDecodeError","KeyError","NameError","OSError","PermissionError","ProcessLookupError",
+    "TimeoutExpired","TypeError","ValueError","AddressValueError","OverflowError"))
+
+def category(exc):
+    name=type(exc).__name__
+    return name if name in ERROR_CLASSES else "other"
+
+
+def post_probe(sid,uid):
+    # Read actual list, inspect/process and actual guard independently. A
+    # disappeared task never turns Ready, and one failed read cannot erase
+    # other observations or the earlier successful direct Run return.
+    result={"listState":"unavailable","inspectState":"unavailable","process":"unavailable","guard":"unavailable"}
+    try:
+        matches=[s for s in all_sandboxes() if s.get("id")==sid]
+        if not matches:result["listState"]="absent"
+        elif len(matches)==1:
+            s=matches[0]
+            require(s.get("metadata",{}).get("uid")==uid and s.get("labels",{}).get("io.kubernetes.pod.uid")==uid,
+                    "unexpected exact returned sandbox label")
+            state=s.get("state")
+            require(state in ("SANDBOX_READY","SANDBOX_NOTREADY"),"unrecognized actual sandbox state")
+            result["listState"]=state
+        else:raise AssertionError("duplicate actual sandbox")
+    except Exception as exc:result["listError"]=category(exc)
+    try:
+        status,info=command_identity(document(cri("inspectp",sid)),sid)
+        require(status.get("metadata",{}).get("uid")==uid and status.get("labels",{}).get("io.kubernetes.pod.uid")==uid,
+                "unexpected inspect UID")
+        state=status.get("state")
+        require(state in ("SANDBOX_READY","SANDBOX_NOTREADY"),"unrecognized actual inspect state")
+        result["inspectState"]=state
+        if state=="SANDBOX_READY":
+            try:
+                proc=COMMON["process_identity"](info.get("pid"),sid)
+                require(proc[0]>1 and proc[1]>0,"actual pause process absent")
+                result["process"]="owned"
+                result["privateProcessIdentity"]=proc
+            except Exception as exc:result["processError"]=category(exc)
+        else:result["process"]="not-ready"
+    except Exception as exc:result["inspectError"]=category(exc)
+    try:
+        proof=document(COMMON["private_file"](RECEIPTS/(sid+".json")))
+        require(proof.get("containerID")==sid and proof.get("config",{}).get("durableIPAM") is True,
+                "actual receipt identity unavailable")
+        ip=proof["binding"]["ip"]
+        require(ipaddress.IPv4Address(ip) in ipaddress.IPv4Network("10.244.0.0/24"),"sandbox receipt IP invalid")
+        require(COMMON["private_file"](IPAM/ip)==(sid+"\r\neth0").encode(),"exact IPAM owner unavailable")
+        run("python3",str(GUARD),"--verify-receipt",str(RECEIPTS),sid,ip,timeout=15)
+        result["guard"]="ok"
+    except Exception as exc:result["guardError"]=category(exc)
+    return result
+
+
+def observe_post(sid,uid,seconds):
+    deadline=time.monotonic()+seconds
+    samples=[]
+    while time.monotonic()<deadline:
+        samples.append(post_probe(sid,uid))
+        time.sleep(1)
+    require(samples,"no actual post-cut CRI samples")
+    final=samples[-1]
+    all_ready=all(s["listState"]==s["inspectState"]=="SANDBOX_READY" and s["process"]=="owned" and s["guard"]=="ok" for s in samples)
+    processes={tuple(s["privateProcessIdentity"]) for s in samples if "privateProcessIdentity" in s}
+    return {"samples":len(samples),"allObservationsReady":all_ready and len(processes)==1,
+            "finalReady":True if final["listState"]==final["inspectState"]=="SANDBOX_READY" else
+                         False if final["listState"] in ("absent","SANDBOX_NOTREADY") or final["inspectState"]=="SANDBOX_NOTREADY" else None,
+            "actualFinalProcess":final["process"]=="owned","actualExactGuardIpam":final["guard"]=="ok",
+            "actualNotReadyOrAbsentSamples":sum(s["listState"] in ("absent","SANDBOX_NOTREADY") or s["inspectState"]=="SANDBOX_NOTREADY" for s in samples),
+            "actualGuardIpamSuccessfulSamples":sum(s["guard"]=="ok" for s in samples),
+            "listStates":dict(Counter(s["listState"] for s in samples)),
+            "inspectStates":dict(Counter(s["inspectState"] for s in samples)),
+            "fixedProbeErrorCounts":dict(Counter(k+":"+s[k] for s in samples
+                for k in ("listError","inspectError","guardError","processError") if k in s))}
+
+
 def main():
-    boot=scope()
-    require(len(sys.argv)==2 and sys.argv[1] in ("before-cut","after-cut"),"invalid direct CRI phase")
+    require(len(sys.argv)==2 and sys.argv[1] in ("before-cut","after-create","after-observe"),"invalid direct CRI phase")
     phase=sys.argv[1]
+    print("CRI-ONLY STAGE: scope",file=sys.stderr,flush=True)
+    boot=scope()
     with contextlib.redirect_stdout(sys.stderr):
+        print("CRI-ONLY STAGE: runtime",flush=True)
         config=wait_runtime()
-        before=all_sandboxes()
-        if phase=="before-cut":
-            require(not before and not COMMON["receipt_rows"]() and not COMMON["bridge_ports"](),"direct runtime not fresh")
-            require(not IPAM.exists() or not COMMON["allocations"](),"initial IPAM not empty")
+        if phase=="after-observe":
+            body=json.load(sys.stdin)
+            require(isinstance(body,dict) and set(body)=={"sandboxId","uid"} and CID.fullmatch(body["sandboxId"])
+                    and body["uid"]=="bloodk8s-cri-only-after-cut-20270102","invalid exact returned sandbox reference")
+            sid,uid=body["sandboxId"],body["uid"]
+            print("CRI-ONLY STAGE: observe",flush=True)
+            observed=observe_post(sid,uid,30)
+            require(forbidden_absent(),"unexpected native API")
+            result={"boot":boot,"dedicatedRuntimeConfigSha256":config,"sandboxId":sid,
+                    "observed":observed,"nativeApiNeverInstalledAndAbsent":True}
         else:
-            # Old metadata/allocations are intentionally not modified. New
-            # actual CRI create uses a unique name and sandbox UID.
-            require(len(before)<=8,"unexpected direct runtime inventory")
-        sid,uid=new_sandbox(phase)
-        observed=observe(sid,uid,15 if phase=="before-cut" else 30)
-        if phase=="before-cut":
-            require(observed["allObservationsReady"] and observed["actualFinalProcess"],"initial direct pause not stable")
-        require(not (document(cri("ps","-a","-o","json")).get("containers") or []),"unexpected application containers")
-        require(forbidden_absent(),"unexpected native API")
-        result={"boot":boot,"dedicatedRuntimeConfigSha256":config,"sandboxId":sid,
-                "observed":observed,"nativeApiNeverInstalledAndAbsent":True,
-                "actualOldSandboxCountBeforeRun":len(before)}
+            print("CRI-ONLY STAGE: old-inventory",flush=True)
+            before=all_sandboxes()
+            if phase=="before-cut":
+                require(not before and not COMMON["receipt_rows"]() and not COMMON["bridge_ports"](),"direct runtime not fresh")
+                require(not IPAM.exists() or not COMMON["allocations"](),"initial IPAM not empty")
+                sid,uid=new_sandbox("before-cut")
+                print("CRI-ONLY STAGE: initial-observe",flush=True)
+                observed=observe(sid,uid,15)
+                require(observed["allObservationsReady"] and observed["actualFinalProcess"],"initial direct pause unstable")
+                require(not (document(cri("ps","-a","-o","json")).get("containers") or []),"unexpected application containers")
+                require(forbidden_absent(),"unexpected native API")
+                result={"boot":boot,"dedicatedRuntimeConfigSha256":config,"sandboxId":sid,
+                        "observed":observed,"nativeApiNeverInstalledAndAbsent":True,
+                        "actualOldSandboxCountBeforeRun":len(before)}
+            else:
+                # Do not touch old metadata/IPAM. Return exact new ID
+                # immediately after actual Run; subsequent probe is separate.
+                require(len(before)<=8,"unexpected direct runtime inventory")
+                print("CRI-ONLY STAGE: direct-runp",flush=True)
+                sid,uid=new_sandbox("after-cut")
+                result={"boot":boot,"dedicatedRuntimeConfigSha256":config,"sandboxId":sid,"uid":uid,
+                        "nativeApiNeverInstalledAndAbsent":True,"actualOldSandboxCountBeforeRun":len(before)}
     print(json.dumps(result,sort_keys=True))
 
 

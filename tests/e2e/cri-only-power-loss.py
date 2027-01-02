@@ -68,18 +68,23 @@ sync
 """
         self.ssh("sudo bash -se",data=command.encode(),timeout=600)
 
-    def direct_phase(self,phase):
-        require(phase in ("before-cut","after-cut"),"invalid direct phase")
+    def direct_phase(self,phase,body=None):
+        require(phase in ("before-cut","after-create","after-observe"),"invalid direct phase")
         command="sudo env BLOODK8S_CRI_ONLY_POWER_LOSS_GUEST=1 python3 /opt/bloodk8s/current/tests/e2e/cri-only-power-loss-guest.py "+phase
         result=subprocess.run(["ssh","-p",str(self.port),*[str(x) for x in self.ssh_args()],
-                               "ubuntu@127.0.0.1",command],stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=240)
+                               "ubuntu@127.0.0.1",command],input=None if body is None else json.dumps(body).encode(),
+                               stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=240)
+        stderr=result.stderr.decode(errors="replace")
+        stages=("scope","runtime","old-inventory","initial-observe","direct-runp","observe")
+        reached=[stage for stage in stages if "CRI-ONLY STAGE: "+stage in stderr.splitlines()]
         if result.returncode:
-            # Only fixed error categories; no raw guest stderr or identifiers.
-            stderr=result.stderr.decode(errors="replace")
-            print(json.dumps({"directPhase":phase,"exitCode":result.returncode,
-                              "assertion":"AssertionError" in stderr,"runError":"CalledProcessError" in stderr,
-                              "osError":"OSError" in stderr,"valueError":"ValueError" in stderr,
-                              "timeout":"TimeoutExpired" in stderr},sort_keys=True),flush=True)
+            classes=("AssertionError","AttributeError","CalledProcessError","FileNotFoundError","IndexError",
+                     "JSONDecodeError","KeyError","NameError","OSError","PermissionError","ProcessLookupError",
+                     "TimeoutExpired","TypeError","ValueError","AddressValueError","OverflowError")
+            info={"directPhase":phase,"exitCode":result.returncode,"observedStages":reached,
+                  "exceptionClasses":[cls for cls in classes if re.search(r"(?m)(?:^|[.])"+cls+r":",stderr)]}
+            self.last_phase_failure=info
+            print(json.dumps(info,sort_keys=True),flush=True)
             raise AssertionError("direct CRI diagnostic phase failed: "+phase)
         return json.loads(result.stdout)
 
@@ -128,8 +133,8 @@ def classify_direct(observed,sequence):
     no_prior_stop=sum(ordering.get(k,0) for k in (
         "exitAfterObservedRunReturnNoPriorStopObserved","exitAtObservedRunReturnNoPriorStopObserved",
         "exitBeforeObservedRunReturnNoPriorStopObserved"))
-    if (observed["allObservationsReady"] is False and observed["finalReady"] is False
-            and observed["actualExactGuardIpam"] is True
+    if (observed["allObservationsReady"] is False and observed["actualNotReadyOrAbsentSamples"]>0
+            and observed["actualGuardIpamSuccessfulSamples"]>0
             and sequence.get("uniqueSandboxExitCodes")=={"255":1}
             and sequence.get("pairedSandboxExitEventTypes")==1 and no_prior_stop==1
             and ordering.get("stopOrRemoveObservedBeforeOrAtFirstExit",0)==0):
@@ -192,21 +197,30 @@ def main():
             require(boot2!=boot1,"actual guest kernel did not reboot")
             report["actualCut"]["freshKernelBoot"]=True
             report["stage"]="direct-new-sandbox-after-cut"
-            after=guest.direct_phase("after-cut")
+            after=guest.direct_phase("after-create")
             after_id=after["sandboxId"]
             require(after["boot"]["bootID"]==boot2 and after["nativeApiNeverInstalledAndAbsent"] is True
                     and after_id!=initial["sandboxId"] and CID.fullmatch(after_id)
+                    and after["uid"]=="bloodk8s-cri-only-after-cut-20270102"
                     and after["boot"]["rootFilesystemUUID"]==initial["boot"]["rootFilesystemUUID"]
                     and after["boot"]["machineIdDigest"]==initial["boot"]["machineIdDigest"]
                     and after["dedicatedRuntimeConfigSha256"]==initial["dedicatedRuntimeConfigSha256"],
                     "same-disk/new direct sandbox/runtime identity not established")
-            report["newSandboxAfterCut"]=after["observed"]
+            report["actualNewDirectRunpReturnedPrivateExactId"]=True
             report["actualOldSandboxCountBeforeNewRun"]=after["actualOldSandboxCountBeforeRun"]
             report["nativeApiAbsentAfterReboot"]=True
             report["sameRuntimeConfigurationAndFilesystem"]=True
+            print("DIAGNOSTIC: actual new direct RunPodSandbox ID received",flush=True)
+            report["stage"]="observe-new-direct-sandbox"
+            observed=guest.direct_phase("after-observe",{"sandboxId":after_id,"uid":after["uid"]})
+            require(observed["boot"]==after["boot"] and observed["sandboxId"]==after_id
+                    and observed["dedicatedRuntimeConfigSha256"]==after["dedicatedRuntimeConfigSha256"]
+                    and observed["nativeApiNeverInstalledAndAbsent"] is True,
+                    "direct observation identity changed")
+            report["newSandboxAfterCut"]=observed["observed"]
             evidence=guest.direct_evidence(after_id)
             report["postCutRuntimeEvidence"]=evidence
-            classification=classify_direct(after["observed"],evidence.get("newSandboxExitSequence",{}))
+            classification=classify_direct(observed["observed"],evidence.get("newSandboxExitSequence",{}))
             if classification=="inconclusive":
                 raise AssertionError("direct CRI result inconclusive; no whole-recovery claim")
             report.update(stage="classified",classification=classification)
@@ -215,6 +229,8 @@ def main():
             try:
                 if guest is not None:
                     try:
+                        if getattr(guest,"last_phase_failure",None):
+                            report["directPhaseFailure"]=guest.last_phase_failure
                         if guest.proc is not None and guest.proc.poll() is None and guest.known_ready and "postCutRuntimeEvidence" not in report:
                             report["lastAvailableRuntimeEvidence"]=guest.direct_evidence(after_id)
                     finally:

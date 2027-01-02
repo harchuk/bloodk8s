@@ -122,7 +122,7 @@ class DiagnosticTests(unittest.TestCase):
         direct=runpy.run_path(str(Path(__file__).with_name("cri-only-power-loss.py")))
         classify=direct["classify_direct"]
         observed={"allObservationsReady":False,"finalReady":False,"actualFinalProcess":False,
-                  "actualExactGuardIpam":True,"samples":30}
+                  "actualExactGuardIpam":True,"samples":30,"actualNotReadyOrAbsentSamples":30,"actualGuardIpamSuccessfulSamples":30}
         seq={"uniqueSandboxExitCodes":{"255":1},"pairedSandboxExitEventTypes":1,
              "monotonicEventOrderCounts":{"exitAfterObservedRunReturnNoPriorStopObserved":1}}
         self.assertEqual(classify(observed,seq),"direct-cri-reproduces-new-sandbox-exit255")
@@ -130,12 +130,32 @@ class DiagnosticTests(unittest.TestCase):
                         dict(seq,pairedSandboxExitEventTypes=0),
                         dict(seq,monotonicEventOrderCounts={"stopOrRemoveObservedBeforeOrAtFirstExit":1}),{}):
             self.assertEqual(classify(observed,changed),"inconclusive")
-        self.assertEqual(classify(dict(observed,actualExactGuardIpam=False),seq),"inconclusive")
+        self.assertEqual(classify(dict(observed,actualGuardIpamSuccessfulSamples=0),seq),"inconclusive")
         ready=dict(observed,allObservationsReady=True,finalReady=True,actualFinalProcess=True)
         no_exit={"uniqueSandboxExitCodes":{},"runReturnWithoutObservedExit":1}
         self.assertEqual(classify(ready,no_exit),"direct-cri-new-sandbox-remains-ready-30s")
         self.assertEqual(classify(dict(ready,samples=1),no_exit),"inconclusive")
         self.assertEqual(classify(ready,seq),"inconclusive")
+
+    def test_direct_post_probe_preserves_guard_when_inspect_fails(self):
+        guest=runpy.run_path(str(Path(__file__).with_name("cri-only-power-loss-guest.py")))
+        probe=guest["post_probe"]
+        ns=probe.__globals__
+        sid="a"*64;uid="bloodk8s-cri-only-after-cut-20270102";ip="10.244.0.2"
+        def unavailable(*a,**kw):raise KeyError(PRIVATE)
+        def private_file(path):
+            if path.name==sid+".json":
+                return json.dumps({"containerID":sid,"config":{"durableIPAM":True},"binding":{"ip":ip}}).encode()
+            if path.name==ip:return (sid+"\r\neth0").encode()
+            raise AssertionError("unexpected fixture file")
+        live=[{"id":sid,"metadata":{"uid":uid},"labels":{"io.kubernetes.pod.uid":uid},"state":"SANDBOX_NOTREADY"}]
+        with patch.dict(ns,{"all_sandboxes":lambda:live,"cri":unavailable,"run":lambda *a,**kw:b""}),              patch.dict(ns["COMMON"],{"private_file":private_file}):
+            result=probe(sid,uid)
+        self.assertEqual(result["listState"],"SANDBOX_NOTREADY")
+        self.assertEqual(result["inspectError"],"KeyError")
+        self.assertEqual(result["guard"],"ok")
+        self.assertNotIn(PRIVATE,json.dumps(result))
+        self.assertNotIn(sid,json.dumps(result))
 
     def test_outer_journal_independent_of_guest_and_other_probe_failures(self):
         outer = runpy.run_path(str(Path(__file__).with_name("host-power-loss.py")))
