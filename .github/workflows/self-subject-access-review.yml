@@ -1,0 +1,86 @@
+name: Candidate bounded SelfSubjectAccessReview
+on:
+  push:
+    branches: [candidate/self-subject-access-review-20270102]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      BLOOD_TOOLCHAIN: local
+      BLOOD_CRI_REQUIRE_UNIX_TESTS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm pkg-config libclang-dev jq curl openssl
+      - run: |
+          bash scripts/install-blood.sh
+          echo "$PWD/.deps/blood/bin" >> "$GITHUB_PATH"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.12"
+          cache-dependency-path: adapter/cri/go.sum
+      - name: Native/Go, schema and protocol regressions
+        run: |
+          bash scripts/build.sh
+          bash scripts/test.sh
+          (cd adapter/cri && go vet ./...)
+          (cd bin && sha256sum bloodk8s bloodk8s-worker blood-cri blood-tls > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: self-review-binaries-${{ github.sha }}
+          path: |
+            bin/bloodk8s
+            bin/bloodk8s-worker
+            bin/blood-cri
+            bin/blood-tls
+            bin/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 2
+  actual-clients:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        kubectl: [v1.30.0, v1.38.0]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: self-review-binaries-${{ github.sha }}
+          path: bin/
+      - run: |
+          (cd bin && sha256sum -c SHA256SUMS)
+          chmod 0755 bin/bloodk8s bin/bloodk8s-worker bin/blood-cri bin/blood-tls
+      - uses: ./.github/actions/pinned-kubectl
+        with:
+          version: ${{ matrix.kubectl }}
+      - name: Actual stock client and TLS review/denial/revocation after restart
+        env:
+          BLOODK8S_TEST_KUBECTL_VERSION: ${{ matrix.kubectl }}
+        run: bash tests/self-review-focused.sh
+  api-regression:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: self-review-binaries-${{ github.sha }}
+          path: bin/
+      - run: |
+          (cd bin && sha256sum -c SHA256SUMS)
+          chmod 0755 bin/bloodk8s bin/bloodk8s-worker bin/blood-cri bin/blood-tls
+      - uses: ./.github/actions/pinned-kubectl
+      - uses: ./.github/actions/pinned-helm
+      - name: Actual full existing kubectl API and cluster permissions
+        run: |
+          HELM_TEST_BIN=/usr/local/bin/helm bash tests/integration-api.sh
+          bash tests/secret-api-live.sh

@@ -169,6 +169,8 @@ fn allowed(snapshot:bloodk8s.store.Snapshot,user:str,attr:Attribute)->bool {
     }
     false
 }
+// Read-only introspection uses exactly the normal current-snapshot evaluator.
+pub fn review_allowed(snapshot:bloodk8s.store.Snapshot,user:str,attr:Attribute)->bool {allowed(snapshot,user,attr)}
 // Re-evaluate the exact same scope against each real watch snapshot. This
 // closes existing watches when a grant disappears, not merely on token expiry.
 pub fn watch_allowed(snapshot:bloodk8s.store.Snapshot,user:str,kind:str,ns:str)->bool {

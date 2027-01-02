@@ -12,6 +12,7 @@ import (
 
 	"google.golang.org/protobuf/encoding/protowire"
 	appsv1 "k8s.io/api/apps/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -67,6 +68,7 @@ func TestKubernetesProtobufOfficialRoundTrip(t *testing.T) {
 		kind, group, path string
 		obj               runtime.Object
 	}{
+		{"SelfSubjectAccessReview", "authorization.k8s.io", "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews", &authorizationv1.SelfSubjectAccessReview{Spec: authorizationv1.SelfSubjectAccessReviewSpec{ResourceAttributes: &authorizationv1.ResourceAttributes{Namespace: "test", Verb: "get", Resource: "pods", Subresource: "log"}}}},
 		{"Namespace", "", "/api/v1/namespaces", &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "probe"}}},
 		{"ConfigMap", "", "/api/v1/namespaces/test/configmaps", &corev1.ConfigMap{ObjectMeta: meta, Data: map[string]string{"a": "b"}, BinaryData: map[string][]byte{"raw": {0, 255}}}},
 		{"Pod", "", "/api/v1/namespaces/test/pods", &corev1.Pod{ObjectMeta: meta, Spec: pod}},
@@ -265,6 +267,7 @@ func TestKubernetesProtobufNetworkPolicyEgressRoundTrip(t *testing.T) {
 // namespaced Role and ClusterRole collection paths.
 func TestKubernetesProtobufClusterRBACScope(t *testing.T) {
 	for _, path := range []string{
+		"/apis/authorization.k8s.io/v1/namespaces/test/selfsubjectaccessreviews",
 		"/apis/rbac.authorization.k8s.io/v1/namespaces/test/clusterroles",
 		"/apis/rbac.authorization.k8s.io/v1/namespaces/test/clusterrolebindings",
 		"/apis/rbac.authorization.k8s.io/v1/roles",

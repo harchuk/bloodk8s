@@ -152,8 +152,26 @@ resource. User subjects correspond to operator-provisioned, exact local
 RBAC usernames (not arbitrary Kubernetes identities). Wildcards,
 resourceNames, non-resource URLs, aggregationRule, Group and ServiceAccount
 subjects, delegated bind/escalate/impersonate, unsupported API groups, resources
-and verbs are rejected. ServiceAccount tokens, SelfSubjectAccessReview /
-`kubectl auth can-i`, exec and full upstream RBAC are not implemented.
+and verbs are rejected. ServiceAccount tokens, exec, other-subject
+authorization review, SelfSubjectRulesReview (`kubectl auth can-i --list`)
+and full upstream RBAC are not implemented.
+
+The create-only `authorization.k8s.io/v1 SelfSubjectAccessReview` accepts
+ordinary `kubectl auth can-i VERB RESOURCE [-n NAMESPACE]` for the current
+administrator, static reader or named RBAC user. It uses current live
+authorization policy and exact supported resource/subresource and verb
+scope; the response is not a claim of successful admission, object
+existence or workload/storage availability. Review requests are not stored
+as objects or journal events. Wildcard or unsupported resource actions
+receive a deny decision; non-resource review, selectors and asserted
+identity or verdict fields are rejected. No all-rules listing. Namespace-free
+namespaced review addresses the implemented all-namespace list/watch
+collection, not a nonexistent cross-namespace named item route. Known cluster-scoped
+resources are evaluated at cluster scope even when ordinary kubectl includes
+its configured default namespace; a RoleBinding cannot authorize that action.
+The named-user/reader credential must remain valid when the response is
+produced. See [workload identity implementation gates](workload-identity-design.md)
+for the separately deferred ServiceAccount/token projection work.
 The old static namespace-reader principal remains exactly as restrictive as
 before; a matching RBAC subject does not expand that principal's access.
 The existing encrypted Secret and guarded NetworkPolicy gates remain

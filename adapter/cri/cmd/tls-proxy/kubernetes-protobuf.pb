@@ -2388,3 +2388,79 @@ PolicyRule
 apiGroup (	RapiGroup
 name (	Rname
 	namespace (	R	namespaceBZk8s.io/api/rbac/v1
+Ã
++k8s.io/api/authorization/v1/generated.protok8s.io.api.authorization.v14k8s.io/apimachinery/pkg/apis/meta/v1/generated.proto/k8s.io/apimachinery/pkg/runtime/generated.proto6k8s.io/apimachinery/pkg/runtime/schema/generated.proto""
+
+ExtraValue
+items (	Ritems"ü
+FieldSelectorAttributes 
+rawSelector (	RrawSelectorb
+requirements (2>.k8s.io.apimachinery.pkg.apis.meta.v1.FieldSelectorRequirementRrequirements"ü
+LabelSelectorAttributes 
+rawSelector (	RrawSelectorb
+requirements (2>.k8s.io.apimachinery.pkg.apis.meta.v1.LabelSelectorRequirementRrequirements"Ç
+LocalSubjectAccessReviewL
+metadata (20.k8s.io.apimachinery.pkg.apis.meta.v1.ObjectMetaRmetadataH
+spec (24.k8s.io.api.authorization.v1.SubjectAccessReviewSpecRspecN
+status (26.k8s.io.api.authorization.v1.SubjectAccessReviewStatusRstatus"?
+NonResourceAttributes
+path (	Rpath
+verb (	Rverb"Q
+NonResourceRule
+verbs (	Rverbs(
+nonResourceURLs (	RnonResourceURLs"Ä
+ResourceAttributes
+	namespace (	R	namespace
+verb (	Rverb
+group (	Rgroup
+version (	Rversion
+resource (	Rresource 
+subresource (	Rsubresource
+name (	RnameZ
+fieldSelector (24.k8s.io.api.authorization.v1.FieldSelectorAttributesRfieldSelectorZ
+labelSelector	 (24.k8s.io.api.authorization.v1.LabelSelectorAttributesRlabelSelector"Ü
+ResourceRule
+verbs (	Rverbs
+	apiGroups (	R	apiGroups
+	resources (	R	resources$
+resourceNames (	RresourceNames"Ö
+SelfSubjectAccessReviewL
+metadata (20.k8s.io.apimachinery.pkg.apis.meta.v1.ObjectMetaRmetadataL
+spec (28.k8s.io.api.authorization.v1.SelfSubjectAccessReviewSpecRspecN
+status (26.k8s.io.api.authorization.v1.SubjectAccessReviewStatusRstatus"Ë
+SelfSubjectAccessReviewSpec_
+resourceAttributes (2/.k8s.io.api.authorization.v1.ResourceAttributesRresourceAttributesh
+nonResourceAttributes (22.k8s.io.api.authorization.v1.NonResourceAttributesRnonResourceAttributes"Ç
+SelfSubjectRulesReviewL
+metadata (20.k8s.io.apimachinery.pkg.apis.meta.v1.ObjectMetaRmetadataK
+spec (27.k8s.io.api.authorization.v1.SelfSubjectRulesReviewSpecRspecM
+status (25.k8s.io.api.authorization.v1.SubjectRulesReviewStatusRstatus":
+SelfSubjectRulesReviewSpec
+	namespace (	R	namespace"˝
+SubjectAccessReviewL
+metadata (20.k8s.io.apimachinery.pkg.apis.meta.v1.ObjectMetaRmetadataH
+spec (24.k8s.io.api.authorization.v1.SubjectAccessReviewSpecRspecN
+status (26.k8s.io.api.authorization.v1.SubjectAccessReviewStatusRstatus"‹
+SubjectAccessReviewSpec_
+resourceAttributes (2/.k8s.io.api.authorization.v1.ResourceAttributesRresourceAttributesh
+nonResourceAttributes (22.k8s.io.api.authorization.v1.NonResourceAttributesRnonResourceAttributes
+user (	Ruser
+groups (	RgroupsU
+extra (2?.k8s.io.api.authorization.v1.SubjectAccessReviewSpec.ExtraEntryRextra
+uid (	Ruida
+
+ExtraEntry
+key (	Rkey=
+value (2'.k8s.io.api.authorization.v1.ExtraValueRvalue:8"è
+SubjectAccessReviewStatus
+allowed (Rallowed
+denied (Rdenied
+reason (	Rreason(
+evaluationError (	RevaluationError"è
+SubjectRulesReviewStatusO
+resourceRules (2).k8s.io.api.authorization.v1.ResourceRuleRresourceRulesX
+nonResourceRules (2,.k8s.io.api.authorization.v1.NonResourceRuleRnonResourceRules
+
+incomplete (R
+incomplete(
+evaluationError (	RevaluationErrorBZk8s.io/api/authorization/v1

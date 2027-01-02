@@ -5,20 +5,20 @@ work=$1
 base=https://127.0.0.1:6443
 k="${KUBECTL:-kubectl}"
 api(){ curl --cacert "$work/api.crt" --header "@$work/auth-header" --max-time 10 -fsS "$@"; }
-for path in /openapi/v3 /openapi/v3/api/v1 /openapi/v3/apis/apps/v1 /openapi/v3/apis/rbac.authorization.k8s.io/v1 /openapi/v3/apis/discovery.k8s.io/v1 /openapi/v3/apis/batch/v1 /openapi/v3/apis/storage.k8s.io/v1; do
+for path in /openapi/v3 /openapi/v3/api/v1 /openapi/v3/apis/apps/v1 /openapi/v3/apis/rbac.authorization.k8s.io/v1 /openapi/v3/apis/discovery.k8s.io/v1 /openapi/v3/apis/batch/v1 /openapi/v3/apis/storage.k8s.io/v1 /openapi/v3/apis/authorization.k8s.io/v1; do
   [[ "$(curl --cacert "$work/api.crt" -sS -o /dev/null -w '%{http_code}' "$base$path")" == 401 ]]
 done
 api -D "$work/v3-index.headers" "$base/openapi/v3" >"$work/v3-index.json"
 python3 - "$work/v3-index.json" <<'PY'
 import json,sys
 d=json.load(open(sys.argv[1]))
-keys={"api/v1","apis/apps/v1","apis/rbac.authorization.k8s.io/v1","apis/discovery.k8s.io/v1","apis/batch/v1","apis/storage.k8s.io/v1"}
+keys={"api/v1","apis/apps/v1","apis/rbac.authorization.k8s.io/v1","apis/discovery.k8s.io/v1","apis/batch/v1","apis/storage.k8s.io/v1","apis/authorization.k8s.io/v1"}
 assert set(d["paths"])==keys
 for k,v in d["paths"].items():
     assert v["serverRelativeURL"].startswith("/openapi/v3/"+k+"?hash=")
 PY
 grep -Eiq '^Content-Type: application/json' "$work/v3-index.headers"
-for entry in api/v1 apis/apps/v1 apis/rbac.authorization.k8s.io/v1 apis/discovery.k8s.io/v1 apis/batch/v1 apis/storage.k8s.io/v1; do
+for entry in api/v1 apis/apps/v1 apis/rbac.authorization.k8s.io/v1 apis/discovery.k8s.io/v1 apis/batch/v1 apis/storage.k8s.io/v1 apis/authorization.k8s.io/v1; do
   relative="$(python3 -c 'import json,sys;print(json.load(sys.stdin)["paths"][sys.argv[1]]["serverRelativeURL"])' "$entry" <"$work/v3-index.json")"
   label="${entry//\//-}"
   api -D "$work/v3-$label.headers" "$base$relative" >"$work/v3-$label.json"
@@ -43,6 +43,14 @@ def check_refs(v):
     elif isinstance(v,list):
         for x in v: check_refs(x)
 check_refs(doc)
+if group=="apis/authorization.k8s.io/v1":
+    assert set(doc["paths"])=={"/"+group+"/selfsubjectaccessreviews"}
+    assert set(doc["paths"]["/"+group+"/selfsubjectaccessreviews"])=={"post"}
+    review=schemas["io.bloodk8s.SelfSubjectAccessReview"]
+    assert review["x-kubernetes-group-version-kind"][0]["kind"]=="SelfSubjectAccessReview"
+    assert "io.bloodk8s.SelfSubjectAccessReviewList" not in schemas
+    assert set(review["properties"]["spec"]["properties"])=={"resourceAttributes"}
+    sys.exit(0)
 list_operations=[o for methods in doc["paths"].values() for method,o in methods.items() if method=="get" and o["responses"].get("200",{}).get("content",{}).get("application/json",{}).get("schema",{}).get("$ref","").endswith("List")]
 assert list_operations and all({"limit","continue","labelSelector","fieldSelector","resourceVersion","resourceVersionMatch"} <= {p["name"] for p in o["parameters"] if p["in"]=="query"} for o in list_operations)
 kind={"api/v1":"Pod","apis/apps/v1":"Deployment","apis/rbac.authorization.k8s.io/v1":"Role","apis/discovery.k8s.io/v1":"EndpointSlice","apis/batch/v1":"Job","apis/storage.k8s.io/v1":"StorageClass"}[group]

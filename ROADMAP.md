@@ -122,7 +122,9 @@ substitute for the actual acceptance run.
   TLS/mTLS, bounded ephemeral replies, replay/revocation and log payload
   absent from cluster state/audit/diagnostics ([CI 53277334153/api](https://github.com/harchuk/bloodk8s/actions/runs/53277334153/job/164992709297)).
 - [x] Bounded ClusterRole/ClusterRoleBinding and namespaced references with exact User grants, immutable roleRef, read-only cluster resources, exact subresources and same-snapshot live watch revocation; actual native TLS kubectl, Scale privacy, encrypted Secret and restart acceptance passed ([evidence](docs/benchmarks/cluster-rbac-20270102.json)).
-- [ ] Complete upstream RBAC: groups/ServiceAccounts, wildcards, resource names, non-resource URLs, aggregation, delegated permissions, authorization review, exec and other subresources; deny by default.
+- [ ] Complete upstream RBAC: groups/ServiceAccounts, wildcards, resource names, non-resource URLs, aggregation, delegated permissions, other-subject/rules authorization review, exec and other subresources; deny by default.
+- [ ] Bounded current-subject resource authorization introspection (SelfSubjectAccessReview, ordinary kubectl auth can-i); actual native TLS positive/negative gate.
+- [ ] [Workload identity implementation gates](docs/workload-identity-design.md): dedicated issuer/key lifecycle, bound Pod/ServiceAccount JWT and online revocation, verified CA/API endpoint, real rotating projected volume, remote node/epoch fencing.
 - [x] Strict server-side admission for supported fields, immutable fields, resource quantities and ports; negative API tests pass even with client validation disabled.
 - [x] Native restrictive securityContext mapping: explicit nonroot UID/GID, noNewPrivs, read-only rootfs, drop ALL and RuntimeDefault seccomp; actual API/wire tests.
 - [x] Actual kernel UID/GID, noNewPrivs, all capabilities dropped, seccomp filter and read-only root filesystem.

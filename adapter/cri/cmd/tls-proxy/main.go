@@ -26,6 +26,7 @@ import (
 
 const listenAddr = "127.0.0.1:6443"
 const backendURL = "http://127.0.0.1:8080"
+const selfReviewPath = "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews"
 
 type transportLimits struct {
 	bodyBytes    int64
@@ -163,6 +164,18 @@ func proxyHandlerWithNodeGateway(target *url.URL, limits transportLimits, nodes 
 			reject(w, r, http.StatusRequestHeaderFieldsTooLarge, "RequestHeaderFieldsTooLarge", "Request headers exceed limit")
 			return
 		}
+		// This endpoint reviews only the original authenticated principal.
+		// Refuse unsupported impersonation before ReverseProxy removes
+		// Connection-nominated hop-by-hop headers. Native does the same
+		// check for direct loopback requests.
+		if r.URL.Path == selfReviewPath && r.Method == http.MethodPost {
+			for key := range r.Header {
+				if strings.HasPrefix(strings.ToLower(key), "impersonate-") {
+					reject(w, r, http.StatusForbidden, "Forbidden", "Impersonation is unsupported for authorization review")
+					return
+				}
+			}
+		}
 		identity, nodeStatus := nodes.identify(r)
 		if nodeStatus != 0 {
 			if nodeStatus == http.StatusUnauthorized {
@@ -182,6 +195,9 @@ func proxyHandlerWithNodeGateway(target *url.URL, limits transportLimits, nodes 
 			return
 		}
 		bodyLimit := limits.bodyBytes
+		if r.Method == http.MethodPost && r.URL.Path == selfReviewPath && bodyLimit > 8192 {
+			bodyLimit = 8192
+		}
 		if identity != nil {
 			nodeLimit := int64(4096)
 			parts := strings.Split(strings.TrimPrefix(r.URL.Path, nodePathPrefix), "/")

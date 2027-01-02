@@ -123,6 +123,16 @@ class OpenAPIGates(unittest.TestCase):
                     self.assertNotIn("aggregationRule",defs["io.bloodk8s.ClusterRole"]["properties"])
                     self.assertNotIn("nonResourceURLs",defs["io.bloodk8s.PolicyRule"]["properties"])
                     self.assertEqual(defs["io.bloodk8s.ClusterRoleRef"]["properties"]["kind"]["enum"],["ClusterRole"])
+    def test_self_subject_review_is_create_only(self):
+        group="apis/authorization.k8s.io/v1"
+        route="/"+group+"/selfsubjectaccessreviews"
+        for doc in (g.v2_document(),g.v3_document(group)):
+            self.assertEqual(set(doc["paths"][route]),{"post"})
+            defs=doc.get("definitions",doc.get("components",{}).get("schemas"))
+            self.assertNotIn("io.bloodk8s.SelfSubjectAccessReviewList",defs)
+            review=defs["io.bloodk8s.SelfSubjectAccessReview"]
+            self.assertEqual(set(review["properties"]["spec"]["properties"]),{"resourceAttributes"})
+            self.assertNotIn("user",review["properties"]["spec"]["properties"])
     def test_scale_metadata_is_identity_only(self):
         v2=g.v2_document(False,False)
         apps=g.v3_document("apis/apps/v1",False,False)

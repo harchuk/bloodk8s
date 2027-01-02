@@ -428,3 +428,24 @@ func TestConnectionCapAndCloseUnblocksAccept(t *testing.T) {
 		t.Fatal("listener close did not unblock capacity wait")
 	}
 }
+
+func TestSelfReviewRefusesImpersonationBeforeHopHeaderRemoval(t *testing.T) {
+	var forwarded atomic.Int32
+	proxy, client := testProxy(t, func(w http.ResponseWriter, r *http.Request) {
+		forwarded.Add(1)
+		w.WriteHeader(http.StatusCreated)
+	}, defaultLimits, nil)
+	for _, header := range []string{"Impersonate-User", "impersonate-group", "Impersonate-Extra-scopes"} {
+		req, _ := http.NewRequest(http.MethodPost, proxy.URL+selfReviewPath, strings.NewReader("{}"))
+		req.Header.Set(header, "synthetic")
+		req.Header.Set("Connection", header)
+		doStatus(t, client, req, http.StatusForbidden)
+	}
+	req, _ := http.NewRequest(http.MethodPost, proxy.URL+selfReviewPath, strings.NewReader(strings.Repeat("x", 8193)))
+	doStatus(t, client, req, http.StatusRequestEntityTooLarge)
+	req, _ = http.NewRequest(http.MethodPost, proxy.URL+selfReviewPath, strings.NewReader("{}"))
+	doStatus(t, client, req, http.StatusCreated)
+	if forwarded.Load() != 1 {
+		t.Fatalf("invalid review reached native backend: %d", forwarded.Load())
+	}
+}
