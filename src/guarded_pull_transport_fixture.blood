@@ -189,7 +189,7 @@ pub layer Memory:Gate{
         })
     }
 }
-fn error()->http.Outcome{.Reply(http.Response.text(503u16,ERROR_BODY).with_content_type("application/json"))}
+fn error()->http.Outcome{.Reply(http.Response.text(503u16,ERROR_BODY.clone()).with_content_type("application/json"))}
 pub layer Worker:http.WorkerHandler needs {Gate,std.sys.Clock}{
     fn handle(meta:http.RequestMeta,mut _req:http.Request,_body:http.CompletedBody)->http.Outcome{
         if meta.route_id!=READ_ROUTE{return error()}
@@ -218,7 +218,7 @@ pub layer Exchange:http.Exchange needs {Gate,std.sys.Clock}{
     }
     fn check_head(meta:http.RequestMeta,_req:http.Request)->http.ExchangeHeadVerdict{
         if meta.route_id==READ_ROUTE && !Gate.reserve(meta,std.sys.Clock.now()){
-            return .Reply(http.Response.text(503u16,ERROR_BODY).with_content_type("application/json"))
+            return .Reply(http.Response.text(503u16,ERROR_BODY.clone()).with_content_type("application/json"))
         }
         .Proceed
     }
