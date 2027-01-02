@@ -4,6 +4,8 @@ name: Separate Linux VM worker HA acceptance
 # and initial cross-VM run pass. Never report this workflow as a green
 # production gate from a local parser/unit test.
 on:
+  push:
+    branches: [candidate/multi-vm-early-health-observer-20270102]
   workflow_dispatch:
 
 permissions:
