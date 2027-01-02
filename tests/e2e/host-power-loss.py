@@ -380,7 +380,10 @@ sync
                 "guard receipt address or namespace identity mismatch", "observed veth differs from guard receipt",
                 "missing or extra guard filters", "CRI run-sandbox failed", "CRI remove-sandbox failed",
                 "CRI stop-sandbox failed", "CRI list-sandboxes failed", "CRI sandbox-status failed",
-                "Dataplane mutation refused", "Service sync failed")
+                "Dataplane mutation refused", "Service sync failed", "returns sandbox id",
+                "TaskExit", "task exit", "sandbox exited", "sandbox exit", "exit event",
+                "failed to wait sandbox", "failed to start sandbox container",
+                "durable IPAM exact allocation owner mismatch", "durable IPAM lock unavailable")
             operations = ("RunPodSandbox", "CreateContainer", "StartContainer",
                           "StopPodSandbox", "RemovePodSandbox", "RemoveContainer")
             for unit, name in (("bloodk8s-containerd.service", "containerd"), ("bloodk8s-api.service", "nativeApi")):
@@ -390,7 +393,7 @@ sync
                     summary[name + "OperationLineCounts"] = {op: {
                         "total": sum(op.lower() in line for line in lines),
                         "failedOrError": sum(op.lower() in line and ("failed" in line or "error" in line) for line in lines),
-                        "succeeded": sum(op.lower() in line and "succeeded" in line for line in lines)
+                        "succeeded": sum(op.lower() in line and ("succeeded" in line or "returns sandbox id" in line or "returns successfully" in line) for line in lines)
                     } for op in operations}
                 except (OSError, subprocess.SubprocessError) as exc:
                     summary[name + "DiagnosticUnavailable"] = type(exc).__name__

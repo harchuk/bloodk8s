@@ -3,6 +3,7 @@
 import contextlib
 from collections import Counter
 import http.client
+import ipaddress
 import hashlib
 import json
 import os
@@ -78,6 +79,15 @@ def init_kubeconfig(f):
     with path.open("xb") as target:
         os.fchmod(target.fileno(), 0o600)
         target.write(run("bash", str(ROOT / "scripts/kubeconfig.sh"), env=f.env))
+        # Fixture-generated client configuration is not cluster state. Make
+        # it durable during initial provisioning, before workloads or ACKs.
+        target.flush()
+        os.fsync(target.fileno())
+    directory = os.open(path.parent, os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
     conf = document(f.kube("config", "view", "--raw", "-o", "json"))
     require(len(conf["clusters"]) == 1 and conf["clusters"][0]["cluster"]["server"] == "https://127.0.0.1:6443",
             "refusing non-local kubeconfig")
@@ -173,8 +183,27 @@ def diagnostic_step(result, name, probe):
         print("DIAGNOSTIC:", name, category, flush=True)
 
 
+def diagnostic_api_json(f, path):
+    # Read directly from the same persisted TLS/token identity. This reduces
+    # dependence on the fixture kubeconfig after a hard cut. No raw bodies or
+    # credentials leave this function.
+    token = run("bash","scripts/auth-token.sh","read",env=f.env).decode().strip()
+    context = ssl.create_default_context(cafile=str(STATE/"api.crt"))
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self,*args,**kwargs):
+            return None
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect(),
+                                         urllib.request.HTTPSHandler(context=context))
+    req = urllib.request.Request("https://127.0.0.1:6443"+path,
+                                 headers={"Authorization":"Bearer "+token})
+    with opener.open(req,timeout=5) as response:
+        raw = response.read(262145)
+        require(response.code == 200 and len(raw)<=262144,"bounded actual diagnostic API response unavailable")
+        return document(raw)
+
+
 def diagnostic_node(f):
-    node = f.get("node", "bloodk8s")["status"]["conditions"]
+    node = diagnostic_api_json(f,"/api/v1/nodes/bloodk8s")["status"]["conditions"]
     conditions = {}
     allowed_reasons = ("RuntimeStatusAvailable", "RuntimeStatusUnavailable",
                        "InvalidNodePlacementConfig", "RuntimeAndNetworkReady", "RuntimeOrNetworkNotReady")
@@ -187,7 +216,9 @@ def diagnostic_node(f):
 
 def diagnostic_pods(f):
     phases = ("Pending", "Running", "Unknown", "Succeeded", "Failed")
-    values = [(p.get("status") or {}).get("phase") for p in f.pods()]
+    pods = diagnostic_api_json(f,"/api/v1/namespaces/default/pods")["items"]
+    values = [(p.get("status") or {}).get("phase") for p in pods
+              if p.get("metadata",{}).get("labels",{}).get("fault-fixture")=="containerd-sigkill"]
     return dict(Counter(value if value in phases else "other" for value in values))
 
 
@@ -200,29 +231,94 @@ def diagnostic_runtime(f):
     ids = {s["id"] for s in sandboxes if COMMON["CID"].fullmatch(s.get("id", ""))}
     def inventory():
         receipts = receipt_rows()
-        ipam = set(allocations().values()) if COMMON["IPAM"].is_dir() else set()
-        return {"receipts": len(receipts), "ipamOwners": len(ipam), "veths": len(bridge_ports()),
+        owners = set()
+        ipam_counts = Counter()
+        if COMMON["IPAM"].is_dir():
+            for path in COMMON["IPAM"].iterdir():
+                try:
+                    ip = ipaddress.IPv4Address(path.name)
+                except ValueError:
+                    continue
+                if ip not in ipaddress.IPv4Network("10.244.0.0/24"):
+                    ipam_counts["outsideManagedSubnet"]+=1
+                    continue
+                try:
+                    fd = os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC)
+                    with os.fdopen(fd,"rb") as source:
+                        st=os.fstat(source.fileno())
+                        if (not stat.S_ISREG(st.st_mode) or st.st_uid!=0 or st.st_nlink!=1
+                                or stat.S_IMODE(st.st_mode)!=0o600):
+                            ipam_counts["unsafeFile"]+=1
+                            continue
+                        raw=source.read(257)
+                except OSError:
+                    ipam_counts["unreadable"]+=1
+                    continue
+                if not raw:
+                    ipam_counts["emptyOwnerFile"]+=1
+                elif re.fullmatch(rb"[a-f0-9]{64}\r\neth0",raw):
+                    owner=raw.split(b"\r\n",1)[0].decode("ascii")
+                    owners.add(owner)
+                    ipam_counts["exactOwnerPresent" if owner in ids else "ownerAbsentFromActualSandboxList"]+=1
+                else:
+                    ipam_counts["malformedOwnerFile"]+=1
+        return {"receipts": len(receipts), "ipamOwners": len(owners), "veths": len(bridge_ports()),
                 "receiptWithoutActualSandbox": len(receipts - ids),
-                "ipamWithoutActualSandbox": len(ipam - ids),
+                "ipamWithoutActualSandbox": len(owners - ids),
                 "actualSandboxWithoutReceipt": len(ids - receipts),
-                "actualSandboxWithoutIpam": len(ids - ipam)}
+                "actualSandboxWithoutIpam": len(ids - owners),
+                "ipamFileClasses": dict(ipam_counts)}
     diagnostic_step(result, "runtimeInventory", inventory)
     guard_outcomes = Counter()
     guard_reasons = Counter()
+    sandbox_details = Counter()
+    boot_seconds = next((int(line.split()[1]) for line in Path("/proc/stat").read_text().splitlines() if line.startswith("btime ")),0)
     for s in sandboxes[:3]:
         sid = s.get("id", "")
-        if not COMMON["CID"].fullmatch(sid) or s.get("state") != "SANDBOX_READY":
+        if not COMMON["CID"].fullmatch(sid):
             continue
         try:
-            status = document(f.cri("inspectp", sid))["status"]
+            inspected = document(f.cri("inspectp", sid))
+            status = inspected["status"]
             ip = (status.get("network") or {}).get("ip", "")
+            sandbox_details["inspectSucceeded"]+=1
+            sandbox_details["inspectStatusReady" if status.get("state")=="SANDBOX_READY" else "inspectStatusNotReady"]+=1
+            # containerd CRI verbose info is JSON with process/netns state.
+            # Whitelist only fixed process classes and counts, never config,
+            # container arguments, raw status messages, PID or sandbox IDs.
+            info = inspected.get("info") or {}
+            if isinstance(info.get("info"),str):
+                nested = json.loads(info["info"])
+                if isinstance(nested,dict):info=nested
+            elif isinstance(info.get("info"),dict):info=info["info"]
+            proc_state = info.get("processStatus", info.get("status"))
+            allowed=("running","stopped","deleted","unknown","created","paused","pausing","RUNNING","STOPPED","UNKNOWN","CREATED","PAUSED")
+            sandbox_details["processState:"+proc_state if proc_state in allowed else "processStateUnavailable"]+=1
+            closed = info.get("netNamespaceClosed")
+            sandbox_details["networkNamespaceClosed" if closed is True else "networkNamespaceOpen" if closed is False else "networkNamespaceStateUnavailable"]+=1
+            pid = info.get("pid")
+            if type(pid) is int and pid>1:
+                try:
+                    cgroup = (Path("/proc")/str(pid)/"cgroup").read_text()
+                    sandbox_details["actualSandboxProcessOwned" if sid in cgroup else "actualSandboxProcessIdentityMismatch"]+=1
+                except OSError:
+                    sandbox_details["actualSandboxProcessAbsent"]+=1
+            else:sandbox_details["sandboxPIDUnavailable"]+=1
+            created = int(status.get("createdAt",s.get("createdAt","0")))
+            if boot_seconds and created:
+                sandbox_details["sandboxCreatedBeforeBoot" if created//1000000000<boot_seconds else "sandboxCreatedThisBoot"]+=1
+            if not ip:
+                sandbox_details["sandboxIPUnavailable"]+=1
+                continue
+            sandbox_details["sandboxIPPresent"]+=1
             check = subprocess.run(["python3", str(COMMON["GUARD"]), "--verify-receipt",
                 str(COMMON["RECEIPTS"]), sid, ip], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
             guard_outcomes["ok" if check.returncode == 0 else "failed"] += 1
             guard_reasons.update(fixed_counts((check.stdout+check.stderr).decode(errors="replace"), GUARD_ERRORS))
         except Exception as exc:
             cls = type(exc).__name__
-            guard_outcomes[cls if cls in DIAGNOSTIC_CLASSES else "other"] += 1
+            sandbox_details[cls if cls in DIAGNOSTIC_CLASSES else "other"] += 1
+    result["sandboxDetails"] = dict(sandbox_details)
     result["guardVerification"] = dict(guard_outcomes)
     result["fixedGuardErrorCounts"] = dict(guard_reasons)
     return result
@@ -302,6 +398,10 @@ def snapshot(f, identity):
                 "specDigest": digest(p["spec"])} for p in f.pods()}
         require(set(pods) == set(rows), "mixed Pod identity observations")
         all_sb, all_c = f.runtime()
+        for row in rows.values():
+            proof = document(private_file(COMMON["RECEIPTS"]/(row["sandboxId"]+".json")))
+            require(proof.get("config",{}).get("durableIPAM") is True,
+                    "actual local guard receipt missing exact durable IPAM profile")
         # Complete actual inventory: no old exited/orphan sandbox/container,
         # not merely a positive Running subset. Poll ordinary reconciliation
         # to its preexisting bounded gate, never edit CNI/IPAM files.

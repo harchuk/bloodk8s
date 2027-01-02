@@ -58,10 +58,10 @@ class DiagnosticTests(unittest.TestCase):
         self.assertNotIn(PRIVATE, json.dumps(result))
 
     def test_null_pod_status_is_not_a_fatal_diagnostic(self):
-        class F:
-            def pods(self):
-                return [{"status": None}, {"status": {"phase": "Running"}}]
-        self.assertEqual(NS["diagnostic_pods"](F()), {"other": 1, "Running": 1})
+        pods={"items":[{"metadata":{"labels":{"fault-fixture":"containerd-sigkill"}},"status": None},
+                       {"metadata":{"labels":{"fault-fixture":"containerd-sigkill"}},"status":{"phase":"Running"}}]}
+        with patch.dict(NS,{"diagnostic_api_json":lambda *a:pods}):
+            self.assertEqual(NS["diagnostic_pods"](object()), {"other": 1, "Running": 1})
 
     def test_inventory_failure_preserves_runtime_states(self):
         class F:

@@ -6,6 +6,7 @@ installed/activated until its privileged transport tests and runtime migration
 are complete.
 """
 import ipaddress
+import fcntl
 import json
 import os
 import re
@@ -16,6 +17,7 @@ import subprocess
 import secrets
 import shutil
 import sys
+import time
 from dataclasses import dataclass, asdict
 
 VERSION = "1.0.0"
@@ -26,6 +28,10 @@ NAME = re.compile(r"^[A-Za-z0-9_.-]{1,15}$")
 MAC = re.compile(r"^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$")
 MAX_INPUT = 65536
 CONTAINER_ID = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
+LOCAL_RECEIPTS = "/var/lib/bloodk8s/network/guard-receipts"
+# Exactly the local managed host-local network installed by setup-runtime.sh.
+# No path from CNI stdin or environment can select a different allocation tree.
+LOCAL_IPAM_PARTS = ("var", "lib", "bloodk8s", "network", "ipam", "bloodk8s")
 
 
 @dataclass(frozen=True)
@@ -532,6 +538,96 @@ def open_state(path):
     return fd
 
 
+def durable_local_ipam(config):
+    if "durableIPAM" not in config:
+        return False
+    if (config["durableIPAM"] is not True or config.get("stateDir") != LOCAL_RECEIPTS or
+            config.get("name") != "bloodk8s" or config_scope(config) != (NETWORK,None)):
+        raise ValueError("durable IPAM requires the exact installed local managed network")
+    return True
+
+
+def owned_directory(info):
+    return stat.S_ISDIR(info.st_mode) and info.st_uid == info.st_gid == 0 and not info.st_mode & 0o022
+
+
+def owned_regular(info, mode=None):
+    return (stat.S_ISREG(info.st_mode) and info.st_uid == info.st_gid == 0 and
+            info.st_nlink == 1 and not info.st_mode & 0o022 and
+            (mode is None or stat.S_IMODE(info.st_mode) == mode))
+
+
+def sync_local_ipam(config, container_id, binding, publish=None):
+    """Fsync the exact host-local allocation before a durable CNI receipt.
+
+    Pinned host-local v1.7.1 closes its O_EXCL-created owner file without
+    fsync. Its DEL matches file contents and cannot release a torn empty file.
+    This narrow local ADD path never creates, repairs or removes allocations.
+    """
+    if not durable_local_ipam(config):
+        if publish is not None:publish()
+        return
+    if (not re.fullmatch(r"[a-f0-9]{64}",container_id) or binding.container != "eth0" or
+            pod_address(binding.ip+"/24") != binding.ip):
+        raise ValueError("durable IPAM sandbox identity mismatch")
+    flags = os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC
+    dirs = []
+    try:
+        dirs.append(os.open("/",flags))
+        if not owned_directory(os.fstat(dirs[-1])):
+            raise ValueError("unsafe durable IPAM ancestor")
+        for segment in LOCAL_IPAM_PARTS:
+            dirs.append(os.open(segment,flags,dir_fd=dirs[-1]))
+            if not owned_directory(os.fstat(dirs[-1])):
+                raise ValueError("unsafe durable IPAM ancestor")
+        directory = dirs[-1]
+        file_flags = os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC|os.O_NONBLOCK
+        lock = os.open("lock",file_flags,dir_fd=directory)
+        try:
+            lock_info = os.fstat(lock)
+            if not owned_regular(lock_info):
+                raise ValueError("unsafe durable IPAM lock")
+            # Use the exact same file flock as pinned host-local disk backend.
+            # Do not indefinitely block CRI if another allocation is stalled.
+            deadline = time.monotonic()+3
+            while True:
+                try:
+                    fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic()>=deadline:
+                        raise ValueError("durable IPAM lock unavailable") from None
+                    time.sleep(.025)
+            if not os.path.samestat(lock_info,os.stat("lock",dir_fd=directory,follow_symlinks=False)):
+                raise ValueError("durable IPAM lock changed")
+            allocation = os.open(binding.ip,file_flags,dir_fd=directory)
+            try:
+                info = os.fstat(allocation)
+                expected = (container_id+"\r\n"+binding.container).encode("ascii")
+                if (not owned_regular(info,0o600) or info.st_size != len(expected) or
+                        os.read(allocation,len(expected)+1) != expected):
+                    raise ValueError("durable IPAM exact allocation owner mismatch")
+                os.fsync(allocation)
+                # Persist the filename and any newly created managed parent
+                # directories, all anchored in the checked nofollow chain.
+                # Include /var/lib for a first-created /var/lib/bloodk8s.
+                for parent in reversed(dirs[2:]):
+                    os.fsync(parent)
+                if (not os.path.samestat(info,os.stat(binding.ip,dir_fd=directory,follow_symlinks=False)) or
+                        not os.path.samestat(lock_info,os.stat("lock",dir_fd=directory,follow_symlinks=False))):
+                    raise ValueError("durable IPAM allocation or lock changed")
+                # Keep the same host-local flock through the caller's final
+                # identity check and durable receipt publication.
+                if publish is not None:publish()
+            finally:
+                os.close(allocation)
+        finally:
+            os.close(lock)
+    finally:
+        for directory in reversed(dirs):
+            os.close(directory)
+
+
 def write_receipt(path, container_id, config, binding, fd):
     name = receipt_filename(container_id)
     directory = open_state(path)
@@ -644,6 +740,7 @@ def main():
         if state is not None:
             delete_receipt(state,container_id)
         return
+    durable_local_ipam(config)
     if state is not None:
         receipt_filename(container_id)
         fd=open_state(state);os.close(fd)
@@ -668,7 +765,16 @@ def main():
             verify_explicit_host_mac(after)
         if state is not None:
             if command=="ADD":
-                write_receipt(state,container_id,config,binding,fd)
+                def publish():
+                    if durable_local_ipam(config):
+                        _,final,_=observe_binding(config,netns,container,fd)
+                        if final!=binding:
+                            raise ValueError("sandbox veth changed before durable IPAM receipt")
+                        ipv6_disabled(final,fd)
+                        tc_check(final)
+                        verify_explicit_host_mac(final)
+                    write_receipt(state,container_id,config,binding,fd)
+                sync_local_ipam(config,container_id,binding,publish)
             else:
                 verify_receipt(state,container_id,binding.ip,scope_identity(config_scope(config)))
         if command=="ADD":

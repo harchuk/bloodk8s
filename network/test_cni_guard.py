@@ -2,6 +2,9 @@
 import importlib.machinery
 import importlib.util
 import struct
+import os
+import stat
+from types import SimpleNamespace
 import sys
 import unittest
 from unittest import mock
@@ -147,6 +150,62 @@ class GuardTest(unittest.TestCase):
             self.assertNotIn('--settle',call.call_args_list[1].args[0])
         with mock.patch.object(guard,'namespace_inode',return_value=(1,10)), mock.patch.object(guard.os.path,'exists',return_value=True), mock.patch.object(guard.shutil,'which',return_value='/usr/bin/udevadm'), mock.patch.object(guard.subprocess,'run',side_effect=[mock.Mock(returncode=0),guard.subprocess.TimeoutExpired('fixture',3)]):
             with self.assertRaisesRegex(ValueError,'device initialization unavailable'):guard.wait_owned_veth_udev('veth1')
+
+    def test_durable_ipam_is_only_explicit_fixed_local_configuration(self):
+        c=config()
+        self.assertFalse(guard.durable_local_ipam(c))
+        c.update(stateDir=guard.LOCAL_RECEIPTS,durableIPAM=True)
+        self.assertTrue(guard.durable_local_ipam(c))
+        for patch in ({"stateDir":"/tmp/not-local"},{"durableIPAM":False},
+                      {"durableIPAM":1},{"name":"other"},{"podCIDR":"10.244.7.0/24"}):
+            with self.subTest(patch=patch),self.assertRaises(ValueError):
+                guard.durable_local_ipam(dict(c,**patch))
+
+    def test_durable_ipam_fsync_order_and_exact_file_owner(self):
+        c=dict(config(),stateDir=guard.LOCAL_RECEIPTS,durableIPAM=True)
+        binding=guard.Binding("veth1",10,"eth0",2,"/run/netns/pod1",4,"10.244.0.2","02:aa:bb:cc:dd:02")
+        sid="a"*64
+        expected=(sid+"\r\neth0").encode("ascii")
+        directory=lambda fd:SimpleNamespace(st_mode=stat.S_IFDIR|0o755,st_uid=0,st_gid=0,st_dev=1,st_ino=fd)
+        lock=SimpleNamespace(st_mode=stat.S_IFREG|0o644,st_uid=0,st_gid=0,st_nlink=1,st_size=0,st_dev=1,st_ino=17)
+        entry=SimpleNamespace(st_mode=stat.S_IFREG|0o600,st_uid=0,st_gid=0,st_nlink=1,st_size=len(expected),st_dev=1,st_ino=18)
+        def check(raw=expected,info=entry,fail=False):
+            with mock.patch.object(guard.os,"open",side_effect=list(range(10,19))) as opened,                  mock.patch.object(guard.os,"fstat",side_effect=[directory(fd) for fd in range(10,17)]+[lock,info]),                  mock.patch.object(guard.os,"read",return_value=raw),                  mock.patch.object(guard.os,"stat",side_effect=[lock,info,lock]) as path_stat,                  mock.patch.object(guard.os,"fsync",side_effect=OSError("fixture only") if fail else None) as sync,                  mock.patch.object(guard.os,"close") as close, mock.patch.object(guard.fcntl,"flock") as flock:
+                def publish_check():
+                    self.assertEqual([x.args[0] for x in sync.call_args_list],[18,16,15,14,13,12])
+                    self.assertEqual(path_stat.call_count,3)
+                    close.assert_not_called() # exact flock still held
+                publish=mock.Mock(side_effect=publish_check)
+                if raw != expected or info != entry or fail:
+                    with self.assertRaises((ValueError,OSError)):guard.sync_local_ipam(c,sid,binding,publish)
+                    self.assertEqual(sync.call_count,1 if fail else 0)
+                    publish.assert_not_called()
+                else:
+                    guard.sync_local_ipam(c,sid,binding,publish)
+                    publish.assert_called_once_with()
+                self.assertEqual([x.args[0] for x in opened.call_args_list],["/",*guard.LOCAL_IPAM_PARTS,"lock",binding.ip])
+                self.assertTrue(all(x.args[1]&os.O_NOFOLLOW for x in opened.call_args_list))
+                self.assertEqual(flock.call_args.args,(17,guard.fcntl.LOCK_EX|guard.fcntl.LOCK_NB))
+                self.assertEqual([x.args[0] for x in close.call_args_list],[18,17,16,15,14,13,12,11,10])
+        check()
+        check(raw=b"b"*64+b"\r\neth0")
+        check(raw=b"")
+        check(raw=sid.encode()+b"\r\neth1")
+        for changes in ({"st_nlink":2},{"st_mode":stat.S_IFREG|0o644},{"st_uid":1000},{"st_size":0}):
+            check(info=SimpleNamespace(**(vars(entry)|changes)))
+        check(fail=True)
+
+    def test_durable_ipam_never_touches_unconfigured_or_invalid_scope(self):
+        binding=guard.Binding("veth1",10,"eth0",2,"/run/netns/pod1",4,"10.244.0.2","02:aa:bb:cc:dd:02")
+        with mock.patch.object(guard.os,"open") as opened:
+            guard.sync_local_ipam(config(),"a"*64,binding)
+            for sid,ip,ifname in [("../foreign","10.244.0.2","eth0"),("a"*64,"10.244.1.2","eth0"),
+                                 ("a"*64,"10.244.0.1","eth0"),("a"*64,"10.244.0.2","eth1")]:
+                with self.assertRaises(ValueError):
+                    guard.sync_local_ipam(dict(config(),stateDir=guard.LOCAL_RECEIPTS,durableIPAM=True),sid,
+                        guard.Binding(binding.host,binding.host_index,ifname,binding.container_index,
+                                      binding.netns,binding.netnsid,ip,binding.mac))
+            opened.assert_not_called()
 
     def test_netns_reply_validation(self):
         payload=struct.pack("=B3xHHi",0,8,1,7)
