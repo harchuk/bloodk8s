@@ -105,7 +105,10 @@ def main():
             for _ in range(150):
                 assert p.poll() is None, (work/"server.log").read_text()[-2000:]
                 try:
-                    if request("GET","/healthz",who="none")[0]==200:return p
+                    if request("GET","/healthz",who="none")[0]==200:
+                        if env.get("BLOODK8S_PRINCIPAL_RATE_LIMIT")=="1":
+                            assert "Authenticated principal rate profile v1 enabled" in (work/"server.log").read_text()
+                        return p
                 except (OSError,http.client.HTTPException):pass
                 time.sleep(.1)
             p.terminate();p.wait(timeout=15);raise AssertionError("control plane unavailable")

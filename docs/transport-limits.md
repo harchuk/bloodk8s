@@ -52,6 +52,65 @@ native API audit entries. Production networking, admission rate limits,
 connection flood protection, resource quotas and operational load testing
 remain separate requirements.
 
+## Opt-in authenticated principal fairness profile
+
+The candidate native profile is **off by default**, activated only by the
+exact startup environment `BLOODK8S_PRINCIPAL_RATE_LIMIT=1` (unset or `0` is
+off; invalid values stop startup). Do not enable on a production HA cluster
+until actual qualification on every equal-version, equal-profile candidate.
+The v1 limits are fixed, rather than an unvalidated arbitrary configuration:
+
+| Authenticated class | Requests/sec | Burst | Bounded identity entries |
+| --- | ---: | ---: | ---: |
+| Named User (RBAC/static reader, other named tokens for authorized non-exempt requests) | 20 | 64 | 128 |
+| Administrator | 64 | 256 | 1 |
+| Full `/metrics` (admin/metrics-only identity) | 2 | 8 | 128 |
+| Worker lease/control (session/register/heartbeat, mesh plan/ACK, Service plan, execution capability) | 16 | 48 | 128 |
+| Worker data (workload reads/reports/cleanup and reverse-log protocol) | 64 | 128 | 128 |
+
+Independent monotonic integer token buckets key only the **successfully
+authenticated and authorized actor** and class. There is no shared token
+bucket for unrelated users, worker/data and worker/control are separate, and
+there is no address, forwarded header, bearer, public key, credential
+fingerprint, raw URL or payload in the table. Rotation of the same named
+credential or its role does not provide a fresh burst. A fully depleted
+bucket can only be reclaimed after full refill; a class's bounded table
+never evicts outstanding debt. An explicit per-ordinary-user four-watch
+limit also releases its slot on stream close. Admin and existing global
+transport/watch bounds are unchanged.
+
+The reactor and the deferred Pod log WorkerLane share a thread-safe native
+budget. A direct loopback request, TLS proxy or HAProxy connection to the
+same active native process cannot use separate credit. Rate exhaustion
+returns Kubernetes Status 429 with matching whole-second `Retry-After` and
+`details.retryAfterSeconds`, `Cache-Control: no-store`, before resource work,
+pre-mutation/access audit or any state change; existing 401/403 denials remain
+unchanged. An active-watch-cap rejection is a separate later admission check;
+a Secret watch attempt may already have its usual metadata-only audit entry. Public GET liveness/health and specifically authorized readiness,
+leader and lightweight `/metrics/ha` GETs are exempt. Full `/metrics`
+can read durable cluster state; its own per-identity budget protects ordinary
+scraping without making that expensive route an unlimited request path. No credit is charged per watch event.
+
+This is process-local admission fairness, **not a durable distributed quota,
+network-layer admission guard or protection against authentication/forbidden
+request floods**. Authentication/authorization and the existing writer gate
+must precede charging, so their work and global transport capacity still need
+upstream isolation. Restart or promotion intentionally starts fresh local
+credit; HA peers must run the same profile (there is no automatic durable
+configuration agreement in this slice). Worker control has its own budget
+to avoid starvation from normal workload data, not immunity from a worker
+flooding its own control channel. A worker exhausting its own data budget may
+fail closed (including stale health/runtime observations); it cannot borrow
+other workers’ or users’ credits.
+
+Actual qualification is tracked by the dedicated candidate workflow:
+standalone native/TLS/deferred-log shared credit, spoofed forwarded headers,
+independent actor/probes, rate-denied creates leave no objects, watch
+cap/release, credential rotation, forbidden role revocation, independent full
+metrics budget and ordinary/cheap monitoring probes; actual HAProxy + two native replicas with 3-member
+etcd before/after promotion; actual dedicated worker CRI/CNI lease and
+assigned lifecycle. The profile must remain opt-in until results qualify.
+
 The Go tests use actual TLS servers to exercise body/header/target limits,
 malformed framing, request/watch saturation, cancellation, request deadlines,
 watch survival beyond read timeouts, partial-header timeout and connection

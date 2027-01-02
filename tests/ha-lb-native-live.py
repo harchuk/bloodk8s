@@ -256,11 +256,22 @@ def qualify_health_stall(client,primary,cluster,first_owner,healthgate,proxylog,
     return [ack,watch_ack]
 
 
-def exercise(work,cluster,layout,haproxy,mode,rotate_standby_tls=False,preserve_existing_sessions=False):
+def exercise(work,cluster,layout,haproxy,mode,rotate_standby_tls=False,preserve_existing_sessions=False,qualify_principal_rate=False):
     ports=free_ports(6);gate=Gate(cluster.endpoints[0]);primary=standby=proxy=None;proxylog=None;healthgate=None;old_watch=None;watch_thread=None
     try:
         policy={'health_bootstrap':True,'remote_scheduling':True} if preserve_existing_sessions else None
         primary=Instance(work/'primary',cluster,ports[:2],initialize=True,layout=layout,endpoint=gate.endpoint,account='ha-primary',runtime_policy=policy)
+        rate_tokens=None
+        if qualify_principal_rate:
+            # Provision both exact users before the offline shared policy
+            # publication. No uncoordinated live HA credential edits.
+            for name in ("ha-rate-a","ha-rate-b"):
+                run("bash",ROOT/"scripts/auth-readers.sh","add-rbac",name,env=primary.env)
+            rate_tokens=tuple(run("bash",ROOT/"scripts/auth-readers.sh","read",name,env=primary.env).decode().split()[1] for name in ("ha-rate-a","ha-rate-b"))
+            for name in ("ha-rate-metrics-a","ha-rate-metrics-b"):
+                run("bash",ROOT/"scripts/auth-readers.sh","add-metrics",name,env=primary.env)
+            metric_tokens=tuple(run("bash",ROOT/"scripts/auth-readers.sh","metrics-token",name,env=primary.env).decode().strip() for name in ("ha-rate-metrics-a","ha-rate-metrics-b"))
+
         standby=Instance(work/'standby',cluster,ports[2:4],initialize=False,layout=layout,endpoint=cluster.endpoints[0],account='ha-standby',keyring=(primary.state/'storage.keys').read_bytes(),auth_source=primary.state,runtime_policy=policy)
         def mode_marker():
             if preserve_existing_sessions:
@@ -347,6 +358,44 @@ def exercise(work,cluster,layout,haproxy,mode,rotate_standby_tls=False,preserve_
             else:raise AssertionError('node ordinary API request was not denied by actual candidate')
             time.sleep(.15)
         else:raise AssertionError('actual node client denial unavailable before fault')
+        heartbeat_sequence=[1]
+        def qualify_rate(active,expected_fp):
+            if not qualify_principal_rate:return
+            require(rate_tokens is not None,"shared rate subjects were not provisioned")
+            S=runpy.run_path(str(ROOT/"tests/principal-rate-scenario.py"))
+            req=S["request"];flood=S["flood_shared"];a,b=rate_tokens
+            require(active.env.get("BLOODK8S_PRINCIPAL_RATE_LIMIT")=="1","active profile not configured")
+            # One real active native process; TLS passthrough, candidate
+            # TLS and native loopback share the same actor budget. The
+            # direct socket is intentionally isolated, never publicly exposed.
+            ops={
+                "ha-lb":(lambda i:req(ports[4],"/version",a,context=client.context,servername=COMMON,forwarded=f"198.51.100.{i%254+1}",timeout=12),{200}),
+                "ha-candidate-tls":(lambda i:req(active.tls_port,"/version",a,context=active.context,timeout=12),{200}),
+                "ha-native-loopback":(lambda i:req(active.api_port,"/version",a,timeout=12),{200}),
+            }
+            def independent():
+                # A second authenticated user and real dedicated leader
+                # health proof remain available during measured saturation.
+                require(req(ports[4],"/version",b,context=client.context,servername=COMMON,timeout=12)[0]==200,"unrelated HA actor starved during profile load")
+                exact_leader_probe(active)
+                next_seq=heartbeat_sequence[0]+1
+                observed=client.detail("POST",np+"/heartbeat",{"epoch":epoch,"sequence":next_seq,"observed":observation},node=True,timeout=12)
+                require(observed[0]==200 and observed[2]==expected_fp and json.loads(observed[1])["sequence"]==next_seq,"actual worker heartbeat failed during independent principal load")
+                heartbeat_sequence[0]=next_seq
+            flood(ops,independent,max_seconds=16)
+            ma,mb=metric_tokens
+            require(req(ports[4],"/metrics",ma,context=client.context,servername=COMMON,timeout=12)[0]==200,"ordinary expensive HA scrape failed")
+            require(req(ports[4],"/metrics",mb,context=client.context,servername=COMMON,timeout=12)[0]==200,"independent ordinary expensive HA scrape failed")
+            def metric_independent():
+                independent()
+                require(req(ports[4],"/metrics/ha",ma,context=client.context,servername=COMMON,timeout=12)[0]==200,"cheap HA scrape starved by expensive scrape budget")
+                require(req(active.tls_port,"/metrics",mb,context=active.context,timeout=12)[0]==200,"unrelated HA monitoring actor starved")
+            flood({
+                "ha-metrics-lb":(lambda i:req(ports[4],"/metrics",ma,context=client.context,servername=COMMON,timeout=12),{200}),
+                "ha-metrics-native":(lambda i:req(active.api_port,"/metrics",ma,timeout=12),{200}),
+            },metric_independent,max_seconds=20,rate=2,burst=8)
+
+        qualify_rate(primary,p_fp)
         require(owner(cluster)==first_owner,'owner changed before intended fault')
         print(json.dumps({'phase':'pre-fault-node-role','fallback_503_samples':pre_fault_fallback,'transport_errors':pre_fault_transports}),file=sys.stderr,flush=True)
         tls_rotation_verified=False;old_tls_context=None
@@ -462,10 +511,15 @@ def exercise(work,cluster,layout,haproxy,mode,rotate_standby_tls=False,preserve_
         lost,duplicates=verify_acks(client,anchor,pre+post);require(lost==0 and duplicates==0,'acknowledged LB UID/RV or watch journal lost/duplicated')
         require(json.loads(client.kc('get','namespace',new_ack['name'],'-o','json'))['metadata']['uid']==new_ack['uid'],'stock kubectl through unchanged LB identity failed')
         resumed=client.detail('GET',np+'/session',node=True)
-        require(resumed[0]==200 and resumed[2]==s_fp and json.loads(resumed[1])['epoch']==epoch and json.loads(resumed[1])['sequence']==1,'native node identity/session not durable through active LB transition')
-        hb=client.detail('POST',np+'/heartbeat',{'epoch':epoch,'sequence':2,'observed':observation},node=True)
-        require(hb[0]==200 and hb[2]==s_fp and json.loads(hb[1])['sequence']==2,'native node heartbeat failed via promoted LB')
-        require(client.detail('POST',np+'/heartbeat',{'epoch':epoch,'sequence':2,'observed':observation},node=True)[0]==409,'old node heartbeat replay accepted after HA transition')
+        require(resumed[0]==200 and resumed[2]==s_fp and json.loads(resumed[1])['epoch']==epoch and json.loads(resumed[1])['sequence']==heartbeat_sequence[0],'native node identity/session not durable through active LB transition')
+        next_seq=heartbeat_sequence[0]+1
+        hb=client.detail('POST',np+'/heartbeat',{'epoch':epoch,'sequence':next_seq,'observed':observation},node=True)
+        require(hb[0]==200 and hb[2]==s_fp and json.loads(hb[1])['sequence']==next_seq,'native node heartbeat failed via promoted LB')
+        heartbeat_sequence[0]=next_seq
+        require(client.detail('POST',np+'/heartbeat',{'epoch':epoch,'sequence':next_seq,'observed':observation},node=True)[0]==409,'old node heartbeat replay accepted after HA transition')
+        # Promotion intentionally starts a new process-local bucket; verify
+        # the profile still works through all three paths on the new owner.
+        qualify_rate(standby,s_fp)
         if mode=='transport-partition':
             gate.heal();require(native_fenced(primary.req('POST','/api/v1/namespaces',{'apiVersion':'v1','kind':'Namespace','metadata':{'name':'ha-lb-healed-must-not-write'}}),during_transition=True),'healed stale writer not fenced');primary.stop()
         primary.start();await_leader(primary,503)
@@ -475,7 +529,7 @@ def exercise(work,cluster,layout,haproxy,mode,rotate_standby_tls=False,preserve_
         nodes=json.loads(client.kc('get','nodes','-o','json'))['items']
         require(all(n.get('metadata',{}).get('name')!='bloodk8s' and not any(c.get('type')=='Ready' and c.get('status')=='True' for c in n.get('status',{}).get('conditions',[])) for n in nodes),'API-only HA LB synthesized local runtime or Ready Node')
         require(proxy.poll() is None,'HAProxy exited during native transition')
-        return {'status':'passed','layout':layout,'fault':mode,'leader_lease_ttl_s':H['LEASE_TTL'],'fallback_503_count':gap,'first_fallback_ms':round(first_fallback_ms,3),'first_new_leader_read_ms':round(first_new_ms,3),'first_acknowledged_replacement_write_ms':round(write_ms,3),'transport_errors_during_transition':transport_errors,'native_fenced_responses':native_denials,'acknowledged_uid_rv_verified':len(pre)+len(post)+1,'acknowledged_writes_lost':lost,'duplicate_watch_events':duplicates,'real_owner_changed':True,'unchanged_kubeconfig_verified':True,'distinct_tls_leaf_verified':True,'native_mtls_node_session_verified':True,'stale_replica_restarted_fenced':True,'raw_kubectl_ms':round(raw_kc_ms,3),'discovery_kubectl_ms':round(discovery_kc_ms,3),'pre_fault_fallback_503_samples':pre_fault_fallback,'pre_fault_transport_errors':pre_fault_transports,'runtime_ha_verified':False, 'rotated_standby_tls_verified':tls_rotation_verified,'actual_transient_probe_timeout_inflight_verified':inflight_verified,'actual_old_owner_watch_fenced':stale_watch_errors==[True]}
+        return {'status':'passed','layout':layout,'fault':mode,'leader_lease_ttl_s':H['LEASE_TTL'],'fallback_503_count':gap,'first_fallback_ms':round(first_fallback_ms,3),'first_new_leader_read_ms':round(first_new_ms,3),'first_acknowledged_replacement_write_ms':round(write_ms,3),'transport_errors_during_transition':transport_errors,'native_fenced_responses':native_denials,'acknowledged_uid_rv_verified':len(pre)+len(post)+1,'acknowledged_writes_lost':lost,'duplicate_watch_events':duplicates,'real_owner_changed':True,'unchanged_kubeconfig_verified':True,'distinct_tls_leaf_verified':True,'native_mtls_node_session_verified':True,'stale_replica_restarted_fenced':True,'raw_kubectl_ms':round(raw_kc_ms,3),'discovery_kubectl_ms':round(discovery_kc_ms,3),'pre_fault_fallback_503_samples':pre_fault_fallback,'pre_fault_transport_errors':pre_fault_transports,'runtime_ha_verified':False, 'rotated_standby_tls_verified':tls_rotation_verified,'actual_transient_probe_timeout_inflight_verified':inflight_verified,'actual_old_owner_watch_fenced':stale_watch_errors==[True],'principal_rate_profile_verified':qualify_principal_rate}
     finally:
         if old_watch is not None:
             old_watch[1].close();old_watch[2].close();old_watch[0].close()
@@ -502,7 +556,10 @@ def main():
     parser.add_argument('--mode',choices=('sigkill','transport-partition'),default='sigkill')
     parser.add_argument('--rotate-standby-tls',action='store_true')
     parser.add_argument('--preserve-existing-sessions',action='store_true')
+    parser.add_argument('--qualify-principal-rate-profile',action='store_true')
     args=parser.parse_args();require(os.environ.get('BLOODK8S_HA_TEST_DISPOSABLE')=='1','explicit disposable fixture required')
+    require((os.environ.get("BLOODK8S_PRINCIPAL_RATE_LIMIT")=="1")==args.qualify_principal_rate_profile,"explicit rate profile and fixture option must agree")
+    require(not args.qualify_principal_rate_profile or (not args.rotate_standby_tls and not args.preserve_existing_sessions),"isolate rate qualification from health-stall/TLS-rotation fault scenarios")
     runtime=Path('/run/bloodk8s/containerd.sock');require(not runtime.exists() and not runtime.is_symlink(),'refuse existing runtime')
     haproxy=Path(os.environ.get('HAPROXY_BIN',str(ROOT/'.deps/haproxy-3.2.31/haproxy')))
     require(haproxy.is_file() and b'HAProxy version 3.2.31' in run(haproxy,'-v'),'verified HAProxy 3.2.31 required')
@@ -512,7 +569,7 @@ def main():
         try:
             for i in range(3):cluster.start(i)
             cluster.healthy([0,1,2]);rbac['gateway_client_certificate'](cluster);cluster.accounts=rbac['provision'](cluster,{'native-writer':PREFIX,'ha-primary':PREFIX,'ha-standby':PREFIX})
-            print(json.dumps(exercise(work,cluster,args.layout,haproxy,args.mode,args.rotate_standby_tls,args.preserve_existing_sessions),sort_keys=True),flush=True)
+            print(json.dumps(exercise(work,cluster,args.layout,haproxy,args.mode,args.rotate_standby_tls,args.preserve_existing_sessions,args.qualify_principal_rate_profile),sort_keys=True),flush=True)
         except Exception as exc:
             print(json.dumps({'status':'failed','layout':args.layout,'fault':args.mode,'failure_type':type(exc).__name__},sort_keys=True),flush=True);raise
         finally:cluster.cleanup()

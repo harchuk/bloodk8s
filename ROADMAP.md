@@ -128,6 +128,7 @@ substitute for the actual acceptance run.
 - [x] Actual kernel UID/GID, noNewPrivs, all capabilities dropped, seccomp filter and read-only root filesystem.
 - [ ] Nonroot defaults, service-account tokens, image trust and expanded constrained workload policies.
 - [x] Bounded durable structured mutation and denial audit with redaction, mode validation and fail-closed mutation guard.
+- [ ] Qualify opt-in authenticated principal request fairness, independent worker control budgets, per-user watch admission, shared TLS/native/deferred dispatch and same-profile HA failover. Distributed quota, pre-auth network/flood defenses and mixed-version policy agreement remain separate.
 - [x] Native AES-256-GCM authenticated encryption codec, private key provisioning/rotation, tamper and wrong-key restart fixture.
 - [x] Downgrade-resistant encrypted local snapshot v3 with offline activation/migration, actual API/UID/RV/watch continuity, wrong key/tamper/downgrade refusal.
 - [x] Independent encrypted local CMS backup/restore with native AEAD verification, real restored API identity/revision/watch, wrong recipient/tamper refusal.

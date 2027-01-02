@@ -175,7 +175,7 @@ fn user_log(meta:http.RequestMeta,req:http.Request,access:bloodk8s.auth.Access)-
     if snapshot() is .Some(final){if !log_allowed(final,access,ns){return bloodk8s.auth.forbidden()}}
     unavailable()
 }
-pub layer Worker:http.WorkerHandler needs {std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Random,std.sys.Stdio,bloodk8s.node_log_queue.Queue}{
+pub layer Worker:http.WorkerHandler needs {std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Random,std.sys.Stdio,bloodk8s.node_log_queue.Queue,bloodk8s.rate_limit.Limiter}{
     fn handle(meta:http.RequestMeta,mut req:http.Request,_body:http.CompletedBody)->http.Outcome{
         if meta.cancelled{return .Reply(unavailable())}
         let access=bloodk8s.auth.authorize(req)
@@ -184,6 +184,14 @@ pub layer Worker:http.WorkerHandler needs {std.sys.Fs,std.sys.Process,std.sys.Cl
             let code=if access.decision==.Unauthorized{401u16}else{403u16}
             let _=bloodk8s.audit.record(meta.request_id,access.actor,access.mode,.Get,bloodk8s.audit.target(path,false),"denied",code)
             return .Reply(if code==401u16{bloodk8s.auth.unauthorized()}else{bloodk8s.auth.forbidden()})
+        }
+        // This WorkerLane bypasses Watch.dispatch, but not its shared
+        // authenticated principal budget. Preserve standby availability
+        // responses and do not charge unauthenticated/forbidden requests.
+        if bloodk8s.rate_limit.Limiter.active(){
+            if !bloodk8s.ha.allow_resource_requests(){return .Reply(unavailable())}
+            let retry=bloodk8s.rate_limit.Limiter.admit(access,.Get,path,std.sys.Clock.now())
+            if retry>0u64{return .Reply(bloodk8s.rate_limit.throttled(retry))}
         }
         let target=bloodk8s.audit.target(path,true)
         if !bloodk8s.audit.record(meta.request_id,access.actor,access.mode,.Get,target.clone(),"request",0u16){return .Reply(bloodk8s.audit.unavailable())}

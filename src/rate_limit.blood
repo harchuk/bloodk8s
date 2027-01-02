@@ -1,0 +1,267 @@
+namespace bloodk8s.rate_limit
+
+// Optional process-local authenticated request fairness, not distributed quota
+// or a pre-authentication DoS boundary. No token, IP, URL or user-controlled
+// header is retained in the bounded table; key is verified actor + class.
+const UNIT:u64=1000000000u64
+@derive(Copy,Eq)
+pub enum Class {Human,Admin,Metrics,NodeControl,NodeData}
+struct Policy {rate:u64,burst:u64,slots:u64}
+fn policy(kind:Class)->Policy{
+    match kind {
+        .Human=>Policy{rate:20u64,burst:64u64,slots:128u64},
+        .Admin=>Policy{rate:64u64,burst:256u64,slots:1u64},
+        .Metrics=>Policy{rate:2u64,burst:8u64,slots:128u64},
+        .NodeControl=>Policy{rate:16u64,burst:48u64,slots:128u64},
+        .NodeData=>Policy{rate:64u64,burst:128u64,slots:128u64},
+    }
+}
+struct Bucket {kind:Class,actor:str,credit:u64,last:u64}
+struct Configuration {configured:bool=false,enabled:bool=false}
+fn full(shape:Policy)->u64{shape.burst*UNIT}
+fn refill(bucket:Bucket,shape:Policy,now:u64)->Bucket{
+    let next=bucket.clone()
+    if now<=bucket.last{return next}
+    let elapsed=now-bucket.last
+    let missing=full(shape)-bucket.credit
+    // Test time to full first; multiplication then cannot overflow,
+    // irrespective of elapsed time (including u64::MAX).
+    let needed=(missing+shape.rate-1u64)/shape.rate
+    next.credit=if elapsed>=needed{full(shape)}else{bucket.credit+elapsed*shape.rate}
+    next.last=now
+    next
+}
+fn seconds_to_credit(bucket:Bucket,target:u64,shape:Policy,now:u64)->u64{
+    let missing=if target>bucket.credit{target-bucket.credit}else{0u64}
+    let ns=(missing+shape.rate-1u64)/shape.rate
+    let gap=if bucket.last>now{bucket.last-now}else{0u64}
+    let duration=std.u64.saturating_add(ns,gap)
+    // Round up to whole seconds. Bounded valid monotonic profile waits are
+    // below 5s; conservative cap handles an impossible reset/backward clock.
+    let rounded=if duration%UNIT>0u64{1u64}else{0u64}
+    let seconds=duration/UNIT+rounded
+    std.num.max<u64>(1u64,std.num.min<u64>(120u64,seconds))
+}
+fn fresh(kind:Class,actor:str,shape:Policy,now:u64)->Bucket{
+    Bucket{kind,actor:actor.clone(),credit:full(shape)-UNIT,last:now}
+}
+// 0 = admitted; >0 = Retry-After. Separate class slots, and an entry may
+// only be replaced once fully replenished: no LRU churn credit reset.
+fn spend(mut buckets:Vec<Bucket>,kind:Class,actor:str,now:u64)->u64{
+    let shape=policy(kind)
+    let count=0u64
+    let replace:Option<u64>=.None
+    let wait=120u64
+    for i in 0u64..buckets.len(){
+        let prior=buckets[i].clone()
+        if prior.kind!=kind{continue}
+        count+=1u64
+        let next=refill(prior,shape,now)
+        if next.actor==actor{
+            let delay=0u64
+            if next.credit>=UNIT{next.credit-=UNIT}
+            else{delay=seconds_to_credit(next,UNIT,shape,now)}
+            buckets.replace(i,next) catch {std.NotFound{}=>return 1u64}
+            return delay
+        }
+        // A backward timestamp cannot reclaim a different actor's row.
+        if next.last<=now && next.credit==full(shape){replace=.Some(i)}
+        else{wait=std.num.min<u64>(wait,seconds_to_credit(next,full(shape),shape,now))}
+    }
+    let next=fresh(kind,actor,shape,now)
+    if count<shape.slots{buckets.push(next);return 0u64}
+    if replace is .Some(i){buckets.replace(i,next) catch {std.NotFound{}=>return 1u64};return 0u64}
+    wait
+}
+fn control_route(actor:str,path:str,method:http.Method)->bool{
+    let parts=std.text.split(path,"/")
+    if bloodk8s.node_agent.is_node_route(path) && parts.len()==6u64 && parts[4u64]==actor{
+        return (method==.Get && parts[5u64]=="session") || (method==.Post && (parts[5u64]=="register" || parts[5u64]=="heartbeat"))
+    }
+    if bloodk8s.mesh_protocol.route(path,method) is .Some(route){return route.name==actor}
+    if bloodk8s.mesh_service_protocol.route(path,method) is .Some(route){return route.name==actor}
+    if bloodk8s.node.capability_route(path,method) is .Some(route){return route.name==actor}
+    false
+}
+fn exempt(access:bloodk8s.auth.Access,method:http.Method,path:str)->bool{
+    if access.decision!=.Allow || method!=.Get{return false}
+    if access.mode=="public"{return path=="/healthz" || path=="/livez"}
+    if access.mode=="admin"{return path=="/readyz" || path=="/leaderz" || path=="/metrics/ha"}
+    if access.mode=="metrics"{return path=="/metrics/ha"}
+    access.mode=="leader-probe" && path=="/leaderz"
+}
+fn classification(access:bloodk8s.auth.Access,method:http.Method,path:str)->Option<Class>{
+    if access.decision!=.Allow{return .None}
+    // Full metrics can decode the durable cluster snapshot; normal
+    // periodic scrape needs a separate low-rate budget, not exemption.
+    if method==.Get && path=="/metrics" && ((access.mode=="admin" && access.actor=="local") ||
+        (access.mode=="metrics" && bloodk8s.admission.resource_name("namespaces",access.actor))){return .Some(.Metrics)}
+    if access.mode=="admin" && access.actor=="local"{return .Some(.Admin)}
+    if access.mode=="node" && bloodk8s.node_agent.node_name(access.actor){return .Some(if control_route(access.actor,path,method){.NodeControl}else{.NodeData})}
+    if access.mode=="rbac" || access.mode=="reader" || access.mode=="metrics" || access.mode=="leader-probe"{
+        // The native named token policy bounds names to DNS labels and
+        // uniquely identifies an actor; policy/token rotation doesn't reset it.
+        if bloodk8s.admission.resource_name("namespaces",access.actor){return .Some(.Human)}
+    }
+    .None
+}
+pub shareable service Limiter{
+    fn configure(enabled:bool)->bool;
+    fn active()->bool;
+    fn admit(access:bloodk8s.auth.Access,method:http.Method,path:str,now:u64)->u64;
+    fn watch_cap(access:bloodk8s.auth.Access)->u64;
+}
+pub layer Memory:Limiter{
+    let state:std.sync.Mutex<Configuration>=std.sync.Mutex.new<Configuration>(Configuration{})
+    let buckets:std.sync.Mutex<Vec<Bucket>>=std.sync.Mutex.new<Vec<Bucket>>([])
+    fn configure(enabled:bool)->bool{
+        std.sync.Mutex.with<Configuration,bool>(state,|mut value:Configuration|{
+            if value.configured{return false}
+            value.configured=true
+            value.enabled=enabled
+            true
+        })
+    }
+    fn active()->bool{
+        std.sync.Mutex.with<Configuration,bool>(state,|mut value:Configuration|{value.configured && value.enabled})
+    }
+    fn admit(access:bloodk8s.auth.Access,method:http.Method,path:str,now:u64)->u64{
+        // The caller preserves existing authentication/authorization denials.
+        if access.decision!=.Allow || exempt(access,method,path){return 0u64}
+        let enabled=std.sync.Mutex.with<Configuration,Option<bool>>(state,|mut value:Configuration|{
+            if value.configured{.Some(value.enabled)}else{.None}
+        })
+        let .Some(active)=enabled else{return 1u64}
+        if !active{return 0u64}
+        let .Some(kind)=classification(access,method,path) else{return 1u64}
+        std.sync.Mutex.with<Vec<Bucket>,u64>(buckets,|mut rows:Vec<Bucket>|{
+            spend(mut rows,kind,access.actor,now)
+        })
+    }
+    fn watch_cap(access:bloodk8s.auth.Access)->u64{
+        std.sync.Mutex.with<Configuration,u64>(state,|mut value:Configuration|{
+            // Admin retains documented global watch capacity; ordinary
+            // users get independent four-stream limit in the opt-in profile.
+            if value.configured && value.enabled && access.decision==.Allow && (access.mode=="reader" || access.mode=="rbac"){4u64}else{0u64}
+        })
+    }
+}
+fn flag(code:Option<u64>,output:str)->Option<bool>{
+    if code==.Some(1u64) && output==""{return .Some(false)}
+    if code==.Some(0u64){
+        if output=="1\n"{return .Some(true)}
+        if output=="0\n"{return .Some(false)}
+    }
+    .None
+}
+pub fn configured_profile()->Option<bool> needs {std.sys.Process}{
+    let cmd=std.sys.command("printenv")
+    std.sys.arg(mut cmd,"BLOODK8S_PRINCIPAL_RATE_LIMIT")
+    let .Some(output):Option<std.sys.Output>=try std.sys.Process.run_status(cmd) else{return .None}
+    let code:Option<u64>=match output.status{.Code{code}=>.Some(code.to_u64()),_=>.None}
+    flag(code,output.stdout)
+}
+pub fn initialize() needs {Limiter,std.sys.Process,std.sys.Stdio} fails {std.sys.IoError}{
+    let .Some(enabled)=configured_profile() else{fail std.sys.IoError{kind:.Invalid,path:"BLOODK8S_PRINCIPAL_RATE_LIMIT"}}
+    if !Limiter.configure(enabled){fail std.sys.IoError{kind:.Invalid,path:"Principal rate profile reinitialization"}}
+    if enabled{std.sys.Stdio.eprintln("Authenticated principal rate profile v1 enabled")}
+}
+pub fn response(retry:u64,message:str)->http.Response{
+    let seconds=std.num.max<u64>(1u64,retry)
+    let v=std.json.Value.parse(r#"{"apiVersion":"v1","kind":"Status","status":"Failure","reason":"TooManyRequests","code":429}"#) ?? bloodk8s.json.empty()
+    let details=bloodk8s.json.set(bloodk8s.json.empty(),"retryAfterSeconds",std.json.Value.from_u64(seconds))
+    v=bloodk8s.json.set(bloodk8s.json.set(v,"message",bloodk8s.json.text(message)),"details",details)
+    http.Response.text(429u16,v.encode()).with_content_type("application/json").with_added_header("Cache-Control","no-store").with_added_header("Retry-After","${seconds}")
+}
+pub fn throttled(retry:u64)->http.Response{response(retry,"Authenticated principal request rate exceeded")}
+
+test "principal buckets exact burst fractional monotonic refill and no backward-clock credit"{
+    let rows:Vec<Bucket>=[]
+    for _ in 0u64..64u64{assert spend(mut rows,.Human,"alice",100u64)==0u64}
+    assert spend(mut rows,.Human,"alice",100u64)==1u64
+    assert spend(mut rows,.Human,"alice",50000099u64)==1u64
+    assert spend(mut rows,.Human,"alice",50000100u64)==0u64
+    assert spend(mut rows,.Human,"alice",100u64)==1u64
+    assert spend(mut rows,.Human,"bob",100u64)==0u64
+    assert spend(mut rows,.Human,"alice",std.u64.MAX)==0u64
+    assert rows.len()==2u64
+}
+test "principal identity churn cannot evict depleted quota and unrelated classes remain live"{
+    let rows:Vec<Bucket>=[]
+    for i in 0u64..128u64{assert spend(mut rows,.Human,"human-${i}",1u64)==0u64}
+    assert spend(mut rows,.Human,"new",1u64)==1u64
+    assert rows.len()==128u64
+    assert spend(mut rows,.Admin,"local",1u64)==0u64
+    assert spend(mut rows,.NodeControl,"node",1u64)==0u64
+    assert spend(mut rows,.NodeData,"node",1u64)==0u64
+    assert spend(mut rows,.Human,"human-0",1u64)==0u64
+    assert spend(mut rows,.Human,"new",50000001u64)==0u64
+    assert rows.len()==131u64
+}
+test "shared principal service covers resource/log route and token rotation, probes and node control class isolated"{
+    let human=bloodk8s.auth.Access{decision:.Allow,actor:"alice",mode:"rbac",proof:"first"}
+    let rotated=bloodk8s.auth.Access{decision:.Allow,actor:"alice",mode:"reader",proof:"second"}
+    let peer=bloodk8s.auth.Access{decision:.Allow,actor:"bob",mode:"rbac"}
+    let admin=bloodk8s.auth.Access{decision:.Allow,actor:"local",mode:"admin"}
+    let node=bloodk8s.auth.Access{decision:.Allow,actor:"node",mode:"node"}
+    let public=bloodk8s.auth.Access{decision:.Allow,actor:"public",mode:"public"}
+    let denied=bloodk8s.auth.Access{decision:.Forbidden,actor:"alice",mode:"rbac"}
+    let invalid=bloodk8s.auth.Access{decision:.Unauthorized,actor:"anonymous",mode:"anonymous"}
+    provide{Memory}{
+        assert Limiter.configure(true)
+        assert !Limiter.configure(false)
+        assert Limiter.active()
+        assert Limiter.watch_cap(human)==4u64
+        assert Limiter.watch_cap(admin)==0u64
+        for _ in 0u64..64u64{
+            assert Limiter.admit(denied,.Get,"/metrics",1u64)==0u64
+            assert Limiter.admit(invalid,.Get,"/version",1u64)==0u64
+            assert Limiter.admit(human,.Get,"/version",1u64)==0u64
+        }
+        assert Limiter.admit(rotated,.Get,"/api/v1/namespaces/default/pods/p/log",1u64)==1u64
+        assert Limiter.admit(peer,.Get,"/version",1u64)==0u64
+        assert Limiter.admit(admin,.Get,"/version",1u64)==0u64
+        let epoch="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        let node_path="/internal/v1/nodes/node/session/$epoch"
+        for _ in 0u64..128u64{assert Limiter.admit(node,.Get,"$node_path/workloads",1u64)==0u64}
+        assert Limiter.admit(node,.Get,"$node_path/workloads",1u64)==1u64
+        assert Limiter.admit(node,.Post,"/internal/v1/nodes/node/heartbeat",1u64)==0u64
+        assert Limiter.admit(node,.Get,"/internal/v1/nodes/node/session",1u64)==0u64
+        assert Limiter.admit(node,.Get,"$node_path/mesh-plan",1u64)==0u64
+        assert Limiter.admit(node,.Post,"$node_path/mesh-plan/ack",1u64)==0u64
+        assert Limiter.admit(node,.Get,"$node_path/service-plan",1u64)==0u64
+        assert Limiter.admit(node,.Get,"$node_path/execution-capability",1u64)==0u64
+        assert Limiter.admit(node,.Post,"$node_path/execution-capability",1u64)==0u64
+        assert Limiter.admit(node,.Post,"$node_path/workloads/default/probe/runtime-status",1u64)==1u64
+        let metrics=bloodk8s.auth.Access{decision:.Allow,actor:"monitor-a",mode:"metrics"}
+        let metrics_peer=bloodk8s.auth.Access{decision:.Allow,actor:"monitor-b",mode:"metrics"}
+        for _ in 0u64..8u64{
+            assert Limiter.admit(metrics,.Get,"/metrics",1u64)==0u64
+            assert Limiter.admit(admin,.Get,"/metrics",1u64)==0u64
+        }
+        assert Limiter.admit(metrics,.Get,"/metrics",1u64)==1u64
+        assert Limiter.admit(admin,.Get,"/metrics",1u64)==1u64
+        assert Limiter.admit(admin,.Get,"/version",1u64)==0u64
+        assert Limiter.admit(metrics_peer,.Get,"/metrics",1u64)==0u64
+        assert Limiter.admit(node,.Post,"/internal/v1/nodes/node/heartbeat",1u64)==0u64
+        for _ in 0u64..400u64{
+            assert Limiter.admit(public,.Get,"/healthz",1u64)==0u64
+            assert Limiter.admit(admin,.Get,"/readyz",1u64)==0u64
+            assert Limiter.admit(admin,.Get,"/leaderz",1u64)==0u64
+            assert Limiter.admit(admin,.Get,"/metrics/ha",1u64)==0u64
+            assert Limiter.admit(metrics,.Get,"/metrics/ha",1u64)==0u64
+        }
+    }
+}
+test "principal profile defaults disabled and invalid flag cannot silently enable"{
+    assert flag(.Some(1u64),"")==.Some(false)
+    assert flag(.Some(0u64),"0\n")==.Some(false)
+    assert flag(.Some(0u64),"1\n")==.Some(true)
+    assert flag(.Some(0u64),"yes\n").is_none()
+    let admin=bloodk8s.auth.Access{decision:.Allow,actor:"local",mode:"admin"}
+    provide{Memory}{
+        assert Limiter.configure(false)
+        assert !Limiter.active()
+        for _ in 0u64..300u64{assert Limiter.admit(admin,.Get,"/version",0u64)==0u64}
+    }
+}
