@@ -167,3 +167,19 @@ The prior integrated main release run
 [53289791102](https://github.com/harchuk/bloodk8s/actions/runs/53289791102)
 passed all five jobs including its actual attestation and independent
 verification before this pin hardening; do not conflate the two artifacts.
+
+### Independent fresh-runner reproduction qualification gate
+
+In addition to the original two same-runner builds, the separate trusted
+fresh GitHub-hosted Linux runner rebuilds the exact same source commit and
+pinned Blood/Go toolchain with no signing authority and without the setup-go
+build cache. It checks archive and all three sidecars for exact bytes,
+reports only expected member hashes and sizes, and fails on any difference
+or extra/missing/symlinked artifact. It requires different salted machine
+and boot fingerprints from the same source/run/attempt; the raw disposable
+runner identities are never uploaded, and fingerprints are separate from
+release bytes. A partial job retry with an earlier-attempt proof fails
+closed: repeat the whole workflow. This proves a distinct hosted runner VM
+under the recorded setup, not distinct physical hardware or reproducibility
+on arbitrary OS/toolchain versions. The candidate remains unqualified until
+actual execution on both runners; no mismatches are normalized away.
