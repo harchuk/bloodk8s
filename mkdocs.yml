@@ -134,4 +134,5 @@ nav:
     - Authenticated etcd pacing: benchmarks/authenticated-etcd-pacing.md
     - Standalone scaling evidence: benchmarks/scale-local-bafdf92.md
     - Matched scaling comparison: benchmarks/local-scale-quiet-pair.md
+    - Bound HA remote queue comparison: benchmarks/ha-remote-queue-bound-20270102.md
     - Roadmap: roadmap.md

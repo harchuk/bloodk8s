@@ -16,7 +16,9 @@ m=runpy.run_path(str(ROOT/"tests/etcd-api-live.py"))
 API,Cluster=m["API"],m["Cluster"]
 H=runpy.run_path(str(ROOT/"tests/etcd-live.py"))
 read,txn,compare,put=(H[k] for k in ("read","txn","compare","put"))
-EPOCH=b"/bloodk8s/api-live/writer-epoch"
+PREFIX=b"/bloodk8s/api-live/"
+EPOCH=PREFIX+b"writer-epoch"
+HEARTBEAT=("heartbeat-preproof","lease-keepalive","heartbeat-postproof")
 
 
 def owner(cluster):
@@ -30,8 +32,9 @@ def trace_gateway(api):
     real = ROOT / "adapter/etcd/gateway.py"
     trace = api.work / "gateway-operations"
     wrapper = api.work / "trace-gateway.py"
+    root_key=PREFIX+(b"records-v1/format" if api.config.get("storage_format")=="records-v1" else b"snapshot")
     wrapper.write_text(fr"""
-import json,os,subprocess,sys
+import base64,json,os,subprocess,sys
 raw=sys.stdin.buffer.read()
 op=sys.argv[-2]
 label=op
@@ -42,14 +45,29 @@ if op=="txn":
     if ops and all("request_range" in x for x in ops):
         label="linearizable-read"
     elif not ops and any(x.get("target")=="LEASE" for x in compares):
-        label="heartbeat-fence"
+        # In this single-mode fixture, exact actual pre-renew proof adds
+        # VERSION > 0 for the chosen data root. Post-renew proof has only
+        # actual epoch VALUE+LEASE and all three absent HA metadata keys.
+        # Do not log epoch/value/credential material.
+        shape=sorted((base64.b64decode(x["key"],validate=True),x.get("target"),x.get("result")) for x in compares)
+        base=sorted([({EPOCH!r},"VALUE","EQUAL"),({EPOCH!r},"LEASE","EQUAL")]+
+                    [(key,"VERSION","EQUAL") for key in ({PREFIX+b'control-plane-mode'!r},{PREFIX+b'control-plane-auth-sha256'!r},{PREFIX+b'control-plane-runtime-policy'!r})])
+        pre=sorted(base+[({root_key!r},"VERSION","GREATER")])
+        numeric=all(x.get("version")=="0" for x in compares if x.get("target")=="VERSION")
+        label="heartbeat-preproof" if shape==pre and numeric else "heartbeat-postproof" if shape==base and numeric else "unexpected-owner-proof"
     elif any("request_put" in x or "request_delete_range" in x for x in ops):
         label="mutation"
 result=subprocess.run([sys.executable,{str(real)!r},*sys.argv[1:]],input=raw,capture_output=True)
-if result.returncode==0 and (op!="txn" or json.loads(result.stdout).get("succeeded")):
-    fd=os.open({str(trace)!r},os.O_WRONLY|os.O_APPEND|os.O_CREAT,0o600)
-    try:os.write(fd,(label+"\n").encode("ascii"))
-    finally:os.close(fd)
+ok=result.returncode==0
+if ok and op=="txn":
+    ok=json.loads(result.stdout).get("succeeded") is True
+if ok and op=="lease-keepalive":
+    # Count only an actual accepted positive TTL for the requested lease.
+    reply=json.loads(result.stdout)
+    ok=reply.get("ID")==json.loads(raw).get("ID") and int(reply.get("TTL","0"))>0
+fd=os.open({str(trace)!r},os.O_WRONLY|os.O_APPEND|os.O_CREAT,0o600)
+try:os.write(fd,(label if ok else "failed:"+label).encode("ascii")+bytes([10]))
+finally:os.close(fd)
 sys.stdout.buffer.write(result.stdout)
 sys.stderr.buffer.write(result.stderr)
 sys.exit(result.returncode)
@@ -64,6 +82,35 @@ def logical_revision(api):
         value = api.cluster.kv(0, b"/bloodk8s/api-live/records-v1/revision")
         return int(base64.b64decode(value["value"]))
     return api.raw_snapshot()[1]["revision"]
+
+
+def complete_idle_heartbeats(ops):
+    """Exact contiguous pre-proof -> renewal -> post-proof sequences.
+
+    Sampling may cut a single heartbeat at each boundary. Only suffix/prefix
+    of the known triple is permitted there; no interior missing, extra,
+    failed or interleaved proof can count as a successful heartbeat.
+    """
+    i=0
+    if ops and ops[0]==HEARTBEAT[1]:
+        assert tuple(ops[:2])==HEARTBEAT[1:],"Partial leading heartbeat lacks its postproof"
+        i=2
+    elif ops and ops[0]==HEARTBEAT[2]:
+        i=1
+    complete=0
+    while i<len(ops):
+        if ops[i]=="linearizable-read":
+            i+=1
+            continue
+        remaining=tuple(ops[i:i+3])
+        assert remaining==HEARTBEAT[:len(remaining)],("Invalid actual heartbeat sequence",i,remaining)
+        if len(remaining)<3:
+            # The only legitimate partial sequence is at the sample end.
+            assert i+len(remaining)==len(ops)
+            break
+        complete+=1
+        i+=3
+    return complete
 
 
 def idle_heartbeat(api, first, trace):
@@ -81,17 +128,12 @@ def idle_heartbeat(api, first, trace):
     ops = trace.read_text().splitlines()[offset:]
     reads = ops.count("linearizable-read")
     renews = ops.count("lease-keepalive")
-    fences = ops.count("heartbeat-fence")
+    preproofs = ops.count(HEARTBEAT[0])
+    postproofs = ops.count(HEARTBEAT[2])
     assert "mutation" not in ops
-    # A sample may start/end between the two actual gateway calls composing
-    # one heartbeat. Interior pairs must be renewal followed by fence, never
-    # renewal followed by a read (the old per-read churn).
-    assert renews >= 2 and fences >= 2 and reads > renews, (reads, renews, fences)
-    assert abs(renews - fences) <= 1, (reads, renews, fences)
-    for i, op in enumerate(ops[:-1]):
-        if op == "lease-keepalive":
-            assert ops[i+1] == "heartbeat-fence", "Idle read renewed lease instead of using explicit heartbeat"
-    print(f"PASS actual idle >2 TTLs retained same epoch, no logical writes; reads={reads} explicit renewals={renews} fences={fences}",flush=True)
+    complete=complete_idle_heartbeats(ops)
+    assert complete>=2 and reads>renews, (reads, renews, preproofs, postproofs, complete)
+    print(f"PASS actual idle >2 TTLs retained same epoch, no logical writes; reads={reads} renewals={renews} preproofs={preproofs} postproofs={postproofs} complete={complete}",flush=True)
 
 
 def exercise(api,expire=True):
@@ -127,7 +169,10 @@ def exercise(api,expire=True):
     assert record_after["uid"]==record["uid"] and record_after["labels"]["fresh-write"]=="verified"
     record=record_after
     writes=trace.read_text().splitlines()[offset:]
-    assert any(op=="mutation" and i>0 and writes[i-1]=="lease-keepalive" for i,op in enumerate(writes)), "Write lacked immediately preceding actual keepalive"
+    mutations=[i for i,op in enumerate(writes) if op=="mutation"]
+    assert mutations, "No actual acknowledged write transaction"
+    assert all(i>=3 and tuple(writes[i-3:i])==HEARTBEAT for i in mutations), "Write lacked immediately preceding actual preproof/keepalive/postproof"
+    assert not any(op.startswith("failed:") or op=="unexpected-owner-proof" for op in writes), "Failed or malformed proof during actual successful mutation"
     if expire:
         # Pause native process group so no refresh happens; actual etcd removes
         # the epoch at expiry. Resuming cannot acquire ownership automatically.

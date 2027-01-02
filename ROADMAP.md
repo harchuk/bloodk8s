@@ -34,18 +34,36 @@ merely an etcd quorum. Workstreams proceed in parallel with strict gates:
   same-value ABA in the real renewal gap, foreign-root lease fencing, and
   genuine legacy transport-history refusal. Isolated policy-only acceptance;
   separate actual worker readiness/VM gates and versioned migration remain.
-- [ ] Combined snapshot-v2 LB CI, snapshot-v2 ambiguous ACK, repeated multi-host load tests.
-  No standby or stale runtime mutations; no same-node runtime takeover claim.
+  Exact current-only records-v1/snapshot-v2 and old-binary/transport-history
+  CI jobs all passed [121c9eb CI 53279324472](https://github.com/harchuk/bloodk8s/actions/runs/53279324472).
+- [x] Combined snapshot-v2 native HA + HAProxy SIGKILL and rotated standby TLS
+  with real three-member encrypted etcd, exact seven acknowledged UID/RVs,
+  zero lost writes/duplicate watch events, stable kubeconfig and mTLS;
+  old writer fenced ([CI 53277334153/snapshot-v2 LB](https://github.com/harchuk/bloodk8s/actions/runs/53277334153/job/164992709509)). Transition 503s/transport errors are not a
+  zero-downtime guarantee.
+- [ ] Snapshot-v2 committed-but-unacknowledged mutation HA test, repeated
+  multi-host load tests and actual runtime takeover. Standby and stale
+  runtime mutations must remain fenced.
 - [x] Dedicated node-agent CA, enrollment and scoped mTLS identity, durable
   registration/session epoch and heartbeat sequence, replay and cross-node
   denial; actual two-cert TLS.
 - [x] Assigned-workload identity projection and fenced Pending/Unknown reports,
   exact UID/RV/epoch/sequence, actual two-cert isolation and restart. No private PodSpec or secret data.
 - [x] Separate native worker heartbeat, actual procfs and CRI Status, persisted session/retry, mTLS transport and packaged worker. Observations are not scheduling readiness.
-- [ ] Authenticated worker runtime observations and genuine node readiness,
-  executable workload delivery and fenced runtime mutations.
-- [ ] Multi-node scheduling with real registered node capacity, taints,
-  selectors, reservations, deterministic placement and isolated binding/status.
+- [x] Authenticated worker runtime observations, exact executable workload
+  delivery and fenced CRI/CNI lifecycle for an actual dedicated worker; a
+  controller-owned health workload proves execution capability in the
+  standalone dedicated worker fixture, with cordoned/zero-allocatable default ([actual scheduler/health CI](https://github.com/harchuk/bloodk8s/actions/runs/53277334153/job/164992709581)).
+- [x] Explicit opt-in single remote worker scheduler, fresh health/capacity
+  proof, exact UID/epoch binding, positive CPU/RAM/Pod reservations, actual
+  kubectl Deployment placement and real Service/DNS/CRI cleanup; finite
+  restart policy and oversized CPU rejected ([CI 53277334153/worker-scheduler-runtime](https://github.com/harchuk/bloodk8s/actions/runs/53277334153/job/164992709581)).
+- [x] Same-epoch actual worker application crash and stopped-sandbox recovery,
+  replacement CRI IDs, monotonic restart floor, same Pod UID and restored
+  Service/DNS/HTTP ([CI 53277334153/worker-recovery-runtime](https://github.com/harchuk/bloodk8s/actions/runs/53277334153/job/164992709592)).
+- [ ] Actual multi-node scheduling across multiple live registered agents,
+  cross-host workload placement, resource/taint/selector isolation,
+  recovery after node failure; no general or default remote activation claim.
 - [x] Native monotonic node CIDR ledger and WireGuard mesh transport isolated; real encrypted cross-node private namespace traffic, anti-spoof, retirement, and dynamic CNI guard CI 53137107419 / 53137107379. Durable ledger CAS against exact node identity and global revision; not whole-cluster activation.
 - [x] Actual isolated cross-node ClusterIP with preserved source address and pinned CoreDNS A/SRV, stale generation/expiry quarantine and deletion (CI 53138416207); independent mesh authorization/ACK protocol with native two-cert TLS. No workload activation.
 - [ ] Actual separate node agents and multi-node CNI/Service/DNS, partition
@@ -72,7 +90,12 @@ merely an etcd quorum. Workstreams proceed in parallel with strict gates:
 - [x] Actual Pod-to-Pod and ClusterIP HTTP, Service DNS and host-rule drift repair passed.
 - [x] Actual negative DNS after Service removal (authoritative NXDOMAIN), probe cleanup.
 - [x] Restart the control plane with real workloads; preserve resource UIDs and Service/DNS functionality.
-- [ ] Actual runtime recovery through forced process kill and orphan/IP leak checks.
+- [x] Actual application container host PID SIGKILL, same Pod UID/new running
+  CRI container and incremented restart count; CRI daemon pause/resume and
+  final dedicated runtime sandbox/container/CNI IPAM inventory empty ([CI 53277334153/runtime](https://github.com/harchuk/bloodk8s/actions/runs/53277334153/job/164992709337)).
+- [ ] Abrupt containerd daemon/host power loss with orphan and IPAM recovery
+  across runtime/host restart; application SIGKILL and daemon pause do not
+  establish that broader failure model.
 - [x] Verify deletion of Deployment-owned real sandboxes, containers, Pods and ReplicaSets; unrelated probe survives.
 - [x] Final CNI allocation leak assertion passed (CI 53132639082); expanded failures remain separate gates.
 - [x] Actual absent-image failure preserves Pending, backs off, reports error and reclaims sandbox; healthy Pods remain Running.
@@ -95,8 +118,11 @@ substitute for the actual acceptance run.
 - [x] Dedicated revocable metrics-only credential, no access to Kubernetes API resources.
 - [x] Local independently revocable namespace reader credentials; real TLS kubectl get/list/watch isolation and denied writes verified.
 - [x] Namespaced Roles and RoleBindings with exact group/resource/verb authorization; real kubectl grants, revocation and denial tested.
+- [x] Scoped `pods/log` get authorization independent of Pod get; actual
+  TLS/mTLS, bounded ephemeral replies, replay/revocation and log payload
+  absent from cluster state/audit/diagnostics ([CI 53277334153/api](https://github.com/harchuk/bloodk8s/actions/runs/53277334153/job/164992709297)).
 - [ ] Complete Kubernetes RBAC: cluster roles/bindings, subjects, wildcards,
-  scoped logs, exec and subresources; deny by default.
+  exec and remaining subresources; deny by default.
 - [x] Strict server-side admission for supported fields, immutable fields, resource quantities and ports; negative API tests pass even with client validation disabled.
 - [x] Native restrictive securityContext mapping: explicit nonroot UID/GID, noNewPrivs, read-only rootfs, drop ALL and RuntimeDefault seccomp; actual API/wire tests.
 - [x] Actual kernel UID/GID, noNewPrivs, all capabilities dropped, seccomp filter and read-only root filesystem.
@@ -132,23 +158,23 @@ this gate passes.
 - [x] Strict DeleteOptions, stale UID/resourceVersion protection and explicit unsupported grace/orphan/foreground rejection.
 - [x] ConfigMap-only server-side apply with durable field ownership, conflicts/force, shared ownership and deletion/pruning; actual kubectl 1.30 and 1.38.
 - [x] Bounded Deployment SSA for associative container membership, typed fields, conflicts, force and scale ownership, actual kubectl TLS/restart; rejects unsupported live fields.
-- [x] Bounded Service SSA with atomic selector, associative port/protocol ownership, immutable allocated/headless VIP, exact snapshot admission/RBAC/CAS and restart; actual kubectl v1.30 TLS and checksum-pinned Helm client-template GitOps smoke passed. Actual rootful SSA-driven endpoint and TCP ClusterIP HTTP traffic withdrawal/restoration with unchanged VIP passed CI 53276752677/job 164990856783; full TLS API/restart job 164990856906 passed.
+- [x] Bounded Service SSA with atomic selector, associative port/protocol ownership, immutable allocated/headless VIP, exact snapshot admission/RBAC/CAS and restart; actual kubectl v1.30 TLS and checksum-pinned Helm client-template GitOps smoke passed. Actual rootful SSA-driven endpoint and TCP ClusterIP HTTP traffic withdrawal/restoration with unchanged VIP passed CI 53276752677/job 164990856783; full TLS API/restart job 164990856906 passed. Repeated actual Endpoint/EndpointSlice force withdrawal/restore, same VIP and ClusterIP/FQDN HTTP also passed [CI 53277334153/runtime](https://github.com/harchuk/bloodk8s/actions/runs/53277334153/job/164992709337).
 - [ ] Wider server-side apply (remaining workload/list semantics), finalizers/deletion propagation,
   remaining multi-container semantics and termination grace periods.
 - [x] Explicit Deployment RollingUpdate subset (one surge, zero unavailable); native, real API and actual containerd rollout tests passed.
-- [x] Namespaced text ConfigMaps CRUD/watch, immutable and RBAC; native required/optional env key resolution.
-- [x] Native batch/v1 Jobs with bounded completion/parallelism, retries and durable terminal accounting; real kubectl API tests.
-- [x] Native batch/v1 CronJobs, bounded numeric UTC schedules and actual wall-clock launch/restart/RBAC tests.
+- [x] Namespaced text ConfigMaps CRUD/watch, immutable and RBAC; actual required/optional/empty env resolution, namespace/key denial, replacement reads updated value and full CRI cleanup ([CI 53277334153/runtime](https://github.com/harchuk/bloodk8s/actions/runs/53277334153/job/164992709337)).
+- [x] Native batch/v1 Jobs with bounded completion/parallelism, retries and durable terminal accounting; actual successful/failed CRI exits, OnFailure retry budget, counted-Pod deletion without rerun and runtime cleanup ([CI 53277334153/runtime](https://github.com/harchuk/bloodk8s/actions/runs/53277334153/job/164992709337)).
+- [x] Native batch/v1 CronJobs, bounded numeric UTC schedules and actual wall-clock launch/restart/RBAC tests; actual scheduled Job/CRI completion and cascade cleanup ([CI 53277334153/runtime](https://github.com/harchuk/bloodk8s/actions/runs/53277334153/job/164992709337)).
 - [x] Native single-node DaemonSets, strict placement and recreate update, real TLS kubectl CRUD/watch/RBAC/UID persistence. Privileged runtime acceptance passed CI 53132639082.
-- [x] Headless Service selection, IPv4 A/SRV and stable explicit peer DNS, actual CoreDNS wire/reload tested; runtime hostname/traffic acceptance pending.
-- [x] Native StatefulSet ordinal and stable headless identity subset, OrderedReady/Parallel, RollingUpdate/OnDelete, scale and restart persistence, actual TLS kubectl; privileged CRI/DNS acceptance pending.
-- [x] Native Retain-only local PV/PVC lifecycle, storage class, dedicated filesystem provisioning, safe CRI mount reference; actual native API and filesystem/CRI wire tests passed, privileged persistence acceptance pending.
-- [x] Retained per-ordinal StatefulSet volumeClaimTemplates, immutable slot ownership, real TLS kubectl scale/restart/deletion and scoped PVC RBAC; privileged persistence acceptance pending.
-- [x] Authorized required Secret env refs, server-owned provenance, runtime revalidation, CRI stdin and redacted errors; actual native TLS + Go wire, privileged E2E pending.
+- [x] Headless Service selection, IPv4 A/SRV and stable explicit peer DNS; actual Ready Pod IPs, explicit sandbox hostnames, named-port SRV, peer FQDN HTTP, departed peer removal/NXDOMAIN, deletion without VIP and runtime cleanup ([CI 53277334153/runtime](https://github.com/harchuk/bloodk8s/actions/runs/53277334153/job/164992709337)).
+- [x] Native StatefulSet ordinal and stable headless identity subset, OrderedReady/Parallel, RollingUpdate/OnDelete, scale and restart persistence, actual TLS kubectl; actual ordered startup, peer FQDN traffic, same ordinal/new UID replacement, scale-down/up, ordered rolling traffic and cascade CRI cleanup ([CI 53277334153/runtime](https://github.com/harchuk/bloodk8s/actions/runs/53277334153/job/164992709337)).
+- [x] Native Retain-only local PV/PVC lifecycle, storage class, dedicated filesystem provisioning, safe CRI mount reference; actual writable volume in Running Pod, replacement reads retained bytes read-only, mount reclamation and Released PV metadata ([CI 53277334153/runtime](https://github.com/harchuk/bloodk8s/actions/runs/53277334153/job/164992709337)).
+- [x] Retained per-ordinal StatefulSet volumeClaimTemplates, immutable slot ownership, real TLS kubectl scale/restart/deletion and scoped PVC RBAC; two actual separately bound ordinal filesystems, restored ordinal reads same retained disk, CRI removed, claims retained and PVs Released without data deletion ([CI 53277334153/runtime](https://github.com/harchuk/bloodk8s/actions/runs/53277334153/job/164992709337)). No cross-host volume migration.
+- [x] Authorized required Secret env refs, server-owned provenance, runtime revalidation, CRI stdin and redacted errors; actual required key/namespace denial, real correct/empty env, revoked creator restart refused, restored grant permits updated value, controller child provenance, binary NUL rejected before create and full cleanup ([CI 53277334153/runtime](https://github.com/harchuk/bloodk8s/actions/runs/53277334153/job/164992709337)). No Secret volumes or remote Secret consumer claim.
 - [ ] Complete Deployment rollout/rollback, remaining StatefulSet volume semantics, additional Secret consumers, service accounts,
   volumes and supported storage lifecycle.
 - [x] Strict Kubernetes protobuf request transport via official pinned API serializers; real TLS native admission remains authoritative.
-- [x] Actual checksum-pinned kubectl matrix: 1.30/1.36/1.37/1.38 each 20/20; full strict CI matrix passed 53133341046. Expanded strict matrix including Service SSA and unsupported Job Apply denial passed 22/22 for each in 53277334153.
+- [x] Actual checksum-pinned kubectl matrix: 1.30/1.36/1.37/1.38 each 20/20; full strict CI matrix passed 53133341046. Expanded strict matrix including Service SSA and unsupported Job Apply denial passed 22/22 for each in 53277334153. Bounded profiles only, not Kubernetes conformance.
 - [ ] Helm/GitOps and wider client library compatibility.
 - [ ] Evaluate CRDs and admission extension mechanisms after the core API
   and security invariants are stable.
@@ -166,10 +192,11 @@ operations and versions; do not claim untested Kubernetes conformance.
 - [x] Bounded CRI request deadlines and process-local sandbox/container creation backoff.
 - [ ] Native worker queues, per-object coordination and idempotent ownership;
   cancel obsolete tasks and bound concurrent work.
-- [x] Native log query validation, bounded CRI tail and RFC3339Nano timestamps; real TLS API/wire tests.
+- [x] Native log query validation, bounded CRI tail and RFC3339Nano timestamps; actual current remote non-streaming full/tail/timestamps/empty exact CRI bytes, no previous/payload persistence ([CI 53277334153/worker-remote-logs](https://github.com/harchuk/bloodk8s/actions/runs/53277334153/job/164992709516)).
+- [x] Controlled actual Never terminal final-attempt retained logs after CRI/CNI absence and two-phase ACK, exact full/tail/timestamps/empty; actual local expiration and prune refusal without changing terminal descriptor/status ([CI 53277334153/worker-terminal-retained-logs](https://github.com/harchuk/bloodk8s/actions/runs/53277334153/job/164992709515)). Fixture ages its exact acknowledged mark, not seven-day elapsed time or server deadline boundary; finite remote scheduling remains disabled.
 - [ ] Runtime lifecycle for all supported workload specifications, graceful
   shutdown, remaining probe types, image caching/GC, eviction and disk pressure.
-- [x] Bounded exec readiness/liveness semantics, native tests and genuine CRI wire test; actual runtime acceptance pending.
+- [x] Bounded exec readiness/liveness semantics, native tests and genuine CRI wire test; actual readiness threshold/EndpointSlice withdrawal/restore, OnFailure container replacement with same UID and truthful Never timeout stop plus cleanup ([CI 53277334153/runtime](https://github.com/harchuk/bloodk8s/actions/runs/53277334153/job/164992709337)). Other probe types and broader semantics remain open.
 - [ ] Formalize lifecycle, resource accounting and ownership invariants in
   executable property and state-transition tests; verify crash windows and
   stale/duplicate events rather than assuming typed effects prove correctness.
@@ -197,6 +224,9 @@ scale-down, eviction or deletion.
 - [x] Dedicated host runtime ownership lock and fresh per-mutation lease fence, verified lock and etcd tests; privileged competing-runtime refusal verified CI 53132639082.
 - [x] Bounded atomic write-fenced point-in-time remote backup/recovery across actual independent etcd cluster identities.
 - [ ] Unbounded/history-scale restore strategy, storage schema migrations and persistent volume recovery.
+- [ ] Versioned migration, backup/restore and rotation for runtime-bound HA
+  prefixes. Fresh immutable policy binding is verified separately; legacy
+  transport history and unversioned bound backup/restore remain refused.
 - [ ] Add safe rolling updates and mixed-version compatibility policy;
   preserve workload identity during member and leader replacement.
 

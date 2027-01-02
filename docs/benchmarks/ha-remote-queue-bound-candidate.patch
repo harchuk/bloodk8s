@@ -1,0 +1,103 @@
+--- a/src/node.blood
++++ b/src/node.blood
+@@ -498,12 +498,16 @@
+ }
+ fn health_bootstrap_enabled()->bool needs {std.sys.Fs,std.sys.Process}{remote_runtime_policy().health_bootstrap}
+ pub fn remote_scheduling_enabled()->bool needs {std.sys.Fs,std.sys.Process}{remote_runtime_policy().remote_scheduling}
+-pub fn reconcile_remote()->bool needs {std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
++// Standalone keeps the existing bounded drain. Each HA reactor callback
++// permits only one remote state mutation, leaving the normal monotonic
++// API breathing interval. Bound durable policy and exact owner/CAS apply.
++fn reconcile_remote_budget(budget:u64)->bool needs {std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
++    if budget==0u64 || budget>REMOTE_BATCH{return false}
+     if !remote_runtime_authorized(){return true}
+     let policy=remote_runtime_policy()
+     let bootstrap=policy.health_bootstrap
+     let activate=policy.remote_scheduling
+-    for _ in 0u64..REMOTE_BATCH{
++    for _ in 0u64..budget{
+         // A remote etcd snapshot read can take appreciable wall time. Evaluate
+         // actual lease freshness after acquiring the exact snapshot we CAS.
+         let snapshot=bloodk8s.store.read()?
+@@ -516,13 +520,20 @@
+             .Changed=>(),
+         }
+     }
+-    // Bounded backlog continues next tick; remote Nodes remain cordoned by
+-    // construction, therefore local controller reconciliation can proceed.
++    // Budget exhaustion is successful bounded progress, not a stage
++    // failure. Permit the other controller families to make progress;
++    // the next callback re-reads exact state before the next mutation.
+     true
+ }
++pub fn reconcile_remote()->bool needs {std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
++    reconcile_remote_budget(REMOTE_BATCH)?
++}
++pub fn reconcile_remote_ha()->bool needs {std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
++    reconcile_remote_budget(1u64)?
++}
+
+-fn test_remote_enrollment(name:str,ip:str,key:str,epoch:str,heartbeat:u64)->std.json.Value needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
+-    let es=set(set(set(set(set(set(obj(),"fingerprint",t("cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc")),"generation",rn(1u64)),"active",.Bool{value:true}),"transportIPv4",t(ip)),"transportPublicKey",t(key)),"transportPort",rn(51820u64))
++fn test_remote_enrollment_fingerprint(name:str,ip:str,key:str,epoch:str,heartbeat:u64,fingerprint:str)->std.json.Value needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
++    let es=set(set(set(set(set(set(obj(),"fingerprint",t(fingerprint)),"generation",rn(1u64)),"active",.Bool{value:true}),"transportIPv4",t(ip)),"transportPublicKey",t(key)),"transportPort",rn(51820u64))
+     let e=bloodk8s.node_agent.test_persist_identity("nodeenrollments",name,set(set(set(obj(),"kind",t("BloodNodeEnrollment")),"metadata",set(obj(),"name",t(name))),"spec",es))?
+     let ss=set(set(set(set(set(obj(),"epoch",t(epoch)),"enrollmentGeneration",rn(1u64)),"enrollmentUid",f(f(e,"metadata"),"uid")),"registrationNonce",t("dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd")),"previousEpoch",t(""))
+     let obs:std.json.Value=if heartbeat==0u64{.Null}else{std.json.Value.parse(r#"{"runtimeReady":true,"networkReady":true,"cpuMilli":2000,"memoryBytes":1048576,"pods":10}"#) ?? .Null}
+@@ -532,6 +543,9 @@
+     if heartbeat>0u64{let _=bloodk8s.node_agent.test_persist_identity("nodeagents",name,agent)?}
+     e
+ }
++fn test_remote_enrollment(name:str,ip:str,key:str,epoch:str,heartbeat:u64)->std.json.Value needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
++    test_remote_enrollment_fingerprint(name,ip,key,epoch,heartbeat,"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc")?
++}
+ fn test_remote_drain_mode(now:u64,bootstrap:bool) needs {std.sys.Fs,std.sys.Process,std.sys.Random} fails {std.sys.IoError,std.Malformed,std.json.Bad}{
+     for _ in 0u64..32u64{
+         match remote_pass(bloodk8s.store.read()?,now,bootstrap,false)?{.Idle=>return,.Retry=>{assert false;return},.Changed=>()}
+@@ -602,6 +616,35 @@
+     }
+ }
+
++test "HA bounded remote callbacks each commit at most one mutation and both stable workers converge"{
++    provide {std.sys.MemFs,std.sys.Process.Test,std.sys.Random.Fixed,std.sys.Clock.Live}{
++        let now=(std.sys.Clock.wall().ns/1000000000i64).to_u64()
++        assert now>0u64
++        let _=test_remote_enrollment("worker-a","192.168.1.2","AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=","aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",now)?
++        let _=test_remote_enrollment_fingerprint("worker-b","192.168.1.3","AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=","bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",now,"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee")?
++        let changed=0u64
++        for _ in 0u64..16u64{
++            let before=bloodk8s.store.read()?
++            assert reconcile_remote_ha()?
++            let after=bloodk8s.store.read()?
++            assert after.revision>=before.revision && after.revision-before.revision<=1u64
++            changed+=after.revision-before.revision
++        }
++        assert changed>=5u64
++        let .Some(a)=bloodk8s.store.get("nodes","","worker-a")? else{assert false;return}
++        let .Some(b)=bloodk8s.store.get("nodes","","worker-b")? else{assert false;return}
++        let ca=s(f(a,"spec"),"podCIDR");let cb=s(f(b,"spec"),"podCIDR")
++        assert ca!="" && cb!="" && ca!=cb
++        for node in [a,b]{
++            assert f(f(node,"spec"),"unschedulable").as_bool()==.Some(true)
++            assert s(f(f(node,"status"),"allocatable"),"pods")=="0"
++        }
++        let before=bloodk8s.store.read()?
++        assert reconcile_remote_ha()?
++        assert bloodk8s.store.read()?.revision==before.revision
++    }
++}
++
+ // Internal execution-capability lease. A trusted enrolled worker reports
+ // actual supervised owner/Service proof and complete runtime inventory;
+ // the server binds those observations to its own current logical assignment
+--- a/src/ha_controller.blood
++++ b/src/ha_controller.blood
+@@ -36,7 +36,7 @@
+     // passed as authority. Remote lifecycle creates only Node/mesh records;
+     // CronJob may create Jobs, hence its flag also enables workload pass.
+     if flags.expire && !bloodk8s.node_workloads.expire_observations()?{return false}
+-    if flags.remote && !bloodk8s.node.reconcile_remote()?{return false}
++    if flags.remote && !bloodk8s.node.reconcile_remote_ha()?{return false}
+     if flags.cron {bloodk8s.cronjob.reconcile(std.sys.Clock.wall())?}
+     if flags.workload {bloodk8s.controller.reconcile()?}
+     if flags.endpoints && !bloodk8s.endpoints.reconcile_remote()?{return false}

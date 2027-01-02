@@ -1,0 +1,342 @@
+{
+  "actualScope": "two authenticated heartbeat-only native worker processes, one active and one standby bound-policy TLS API, three encrypted mTLS etcd members; no CRI socket, no real worker network/Pod Ready claim",
+  "baselineNativeSource": "bound runtime-policy integration on Service SSA 5f00e3a (source equivalent to 351c118 plus bound policy); actual integration artifact smoke matrix 6/6",
+  "candidateChange": "HA-only remote reconciliation mutation budget 16 to 1 per callback, standalone unchanged, same owner/epoch/RV CAS and durable policy; native source candidate not merged",
+  "candidateNativeTests": {
+    "cached": 171,
+    "executed": 64,
+    "failed": 0,
+    "passed": 235,
+    "picked": 235
+  },
+  "candidatePatchSha256": "11f5f7930ad2892bf7821ecd59b1107ae2a090cd9d2f426a13c7e2d7340feac2",
+  "controlledProbeCadence": "workers start before probes; bounded restart-on-failure, 3s leader probe, one serialized status read at a time only after both first actual heartbeat acknowledgments",
+  "date": "2027-01-02",
+  "decision": "hold candidate, not a product improvement: both high-load runs failed, controlled baseline qualified but candidate did not materialize both CIDRs/complete mesh plans within matched45s",
+  "exactFixtureSha256": {
+    "controlled": "085b4e7f8b598bc164b762fead88f53158abe0794c6236df6b2315b07338be31",
+    "high": "775d6682eb67fcb77670cca6a891b2396ddbe50080e213ac26a9b34f21c01652"
+  },
+  "highProbeCadence": "6 concurrent external probe lanes began before workers, leader .7s, nodes 1s, sessions 1.5s each, mesh plans 2.5s each; no startup supervisor restarts",
+  "runs": {
+    "controlledBaseline": {
+      "actualAPIReplicas": 2,
+      "actualEtcdMembers": 3,
+      "actualHeartbeatOnlyNativeWorkers": 2,
+      "apiSha256": "041a22eacf0548e2526bb0706aa48a2676fdc1fd1b07ba6fa0574d30974ff9f2",
+      "bothAuthorizedMeshPlansMs": 30792,
+      "bothWorkerSessionsSequenceAtLeast3Ms": 43990,
+      "boundRuntimePolicy": {
+        "health_bootstrap": true,
+        "remote_scheduling": false
+      },
+      "durationSeconds": 45,
+      "label": "bound-baseline16-startup",
+      "loadProfile": "startup-first-serialized-status-v2",
+      "nativeHeartbeatAcknowledgements": {
+        "queue-worker-a": 3,
+        "queue-worker-b": 3
+      },
+      "ownerPreserved": true,
+      "probeErrorKinds": [],
+      "qualificationPassed": true,
+      "queueProbes": {
+        "leader": {
+          "http200": 10,
+          "maxMs": 5010.55,
+          "meanMs": 2576.64,
+          "p95Ms": 5010.55,
+          "requests": 13,
+          "timeoutsOrOther": 3
+        },
+        "mesh-plan-queue-worker-a": {
+          "http200": 3,
+          "maxMs": 1558.81,
+          "meanMs": 1534.76,
+          "p95Ms": 1558.81,
+          "requests": 3,
+          "timeoutsOrOther": 0
+        },
+        "mesh-plan-queue-worker-b": {
+          "http200": 2,
+          "maxMs": 2094.3,
+          "meanMs": 2083.2,
+          "p95Ms": 2094.3,
+          "requests": 2,
+          "timeoutsOrOther": 0
+        },
+        "nodes": {
+          "http200": 4,
+          "maxMs": 2357.52,
+          "meanMs": 1179.76,
+          "p95Ms": 2357.52,
+          "requests": 4,
+          "timeoutsOrOther": 0
+        },
+        "queue-worker-a": {
+          "http200": 3,
+          "maxMs": 5009.42,
+          "meanMs": 2797.07,
+          "p95Ms": 5009.42,
+          "requests": 4,
+          "timeoutsOrOther": 1
+        },
+        "queue-worker-b": {
+          "http200": 3,
+          "maxMs": 5008.74,
+          "meanMs": 1977.5,
+          "p95Ms": 5008.74,
+          "requests": 4,
+          "timeoutsOrOther": 1
+        }
+      },
+      "runtimeAvailable": false,
+      "startupAckMs": {
+        "queue-worker-a": 9672,
+        "queue-worker-b": 7988
+      },
+      "startupExitReasons": {
+        "queue-worker-a": [],
+        "queue-worker-b": []
+      },
+      "twoDistinctCordonedNodeCIDRsMs": 25133,
+      "workerProcessesAlive": true,
+      "workerSha256": "4c7746904c4191ccd57515868f1b21f11aed23a7af227cc6162d341841462dc8"
+    },
+    "controlledCandidate": {
+      "actualAPIReplicas": 2,
+      "actualEtcdMembers": 3,
+      "actualHeartbeatOnlyNativeWorkers": 2,
+      "apiSha256": "df8ef07beafb3eb91113b48857e60d9904e2c0cac1134fc212bccabd840fc3a7",
+      "bothAuthorizedMeshPlansMs": null,
+      "bothWorkerSessionsSequenceAtLeast3Ms": 41629,
+      "boundRuntimePolicy": {
+        "health_bootstrap": true,
+        "remote_scheduling": false
+      },
+      "durationSeconds": 45,
+      "label": "bound-candidate1-startup",
+      "loadProfile": "startup-first-serialized-status-v2",
+      "nativeHeartbeatAcknowledgements": {
+        "queue-worker-a": 4,
+        "queue-worker-b": 3
+      },
+      "ownerPreserved": true,
+      "probeErrorKinds": [],
+      "qualificationPassed": false,
+      "queueProbes": {
+        "leader": {
+          "http200": 11,
+          "maxMs": 5007.63,
+          "meanMs": 2899.0,
+          "p95Ms": 5007.63,
+          "requests": 13,
+          "timeoutsOrOther": 2
+        },
+        "mesh-plan-queue-worker-a": {
+          "http200": 1,
+          "maxMs": 5012.07,
+          "meanMs": 3353.37,
+          "p95Ms": 5012.07,
+          "requests": 3,
+          "timeoutsOrOther": 2
+        },
+        "mesh-plan-queue-worker-b": {
+          "http200": 0,
+          "maxMs": 3390.34,
+          "meanMs": 2529.85,
+          "p95Ms": 3390.34,
+          "requests": 2,
+          "timeoutsOrOther": 2
+        },
+        "nodes": {
+          "http200": 3,
+          "maxMs": 2898.39,
+          "meanMs": 2165.99,
+          "p95Ms": 2898.39,
+          "requests": 3,
+          "timeoutsOrOther": 0
+        },
+        "queue-worker-a": {
+          "http200": 3,
+          "maxMs": 3018.55,
+          "meanMs": 2945.79,
+          "p95Ms": 3018.55,
+          "requests": 3,
+          "timeoutsOrOther": 0
+        },
+        "queue-worker-b": {
+          "http200": 3,
+          "maxMs": 2187.14,
+          "meanMs": 2078.85,
+          "p95Ms": 2187.14,
+          "requests": 3,
+          "timeoutsOrOther": 0
+        }
+      },
+      "runtimeAvailable": false,
+      "startupAckMs": {
+        "queue-worker-a": 8131,
+        "queue-worker-b": 9792
+      },
+      "startupExitReasons": {
+        "queue-worker-a": [],
+        "queue-worker-b": []
+      },
+      "twoDistinctCordonedNodeCIDRsMs": null,
+      "workerProcessesAlive": true,
+      "workerSha256": "4c7746904c4191ccd57515868f1b21f11aed23a7af227cc6162d341841462dc8"
+    },
+    "highBaseline": {
+      "actualAPIReplicas": 2,
+      "actualEtcdMembers": 3,
+      "actualHeartbeatOnlyNativeWorkers": 2,
+      "apiSha256": "041a22eacf0548e2526bb0706aa48a2676fdc1fd1b07ba6fa0574d30974ff9f2",
+      "bothAuthorizedMeshPlansMs": null,
+      "bothWorkerSessionsSequenceAtLeast3Ms": null,
+      "boundRuntimePolicy": {
+        "health_bootstrap": true,
+        "remote_scheduling": false
+      },
+      "durationSeconds": 45,
+      "label": "bound-baseline16",
+      "nativeHeartbeatAcknowledgements": {
+        "queue-worker-a": 0,
+        "queue-worker-b": 0
+      },
+      "ownerPreserved": true,
+      "probeErrorKinds": [],
+      "qualificationPassed": false,
+      "queueProbes": {
+        "leader": {
+          "http200": 10,
+          "maxMs": 5011.82,
+          "meanMs": 3605.6,
+          "p95Ms": 5011.82,
+          "requests": 13,
+          "timeoutsOrOther": 3
+        },
+        "mesh-plan-queue-worker-a": {
+          "http200": 0,
+          "maxMs": 5011.45,
+          "meanMs": 4386.84,
+          "p95Ms": 5011.45,
+          "requests": 7,
+          "timeoutsOrOther": 7
+        },
+        "mesh-plan-queue-worker-b": {
+          "http200": 0,
+          "maxMs": 5016.33,
+          "meanMs": 5010.3,
+          "p95Ms": 5016.33,
+          "requests": 6,
+          "timeoutsOrOther": 6
+        },
+        "nodes": {
+          "http200": 11,
+          "maxMs": 5008.46,
+          "meanMs": 3249.73,
+          "p95Ms": 5008.46,
+          "requests": 14,
+          "timeoutsOrOther": 3
+        },
+        "queue-worker-a": {
+          "http200": 9,
+          "maxMs": 5012.46,
+          "meanMs": 3778.05,
+          "p95Ms": 5012.46,
+          "requests": 12,
+          "timeoutsOrOther": 3
+        },
+        "queue-worker-b": {
+          "http200": 10,
+          "maxMs": 5023.42,
+          "meanMs": 3592.6,
+          "p95Ms": 5023.42,
+          "requests": 13,
+          "timeoutsOrOther": 3
+        }
+      },
+      "runtimeAvailable": false,
+      "twoDistinctCordonedNodeCIDRsMs": null,
+      "workerProcessesAlive": false,
+      "workerSha256": "4c7746904c4191ccd57515868f1b21f11aed23a7af227cc6162d341841462dc8"
+    },
+    "highCandidate": {
+      "actualAPIReplicas": 2,
+      "actualEtcdMembers": 3,
+      "actualHeartbeatOnlyNativeWorkers": 2,
+      "apiSha256": "df8ef07beafb3eb91113b48857e60d9904e2c0cac1134fc212bccabd840fc3a7",
+      "bothAuthorizedMeshPlansMs": null,
+      "bothWorkerSessionsSequenceAtLeast3Ms": null,
+      "boundRuntimePolicy": {
+        "health_bootstrap": true,
+        "remote_scheduling": false
+      },
+      "durationSeconds": 45,
+      "label": "bound-candidate1",
+      "nativeHeartbeatAcknowledgements": {
+        "queue-worker-a": 2,
+        "queue-worker-b": 2
+      },
+      "ownerPreserved": true,
+      "probeErrorKinds": [],
+      "qualificationPassed": false,
+      "queueProbes": {
+        "leader": {
+          "http200": 3,
+          "maxMs": 5009.74,
+          "meanMs": 4431.64,
+          "p95Ms": 5009.74,
+          "requests": 11,
+          "timeoutsOrOther": 8
+        },
+        "mesh-plan-queue-worker-a": {
+          "http200": 0,
+          "maxMs": 5008.73,
+          "meanMs": 4650.79,
+          "p95Ms": 5008.73,
+          "requests": 8,
+          "timeoutsOrOther": 8
+        },
+        "mesh-plan-queue-worker-b": {
+          "http200": 0,
+          "maxMs": 5013.12,
+          "meanMs": 4827.76,
+          "p95Ms": 5013.12,
+          "requests": 8,
+          "timeoutsOrOther": 8
+        },
+        "nodes": {
+          "http200": 10,
+          "maxMs": 5008.57,
+          "meanMs": 3795.28,
+          "p95Ms": 5008.57,
+          "requests": 12,
+          "timeoutsOrOther": 2
+        },
+        "queue-worker-a": {
+          "http200": 8,
+          "maxMs": 5033.02,
+          "meanMs": 3956.53,
+          "p95Ms": 5033.02,
+          "requests": 12,
+          "timeoutsOrOther": 4
+        },
+        "queue-worker-b": {
+          "http200": 10,
+          "maxMs": 5008.19,
+          "meanMs": 3848.87,
+          "p95Ms": 5008.19,
+          "requests": 12,
+          "timeoutsOrOther": 2
+        }
+      },
+      "runtimeAvailable": false,
+      "twoDistinctCordonedNodeCIDRsMs": null,
+      "workerProcessesAlive": true,
+      "workerSha256": "4c7746904c4191ccd57515868f1b21f11aed23a7af227cc6162d341841462dc8"
+    }
+  },
+  "schema": "bloodk8s-ha-remote-queue-bound-v1"
+}
