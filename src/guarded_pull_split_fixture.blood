@@ -1,0 +1,157 @@
+// Isolated proof of composing independently bounded pinned WorkerPools.
+// Guarded Pull ticket code reuses the exact previously socket-tested fixture.
+// The other pool represents independent worker work only; no product route,
+// real auth/etcd or runtime execution exists here.
+namespace bloodk8s.guarded_pull_split_fixture
+const READ_ROUTE:u32=2u32
+const OTHER_ROUTE:u32=9u32
+const MAX_WAIT:u64=5000000000u64
+
+struct OtherState {release:u64=0u64,started:u64=0u64,completed:u64=0u64}
+pub shareable service Other {
+    fn begin()->u64;
+    fn released(mark:u64)->bool;
+    fn release();
+    fn done();
+    fn status()->str;
+}
+pub layer OtherMemory:Other{
+    let state:std.sync.Mutex<OtherState>=std.sync.Mutex.new<OtherState>(OtherState{})
+    fn begin()->u64{
+        std.sync.Mutex.with<OtherState,u64>(state,|mut s:OtherState|{s.started+=1u64;s.release})
+    }
+    fn released(mark:u64)->bool{
+        std.sync.Mutex.with<OtherState,bool>(state,|mut s:OtherState|{s.release!=mark})
+    }
+    fn release(){std.sync.Mutex.with<OtherState,()>(state,|mut s:OtherState|{s.release+=1u64;()})}
+    fn done(){std.sync.Mutex.with<OtherState,()>(state,|mut s:OtherState|{s.completed+=1u64;()})}
+    fn status()->str{
+        std.sync.Mutex.with<OtherState,str>(state,|mut s:OtherState|{
+            "{\"started\":${s.started},\"completed\":${s.completed}}"
+        })
+    }
+}
+fn unavailable()->http.Outcome{.Reply(http.Response.status(503u16))}
+pub layer SplitWorker:http.WorkerHandler needs {bloodk8s.guarded_pull_transport_fixture.Gate,Other,std.sys.Clock}{
+    fn handle(meta:http.RequestMeta,mut req:http.Request,body:http.CompletedBody)->http.Outcome{
+        if meta.route_id==OTHER_ROUTE{
+            let mark=Other.begin()
+            let limit=std.u64.saturating_add(std.sys.Clock.now(),MAX_WAIT)
+            let flag=std.sync.WaitFlag.new()
+            while !Other.released(mark) && std.sys.Clock.now()<limit{let _=flag.wait_timeout(10000000u64)}
+            if !Other.released(mark){return unavailable()}
+            Other.done()
+            return .Reply(http.Response.text(200u16,"other-fixture-${meta.request_id}"))
+        }
+        provide {bloodk8s.guarded_pull_transport_fixture.Worker}{
+            http.WorkerHandler.handle(meta,mut req,body)
+        }
+    }
+}
+pub layer SplitExchange:http.Exchange needs {bloodk8s.guarded_pull_transport_fixture.Gate,Other,std.sys.Clock}{
+    fn routes(mut b:http.RouterBuilder) fails {http.RouteConflict}{
+        provide {bloodk8s.guarded_pull_transport_fixture.Exchange}{http.Exchange.routes(mut b)?}
+        b.add_with_plan(.Get,"/fixture/other",OTHER_ROUTE,http.BodyPlan.Worker{max_bytes:.Some(0u64)})?
+        b.add(.Post,"/fixture/other-release",10u32)?
+        b.add(.Get,"/fixture/other-status",11u32)?
+    }
+    fn check_head(meta:http.RequestMeta,req:http.Request)->http.ExchangeHeadVerdict{
+        provide {bloodk8s.guarded_pull_transport_fixture.Exchange}{http.Exchange.check_head(meta,req)}
+    }
+    fn handle(meta:http.RequestMeta,mut req:http.Request,body:http.CompletedBody)->http.Outcome{
+        if meta.route_id==10u32{Other.release();return .Reply(http.Response.text(200u16,"other-control"))}
+        if meta.route_id==11u32{return .Reply(http.Response.text(200u16,Other.status()).with_content_type("application/json"))}
+        provide {bloodk8s.guarded_pull_transport_fixture.Exchange}{http.Exchange.handle(meta,mut req,body)}
+    }
+    fn on_send(meta:http.RequestMeta,mut head:http.ResponseHead){
+        provide {bloodk8s.guarded_pull_transport_fixture.Exchange}{http.Exchange.on_send(meta,mut head)}
+    }
+    fn pull(meta:http.RequestMeta,flight:http.FlightId,mut out:std.bytes.Bytes)->http.PullStep{
+        provide {bloodk8s.guarded_pull_transport_fixture.Exchange}{http.Exchange.pull(meta,flight,mut out)}
+    }
+    fn on_close(meta:http.RequestMeta,reason:http.StreamCloseReason){
+        provide {bloodk8s.guarded_pull_transport_fixture.Exchange}{http.Exchange.on_close(meta,reason)}
+    }
+}
+
+// Two real pools with one in-flight request each. No queue/cache sharing.
+// A single read completion per drain bounds future final proof work.
+// Closing either lane is fail-closed for this composed fixture; saturation
+// of one never reroutes work to the other. Claim/release uses exact same
+// reactor and independently reference-counted wake handles.
+pub layer SplitLane(read:http.WorkerPool,other:http.WorkerPool):http.WorkerLane needs {http.SseHub}{
+    fn is_active()->bool{true}
+    fn is_closed()->bool{
+        let a=provide {http.WorkerLane.FromPool(read)}{http.WorkerLane.is_closed()}
+        let b=provide {http.WorkerLane.FromPool(other)}{http.WorkerLane.is_closed()}
+        a || b
+    }
+    fn max_response_bytes()->u64{8192u64}
+    fn claim_reactor(reactor_id:u64,move wake:http.OffloadWake)->bool{
+        let wake_other=wake.share()
+        let a=provide {http.WorkerLane.FromPool(read)}{http.WorkerLane.claim_reactor(reactor_id,move wake)}
+        if !a{wake_other.release();return false}
+        let b=provide {http.WorkerLane.FromPool(other)}{http.WorkerLane.claim_reactor(reactor_id,move wake_other)}
+        if !b{
+            provide {http.WorkerLane.FromPool(read)}{http.WorkerLane.release_reactor(reactor_id)}
+            return false
+        }
+        true
+    }
+    fn release_reactor(reactor_id:u64){
+        provide {http.WorkerLane.FromPool(read)}{http.WorkerLane.release_reactor(reactor_id)}
+        provide {http.WorkerLane.FromPool(other)}{http.WorkerLane.release_reactor(reactor_id)}
+    }
+    fn try_submit(reactor_id:u64,conn:http.ConnId,meta:http.RequestMeta,move req:http.Request,move body:http.CompletedBody)->Result<(),(http.Overloaded,http.Request)>{
+        if meta.route_id==READ_ROUTE{
+            return provide {http.WorkerLane.FromPool(read)}{http.WorkerLane.try_submit(reactor_id,conn,meta,move req,move body)}
+        }
+        if meta.route_id==OTHER_ROUTE{
+            return provide {http.WorkerLane.FromPool(other)}{http.WorkerLane.try_submit(reactor_id,conn,meta,move req,move body)}
+        }
+        .Err((http.Overloaded{in_flight:0u64,max_in_flight:0u64,retry_after_secs:.Some(1u64)},move req))
+    }
+    fn drain_into(reactor_id:u64,mut out:Vec<http.OffloadResult<http.Outcome>>)->u64{
+        let a=provide {http.WorkerLane.FromPool(read)}{http.WorkerLane.drain_into(reactor_id,mut out)}
+        let b=provide {http.WorkerLane.FromPool(other)}{http.WorkerLane.drain_into(reactor_id,mut out)}
+        std.u64.saturating_add(a,b)
+    }
+    fn in_flight()->u64{std.u64.saturating_add(read.in_flight(),other.in_flight())}
+}
+fn disposable()->bool needs {std.sys.Process}{
+    let cmd=std.sys.command("printenv")
+    std.sys.arg(mut cmd,"BLOODK8S_SPLIT_TRANSPORT_FIXTURE_DISPOSABLE")
+    let .Some(out):Option<std.sys.Output>=try std.sys.Process.run_status(cmd) else{return false}
+    out.status==(.Code{code:0u8}) && out.stdout=="1\n"
+}
+fn make_pool()->http.WorkerPool needs {std.tasks.Tasks} fails {std.sys.IoError}{
+    http.WorkerPool.new(http.WorkerConfig{workers:1u64,
+        offload:http.OffloadOptions{max_in_flight:1u64,retry_after_secs:.Some(1u64)},max_response_bytes:8192u64}) catch{_=>fail std.sys.IoError{kind:.Invalid,path:"independent fixture pool"}}
+}
+pub fn main() fails {std.sys.IoError,http.RouteConflict}{
+    provide {std.sys.Host,std.tasks.Tasks=std.tasks.PoolTasks,bloodk8s.guarded_pull_transport_fixture.Memory,OtherMemory,SplitWorker,SplitExchange,http.Ticker.None,http.SseHub.None,http.PipeLane.None}{
+        if !disposable(){fail std.sys.IoError{kind:.Invalid,path:"explicit disposable split fixture required"}}
+        let args=std.os.args()
+        if args.len()!=2u64{fail std.sys.IoError{kind:.Invalid,path:"fixture port and max connections"}}
+        let port=std.num.parse_u64(args.get(0u64) ?? "") ?? 0u64
+        let count=std.num.parse_u64(args.get(1u64) ?? "") ?? 0u64
+        if port==0u64 || port>65535u64 || count!=4u64{fail std.sys.IoError{kind:.Invalid,path:"fixture listener limits"}}
+        let read=make_pool()?
+        defer read.release()
+        let other=make_pool()?
+        defer other.release()
+        let (server,handle)=http.BoundServer.bind(http.ServerConfig{addr:0x7f00_0001u32,port:port.to_u16(),max_conns:count,drain_ms:1000u64})?
+        defer handle.release()
+        scope{
+            let read_task=fork{read.run()}
+            defer read.close()
+            let other_task=fork{other.run()}
+            defer other.close()
+            try {provide {SplitLane(read,other)}{server.run()?}} catch{
+                err=>{read.close();other.close();std.tasks.Task.join_ok<()>(move read_task);std.tasks.Task.join_ok<()>(move other_task);fail err}
+            }
+            read.close();other.close()
+            std.tasks.Task.join_ok<()>(move read_task);std.tasks.Task.join_ok<()>(move other_task)
+        }
+    }
+}
