@@ -147,15 +147,26 @@ def verify_runtime_paths_hidden():
         raise Refused('dedicated runtime path is visible to HA API service')
 
 
+def checked(stage, operation, *args):
+    # Fixed stage identifiers distinguish unexpected system-call errors from
+    # an explicit policy refusal without disclosing local paths or values.
+    try:
+        return operation(*args)
+    except Refused:
+        raise
+    except (OSError,ValueError,TypeError,UnicodeError):
+        raise Refused('invalid local preflight at '+stage) from None
+
+
 def main():
     require(sys.platform=='linux' and len(sys.argv)==1,'dedicated Linux HA API preflight only')
     uid,gid=os.geteuid(),os.getegid()
-    process_status(Path('/proc/self/status').read_text(),uid,gid)
+    checked('process',process_status,Path('/proc/self/status').read_text(),uid,gid)
     require(os.getuid()==uid and os.getgid()==gid and set(os.getgroups())<={gid},'unexpected service identity')
-    release=installed_release()
-    root_owned_tree(STATE.parent)
-    config_paths(STATE,release,uid)
-    verify_runtime_paths_hidden()
+    release=checked('release',installed_release)
+    checked('state-parent',root_owned_tree,STATE.parent)
+    checked('state-config',config_paths,STATE,release,uid)
+    checked('runtime-paths',verify_runtime_paths_hidden)
     print('PASS: non-root HA API service privilege and private state preflight')
 
 

@@ -257,8 +257,28 @@ def main():
                     key,sep,value=line.partition('=')
                     if sep and key in ('Result','ExecMainStatus','ActiveState','SubState') and value.replace('-','').isalnum():print(line,flush=True)
                 journal=subprocess.run(['journalctl','-u',UNIT,'-n','60','-o','cat','--no-pager'],capture_output=True,text=True,timeout=10).stdout
-                for label in ('HA API service isolation refused:', 'HA runtime flags do not match explicit configured policy','Pending HA API credential provision','HA API-only process listening','HA control-plane role active','API process exited unexpectedly','API certificate has expired'):
-                    if any(line.startswith(label) for line in journal.splitlines()):print('Observed diagnostic class: '+label,flush=True)
+                # Only known complete fixed preflight refusal messages, not any
+                # freeform journal text. Keep precise stage without credentials.
+                preflight_reasons=(
+                    'ambiguous process privilege status','non-root dedicated service identity required',
+                    'unexpected supplementary service groups','NoNewPrivileges required','empty capability sets required',
+                    'installed release directory is not immutable to service','invalid installed release pointer',
+                    'unexpected installed release','installed executable is not immutable to service',
+                    'noncanonical dedicated state directory','expected private service-owned state directory',
+                    'unsafe service credential or configuration file','service configuration size refused',
+                    'duplicate service configuration field','invalid service configuration number','missing service credential path',
+                    'service credentials must stay inside dedicated state','explicit encrypted HA configuration required',
+                    'service credential paths must be distinct','expected the immutable installed etcd gateway',
+                    'dedicated runtime path is visible to HA API service','dedicated Linux HA API preflight only',
+                    'unexpected service identity','invalid local preflight',
+                    *('invalid local preflight at '+stage for stage in ('process','release','state-parent','state-config','runtime-paths')),
+                )
+                lines=set(journal.splitlines())
+                for reason in preflight_reasons:
+                    if 'HA API service isolation refused: '+reason in lines:
+                        print('Observed exact preflight refusal: '+reason,flush=True)
+                for label in ('HA runtime flags do not match explicit configured policy','Pending HA API credential provision','HA API-only process listening','HA control-plane role active','API process exited unexpectedly','API certificate has expired'):
+                    if any(line.startswith(label) for line in lines):print('Observed diagnostic class: '+label,flush=True)
             raise SystemExit(1) from None
         finally:
             if created_unit:
