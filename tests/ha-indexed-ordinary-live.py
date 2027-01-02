@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import runpy
 import socket
+import subprocess
 import tempfile
 import time
 
@@ -179,10 +180,28 @@ def case(work,layout,enabled):
                          endpoint=cluster.endpoints[0],account="ha-primary",
                          runtime_policy={"health_bootstrap":False,"remote_scheduling":False})
         primary.env[FLAG]="1" if enabled else "0"
+        # Real HA offline policy provisioning is required even for a single
+        # active API. The fresh companion directory never runs an API process.
+        stage="offline-shared-policy"
+        companion=work/"offline-companion";companion.mkdir(mode=0o700)
+        companion_config=json.loads((primary.state/"etcd.config.json").read_bytes())
+        companion_config["initialize"]=False
+        companion_config["auth_file"]=str(cluster.accounts["native-writer"][0])
+        private(companion/"etcd.config.json",json.dumps(companion_config).encode())
+        private(companion/"storage.keys",(primary.state/"storage.keys").read_bytes())
+        provision=["python3",str(ROOT/"scripts/ha-auth-provision.py"),
+                   "--source",str(primary.state),"--destination",str(companion)]
+        for action in ("provision","verify"):
+            subprocess.run(provision+[action],env=primary.env,check=True,capture_output=True,timeout=30)
+        report["actual_offline_shared_policy_verified"]=True
+        stage="trace-setup"
         wrapper,trace=P["gateway_trace"](work)
         config=primary.state/"etcd.config.json";data=json.loads(config.read_bytes())
         data["gateway"]=str(wrapper);private(config,json.dumps(data).encode())
-        primary.start();H["await_leader"](primary,200);initial_owner=owner(cluster)
+        stage="start-active"
+        primary.start()
+        stage="initial-leader-proof"
+        H["await_leader"](primary,200);initial_owner=owner(cluster)
         require(initial_owner is not None,"initial owner missing")
         report["actual_initial_bound_owner"]=True
         api(primary,"POST","/api/v1/namespaces",H["namespace_body"](NS),201)
@@ -253,6 +272,18 @@ def case(work,layout,enabled):
         # Never include raw responses, command details, paths or credentials.
         report["failed_stage"]=stage;report["failure_type"]=type(exc).__name__
         if isinstance(exc,AssertionError):report["failure"]=str(exc)
+        if stage=="start-active" and primary is not None and primary.process is not None:
+            rc=primary.process.poll()
+            if rc is not None:
+                report["startup_exit_code"]=rc
+                known=(("HA API policy not provisioned or locally changed","shared-policy-not-provisioned"),
+                       ("Invalid loopback port","invalid-loopback-port"),
+                       ("HA requires an existing private state directory","private-state-directory-required"),
+                       ("blood failure: std.sys.IoError","native-io-error"),
+                       ("API process exited unexpectedly","api-child-exited"))
+                file=primary.work/"server.log"
+                log=file.read_text(errors="replace") if file.is_file() else ""
+                report["startup_failure_reason"]=next((label for message,label in known if message in log),"unclassified")
         return report
     finally:
         if primary is not None:primary.stop()
